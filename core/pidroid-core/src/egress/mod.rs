@@ -34,8 +34,12 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$b64} \| null, requestId}` | `{id, status, statusText, url, headers: [[name, value]]}` |
-//! | `fetch_read` | `{id}` | `{done, chunk: {$b64} \| null}` |
+//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| null, requestId}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+//! | `fetch_read` | `{id}` | `{done, chunk: {$buf} \| null}` |
+//!
+//! Bodies are attached buffers: the request body is one buffer of at most
+//! [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES) (the bridge refuses more), and each
+//! response chunk is one buffer.
 //! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
 //!
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
@@ -69,11 +73,11 @@ pub use secrets::{
 };
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
-use crate::boundary;
+use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
-use crate::runtime::HostFn;
+use crate::runtime::{HostFn, Message};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
@@ -381,20 +385,21 @@ impl Egress {
         m
     }
 
+    /// Wraps `op`, run on the I/O thread. It takes the call's buffers and returns its reply's.
     fn host_fn<F, Fut>(self: &Arc<Self>, op: F) -> HostFn
     where
-        F: Fn(Arc<Inner>, Value) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Value, EgressError>> + Send + 'static,
+        F: Fn(Arc<Inner>, Value, Bufs) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(Value, Vec<Vec<u8>>), EgressError>> + Send + 'static,
     {
         let egress = self.clone();
         let op = Arc::new(op);
-        Arc::new(move |json: String| {
+        Arc::new(move |msg: Message| {
             let inner = egress.inner.clone();
             let op = op.clone();
             let task = egress.io.spawn(async move {
-                let args: Value = serde_json::from_str(&json)
+                let args: Value = serde_json::from_str(&msg.json)
                     .map_err(|e| EgressError::Network(format!("bad host-call arguments: {e}")))?;
-                op(inner, args).await
+                op(inner, args, Bufs::new(msg.bufs)).await
             });
             let scrub = egress.inner.clone();
             // The result resolves a host promise, which starts a new CPU slice before JS
@@ -405,8 +410,11 @@ impl Egress {
                     Err(e) => Err(EgressError::Network(format!("egress task failed: {e}"))),
                 };
                 // `fetch_open` scrubs its own strings; chunks are body bytes and pass as is.
-                res.map(|v| v.to_string())
-                    .map_err(|e| scrub.redact(&e.to_string()))
+                res.map(|(v, bufs)| Message {
+                    json: v.to_string(),
+                    bufs,
+                })
+                .map_err(|e| scrub.redact(&e.to_string()))
             }
             .boxed()
         })
@@ -652,7 +660,11 @@ impl Inner {
         out
     }
 
-    async fn open(self: Arc<Self>, args: Value) -> Result<Value, EgressError> {
+    async fn open(
+        self: Arc<Self>,
+        args: Value,
+        mut bufs: Bufs,
+    ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
         let method = args.get("method").and_then(Value::as_str).unwrap_or("GET");
         let url = Url::parse(str_arg(&args, "url")?)
             .map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
@@ -673,7 +685,7 @@ impl Inner {
         let body = match args.get("body") {
             None | Some(Value::Null) => None,
             Some(v) => Some(
-                boundary::decode_bytes(v)
+                bufs.take(v)
                     .ok_or_else(|| EgressError::Network("bad request body".into()))?,
             ),
         };
@@ -754,7 +766,7 @@ impl Inner {
                 cancel,
             }),
         );
-        Ok(result)
+        Ok((result, Vec::new()))
     }
 
     /// Moves `req` to the redirect target `next`: rewrites the method and body as `fetch`
@@ -848,7 +860,11 @@ impl Inner {
         }
     }
 
-    async fn read(self: Arc<Self>, args: Value) -> Result<Value, EgressError> {
+    async fn read(
+        self: Arc<Self>,
+        args: Value,
+        _: Bufs,
+    ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
         let id = id_arg(&args)?;
         let body = self
             .bodies
@@ -871,13 +887,14 @@ impl Inner {
             _ = cancelled.wait_for(|c| *c) => Got::Cancelled,
         };
         match got {
-            Got::Chunk(Ok(Some(chunk))) => {
-                Ok(json!({"done": false, "chunk": boundary::encode_bytes(&chunk)}))
-            }
+            Got::Chunk(Ok(Some(chunk))) => Ok((
+                json!({"done": false, "chunk": {"$buf": 0}}),
+                vec![chunk.to_vec()],
+            )),
             Got::Chunk(Ok(None)) => {
                 *resp = None;
                 self.bodies.lock().unwrap().remove(&id);
-                Ok(json!({"done": true, "chunk": null}))
+                Ok((json!({"done": true, "chunk": null}), Vec::new()))
             }
             Got::Chunk(Err(e)) => {
                 *resp = None;
@@ -891,12 +908,16 @@ impl Inner {
         }
     }
 
-    async fn abort(self: Arc<Self>, args: Value) -> Result<Value, EgressError> {
+    async fn abort(
+        self: Arc<Self>,
+        args: Value,
+        _: Bufs,
+    ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
         if let Some(rid) = args.get("requestId").and_then(Value::as_str) {
             if let Some(cancel) = self.pending.lock().unwrap().get(rid) {
                 cancel.send_replace(true);
             }
-            return Ok(json!({}));
+            return Ok((json!({}), Vec::new()));
         }
         let id = id_arg(&args)?;
         let body = self.bodies.lock().unwrap().remove(&id);
@@ -907,7 +928,7 @@ impl Inner {
                 *resp = None;
             }
         }
-        Ok(json!({}))
+        Ok((json!({}), Vec::new()))
     }
 }
 

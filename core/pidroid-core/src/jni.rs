@@ -336,7 +336,7 @@ async fn run_conformance(data_dir: &Path, source: String) -> Result<String, Stri
         .await
         .map_err(|_| format!("no result within {CONFORMANCE_TIMEOUT:?}"))?
         .map_err(|e| format!("run: {e}"))?;
-        let mut v: Value = serde_json::from_str(&out).map_err(|e| format!("result: {e}"))?;
+        let mut v: Value = serde_json::from_str(&out.json).map_err(|e| format!("result: {e}"))?;
         v["ms"] = json!(ms(t0.elapsed()));
         Ok(v.to_string())
     }

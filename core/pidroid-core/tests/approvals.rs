@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
-use pidroid_core::boundary::encode_bytes;
 use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
     Target,
 };
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -146,12 +146,15 @@ async fn ask_parks_then_allow_once_runs() {
     let out = agent
         .debug_host_call(
             "vfs_write",
-            &json!({"path": "/files/notes.md", "data": encode_bytes(b"x"), "append": false})
-                .to_string(),
+            Message {
+                json: json!({"path": "/files/notes.md", "data": {"$buf": 0}, "append": false})
+                    .to_string(),
+                bufs: vec![b"x".to_vec()],
+            },
         )
         .await
         .unwrap();
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
     let msg = v["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.starts_with("CapabilityRequired"), "{v}");
     assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
@@ -451,10 +454,10 @@ async fn dismiss_all_denies_pending() {
 
 async fn broker_check(agent: &Agent, args: Value) -> Value {
     let out = agent
-        .debug_host_call("broker_check", &args.to_string())
+        .debug_host_call("broker_check", Message::json(args.to_string()))
         .await
         .unwrap();
-    serde_json::from_str(&out).unwrap()
+    serde_json::from_str(&out.json).unwrap()
 }
 
 /// P5: an invalid declared request is refused as `CapabilityDenied` and creates no approval;

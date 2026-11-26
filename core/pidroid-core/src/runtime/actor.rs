@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
 use super::quickjs::{Engine, Tripwire};
-use super::{AgentRuntime, HostTable, RuntimeError, RuntimeLimits, Trust};
+use super::{AgentRuntime, HostTable, Message, RuntimeError, RuntimeLimits, Trust};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 
@@ -33,8 +33,8 @@ enum Command {
     Call {
         module: String,
         export: String,
-        args_json: String,
-        reply: Reply<String>,
+        args: Message,
+        reply: Reply<Message>,
     },
     /// Stops the actor now, even while other handles or in-flight commands remain.
     Shutdown,
@@ -108,18 +108,18 @@ impl RuntimeHandle {
         .await
     }
 
-    /// Calls export `export` of module `module`. `args_json` is a boundary-encoded JSON array,
+    /// Calls export `export` of module `module`. `args.json` is a boundary-encoded JSON array,
     /// spread as arguments; the (awaited) return value comes back boundary-encoded.
     pub async fn call(
         &self,
         module: &str,
         export: &str,
-        args_json: String,
-    ) -> Result<String, RuntimeError> {
+        args: Message,
+    ) -> Result<Message, RuntimeError> {
         self.request(|reply| Command::Call {
             module: module.to_string(),
             export: export.to_string(),
-            args_json,
+            args,
             reply,
         })
         .await
@@ -150,9 +150,9 @@ impl AgentRuntime for RuntimeHandle {
         &self,
         module: &str,
         export: &str,
-        args_json: String,
-    ) -> Result<String, RuntimeError> {
-        RuntimeHandle::call(self, module, export, args_json).await
+        args: Message,
+    ) -> Result<Message, RuntimeError> {
+        RuntimeHandle::call(self, module, export, args).await
     }
 
     async fn shutdown(&self) {
@@ -229,13 +229,13 @@ fn actor_main(
                     Command::Call {
                         module,
                         export,
-                        args_json,
+                        args,
                         reply,
                     } => {
                         let res = poison
                             .guard(&engine, async {
                                 engine
-                                    .settle(engine.call(&module, &export, args_json).await)
+                                    .settle(engine.call(&module, &export, args).await)
                                     .await
                             })
                             .await;

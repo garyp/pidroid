@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use futures::FutureExt;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -13,7 +12,7 @@ use super::capability::{card_description, CapabilityRequest, Mode, Params};
 use super::grants::{insert_grant, request_from_json, request_json};
 use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
-use crate::runtime::{HostFn, HostTable};
+use crate::runtime::{json_host_fn, HostFn, HostTable};
 
 /// At this many pending approvals, `gate` refuses instead of asking (Global Constraints).
 const MAX_PENDING: i64 = 100;
@@ -516,18 +515,18 @@ impl Broker {
     pub(crate) fn host_fns(self: &Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
         let b = self.clone();
-        let check: HostFn = Arc::new(move |json: String| {
+        let check: HostFn = json_host_fn(move |json: String| {
             let res = b.check_json(&json).map(|v| v.to_string());
-            async move { res }.boxed()
+            async move { res }
         });
         t.insert("broker_check".into(), check);
         let b = self.clone();
-        let ended: HostFn = Arc::new(move |json: String| {
+        let ended: HostFn = json_host_fn(move |json: String| {
             let res = serde_json::from_str::<TaskEndedArgs>(&json)
                 .map_err(|e| format!("BadHandle: bad broker_task_ended arguments: {e}"))
                 .and_then(|a| b.cancel_task(&a.task_id).map_err(|e| e.to_string()))
                 .map(|n| n.to_string());
-            async move { res }.boxed()
+            async move { res }
         });
         t.insert("broker_task_ended".into(), ended);
         t

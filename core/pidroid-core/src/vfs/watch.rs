@@ -71,7 +71,7 @@ use super::{
     MAX_VFS_HANDLES,
 };
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mode, Mount, Params};
-use crate::runtime::HostFn;
+use crate::runtime::{json_host_fn, HostFn};
 
 /// Most snapshot entries across all watches.
 pub const MAX_WATCH_ENTRIES: usize = 20_000;
@@ -899,7 +899,7 @@ pub(super) fn stop(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 
 /// `vfs_watch_next`: waits for changes to watch `id` (OS events, or polling), or for it to stop.
 pub(super) fn next_fn(vfs: Arc<Vfs>) -> HostFn {
-    Arc::new(move |json: String| {
+    json_host_fn(move |json: String| {
         let vfs = vfs.clone();
         async move {
             let answer = |v: Value| Ok(json!({ "ok": true, "value": v }).to_string());

@@ -12,12 +12,13 @@ use serde_json::{json, Value};
 use super::ops::open_nofollow;
 use super::watch::Watch;
 use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
-use crate::boundary::encode_bytes;
+use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
+use crate::runtime::MAX_CALL_BYTES;
 
-/// Most bytes one `vfs_reader_read` returns: JS decodes the base64 of each call within one CPU
-/// slice, so this bounds that work. Files are read whole only through readers.
-const MAX_READ_CHUNK: u64 = 1 << 20;
+/// Most bytes one `vfs_reader_read` returns (a longer request is clamped: a short read). Files
+/// are read whole only through readers.
+const MAX_READ_CHUNK: u64 = MAX_CALL_BYTES as u64;
 
 /// An open regular file and the VFS path it was opened at.
 pub(crate) struct Reader {
@@ -88,7 +89,7 @@ pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     file_info(&path, &meta)
 }
 
-pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+pub(super) fn read(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let id = uint_arg(args, "id")?;
     let (offset, length) = (uint_arg(args, "offset")?, uint_arg(args, "length")?);
     // Not holding the table lock while reading.
@@ -107,7 +108,7 @@ pub(super) fn read(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         }
     }
     buf.truncate(filled);
-    Ok(encode_bytes(&buf))
+    Ok(bufs.attach(buf))
 }
 
 pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {

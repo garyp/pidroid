@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pidroid_core::policy::{AuditKind, RecordingSink};
-use pidroid_core::runtime::HostFn;
+use pidroid_core::runtime::{HostFn, Message};
 use pidroid_core::storage::SqliteHost;
 use serde_json::{json, Value};
 
@@ -31,13 +31,28 @@ impl Db {
     }
 
     async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        let (v, bufs) = self.call_bufs(name, args, Vec::new()).await?;
+        assert!(bufs.is_empty(), "unexpected buffers");
+        Ok(v)
+    }
+
+    /// Calls `name` with `bufs` attached; returns the reply's JSON and buffers.
+    async fn call_bufs(
+        &self,
+        name: &str,
+        args: Value,
+        bufs: Vec<Vec<u8>>,
+    ) -> Result<(Value, Vec<Vec<u8>>), String> {
         let f = self
             .fns
             .get(name)
             .unwrap_or_else(|| panic!("no host fn {name}"));
-        f(args.to_string())
-            .await
-            .map(|s| serde_json::from_str(&s).unwrap())
+        let out = f(Message {
+            json: args.to_string(),
+            bufs,
+        })
+        .await?;
+        Ok((serde_json::from_str(&out.json).unwrap(), out.bufs))
     }
 
     async fn open(&self, name: &str) -> Value {
@@ -185,26 +200,29 @@ async fn values_roundtrip() {
     .await
     .unwrap();
     let big = (1i64 << 60).to_string();
-    let changes = db
-        .call(
+    let (changes, _) = db
+        .call_bufs(
             "sql_run_counted",
             json!({"handle": h, "sql": "INSERT INTO t VALUES (?, ?, ?, ?, ?)",
-                   "params": [{"$bigint": big}, {"$b64": "AP8="}, null, "é", 1.5]}),
+                   "params": [{"$bigint": big}, {"$buf": 0}, null, "é", 1.5]}),
+            vec![vec![0, 255]],
         )
         .await
         .unwrap();
     assert_eq!(changes, json!({"changes": 1}));
-    let rows = db
-        .call(
+    let (rows, bufs) = db
+        .call_bufs(
             "sql_all",
             json!({"handle": h, "sql": "SELECT * FROM t", "params": []}),
+            Vec::new(),
         )
         .await
         .unwrap();
     assert_eq!(
         rows,
-        json!({"rows": [{"i": {"$bigint": big}, "b": {"$b64": "AP8="}, "n": null, "s": "é", "f": 1.5}]})
+        json!({"rows": [{"i": {"$bigint": big}, "b": {"$buf": 0}, "n": null, "s": "é", "f": 1.5}]})
     );
+    assert_eq!(bufs, vec![vec![0, 255]]);
     // Safe integers stay plain numbers.
     let row = db
         .call(
@@ -302,4 +320,47 @@ async fn policy_name_reserved() {
         "BadHandle",
     );
     assert!(!exists(&db.path("policy.db")));
+}
+
+/// A blob parameter crosses as an attached buffer and comes back as one, byte for byte; a
+/// second tag naming the same buffer is not a blob (R5, ruling O5).
+#[tokio::test]
+async fn blob_roundtrip() {
+    let db = Db::new();
+    let h = db.open("b.db").await;
+    db.call("sql_exec", json!({"handle": h, "sql": "CREATE TABLE t(b)"}))
+        .await
+        .unwrap();
+    let blob: Vec<u8> = (0..1 << 20).map(|i: u32| (i * 31 % 251) as u8).collect();
+    db.call_bufs(
+        "sql_run",
+        json!({"handle": h, "sql": "INSERT INTO t VALUES (?)", "params": [{"$buf": 0}]}),
+        vec![blob.clone()],
+    )
+    .await
+    .unwrap();
+    let (row, bufs) = db
+        .call_bufs(
+            "sql_get",
+            json!({"handle": h, "sql": "SELECT b FROM t", "params": []}),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(row, json!({"row": {"b": {"$buf": 0}}}));
+    assert_eq!(bufs.len(), 1);
+    assert!(bufs[0] == blob, "blob differs");
+    let err = db
+        .call_bufs(
+            "sql_run",
+            json!({"handle": h, "sql": "INSERT INTO t VALUES (?), (?)",
+                   "params": [{"$buf": 0}, {"$buf": 0}]}),
+            vec![vec![1]],
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.starts_with("SqlError: unsupported SQLite value"),
+        "{err}"
+    );
 }

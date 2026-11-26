@@ -268,7 +268,7 @@ export async function probeExecErrorCode(): Promise<string | undefined> {
   return res.ok ? undefined : res.error.code;
 }
 
-/** The byte count one `BinaryReader.read(offset, length)` of `path` returns (ruling V4: past Rust's 16 MiB per call). */
+/** The byte count one `BinaryReader.read(offset, length)` of `path` returns (ruling V4: past Rust's 32 MiB per call). */
 export async function probeReaderRead(path: string, offset: number, length: number): Promise<number> {
   const env = new VfsExecutionEnv("/workspace");
   const reader = await env.openBinaryReader(path, undefined, BACKGROUND_CONTEXT);
@@ -286,4 +286,12 @@ export async function probeReaderRead(path: string, offset: number, length: numb
 export async function probeReadBinaryFile(path: string): Promise<number | string> {
   const bytes = await new VfsExecutionEnv("/workspace").readBinaryFile(path, BACKGROUND_CONTEXT);
   return bytes.ok ? bytes.value.length : bytes.error.code;
+}
+
+/** Writes `size` bytes (`i & 255`) to `path` with one `writeFile`; `"ok"` or `"<code>: <message>"`. */
+export async function probeWriteFile(path: string, size: number): Promise<string> {
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = i & 255;
+  const done = await new VfsExecutionEnv("/workspace").writeFile(path, bytes, BACKGROUND_CONTEXT);
+  return done.ok ? "ok" : `${done.error.code}: ${done.error.message}`;
 }

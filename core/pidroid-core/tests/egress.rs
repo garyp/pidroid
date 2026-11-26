@@ -98,7 +98,7 @@ async fn run(host: HashMap<String, HostFn>, origin: &str, body: &str) -> Value {
         .await
         .expect("call did not finish within 10 s")
         .unwrap();
-    serde_json::from_str(&out).unwrap()
+    serde_json::from_str(&out.json).unwrap()
 }
 
 /// JS that runs `call` and returns `{name, message}` of what it throws (or `{ok: true}`).
@@ -181,6 +181,36 @@ async fn chunks_intact() {
     expected.extend(tail);
     assert_eq!(v["bytes"], json!(expected));
     assert_eq!(v["text"], json!("🙂"));
+}
+
+/// A 5 MiB request body reaches the server byte for byte, and a 5 MiB response body reads back
+/// byte for byte: bodies cross as attached buffers (R5, ruling O5).
+#[tokio::test]
+async fn large_body_roundtrip() {
+    const SIZE: usize = 5 << 20;
+    let pattern = |i: usize| (i * 7 % 251) as u8;
+    let reply: Vec<u8> = (0..SIZE).map(pattern).collect();
+    let server =
+        ScriptedServer::start(vec![("/big", vec![vec![Step::Chunk(reply), Step::End]])]).await;
+    let o = server.origin();
+    let v = run(
+        host(&[&o], vec![], vec![]),
+        &o,
+        &format!(
+            r#"const body = new Uint8Array({SIZE});
+               for (let i = 0; i < body.length; i++) body[i] = (i * 7) % 251;
+               const res = await fetch(origin + "/big", {{ method: "POST", body }});
+               const got = new Uint8Array(await res.arrayBuffer());
+               let bad = -1;
+               for (let i = 0; i < got.length; i++) if (got[i] !== (i * 7) % 251) {{ bad = i; break; }}
+               return {{ len: got.length, bad }};"#
+        ),
+    )
+    .await;
+    assert_eq!(v, json!({"len": SIZE, "bad": -1}));
+    let sent = &server.requests()[0].body;
+    assert_eq!(sent.len(), SIZE);
+    assert!(sent.iter().enumerate().all(|(i, b)| *b == pattern(i)));
 }
 
 #[tokio::test]
@@ -1152,9 +1182,9 @@ async fn agent_fetch(agent: &Agent, url: &str, secret: &str) -> Result<Value, St
         "body": null,
     });
     agent
-        .debug_host_call("fetch_open", &args.to_string())
+        .debug_host_call("fetch_open", args.to_string().into())
         .await
-        .map(|v| serde_json::from_str(&v).unwrap())
+        .map(|v| serde_json::from_str(&v.json).unwrap())
 }
 
 fn extra(origins: &[&str]) -> SecretBinding {

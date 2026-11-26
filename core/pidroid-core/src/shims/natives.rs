@@ -1,19 +1,19 @@
 //! Rust natives behind `globals.js`, installed as `globalThis.__native`.
 //!
-//! Binary data crosses as standard base64 strings (see [`crate::boundary`]).
+//! Binary data crosses as `Uint8Array`s: natives copy their bytes out, and return new ones
+//! allocated by QuickJS.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rquickjs::prelude::Opt;
-use rquickjs::{Ctx, Exception, Function, Object, Promise};
+use rquickjs::{Ctx, Exception, Function, Object, Promise, TypedArray};
 use sha2::Digest;
 use tokio::sync::oneshot;
 use url::{quirks, Url};
 
 use super::ResumeHook;
-use crate::boundary::{b64_decode, b64_encode};
 
 /// Upper bound for one `randomFill` (the Web Crypto `getRandomValues` quota).
 const RANDOM_FILL_MAX: usize = 65_536;
@@ -59,11 +59,15 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     ctx.globals().set("__native", n)
 }
 
-fn b64_arg(ctx: &Ctx<'_>, b64: &str) -> rquickjs::Result<Vec<u8>> {
-    b64_decode(b64).ok_or_else(|| Exception::throw_type(ctx, "invalid base64"))
+/// A copy of the bytes of `arr`.
+fn bytes_arg(ctx: &Ctx<'_>, arr: &TypedArray<'_, u8>) -> rquickjs::Result<Vec<u8>> {
+    // SAFETY: the slice is copied before any JS runs again.
+    unsafe { arr.as_bytes() }
+        .map(<[u8]>::to_vec)
+        .ok_or_else(|| Exception::throw_type(ctx, "detached buffer"))
 }
 
-fn random_fill(ctx: Ctx<'_>, n: usize) -> rquickjs::Result<String> {
+fn random_fill<'js>(ctx: Ctx<'js>, n: usize) -> rquickjs::Result<TypedArray<'js, u8>> {
     if n > RANDOM_FILL_MAX {
         return Err(Exception::throw_range(
             &ctx,
@@ -73,11 +77,15 @@ fn random_fill(ctx: Ctx<'_>, n: usize) -> rquickjs::Result<String> {
     let mut buf = vec![0u8; n];
     getrandom::fill(&mut buf)
         .map_err(|e| Exception::throw_internal(&ctx, &format!("randomFill: {e}")))?;
-    Ok(b64_encode(&buf))
+    TypedArray::new_copy(ctx, buf)
 }
 
-fn sha(ctx: Ctx<'_>, alg: String, b64: String) -> rquickjs::Result<String> {
-    let data = b64_arg(&ctx, &b64)?;
+fn sha<'js>(
+    ctx: Ctx<'js>,
+    alg: String,
+    data: TypedArray<'js, u8>,
+) -> rquickjs::Result<TypedArray<'js, u8>> {
+    let data = bytes_arg(&ctx, &data)?;
     let digest = match alg.as_str() {
         "SHA-256" => sha2::Sha256::digest(&data).to_vec(),
         "SHA-384" => sha2::Sha384::digest(&data).to_vec(),
@@ -89,7 +97,7 @@ fn sha(ctx: Ctx<'_>, alg: String, b64: String) -> rquickjs::Result<String> {
             ))
         }
     };
-    Ok(b64_encode(&digest))
+    TypedArray::new_copy(ctx, digest)
 }
 
 fn log_line(level: String, msg: String) {
@@ -106,7 +114,12 @@ fn log_line(level: String, msg: String) {
 fn install_utf8<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
     n.set(
         "utf8Encode",
-        Function::new(ctx.clone(), |s: String| b64_encode(s.as_bytes()))?,
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, s: String| -> rquickjs::Result<TypedArray<'js, u8>> {
+                TypedArray::new_copy(ctx, s.as_bytes())
+            },
+        )?,
     )?;
     let decoders = Arc::new(Mutex::new(Decoders::default()));
     let d = decoders.clone();
@@ -125,15 +138,21 @@ fn install_utf8<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
         "utf8Decode",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, id: u64, b64: String, stream: bool| -> rquickjs::Result<String> {
-                let input = b64_arg(&ctx, &b64)?;
+            move |ctx: Ctx<'js>,
+                  id: u64,
+                  input: TypedArray<'js, u8>,
+                  stream: bool|
+                  -> rquickjs::Result<String> {
                 let mut d = d.lock().unwrap();
                 let pending = d
                     .pending
                     .get_mut(&id)
                     .ok_or_else(|| Exception::throw_type(&ctx, "unknown TextDecoder"))?;
+                // SAFETY: the slice is copied before any JS runs again.
+                let input = unsafe { input.as_bytes() }
+                    .ok_or_else(|| Exception::throw_type(&ctx, "detached buffer"))?;
                 let mut bytes = std::mem::take(pending);
-                bytes.extend_from_slice(&input);
+                bytes.extend_from_slice(input);
                 let (text, rest) = utf8_decode(&bytes, stream);
                 *pending = rest;
                 Ok(text)

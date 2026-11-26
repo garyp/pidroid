@@ -1,16 +1,21 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
-use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
+use pidroid_core::boundary::Bufs;
+use pidroid_core::runtime::{
+    json_host_fn, HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits, MAX_CALL_BYTES,
+};
+use serde_json::json;
 
 fn host(fns: Vec<(&str, HostFn)>) -> HashMap<String, HostFn> {
     fns.into_iter().map(|(n, f)| (n.to_string(), f)).collect()
 }
 
 fn echo() -> HostFn {
-    Arc::new(|s: String| async move { Ok(s) }.boxed())
+    json_host_fn(|s: String| async move { Ok(s) })
 }
 
 #[tokio::test]
@@ -23,7 +28,7 @@ async fn call_returns_json() {
     .await
     .unwrap();
     let out = rt.call("m", "f", r#"[{"n":1},2]"#.into()).await.unwrap();
-    assert_eq!(out, r#"{"x":3}"#);
+    assert_eq!(out, Message::json(r#"{"x":3}"#));
 }
 
 #[tokio::test]
@@ -31,23 +36,20 @@ async fn host_fn_roundtrip() {
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("echo", echo())])).unwrap();
     rt.load_module(
         "m",
-        r#"export async function f(){ return await __host.echo('{"$b64":"AP8="}') }"#.into(),
+        r#"export async function f(){ return await __host.echo('{"$bigint":"5"}') }"#.into(),
     )
     .await
     .unwrap();
     let out = rt.call("m", "f", "[]".into()).await.unwrap();
-    let s: String = serde_json::from_str(&out).unwrap();
-    assert_eq!(s, r#"{"$b64":"AP8="}"#);
+    let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v, json!([r#"{"$bigint":"5"}"#, []]));
 }
 
 #[tokio::test]
 async fn concurrent_calls() {
-    let sleep: HostFn = Arc::new(|s: String| {
-        async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            Ok(s)
-        }
-        .boxed()
+    let sleep: HostFn = json_host_fn(|s: String| async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(s)
     });
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("sleep", sleep)])).unwrap();
     rt.load_module(
@@ -69,8 +71,8 @@ async fn concurrent_calls() {
         (r, start.elapsed())
     };
     let ((slow_r, slow_t), (fast_r, fast_t)) = tokio::join!(slow, fast);
-    assert_eq!(slow_r, r#""slow""#);
-    assert_eq!(fast_r, r#""fast""#);
+    assert_eq!(slow_r.json, r#""slow""#);
+    assert_eq!(fast_r.json, r#""fast""#);
     assert!(
         fast_t < slow_t,
         "fast {fast_t:?} should finish before slow {slow_t:?}"
@@ -84,7 +86,7 @@ async fn concurrent_calls() {
 
 #[tokio::test]
 async fn host_fn_error_rejects() {
-    let fail: HostFn = Arc::new(|_s: String| async move { Err("SqlError: x".to_string()) }.boxed());
+    let fail: HostFn = json_host_fn(|_s: String| async move { Err("SqlError: x".to_string()) });
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("fail", fail)])).unwrap();
     rt.load_module(
         "m",
@@ -97,7 +99,7 @@ async fn host_fn_error_rejects() {
     .await
     .unwrap();
     let out = rt.call("m", "f", "[]".into()).await.unwrap();
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
     assert_eq!(
         v,
         serde_json::json!({"isError": true, "message": "SqlError: x"})
@@ -117,7 +119,10 @@ async fn timers_progress_between_calls() {
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(rt.call("m", "check", "[]".into()).await.unwrap(), "true");
+    assert_eq!(
+        rt.call("m", "check", "[]".into()).await.unwrap().json,
+        "true"
+    );
 }
 
 #[tokio::test]
@@ -134,17 +139,21 @@ async fn boundary_values_cross_call() {
     .await
     .unwrap();
     let n = (1u128 << 70).to_string();
-    let args = format!(r#"[{{"$b64":"AP8="}},{{"$bigint":"{n}"}}]"#);
+    let args = Message {
+        json: format!(r#"[{{"$buf":0}},{{"$bigint":"{n}"}}]"#),
+        bufs: vec![vec![0, 255]],
+    };
     let out = rt.call("m", "f", args).await.unwrap();
-    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
     assert_eq!(
         v,
         serde_json::json!({
             "isBytes": true, "bytes": [0, 255], "big": true,
-            "out": {"$b64": "AQID"}, "outBig": {"$bigint": ((1u128 << 70) + 1).to_string()},
-            "buf": {"$b64": "AAA="}
+            "out": {"$buf": 0}, "outBig": {"$bigint": ((1u128 << 70) + 1).to_string()},
+            "buf": {"$buf": 1}
         })
     );
+    assert_eq!(out.bufs, vec![vec![1, 2, 3], vec![0, 0]]);
 }
 
 #[tokio::test]
@@ -172,12 +181,9 @@ async fn js_throw_is_js_error() {
 
 #[tokio::test]
 async fn host_futures_progress_between_calls() {
-    let sleep: HostFn = Arc::new(|s: String| {
-        async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            Ok(s)
-        }
-        .boxed()
+    let sleep: HostFn = json_host_fn(|s: String| async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        Ok(s)
     });
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("sleep", sleep)])).unwrap();
     rt.load_module(
@@ -190,5 +196,223 @@ async fn host_futures_progress_between_calls() {
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(rt.call("m", "check", "[]".into()).await.unwrap(), "true");
+    assert_eq!(
+        rt.call("m", "check", "[]".into()).await.unwrap().json,
+        "true"
+    );
+}
+
+// ---- byte buffers (R5, ruling O5) ----
+
+/// Runs `body` as `export async function f()` on `rt` and returns its JSON result.
+async fn run_json(rt: &RuntimeHandle, body: &str) -> serde_json::Value {
+    let name = format!("m{}", body.len());
+    rt.load_module(&name, format!("export async function f(){{ {body} }}"))
+        .await
+        .unwrap();
+    let out = rt.call(&name, "f", "[]".into()).await.unwrap();
+    assert!(out.bufs.is_empty());
+    serde_json::from_str(&out.json).unwrap()
+}
+
+#[tokio::test]
+async fn host_call_carries_buffers() {
+    let seen = Arc::new(Mutex::new(None::<Message>));
+    let seen2 = seen.clone();
+    let reverse: HostFn = Arc::new(move |m: Message| {
+        *seen2.lock().unwrap() = Some(m.clone());
+        let mut bufs = m.bufs;
+        bufs.reverse();
+        let json = m.json;
+        async move { Ok(Message { json, bufs }) }.boxed()
+    });
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("echo", reverse)])).unwrap();
+    let v = run_json(
+        &rt,
+        r#"const u8 = new Uint8Array(256);
+           for (let i = 0; i < 256; i++) u8[i] = i;
+           const [json, bufs] = await __host.echo('{"a":{"$buf":0},"b":[{"$buf":1}]}', [u8, u8.subarray(1, 3)]);
+           return { json, n: bufs.length, u8: bufs.every(b => b instanceof Uint8Array),
+                    b0: Array.from(bufs[0]), b1len: bufs[1].length, b1: bufs[1].every((x, i) => x === i) };"#,
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"json": r#"{"a":{"$buf":0},"b":[{"$buf":1}]}"#, "n": 2, "u8": true,
+               "b0": [1, 2], "b1len": 256, "b1": true})
+    );
+    let m = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(m.json, r#"{"a":{"$buf":0},"b":[{"$buf":1}]}"#);
+    assert_eq!(m.bufs, vec![(0..=255).collect::<Vec<u8>>(), vec![1, 2]]);
+}
+
+#[tokio::test]
+async fn host_call_refuses_non_byte_buffers() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("echo", echo())])).unwrap();
+    let v = run_json(
+        &rt,
+        r#"try { await __host.echo("null", [new ArrayBuffer(1)]); return "no-throw" }
+           catch (e) { return e instanceof TypeError }"#,
+    )
+    .await;
+    assert_eq!(v, json!(true));
+}
+
+#[test]
+fn buffer_tag_edge_cases_rust() {
+    let mut b = Bufs::new(vec![vec![7]]);
+    assert_eq!(b.take(&json!({"$buf": 5})), None);
+    assert_eq!(b.take(&json!({"$buf": 0, "x": 1})), None);
+    assert_eq!(b.take(&json!({"$buf": "0"})), None);
+    assert_eq!(b.take(&json!({"$buf": -1})), None);
+    assert_eq!(b.take(&json!({"$buf": 0.5})), None);
+    assert_eq!(b.take(&json!({"$buf": 0})), Some(vec![7]));
+    assert_eq!(b.take(&json!({"$buf": 0})), None);
+    assert_eq!(b.attach(vec![1]), json!({"$buf": 0}));
+    assert_eq!(b.attach(vec![2]), json!({"$buf": 1}));
+    assert_eq!(b.into_outbound(), vec![vec![1], vec![2]]);
+}
+
+#[tokio::test]
+async fn buffer_tag_edge_cases_js() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function f(...xs){ return xs.map(x => x instanceof Uint8Array ? Array.from(x) : x) }"#.into(),
+    )
+    .await
+    .unwrap();
+    let out = rt
+        .call(
+            "m",
+            "f",
+            Message {
+                json: r#"[{"$buf":5},{"$buf":0,"x":1},{"$buf":"0"},{"$buf":0},{"$buf":0}]"#.into(),
+                bufs: vec![vec![7]],
+            },
+        )
+        .await
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(
+        v,
+        json!([{"$buf": 5}, {"$buf": 0, "x": 1}, {"$buf": "0"}, [7], {"$buf": 0}])
+    );
+}
+
+#[tokio::test]
+async fn call_bytes_capped() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let count: HostFn = Arc::new(move |m: Message| {
+        c.fetch_add(1, Ordering::SeqCst);
+        let n = m.bufs.iter().map(Vec::len).sum::<usize>();
+        async move { Ok(Message::json(n.to_string())) }.boxed()
+    });
+    let big: HostFn = Arc::new(|m: Message| {
+        let n: usize = m.json.parse().unwrap();
+        async move {
+            Ok(Message {
+                json: "null".into(),
+                bufs: vec![vec![1; n]],
+            })
+        }
+        .boxed()
+    });
+    let rt = RuntimeHandle::spawn(
+        RuntimeLimits::default(),
+        host(vec![("count", count), ("big", big)]),
+    )
+    .unwrap();
+    let max = MAX_CALL_BYTES;
+    let v = run_json(
+        &rt,
+        &format!(
+            r#"const msg = async (p) => {{ try {{ await p; return "ok" }} catch (e) {{ return e.message }} }};
+               const over = await msg(__host.count("null", [new Uint8Array({max}), new Uint8Array(1)]));
+               const after = await __host.count("null", [new Uint8Array(1)]);
+               const [n] = await __host.count("null", [new Uint8Array({max})]);
+               const back = await msg(__host.big("{max}"));
+               const backOver = await msg(__host.big("{over}"));
+               return {{ over, after: after[0], n, back, backOver }};"#,
+            over = max + 1
+        ),
+    )
+    .await;
+    assert!(
+        v["over"].as_str().unwrap().starts_with("LimitExceeded:"),
+        "{v}"
+    );
+    // The refused call never reached the host function.
+    assert_eq!(v["after"], json!("1"));
+    assert_eq!(v["n"], json!(max.to_string()));
+    assert_eq!(v["back"], json!("ok"));
+    assert!(
+        v["backOver"]
+            .as_str()
+            .unwrap()
+            .starts_with("LimitExceeded:"),
+        "{v}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn result_buffers_count_against_heap() {
+    let big: HostFn = Arc::new(|_m: Message| {
+        async move {
+            Ok(Message {
+                json: "null".into(),
+                bufs: vec![vec![1; 24 << 20]],
+            })
+        }
+        .boxed()
+    });
+    let limits = RuntimeLimits {
+        heap_bytes: 16 << 20,
+        ..RuntimeLimits::default()
+    };
+    let rt = RuntimeHandle::spawn(limits, host(vec![("big", big)])).unwrap();
+    rt.load_module(
+        "m",
+        r#"export async function f(){ globalThis.keep = await __host.big("null"); return 1 }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let err = rt.call("m", "f", "[]".into()).await.unwrap_err();
+    assert_eq!(err, RuntimeError::HeapExhausted);
+}
+
+#[tokio::test]
+async fn call_args_and_results_carry_buffers() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module("m", "export const tail = b => b.subarray(1)".into())
+        .await
+        .unwrap();
+    let out = rt
+        .call(
+            "m",
+            "tail",
+            Message {
+                json: r#"[{"$buf":0}]"#.into(),
+                bufs: vec![vec![1, 2, 3]],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.json, r#"{"$buf":0}"#);
+    assert_eq!(out.bufs, vec![vec![2, 3]]);
+}
+
+#[tokio::test]
+async fn json_host_fn_refuses_buffers() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("echo", echo())])).unwrap();
+    let v = run_json(
+        &rt,
+        r#"try { await __host.echo("null", [new Uint8Array(1)]); return "no-throw" }
+           catch (e) { return e.message }"#,
+    )
+    .await;
+    assert!(v.as_str().unwrap().starts_with("BadHandle:"), "{v}");
 }

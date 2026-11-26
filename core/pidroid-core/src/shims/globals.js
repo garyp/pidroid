@@ -1,6 +1,6 @@
 // PiDroid Web API globals. Evaluated once per runtime by install_shims (shims/mod.rs) as a
 // global script before any module loads. Rust natives live on globalThis.__native
-// (shims/natives.rs); binary data crosses to them as base64 strings.
+// (shims/natives.rs); binary data crosses to them as Uint8Arrays.
 (() => {
   "use strict";
   const N = globalThis.__native;
@@ -10,26 +10,6 @@
 
   // ---- helpers ----
 
-  const toB64 = (u8) => {
-    let s = "";
-    for (let i = 0; i < u8.length; i += 0x8000) {
-      s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
-    }
-    return btoa(s);
-  };
-  const fromB64 = (b64) => {
-    const s = atob(b64);
-    const u8 = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
-    return u8;
-  };
-  // The one global base64 codec, shared with boundary.ts's tests (`__b64`): frozen, non-enumerable.
-  Object.defineProperty(G, "__b64", {
-    value: Object.freeze({ encode: toB64, decode: fromB64 }),
-    writable: false,
-    configurable: false,
-    enumerable: false,
-  });
   /** A Uint8Array view of a BufferSource. */
   const toBytes = (data, what = "argument") => {
     if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -318,7 +298,7 @@
   class TextEncoder {
     get encoding() { return "utf-8"; }
     encode(input = "") {
-      return fromB64(N.utf8Encode(wellFormed(String(input))));
+      return N.utf8Encode(wellFormed(String(input)));
     }
     encodeInto(source, dest) {
       source = wellFormed(String(source));
@@ -359,7 +339,7 @@
     decode(input, options) {
       const stream = !!options?.stream;
       const bytes = input === undefined ? new Uint8Array(0) : toBytes(input, "TextDecoder.decode input");
-      let s = N.utf8Decode(this.#id, toB64(bytes), stream);
+      let s = N.utf8Decode(this.#id, bytes, stream);
       if (!this.#started && s.length > 0) {
         this.#started = true;
         if (!this.#ignoreBOM && s.charCodeAt(0) === 0xfeff) s = s.slice(1);
@@ -578,7 +558,7 @@
       if (array.byteLength > 65536) {
         throw new DOMException("getRandomValues: more than 65536 bytes requested", "QuotaExceededError");
       }
-      toBytes(array).set(fromB64(N.randomFill(array.byteLength)));
+      toBytes(array).set(N.randomFill(array.byteLength));
       return array;
     },
     randomUUID() {
@@ -592,18 +572,18 @@
       async digest(algorithm, data) {
         const name = String(typeof algorithm === "object" && algorithm !== null ? algorithm.name : algorithm).toUpperCase();
         if (!digests.has(name)) throw new DOMException(`Unsupported digest algorithm: ${name}`, "NotSupportedError");
-        return fromB64(N.sha(name, toB64(toBytes(data, "digest data")))).buffer;
+        return N.sha(name, toBytes(data, "digest data")).buffer;
       },
     },
   };
   define("crypto", crypto);
 
-  // ---- structuredClone (a JSON round trip with tagged values) ----
+  // ---- structuredClone (a JSON round trip with tagged values; buffers are copied aside) ----
 
   const TAG = "\u0000pidroid-clone";
   const tagged = (type, v) => ({ [TAG]: type, v });
   const cloneError = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
-  function cloneReplacer(key, v) {
+  function cloneReplacer(buffers, key, v) {
     const raw = this[key];
     switch (typeof raw) {
       case "undefined":
@@ -621,8 +601,8 @@
         if (raw instanceof Map) return tagged("Map", [...raw]);
         if (raw instanceof Set) return tagged("Set", [...raw]);
         if (raw instanceof RegExp) return tagged("RegExp", [raw.source, raw.flags]);
-        if (raw instanceof ArrayBuffer) return tagged("ArrayBuffer", toB64(new Uint8Array(raw)));
-        if (ArrayBuffer.isView(raw)) return tagged(raw.constructor.name, toB64(toBytes(raw)));
+        if (raw instanceof ArrayBuffer) return tagged("ArrayBuffer", buffers.push(raw.slice(0)) - 1);
+        if (ArrayBuffer.isView(raw)) return tagged(raw.constructor.name, buffers.push(toBytes(raw).slice().buffer) - 1);
         if (raw instanceof Error) return tagged("Error", { name: raw.name, message: raw.message, stack: raw.stack });
         // Plain objects and arrays: serialise own data, without calling toJSON.
         return raw;
@@ -630,7 +610,7 @@
         return v;
     }
   }
-  function cloneReviver(_key, v) {
+  function cloneReviver(buffers, _key, v) {
     if (typeof v !== "object" || v === null || !Object.hasOwn(v, TAG)) return v;
     const x = v.v;
     switch (v[TAG]) {
@@ -649,7 +629,7 @@
       case "RegExp":
         return new RegExp(x[0], x[1]);
       case "ArrayBuffer":
-        return fromB64(x).buffer;
+        return buffers[x];
       case "Error": {
         const Ctor = typeof G[x.name] === "function" && G[x.name].prototype instanceof Error ? G[x.name] : Error;
         const e = new Ctor(x.message);
@@ -657,23 +637,26 @@
         return e;
       }
       case "DataView":
-        return new DataView(fromB64(x).buffer);
+        return new DataView(buffers[x]);
       default: {
         const T = integerArrays.find((C) => C.name === v[TAG]) ?? (v[TAG] === "Float32Array" ? Float32Array : v[TAG] === "Float64Array" ? Float64Array : undefined);
         if (T === undefined) throw cloneError(v[TAG]);
-        return new T(fromB64(x).buffer);
+        return new T(buffers[x]);
       }
     }
   }
   define("structuredClone", (value, _options) => {
+    const buffers = [];
     let json;
     try {
-      json = JSON.stringify({ v: value }, cloneReplacer);
+      json = JSON.stringify({ v: value }, function (key, v) {
+        return cloneReplacer.call(this, buffers, key, v);
+      });
     } catch (e) {
       if (e instanceof DOMException) throw e;
       throw new DOMException(`structuredClone: ${e?.message ?? e}`, "DataCloneError");
     }
-    return JSON.parse(json, cloneReviver).v;
+    return JSON.parse(json, (key, v) => cloneReviver(buffers, key, v)).v;
   });
 
   // ---- ReadableStream (minimal: default reader, async iteration, cancel, tee) ----
@@ -1276,10 +1259,12 @@
   // ---- fetch (over the egress host functions; Rust enforces every policy) ----
 
   const host = G.__host ?? {};
-  const hostCall = async (name, arg) => {
+  // Returns `[value, bufs]`: the reply's JSON parsed, and the byte buffers its `{$buf: i}` tags index.
+  const hostCall = async (name, arg, bufs = []) => {
     const f = host[name];
     if (typeof f !== "function") throw new TypeError(`fetch is unavailable: no ${name} host function`);
-    return JSON.parse(await f(JSON.stringify(arg)));
+    const [json, out] = await f(JSON.stringify(arg), bufs);
+    return [JSON.parse(json), out];
   };
   const fetchAbort = (id) => {
     hostCall("fetch_abort", { id }).catch(() => {});
@@ -1325,10 +1310,10 @@
         method: req.method,
         url: req.url,
         headers: req.headers[kHeaderList],
-        body: body === null ? null : { $b64: toB64(body) },
+        body: body === null ? null : { $buf: 0 },
         requestId,
-      }).then(
-        (r) => {
+      }, body === null ? [] : [body]).then(
+        ([r]) => {
           id = r.id;
           if (state === "done") {
             fetchAbort(id);
@@ -1342,9 +1327,9 @@
               },
               async pull(c) {
                 for (;;) {
-                  let res;
+                  let res, bufs;
                   try {
-                    res = await hostCall("fetch_read", { id });
+                    [res, bufs] = await hostCall("fetch_read", { id });
                   } catch (e) {
                     if (state !== "open") return;
                     finish();
@@ -1356,7 +1341,7 @@
                     c.close();
                     return;
                   }
-                  const bytes = fromB64(res.chunk.$b64);
+                  const bytes = bufs[res.chunk.$buf];
                   if (bytes.length > 0) {
                     c.enqueue(bytes);
                     return;

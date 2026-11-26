@@ -33,7 +33,7 @@ async fn durable_storage_conformance() {
     .await
     .expect("conformance did not finish within 600 s")
     .unwrap();
-    let v: Value = serde_json::from_str(&out).unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
     let passed = v["passed"].as_u64().expect("passed count");
     let failed = v["failed"].as_array().expect("failed list");
     for f in failed {

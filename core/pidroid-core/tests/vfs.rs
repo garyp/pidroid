@@ -6,9 +6,10 @@ use std::path::PathBuf;
 
 use common::test_config;
 use pidroid_core::agent::Agent;
-use pidroid_core::boundary::{decode_bytes, encode_bytes};
+use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
 use serde_json::{json, Value};
 
 /// No request reaches it; these agents never make a model call.
@@ -40,14 +41,32 @@ impl Fixture {
 
     /// Calls `name` and returns Durable's `Result` shape: `Ok(value)` or `Err((code, message))`.
     async fn call(&self, name: &str, args: Value) -> Result<Value, (String, String)> {
+        let (v, bufs) = self.call_bufs(name, args, Vec::new()).await?;
+        assert!(bufs.is_empty(), "{name}: unexpected buffers");
+        Ok(v)
+    }
+
+    /// [`Fixture::call`] with `bufs` attached; also returns the reply's buffers.
+    async fn call_bufs(
+        &self,
+        name: &str,
+        args: Value,
+        bufs: Vec<Vec<u8>>,
+    ) -> Result<(Value, Vec<Vec<u8>>), (String, String)> {
         let out = self
             .agent
-            .debug_host_call(name, &args.to_string())
+            .debug_host_call(
+                name,
+                Message {
+                    json: args.to_string(),
+                    bufs,
+                },
+            )
             .await
             .unwrap_or_else(|e| panic!("{name} rejected: {e}"));
-        let v: Value = serde_json::from_str(&out).unwrap();
+        let v: Value = serde_json::from_str(&out.json).unwrap();
         if v["ok"] == json!(true) {
-            Ok(v["value"].clone())
+            Ok((v["value"].clone(), out.bufs))
         } else {
             let e = &v["error"];
             Err((
@@ -58,11 +77,32 @@ impl Fixture {
     }
 
     async fn write(&self, path: &str, data: &[u8]) -> Result<Value, (String, String)> {
-        self.call(
-            "vfs_write",
-            json!({"path": path, "data": encode_bytes(data), "append": false}),
-        )
-        .await
+        self.write_with(path, data, false).await
+    }
+
+    async fn write_with(
+        &self,
+        path: &str,
+        data: &[u8],
+        append: bool,
+    ) -> Result<Value, (String, String)> {
+        let args = json!({"path": path, "data": {"$buf": 0}, "append": append});
+        Ok(self
+            .call_bufs("vfs_write", args, vec![data.to_vec()])
+            .await?
+            .0)
+    }
+
+    /// One `vfs_reader_read`: the bytes of its one attached buffer.
+    async fn reader_read(
+        &self,
+        id: &Value,
+        offset: Value,
+        length: Value,
+    ) -> Result<Vec<u8>, (String, String)> {
+        let args = json!({"id": id, "offset": offset, "length": length});
+        let (v, bufs) = self.call_bufs("vfs_reader_read", args, Vec::new()).await?;
+        Ok(Bufs::new(bufs).take(&v).expect("one attached buffer"))
     }
 
     /// The whole file at `path`, through a binary reader.
@@ -74,12 +114,8 @@ impl Fixture {
         let mut out = Vec::new();
         loop {
             let got = self
-                .call(
-                    "vfs_reader_read",
-                    json!({"id": id, "offset": out.len(), "length": 1 << 20}),
-                )
+                .reader_read(&id, json!(out.len()), json!(1 << 20))
                 .await?;
-            let got = decode_bytes(&got).unwrap();
             if got.is_empty() {
                 break;
             }
@@ -266,12 +302,9 @@ async fn file_operations() {
     let f = Fixture::new().await;
     // Writes create parent directories; append extends.
     f.write("/workspace/d/e/f.txt", b"hello").await.unwrap();
-    f.call(
-        "vfs_write",
-        json!({"path": "/workspace/d/e/f.txt", "data": encode_bytes(b" world"), "append": true}),
-    )
-    .await
-    .unwrap();
+    f.write_with("/workspace/d/e/f.txt", b" world", true)
+        .await
+        .unwrap();
     assert_eq!(
         f.read("/workspace/d/e/f.txt").await.unwrap(),
         b"hello world"
@@ -487,16 +520,10 @@ async fn reader_reads_ranges_and_refuses_misuse() {
         .await
         .unwrap()["id"]
         .clone();
-    let read = |offset: Value, length: Value| {
-        f.call(
-            "vfs_reader_read",
-            json!({"id": id, "offset": offset, "length": length}),
-        )
-    };
-    let bytes = |v: Value| decode_bytes(&v).unwrap();
-    assert_eq!(bytes(read(json!(0), json!(5)).await.unwrap()), b"hello");
-    assert_eq!(bytes(read(json!(6), json!(100)).await.unwrap()), b"world");
-    assert_eq!(bytes(read(json!(50), json!(1)).await.unwrap()), b"");
+    let read = |offset: Value, length: Value| f.reader_read(&id, offset, length);
+    assert_eq!(read(json!(0), json!(5)).await.unwrap(), b"hello");
+    assert_eq!(read(json!(6), json!(100)).await.unwrap(), b"world");
+    assert_eq!(read(json!(50), json!(1)).await.unwrap(), b"");
     assert_err(read(json!(-1), json!(1)).await, "invalid", "");
     assert_err(read(json!(0), json!(1.5)).await, "invalid", "");
     let info = f
@@ -542,14 +569,8 @@ async fn reader_survives_rename() {
     .await
     .unwrap();
     f.write("/workspace/a", b"two").await.unwrap();
-    let got = f
-        .call(
-            "vfs_reader_read",
-            json!({"id": id, "offset": 0, "length": 10}),
-        )
-        .await
-        .unwrap();
-    assert_eq!(decode_bytes(&got).unwrap(), b"one");
+    let got = f.reader_read(&id, json!(0), json!(10)).await.unwrap();
+    assert_eq!(got, b"one");
 }
 
 fn files_write_grant(target: Target, mode: Mode, scope: GrantScope) -> GrantSpec {
@@ -580,9 +601,9 @@ async fn sparse(f: &Fixture, size: u64) {
 }
 
 #[tokio::test]
-async fn reader_read_is_capped_at_1_mib() {
+async fn reader_read_is_capped_at_call_bytes() {
     let f = Fixture::new().await;
-    sparse(&f, 1 << 40).await;
+    sparse(&f, 40 << 20).await;
     let id = f
         .call(
             "vfs_open_reader",
@@ -591,14 +612,15 @@ async fn reader_read_is_capped_at_1_mib() {
         .await
         .unwrap()["id"]
         .clone();
+    let got = f.reader_read(&id, json!(0), json!(40 << 20)).await.unwrap();
+    assert_eq!(got.len(), MAX_CALL_BYTES);
+    assert!(got.iter().all(|b| *b == 0));
+    // A huge request is clamped too, not allocated.
     let got = f
-        .call(
-            "vfs_reader_read",
-            json!({"id": id, "offset": 0, "length": 1u64 << 40}),
-        )
+        .reader_read(&id, json!(0), json!(1u64 << 40))
         .await
         .unwrap();
-    assert_eq!(decode_bytes(&got).unwrap().len(), 1 << 20);
+    assert_eq!(got.len(), MAX_CALL_BYTES);
 }
 
 #[tokio::test]

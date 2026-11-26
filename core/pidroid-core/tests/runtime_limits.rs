@@ -7,9 +7,9 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::FutureExt;
+use pidroid_core::runtime::{json_host_fn, HostFn, RuntimeError, RuntimeHandle, RuntimeLimits};
 #[cfg(feature = "test-hooks")]
 use pidroid_core::runtime::{AgentRuntime, Trust};
-use pidroid_core::runtime::{HostFn, RuntimeError, RuntimeHandle, RuntimeLimits};
 
 const MIB: usize = 1024 * 1024;
 
@@ -35,7 +35,7 @@ fn limits(heap_bytes: usize, cpu_slice_ms: u64) -> RuntimeLimits {
 fn recorder() -> (HostFn, Arc<Mutex<Vec<f64>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let f: HostFn = Arc::new(move |json: String| {
+    let f: HostFn = json_host_fn(move |json: String| {
         s.lock().unwrap().push(json.parse::<f64>().unwrap());
         async { Ok("null".to_string()) }.boxed()
     });
@@ -109,7 +109,7 @@ async fn heap_growth_capped() {
 
 #[tokio::test]
 async fn host_wait_not_counted() {
-    let sleep: HostFn = Arc::new(|s: String| {
+    let sleep: HostFn = json_host_fn(|s: String| {
         async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             Ok(s)
@@ -120,12 +120,12 @@ async fn host_wait_not_counted() {
     let rt = RuntimeHandle::spawn(limits(256 * MIB, 200), host).unwrap();
     rt.load_module(
         "m",
-        r#"export async function f(){ return await __host.sleep('"ok"') }"#.into(),
+        r#"export async function f(){ return (await __host.sleep('"ok"'))[0] }"#.into(),
     )
     .await
     .unwrap();
     let out = rt.call("m", "f", "[]".into()).await.unwrap();
-    assert_eq!(out, r#""\"ok\"""#);
+    assert_eq!(out.json, r#""\"ok\"""#);
 }
 
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn poisoned_after_limit() {
 #[tokio::test]
 async fn in_flight_call_poisoned_by_limit() {
     // A call parked on a host promise must not resume JS after another call hit the limit.
-    let sleep: HostFn = Arc::new(|s: String| {
+    let sleep: HostFn = json_host_fn(|s: String| {
         async move {
             tokio::time::sleep(Duration::from_millis(400)).await;
             Ok(s)
@@ -189,7 +189,11 @@ async fn actor_death_is_poisoned() {
             chained(info);
         }
     }));
-    let boom: HostFn = Arc::new(|_s: String| panic!("deliberate test panic"));
+    let boom: HostFn = json_host_fn(
+        |_s: String| -> futures::future::Ready<Result<String, String>> {
+            panic!("deliberate test panic")
+        },
+    );
     let host = HashMap::from([("boom".to_string(), boom)]);
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
     rt.load_module(
@@ -210,7 +214,7 @@ async fn actor_death_is_poisoned() {
 async fn detached_busy_job_poisons() {
     // The busy loop is a promise job run by the drive future after a host promise resolves,
     // not part of any command's result (the same path Task 4's timer callbacks take).
-    let sleep: HostFn = Arc::new(|s: String| {
+    let sleep: HostFn = json_host_fn(|s: String| {
         async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
             Ok(s)
@@ -227,7 +231,7 @@ async fn detached_busy_job_poisons() {
     )
     .await
     .unwrap();
-    assert_eq!(rt.call("m", "start", "[]".into()).await.unwrap(), "1");
+    assert_eq!(rt.call("m", "start", "[]".into()).await.unwrap().json, "1");
     tokio::time::sleep(Duration::from_millis(600)).await;
     // The trip happened in no command; the first command to observe it reports it.
     let err = within(rt.call("m", "ok", "[]".into())).await.unwrap_err();
@@ -344,11 +348,11 @@ async fn bundled_load_gets_trusted_slice() {
 fn sleep_and_count() -> (RuntimeHandle, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
-    let count: HostFn = Arc::new(move |_s: String| {
+    let count: HostFn = json_host_fn(move |_s: String| {
         c.fetch_add(1, AtomicOrdering::SeqCst);
         async { Ok("null".to_string()) }.boxed()
     });
-    let sleep: HostFn = Arc::new(|s: String| {
+    let sleep: HostFn = json_host_fn(|s: String| {
         async move {
             tokio::time::sleep(Duration::from_millis(200)).await;
             Ok(s)
@@ -422,7 +426,7 @@ async fn busy_continuation_reports_limit() {
     // The trip happens in the promise job that resumes the call after `await`: QuickJS ends
     // the async function without settling its promise, so the call must still end, with the
     // limit error.
-    let sleep: HostFn = Arc::new(|s: String| {
+    let sleep: HostFn = json_host_fn(|s: String| {
         async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
             Ok(s)

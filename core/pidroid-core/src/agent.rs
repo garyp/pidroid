@@ -39,7 +39,8 @@ use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
-    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
+    AgentRuntime, HostTable, Message, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits,
+    Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
@@ -467,11 +468,8 @@ impl Agent {
         let closed = if p.sqlite.is_none() {
             Ok(())
         } else {
-            match tokio::time::timeout(
-                SHUTDOWN_TIMEOUT,
-                p.rt.call(MODULE, "close", "[]".to_string()),
-            )
-            .await
+            match tokio::time::timeout(SHUTDOWN_TIMEOUT, p.rt.call(MODULE, "close", "[]".into()))
+                .await
             {
                 Ok(Ok(_) | Err(RuntimeError::Poisoned)) => Ok(()),
                 Ok(Err(e)) => Err(e.into()),
@@ -500,19 +498,19 @@ impl Agent {
         let source = format!("export async function run() {{\n{body}\n}}\n");
         self.with_runtime(|rt| async move {
             rt.load_module(&name, source, Trust::Untrusted).await?;
-            rt.call(&name, "run", "[]".to_string()).await
+            json_result(rt.call(&name, "run", "[]".into()).await?)
         })
         .await
     }
 
-    /// Test-only: calls host function `name` of the current runtime's table with `args_json`,
-    /// as JS would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
+    /// Test-only: calls host function `name` of the current runtime's table with `msg`, as JS
+    /// would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
     #[cfg(feature = "test-hooks")]
-    pub async fn debug_host_call(&self, name: &str, args_json: &str) -> Result<String, String> {
+    pub async fn debug_host_call(&self, name: &str, msg: Message) -> Result<Message, String> {
         // Held for the call, so a restart cannot close this storage under it.
         let p = self.parts.read().await;
         match p.host.get(name) {
-            Some(f) => f(args_json.to_string()).await,
+            Some(f) => f(msg).await,
             None => Err(format!("no host function {name}")),
         }
     }
@@ -541,8 +539,8 @@ impl Agent {
         export: &str,
         args_json: &str,
     ) -> Result<String, AgentError> {
-        let args = args_json.to_string();
-        self.with_runtime(|rt| async move { rt.call(module, export, args).await })
+        let args = Message::json(args_json);
+        self.with_runtime(|rt| async move { json_result(rt.call(module, export, args).await?) })
             .await
     }
 
@@ -571,9 +569,9 @@ impl Agent {
     }
 
     async fn call(&self, export: &str, args: Value) -> Result<Value, AgentError> {
-        let args = args.to_string();
+        let args = Message::json(args.to_string());
         let out = self
-            .with_runtime(|rt| async move { rt.call(MODULE, export, args).await })
+            .with_runtime(|rt| async move { json_result(rt.call(MODULE, export, args).await?) })
             .await?;
         serde_json::from_str(&out).map_err(|e| AgentError::BadResult(format!("{export}: {e}")))
     }
@@ -716,7 +714,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         if let Some(cwd) = cwd {
             cfg["cwd"] = json!(cwd);
         }
-        let args = json!([cfg]).to_string();
+        let args = Message::json(json!([cfg]).to_string());
         rt.call(MODULE, "boot", args).await?;
         Ok::<_, AgentError>(())
     })
@@ -743,13 +741,23 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     Ok(parts)
 }
 
+/// The JSON of a call result the agent expects no bytes in.
+fn json_result(m: Message) -> Result<String, RuntimeError> {
+    if m.bufs.is_empty() {
+        Ok(m.json)
+    } else {
+        Err(RuntimeError::Js("result carries buffers".into()))
+    }
+}
+
 /// Delivers answer `a` to its task as the approval signal, and marks it delivered unless the
 /// signal was refused as `invalid` or the call failed (then the next boot tries again).
 async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
     let decision = if a.allow { "allow" } else { "deny" };
-    let args = json!([a.task_id, a.id.0, decision]).to_string();
+    let args = Message::json(json!([a.task_id, a.id.0, decision]).to_string());
     let res = rt.call(MODULE, "deliverApproval", args).await;
     let result = res
+        .and_then(json_result)
         .map_err(|e| e.to_string())
         .and_then(|out| serde_json::from_str::<String>(&out).map_err(|e| e.to_string()));
     match result.as_deref() {

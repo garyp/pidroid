@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::path::{normalize_lexical, MOUNTS};
 use super::{bool_arg, file_info, is_dir, str_arg, uint_arg, FsError, Resolved, Vfs};
-use crate::boundary::decode_bytes;
+use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
 
 /// Where `vfs_temp` creates its files and directories.
@@ -78,11 +78,13 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
 }
 
-pub(super) fn write(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+/// The whole content of one `writeFile`/`appendFile` (at most `MAX_CALL_BYTES`, the bridge's
+/// cap), written under one authorization.
+pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let data = args
         .get("data")
-        .and_then(decode_bytes)
-        .ok_or_else(|| FsError::invalid("data must be {\"$b64\"} bytes"))?;
+        .and_then(|v| bufs.take(v))
+        .ok_or_else(|| FsError::invalid("data must be an attached buffer"))?;
     let append = bool_arg(args, "append");
     let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write)?;
     if let Some(parent) = r.disk.parent() {

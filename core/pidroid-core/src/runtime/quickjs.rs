@@ -6,19 +6,19 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rquickjs::function::{Rest, This};
+use rquickjs::function::{Opt, Rest, This};
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
-    qjs, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module, Object,
-    Persistent, Promise, TypedArray, Value,
+    qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module,
+    Object, Persistent, Promise, TypedArray, Value,
 };
 
 use super::cpu::ThreadCpuClock;
-use super::{HostFn, RuntimeError, RuntimeLimits, Trust};
-use crate::boundary::{self, B64_TAG, BIGINT_TAG};
+use super::{HostFn, Message, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BYTES};
+use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
 
 /// The actor's poisoned state, shared by the engine and the actor.
@@ -385,8 +385,8 @@ impl Engine {
         &self,
         module: &str,
         export: &str,
-        args_json: String,
-    ) -> Result<String, RuntimeError> {
+        args: Message,
+    ) -> Result<Message, RuntimeError> {
         let ns = self
             .modules
             .borrow()
@@ -398,13 +398,13 @@ impl Engine {
             return Err(RuntimeError::CpuBudgetExceeded);
         }
         self.ctx
-            .async_with(async move |ctx| -> Result<String, RuntimeError> {
+            .async_with(async move |ctx| -> Result<Message, RuntimeError> {
                 // Capture the whole `Send` wrapper, not just its `!Send` field.
                 let ns = ns;
-                let res: rquickjs::Result<String> = async {
+                let res: rquickjs::Result<Message> = async {
                     let ns = ns.0.restore(&ctx)?;
                     let f: Function = ns.get(export.as_str())?;
-                    let args = decode_json(&ctx, &args_json)?;
+                    let args = decode_json(&ctx, &args.json, args.bufs)?;
                     let args = args.into_array().ok_or_else(|| {
                         Exception::throw_type(&ctx, "call arguments must be a JSON array")
                     })?;
@@ -427,7 +427,8 @@ impl Engine {
     }
 }
 
-/// Installs `globalThis.__host` with one `(json: string) => Promise<string>` per host function.
+/// Installs `globalThis.__host` with one
+/// `(json: string, bufs?: Uint8Array[]) => Promise<[string, Uint8Array[]]>` per host function.
 fn install_host<'js>(
     ctx: &Ctx<'js>,
     host: HashMap<String, HostFn>,
@@ -447,12 +448,23 @@ fn host_function<'js>(
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
         ctx.clone(),
-        move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<Promise<'js>> {
+        move |ctx: Ctx<'js>,
+              json: String,
+              bufs: Opt<Array<'js>>|
+              -> rquickjs::Result<Promise<'js>> {
             // Nothing runs on the host's side once the runtime is poisoned.
             if slice.refuses_host_call() {
                 return Err(interrupted(&ctx));
             }
-            let fut = f(json);
+            let bufs = match bufs.0.map(|list| copy_bufs(&ctx, &list)) {
+                Some(Ok(bufs)) => bufs,
+                None => Vec::new(),
+                // Reading the list can run JS (getters), which the watchdog may have stopped.
+                Some(Err(_)) if slice.refuses_host_call() => return Err(interrupted(&ctx)),
+                // Refused before the host function runs; like its own errors, a rejection.
+                Some(Err(e)) => return rejected(&ctx, e),
+            };
+            let fut = f(Message { json, bufs });
             let slice = slice.clone();
             let rctx = ctx.clone();
             Promise::wrap_future(&ctx, async move {
@@ -462,23 +474,96 @@ fn host_function<'js>(
                 if slice.start() {
                     return Err(interrupted(&rctx));
                 }
-                res.map_err(|msg| Exception::throw_message(&rctx, &msg))
+                let reply = res.map_err(|msg| Exception::throw_message(&rctx, &msg))?;
+                reply_value(&rctx, reply)
             })
         },
     )
 }
 
-/// `JSON.parse` with a reviver that turns `$b64` / `$bigint` tags into `Uint8Array` / `bigint`.
-fn decode_json<'js>(ctx: &Ctx<'js>, text: &str) -> rquickjs::Result<Value<'js>> {
+/// A promise rejected with the exception `e` threw (or `e`'s message, for any other error).
+fn rejected<'js>(ctx: &Ctx<'js>, e: rquickjs::Error) -> rquickjs::Result<Promise<'js>> {
+    let reason = if e.is_exception() {
+        ctx.catch()
+    } else {
+        Exception::from_message(ctx.clone(), &e.to_string())?.into_value()
+    };
+    let (promise, _resolve, reject) = ctx.promise()?;
+    reject.call::<_, ()>((reason,))?;
+    Ok(promise)
+}
+
+fn limit_exceeded(ctx: &Ctx<'_>, bytes: usize) -> rquickjs::Error {
+    Exception::throw_message(
+        ctx,
+        &format!(
+            "LimitExceeded: {bytes} bytes of buffers; one host call carries at most {MAX_CALL_BYTES}"
+        ),
+    )
+}
+
+/// Copies the bytes of each `Uint8Array` in `list` (any other element is a `TypeError`). Over
+/// [`MAX_CALL_BYTES`] in total, throws `LimitExceeded` before copying the rest.
+fn copy_bufs<'js>(ctx: &Ctx<'js>, list: &Array<'js>) -> rquickjs::Result<Vec<Vec<u8>>> {
+    let mut out = Vec::with_capacity(list.len());
+    let mut total = 0usize;
+    for v in list.iter::<Value>() {
+        let v = v?;
+        let arr = v
+            .as_object()
+            .and_then(|o| TypedArray::<u8>::from_object(o.clone()).ok())
+            .ok_or_else(|| Exception::throw_type(ctx, "host call buffers must be Uint8Arrays"))?;
+        // SAFETY: the slice is copied before any JS runs again.
+        let bytes = unsafe { arr.as_bytes() }
+            .ok_or_else(|| Exception::throw_type(ctx, "host call buffer is detached"))?;
+        total = total.saturating_add(bytes.len());
+        if total > MAX_CALL_BYTES {
+            return Err(limit_exceeded(ctx, total));
+        }
+        out.push(bytes.to_vec());
+    }
+    Ok(out)
+}
+
+/// `[json, Uint8Array[]]` for a host reply. Each buffer is copied once into memory QuickJS
+/// allocates, so it counts against the heap cap (`TypedArray::new` would adopt the `Vec`
+/// outside it). Over [`MAX_CALL_BYTES`], throws `LimitExceeded`.
+fn reply_value<'js>(ctx: &Ctx<'js>, reply: Message) -> rquickjs::Result<Value<'js>> {
+    let total = reply.buf_bytes();
+    if total > MAX_CALL_BYTES {
+        return Err(limit_exceeded(ctx, total));
+    }
+    let bufs = Array::new(ctx.clone())?;
+    for (i, b) in reply.bufs.into_iter().enumerate() {
+        bufs.set(i, TypedArray::<u8>::new_copy(ctx.clone(), b)?)?;
+    }
+    let out = Array::new(ctx.clone())?;
+    out.set(0, reply.json)?;
+    out.set(1, bufs)?;
+    Ok(out.into_value())
+}
+
+/// `JSON.parse` with a reviver that turns `$buf` / `$bigint` tags into `Uint8Array` (a copy of
+/// `bufs[i]`, each index taken at most once) / `bigint`.
+fn decode_json<'js>(
+    ctx: &Ctx<'js>,
+    text: &str,
+    bufs: Vec<Vec<u8>>,
+) -> rquickjs::Result<Value<'js>> {
+    let slots = Mutex::new(bufs.into_iter().map(Some).collect::<Vec<_>>());
     let reviver = Function::new(
         ctx.clone(),
-        |ctx: Ctx<'js>, _key: Value<'js>, v: Value<'js>| revive(&ctx, v),
+        move |ctx: Ctx<'js>, _key: Value<'js>, v: Value<'js>| revive(&ctx, v, &slots),
     )?;
     let parse: Function = ctx.globals().get::<_, Object>("JSON")?.get("parse")?;
     parse.call((text, reviver))
 }
 
-fn revive<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> rquickjs::Result<Value<'js>> {
+fn revive<'js>(
+    ctx: &Ctx<'js>,
+    v: Value<'js>,
+    slots: &Mutex<Vec<Option<Vec<u8>>>>,
+) -> rquickjs::Result<Value<'js>> {
     let Some(obj) = v.as_object().filter(|_| !v.is_array()) else {
         return Ok(v);
     };
@@ -487,67 +572,85 @@ fn revive<'js>(ctx: &Ctx<'js>, v: Value<'js>) -> rquickjs::Result<Value<'js>> {
         return Ok(v);
     };
     let inner: Value = obj.get(key.as_str())?;
-    let Some(text) = inner.as_string() else {
-        return Ok(v);
-    };
     match key.as_str() {
-        B64_TAG => {
-            let bytes = boundary::b64_decode(&text.to_string()?)
-                .ok_or_else(|| Exception::throw_message(ctx, "invalid base64"))?;
-            Ok(TypedArray::<u8>::new(ctx.clone(), bytes)?.into_value())
+        BUF_TAG => {
+            let index = inner
+                .as_number()
+                .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n < usize::MAX as f64)
+                .map(|n| n as usize);
+            let bytes = index.and_then(|i| {
+                let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+                slots.get_mut(i)?.take()
+            });
+            match bytes {
+                Some(b) => Ok(TypedArray::<u8>::new_copy(ctx.clone(), b)?.into_value()),
+                None => Ok(v),
+            }
         }
-        BIGINT_TAG => ctx.globals().get::<_, Function>("BigInt")?.call((inner,)),
+        BIGINT_TAG if inner.is_string() => {
+            ctx.globals().get::<_, Function>("BigInt")?.call((inner,))
+        }
         _ => Ok(v),
     }
 }
 
-/// `JSON.stringify` with a replacer that turns `Uint8Array` / `ArrayBuffer` / `bigint` into tags.
-/// A top-level `undefined` encodes as `null`.
-fn encode_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<String> {
+/// `JSON.stringify` with a replacer that turns `bigint` into a tag and each `Uint8Array` /
+/// `ArrayBuffer` into a `$buf` tag whose bytes it attaches. A top-level `undefined` encodes as
+/// `null`.
+fn encode_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Message> {
+    let bufs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let attached = bufs.clone();
     let replacer = Function::new(
         ctx.clone(),
-        |ctx: Ctx<'js>,
-         holder: This<Value<'js>>,
-         key: String,
-         v: Value<'js>|
-         -> rquickjs::Result<Value<'js>> {
+        move |ctx: Ctx<'js>,
+              holder: This<Value<'js>>,
+              key: String,
+              v: Value<'js>|
+              -> rquickjs::Result<Value<'js>> {
             // Like boundary.ts: inspect the raw value, before any toJSON conversion.
             let raw: Value = match holder.0.as_object() {
                 Some(h) => h.get(key.as_str())?,
                 None => v.clone(),
             };
-            replace(&ctx, raw, v)
+            replace(&ctx, raw, v, &attached)
         },
     )?;
-    match ctx.json_stringify_replacer(value, replacer)? {
-        Some(s) => s.to_string(),
-        None => Ok("null".to_string()),
-    }
+    let json = match ctx.json_stringify_replacer(value, replacer)? {
+        Some(s) => s.to_string()?,
+        None => "null".to_string(),
+    };
+    let bufs = std::mem::take(&mut *bufs.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(Message { json, bufs })
 }
 
-fn replace<'js>(ctx: &Ctx<'js>, raw: Value<'js>, v: Value<'js>) -> rquickjs::Result<Value<'js>> {
-    let tag = |tag: &str, text: String| -> rquickjs::Result<Value<'js>> {
-        let o = Object::new(ctx.clone())?;
-        o.set(tag, text)?;
-        Ok(o.into_value())
-    };
+fn replace<'js>(
+    ctx: &Ctx<'js>,
+    raw: Value<'js>,
+    v: Value<'js>,
+    bufs: &Mutex<Vec<Vec<u8>>>,
+) -> rquickjs::Result<Value<'js>> {
     if raw.type_of() == rquickjs::Type::BigInt {
         let text = Coerced::<String>::from_js(ctx, raw)?.0;
-        return tag(BIGINT_TAG, text);
+        let o = Object::new(ctx.clone())?;
+        o.set(BIGINT_TAG, text)?;
+        return Ok(o.into_value());
     }
-    if let Some(obj) = raw.as_object() {
-        if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
-            // SAFETY: the slice is copied into base64 before any JS runs again.
-            let text = boundary::b64_encode(unsafe { arr.as_bytes() }.unwrap_or_default());
-            return tag(B64_TAG, text);
-        }
-        if let Some(buf) = rquickjs::ArrayBuffer::from_object(obj.clone()) {
-            // SAFETY: as above.
-            let text = boundary::b64_encode(unsafe { buf.as_bytes() }.unwrap_or_default());
-            return tag(B64_TAG, text);
-        }
-    }
-    Ok(v)
+    let Some(obj) = raw.as_object() else {
+        return Ok(v);
+    };
+    // SAFETY (both arms): the slice is copied before any JS runs again.
+    let bytes = if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
+        unsafe { arr.as_bytes() }.unwrap_or_default().to_vec()
+    } else if let Some(buf) = rquickjs::ArrayBuffer::from_object(obj.clone()) {
+        unsafe { buf.as_bytes() }.unwrap_or_default().to_vec()
+    } else {
+        return Ok(v);
+    };
+    let mut bufs = bufs.lock().unwrap_or_else(|e| e.into_inner());
+    bufs.push(bytes);
+    let o = Object::new(ctx.clone())?;
+    o.set(BUF_TAG, bufs.len() - 1)?;
+    Ok(o.into_value())
 }
 
 /// Throws QuickJS's `InternalError: interrupted`, marked uncatchable as the interrupt handler's

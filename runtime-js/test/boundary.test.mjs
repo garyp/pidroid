@@ -14,24 +14,37 @@ const { encode, decode } = await import(pathToFileURL(out).href);
 
 test("roundtrip", () => {
   const v = { b: new Uint8Array([0, 255]), n: 2n ** 60n, s: "é", z: null };
-  assert.deepEqual(decode(encode(v)), v);
+  assert.deepEqual(decode(...encode(v)), v);
 });
 
 test("encode drops undefined", () => {
-  assert.deepEqual(JSON.parse(encode({ a: 1, u: undefined })), { a: 1 });
-  assert.deepEqual(JSON.parse(encode([1, undefined])), [1, null]);
+  assert.deepEqual(JSON.parse(encode({ a: 1, u: undefined })[0]), { a: 1 });
+  assert.deepEqual(JSON.parse(encode([1, undefined])[0]), [1, null]);
 });
 
-test("$b64 decodes like Buffer at every tail length and refuses non-base64", () => {
-  for (let len = 0; len <= 9; len++) {
-    for (let v = 0; v < 256; v += 17) {
-      const bytes = Uint8Array.from({ length: len }, (_, i) => (v + i * 85) & 255);
-      const b64 = Buffer.from(bytes).toString("base64");
-      assert.deepEqual(decode(JSON.stringify({ $b64: b64 })), bytes);
-      assert.deepEqual(decode(JSON.stringify({ $b64: b64.replace(/=+$/, "") })), bytes);
-    }
-  }
-  for (const bad of ["AB=C", "AÁBC", "ABŁC", "AB-C", "ABCÁ"]) {
-    assert.throws(() => decode(JSON.stringify({ $b64: bad })), /invalid base64/, bad);
-  }
+test("encode collects buffers in first-seen order, views and ArrayBuffers alike", () => {
+  const u8 = Uint8Array.from({ length: 256 }, (_, i) => i);
+  const ab = new ArrayBuffer(3);
+  const sub = u8.subarray(1, 3);
+  const [json, bufs] = encode({ a: u8, b: [ab, sub], c: { d: u8 } });
+  assert.equal(json, '{"a":{"$buf":0},"b":[{"$buf":1},{"$buf":2}],"c":{"d":{"$buf":3}}}');
+  assert.equal(bufs.length, 4);
+  assert.equal(bufs[0], u8);
+  assert.ok(bufs[1] instanceof Uint8Array && bufs[1].buffer === ab);
+  assert.equal(bufs[2], sub);
+  assert.equal(bufs[3], u8);
+  const back = decode(json, bufs);
+  assert.deepEqual(back.b[1], new Uint8Array([1, 2]));
+  assert.deepEqual(back.b[0], new Uint8Array(3));
+});
+
+test("buffer tag edge cases decode as plain objects", () => {
+  const bufs = [new Uint8Array([7])];
+  assert.deepEqual(decode('{"$buf":5}', bufs), { $buf: 5 });
+  assert.deepEqual(decode('{"$buf":0,"x":1}', bufs), { $buf: 0, x: 1 });
+  assert.deepEqual(decode('{"$buf":"0"}', bufs), { $buf: "0" });
+  assert.deepEqual(decode('{"$buf":-1}', bufs), { $buf: -1 });
+  assert.deepEqual(decode('{"$buf":0.5}', bufs), { $buf: 0.5 });
+  assert.deepEqual(decode('[{"$buf":0},{"$buf":0}]', bufs), [new Uint8Array([7]), { $buf: 0 }]);
+  assert.deepEqual(decode('{"$buf":0}'), { $buf: 0 });
 });

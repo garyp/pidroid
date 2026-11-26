@@ -72,7 +72,7 @@ async fn intl_members_work() {
             .expect("smoke call timed out");
         match out {
             Err(e) => failures.push(format!("{member}: `{expr}` threw {e:?}")),
-            Ok(json) => match serde_json::from_str::<Value>(&json) {
+            Ok(json) => match serde_json::from_str::<Value>(&json.json) {
                 Ok(Value::String(s)) if !s.is_empty() => {}
                 Ok(Value::Number(_)) => {}
                 other => failures.push(format!("{member}: `{expr}` gave {other:?}")),

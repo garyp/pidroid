@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pidroid_core::runtime::{RuntimeError, RuntimeHandle, RuntimeLimits};
+use futures::FutureExt;
+use pidroid_core::runtime::{HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 
 const BUNDLE: &str = concat!(
@@ -26,7 +27,7 @@ async fn run_in(rt: &RuntimeHandle, body: &str) -> Value {
         .await
         .expect("call did not finish within 5 s")
         .unwrap();
-    serde_json::from_str(&out).unwrap()
+    serde_json::from_str(&out.json).unwrap()
 }
 
 // ---- timers ----
@@ -95,7 +96,7 @@ async fn timer_after_long_idle_does_not_poison() {
     rt.call("m", "arm", "[]".into()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(700)).await;
     let out = rt.call("m", "check", "[]".into()).await;
-    assert_eq!(out, Ok("44999850000".to_string()));
+    assert_eq!(out, Ok("44999850000".into()));
 }
 
 #[tokio::test]
@@ -117,7 +118,10 @@ async fn timer_progresses_after_async_call_returns() {
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(rt.call("m", "check", "[]".into()).await.unwrap(), "true");
+    assert_eq!(
+        rt.call("m", "check", "[]".into()).await.unwrap().json,
+        "true"
+    );
 }
 
 #[tokio::test]
@@ -139,7 +143,7 @@ async fn queue_microtask_runs_before_timeout_zero() {
     rt.call("m", "arm", "[]".into()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        rt.call("m", "check", "[]".into()).await.unwrap(),
+        rt.call("m", "check", "[]".into()).await.unwrap().json,
         r#"["m","t"]"#
     );
 }
@@ -163,7 +167,7 @@ async fn microtasks_flushed_after_sync_call() {
     .unwrap();
     rt.call("m", "arm", "[]".into()).await.unwrap();
     assert_eq!(
-        rt.call("m", "check", "[]".into()).await.unwrap(),
+        rt.call("m", "check", "[]".into()).await.unwrap().json,
         r#"["m","a"]"#
     );
 }
@@ -394,52 +398,54 @@ async fn bundle_boots_without_reference_errors() {
     }
 }
 
-// ---- codec agreement (Task 1) ----
+// ---- codec agreement (R5) ----
 
-/// The module-side codec (`boundary.ts`, exported by `agent.mjs`) and the global one
-/// (`globals.js`'s `$b64`, exposed as `__b64`) must produce and accept the same bytes.
+/// The module-side codec (`boundary.ts`, exported by `agent.mjs`) carries bytes as attached
+/// buffers through the bridge: an echo host function sees each buffer, and decoding its reply
+/// gives back the value, every byte view as a `Uint8Array`. No base64 codec is left.
 #[tokio::test]
-async fn b64_codecs_agree() {
-    let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
-        panic!("{BUNDLE}: {e}. Run `npm run build` in runtime-js first")
+async fn buf_codecs_agree() {
+    let source = std::fs::read_to_string(BUNDLE)
+        .unwrap_or_else(|e| panic!("{BUNDLE}: {e}. Run `npm run build` in runtime-js first"));
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let seen2 = seen.clone();
+    let echo: HostFn = std::sync::Arc::new(move |m: Message| {
+        *seen2.lock().unwrap() = m.bufs.clone();
+        async move { Ok(m) }.boxed()
     });
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    let host = HashMap::from([("echo".to_string(), echo)]);
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
     rt.load_module("agent", source).await.unwrap();
     let body = r#"
         import { boundaryEncode, boundaryDecode } from "agent";
         export async function f() {
-          const check = (x) => {
-            const enc = __b64.encode(x);
-            const viaBoundary = JSON.parse(boundaryEncode(x)).$b64;
-            if (viaBoundary !== enc) throw new Error("encode differs for " + Array.from(x.slice(0, 8)) + ": " + viaBoundary + " vs " + enc);
-            const a = __b64.decode(enc);
-            const b = boundaryDecode(JSON.stringify({ $b64: enc }));
-            if (!(b instanceof Uint8Array)) throw new Error("boundaryDecode did not return bytes");
-            if (a.length !== x.length || b.length !== x.length) throw new Error("length differs");
-            for (let i = 0; i < x.length; i++) {
-              if (a[i] !== x[i] || b[i] !== x[i]) throw new Error("decode differs at " + i);
-            }
+          const u8 = new Uint8Array(256);
+          for (let i = 0; i < 256; i++) u8[i] = i;
+          const input = { a: u8, b: [new ArrayBuffer(3), u8.subarray(1, 3)], n: 2n ** 70n };
+          const [json, bufs] = await __host.echo(...boundaryEncode(input));
+          const out = boundaryDecode(json, bufs);
+          const same = (x, want) => x instanceof Uint8Array && x.length === want.length && want.every((b, i) => x[i] === b);
+          return {
+            a: same(out.a, Array.from(u8)),
+            b0: same(out.b[0], [0, 0, 0]),
+            b1: same(out.b[1], [1, 2]),
+            n: out.n === 2n ** 70n,
+            keys: Object.keys(out).join(),
+            noB64: typeof globalThis.__b64 === "undefined",
           };
-          let n = 0;
-          for (let len = 0; len <= 4; len++) {
-            for (let v = 0; v < 256; v++) {
-              const x = new Uint8Array(len);
-              for (let i = 0; i < len; i++) x[i] = (v + i * 85) & 255;
-              check(x);
-              check(new Uint8Array(len).fill(v));
-              n += 2;
-            }
-          }
-          let s = 0x12345678;
-          const big = new Uint8Array(65536);
-          for (let i = 0; i < big.length; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; big[i] = s >>> 24; }
-          check(big);
-          return n + 1;
         }"#;
     rt.load_module("t", body.to_string()).await.unwrap();
     let out = tokio::time::timeout(Duration::from_secs(60), rt.call("t", "f", "[]".into()))
         .await
         .expect("call did not finish within 60 s")
         .unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!(2561));
+    assert_eq!(
+        serde_json::from_str::<Value>(&out.json).unwrap(),
+        json!({"a": true, "b0": true, "b1": true, "n": true, "keys": "a,b,n", "noB64": true})
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![(0..=255).collect::<Vec<u8>>(), vec![0, 0, 0], vec![1, 2]]
+    );
 }

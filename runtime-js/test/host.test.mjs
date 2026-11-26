@@ -13,10 +13,13 @@ const { hostCall } = await import(pathToFileURL(out).href);
 
 test("hostCall encodes args and decodes the result", async () => {
   let seen;
-  globalThis.__host = { echo: async (json) => { seen = json; return json; } };
-  const v = await hostCall("echo", { b: new Uint8Array([0, 255]), n: 5n, u: undefined });
-  assert.equal(seen, '{"b":{"$b64":"AP8="},"n":{"$bigint":"5"}}');
-  assert.deepEqual(v, { b: new Uint8Array([0, 255]), n: 5n });
+  globalThis.__host = { echo: async (json, bufs) => { seen = [json, bufs]; return [json, bufs]; } };
+  const b = new Uint8Array([0, 255]);
+  const v = await hostCall("echo", { b, n: 5n, u: undefined, more: [new Uint8Array([1])] });
+  assert.equal(seen[0], '{"b":{"$buf":0},"n":{"$bigint":"5"},"more":[{"$buf":1}]}');
+  assert.equal(seen[1].length, 2);
+  assert.equal(seen[1][0], b);
+  assert.deepEqual(v, { b: new Uint8Array([0, 255]), n: 5n, more: [new Uint8Array([1])] });
 });
 
 test("hostCall propagates host rejections", async () => {

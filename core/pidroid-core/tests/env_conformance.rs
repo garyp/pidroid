@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::agent::Agent;
+use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
+use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use serde_json::Value;
 
 const BUNDLE: &str = concat!(
@@ -146,12 +148,12 @@ async fn exec_unavailable() {
     assert_eq!(code, r#""shell_unavailable""#);
 }
 
-/// Rust returns at most 1 MiB per `vfs_reader_read`, so decoding each call fits a CPU slice; the
-/// JS reader reads on to the requested length or the end of the file (ruling V4).
+/// Rust returns at most 32 MiB (`MAX_CALL_BYTES`) per `vfs_reader_read`; the JS reader reads on
+/// to the requested length or the end of the file (ruling V4).
 #[tokio::test]
 async fn binary_reader_reads_past_the_per_call_cap() {
     let (dir, agent) = agent_with_bundle().await;
-    let size: u64 = (3 << 20) + 5;
+    let size: u64 = (32 << 20) + 5;
     let file = std::fs::File::create(dir.path().join("vfs/workspace/big.bin")).unwrap();
     file.set_len(size).unwrap();
     let read = |offset: u64, length: u64| {
@@ -168,9 +170,9 @@ async fn binary_reader_reads_past_the_per_call_cap() {
     assert_eq!(read(1, size + 100).await, (size - 1).to_string());
 }
 
-/// `readBinaryFile` (and `readTextFile` over it) refuses a file over 16 MiB before reading it.
+/// `readBinaryFile` (and `readTextFile` over it) refuses a file over 32 MiB before reading it.
 #[tokio::test]
-async fn whole_file_reads_are_capped_at_16_mib() {
+async fn whole_file_reads_are_capped_at_32_mib() {
     let (dir, agent) = agent_with_bundle().await;
     let read = |size: u64| {
         let path = dir.path().join("vfs/workspace/big.bin");
@@ -187,7 +189,63 @@ async fn whole_file_reads_are_capped_at_16_mib() {
                 .unwrap()
         }
     };
-    assert_eq!(read((16 << 20) + 1).await, r#""invalid""#);
-    assert_eq!(read(16 << 20).await, (16u64 << 20).to_string());
+    assert_eq!(read((32 << 20) + 1).await, r#""invalid""#);
+    assert_eq!(read(32 << 20).await, (32u64 << 20).to_string());
     assert_eq!(read(0).await, "0");
+}
+
+/// `probeWriteFile(path, size)`: `"ok"` or `"<code>: <message>"`.
+async fn probe_write(agent: &Agent, path: &str, size: usize) -> String {
+    let out = agent
+        .debug_call(
+            "conformance",
+            "probeWriteFile",
+            &serde_json::json!([path, size]).to_string(),
+        )
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+/// A write is one host call under one authorization, so a once grant covers all of it (Task 13a
+/// review, Important 2: chunked writes spent the grant on the first 1 MiB and truncated the file).
+#[tokio::test]
+async fn once_grant_covers_a_large_write() {
+    let (dir, agent) = agent_with_bundle().await;
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            target: Target::Exact(Params::Fs {
+                path: "/files/big.bin".into(),
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Once,
+        })
+        .unwrap();
+    let size = 8 << 20;
+    assert_eq!(probe_write(&agent, "/files/big.bin", size).await, "ok");
+    let on_disk = std::fs::read(dir.path().join("vfs/files/big.bin")).unwrap();
+    assert_eq!(on_disk.len(), size);
+    assert!(on_disk
+        .iter()
+        .enumerate()
+        .all(|(i, b)| *b == (i & 255) as u8));
+    let again = probe_write(&agent, "/files/big.bin", 1).await;
+    assert!(
+        again.starts_with("permission_denied: CapabilityRequired"),
+        "{again}"
+    );
+}
+
+/// One write carries at most `MAX_CALL_BYTES`; more is refused before any host call.
+#[tokio::test]
+async fn oversize_write_refused() {
+    let (dir, agent) = agent_with_bundle().await;
+    let got = probe_write(&agent, "/workspace/x", (32 << 20) + 1).await;
+    assert!(got.starts_with("invalid: LimitExceeded"), "{got}");
+    assert!(!dir.path().join("vfs/workspace/x").exists());
 }

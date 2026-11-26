@@ -161,7 +161,7 @@ async fn debug_hooks_work() {
         .unwrap();
     assert_eq!(agent.debug_eval("return 1 + 1").await.unwrap(), "2");
     let err = agent
-        .debug_host_call("sql_open", r#"{"name":"../x.db"}"#)
+        .debug_host_call("sql_open", r#"{"name":"../x.db"}"#.into())
         .await
         .unwrap_err();
     assert!(err.starts_with("BadHandle:"), "{err}");

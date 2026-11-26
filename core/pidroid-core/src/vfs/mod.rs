@@ -27,10 +27,11 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use serde_json::{json, Value};
 
+use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
 use crate::broker::Broker;
 use crate::datadir::DataDir;
-use crate::runtime::{HostFn, HostTable};
+use crate::runtime::{HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
@@ -151,13 +152,18 @@ impl Vfs {
     /// The `vfs_*` host functions.
     pub fn host_fns(self: Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
+        // The two byte paths take or attach buffers; every other op is JSON only.
+        t.insert("vfs_write".to_string(), self.host_fn(ops::write));
+        t.insert("vfs_reader_read".to_string(), self.host_fn(readers::read));
         let mut add = |name: &str, op: fn(&Vfs, &Value) -> Result<Value, FsError>| {
-            t.insert(name.to_string(), self.host_fn(op));
+            t.insert(
+                name.to_string(),
+                self.host_fn(move |vfs: &Vfs, args: &Value, _: &mut Bufs| op(vfs, args)),
+            );
         };
         add("vfs_info", ops::info);
         add("vfs_list", ops::list);
         add("vfs_list_files", list::list_files);
-        add("vfs_write", ops::write);
         add("vfs_truncate", ops::truncate);
         add("vfs_flush", ops::flush);
         add("vfs_rename", ops::rename);
@@ -168,7 +174,6 @@ impl Vfs {
         add("vfs_temp", ops::temp);
         add("vfs_open_reader", readers::open);
         add("vfs_reader_info", readers::info);
-        add("vfs_reader_read", readers::read);
         add("vfs_reader_close", readers::close);
         add("vfs_watch", watch::watch);
         add("vfs_watch_stop", watch::stop);
@@ -176,27 +181,36 @@ impl Vfs {
         t
     }
 
-    /// Wraps `op` as a host function run on the blocking pool.
-    fn host_fn(self: &Arc<Self>, op: fn(&Vfs, &Value) -> Result<Value, FsError>) -> HostFn {
+    /// Wraps `op` as a host function run on the blocking pool. `op` takes bytes from, and
+    /// attaches bytes to, the call's [`Bufs`].
+    fn host_fn<F>(self: &Arc<Self>, op: F) -> HostFn
+    where
+        F: Fn(&Vfs, &Value, &mut Bufs) -> Result<Value, FsError> + Copy + Send + Sync + 'static,
+    {
         let vfs = self.clone();
-        Arc::new(move |json: String| {
+        Arc::new(move |msg: Message| {
             let vfs = vfs.clone();
             async move {
                 let task = tokio::task::spawn_blocking(move || {
-                    let args: Value = serde_json::from_str(&json)
+                    let args: Value = serde_json::from_str(&msg.json)
                         .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")))?;
-                    op(&vfs, &args)
+                    let mut bufs = Bufs::new(msg.bufs);
+                    let value = op(&vfs, &args, &mut bufs)?;
+                    Ok((value, bufs.into_outbound()))
                 });
                 let res = task.await.unwrap_or_else(|e| {
                     Err(FsError::new("unknown", format!("vfs task failed: {e}")))
                 });
                 Ok(match res {
-                    Ok(value) => json!({ "ok": true, "value": value }),
-                    Err(e) => {
+                    Ok((value, bufs)) => Message {
+                        json: json!({ "ok": true, "value": value }).to_string(),
+                        bufs,
+                    },
+                    Err(e) => Message::json(
                         json!({ "ok": false, "error": { "code": e.code, "message": e.message } })
-                    }
-                }
-                .to_string())
+                            .to_string(),
+                    ),
+                })
             }
             .boxed()
         })

@@ -22,7 +22,8 @@
 //! | `sql_close` | `{handle}` | `{}` |
 //!
 //! Rows are objects keyed by column name. Values use the boundary encoding: integers outside
-//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool.
+//! ±(2^53 - 1) as `{"$bigint"}`, blobs as attached buffers (`{"$buf": i}`), in parameters and in
+//! rows. Every call runs on tokio's blocking pool.
 //!
 //! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
 //! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
@@ -41,10 +42,10 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde_json::{json, Map, Value};
 
-use crate::boundary;
+use crate::boundary::{self, Bufs};
 use crate::datadir::DataDir;
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
-use crate::runtime::HostFn;
+use crate::runtime::{HostFn, Message};
 
 /// Longest SQL statement text.
 const MAX_SQL_LENGTH: i32 = 1024 * 1024;
@@ -128,25 +129,25 @@ impl SqliteHost {
     /// The `sql_*` host functions.
     pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
         let mut m: HashMap<String, HostFn> = HashMap::new();
-        m.insert("sql_open".into(), self.host_fn(|h, a| h.open(&a)));
+        m.insert("sql_open".into(), self.host_fn(|h, a, _| h.open(&a)));
         m.insert(
             "sql_exec".into(),
-            self.host_fn(|h, a| {
+            self.host_fn(|h, a, _| {
                 let sql = str_arg(&a, "sql")?;
                 h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
             }),
         );
         m.insert(
             "sql_run".into(),
-            self.host_fn(|h, a| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+            self.host_fn(|h, a, b| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
                 h.with_conn(&a, |c| run(c, sql, params).map(|_| json!({})))
             }),
         );
         m.insert(
             "sql_run_counted".into(),
-            self.host_fn(|h, a| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+            self.host_fn(|h, a, b| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
                 h.with_conn(&a, |c| {
                     run(c, sql, params)?;
                     Ok(json!({ "changes": c.changes() }))
@@ -155,19 +156,21 @@ impl SqliteHost {
         );
         m.insert(
             "sql_get".into(),
-            self.host_fn(|h, a| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
+            self.host_fn(|h, a, b| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
                 h.with_conn(&a, |c| {
-                    let row = query(c, sql, params, Some(1))?.pop();
+                    let row = query(c, sql, params, Some(1), b)?.pop();
                     Ok(json!({ "row": row.unwrap_or(Value::Null) }))
                 })
             }),
         );
         m.insert(
             "sql_all".into(),
-            self.host_fn(|h, a| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a)?);
-                h.with_conn(&a, |c| Ok(json!({ "rows": query(c, sql, params, None)? })))
+            self.host_fn(|h, a, b| {
+                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
+                h.with_conn(&a, |c| {
+                    Ok(json!({ "rows": query(c, sql, params, None, b)? }))
+                })
             }),
         );
         for (name, sql) in [
@@ -177,12 +180,12 @@ impl SqliteHost {
         ] {
             m.insert(
                 name.into(),
-                self.host_fn(move |h, a| {
+                self.host_fn(move |h, a, _| {
                     h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
                 }),
             );
         }
-        m.insert("sql_close".into(), self.host_fn(|h, a| h.close(&a)));
+        m.insert("sql_close".into(), self.host_fn(|h, a, _| h.close(&a)));
         m
     }
 
@@ -200,25 +203,31 @@ impl SqliteHost {
         Ok(res?)
     }
 
-    /// Wraps `op` as a host function run on the blocking pool, charging its thread CPU.
+    /// Wraps `op` as a host function run on the blocking pool. `op` takes blob parameters from,
+    /// and attaches blob values to, the call's [`Bufs`].
     fn host_fn<F>(self: &Arc<Self>, op: F) -> HostFn
     where
-        F: Fn(&SqliteHost, Value) -> Result<Value, StorageError> + Send + Sync + 'static,
+        F: Fn(&SqliteHost, Value, &mut Bufs) -> Result<Value, StorageError> + Send + Sync + 'static,
     {
         let host = self.clone();
         let op = Arc::new(op);
-        Arc::new(move |json: String| {
+        Arc::new(move |msg: Message| {
             let host = host.clone();
             let op = op.clone();
             async move {
                 let task = tokio::task::spawn_blocking(move || {
-                    let args: Value = serde_json::from_str(&json).map_err(|e| {
+                    let args: Value = serde_json::from_str(&msg.json).map_err(|e| {
                         StorageError::SqlError(format!("bad host-call arguments: {e}"))
                     })?;
-                    op(&host, args)
+                    let mut bufs = Bufs::new(msg.bufs);
+                    let v = op(&host, args, &mut bufs)?;
+                    Ok(Message {
+                        json: v.to_string(),
+                        bufs: bufs.into_outbound(),
+                    })
                 });
                 match task.await {
-                    Ok(res) => res.map(|v| v.to_string()).map_err(|e| e.to_string()),
+                    Ok(res) => res.map_err(|e: StorageError| e.to_string()),
                     Err(e) => {
                         Err(StorageError::SqlError(format!("sqlite task failed: {e}")).to_string())
                     }
@@ -358,18 +367,19 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, StorageError> {
         .ok_or_else(|| StorageError::SqlError(format!("bad host-call arguments: missing {key}")))
 }
 
-/// Positional bindings from boundary-encoded JSON. A missing `params` means none.
-fn params_arg(args: &Value) -> Result<Vec<SqlValue>, StorageError> {
+/// Positional bindings from boundary-encoded JSON, blobs taken from `bufs`. A missing `params`
+/// means none.
+fn params_arg(args: &Value, bufs: &mut Bufs) -> Result<Vec<SqlValue>, StorageError> {
     let Some(params) = args.get("params") else {
         return Ok(Vec::new());
     };
     let list = params.as_array().ok_or_else(|| {
         StorageError::SqlError("bad host-call arguments: params is not an array".into())
     })?;
-    list.iter().map(to_sql).collect()
+    list.iter().map(|v| to_sql(v, bufs)).collect()
 }
 
-fn to_sql(v: &Value) -> Result<SqlValue, StorageError> {
+fn to_sql(v: &Value, bufs: &mut Bufs) -> Result<SqlValue, StorageError> {
     let bad = || StorageError::SqlError(format!("unsupported SQLite value {v}"));
     Ok(match v {
         Value::Null => SqlValue::Null,
@@ -380,7 +390,7 @@ fn to_sql(v: &Value) -> Result<SqlValue, StorageError> {
         },
         Value::String(s) => SqlValue::Text(s.clone()),
         Value::Object(_) => {
-            if let Some(bytes) = boundary::decode_bytes(v) {
+            if let Some(bytes) = bufs.take(v) {
                 SqlValue::Blob(bytes)
             } else if let Some(i) = boundary::decode_bigint_i128(v) {
                 SqlValue::Integer(i64::try_from(i).map_err(|_| {
@@ -394,7 +404,7 @@ fn to_sql(v: &Value) -> Result<SqlValue, StorageError> {
     })
 }
 
-fn to_json(v: ValueRef<'_>) -> Value {
+fn to_json(v: ValueRef<'_>, bufs: &mut Bufs) -> Value {
     match v {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) => json!(i),
@@ -402,7 +412,7 @@ fn to_json(v: ValueRef<'_>) -> Value {
         // SQLite stores no NaN; infinities have no JSON form and become null.
         ValueRef::Real(f) => json!(f),
         ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
-        ValueRef::Blob(b) => boundary::encode_bytes(b),
+        ValueRef::Blob(b) => bufs.attach(b.to_vec()),
     }
 }
 
@@ -414,12 +424,14 @@ fn run(c: &Connection, sql: &str, params: Vec<SqlValue>) -> Result<(), rusqlite:
     Ok(())
 }
 
-/// Runs one statement and returns up to `limit` rows as objects keyed by column name.
+/// Runs one statement and returns up to `limit` rows as objects keyed by column name, with blob
+/// values attached to `bufs`.
 fn query(
     c: &Connection,
     sql: &str,
     params: Vec<SqlValue>,
     limit: Option<usize>,
+    bufs: &mut Bufs,
 ) -> Result<Vec<Value>, rusqlite::Error> {
     let mut stmt = c.prepare_cached(sql)?;
     let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
@@ -429,7 +441,7 @@ fn query(
         let Some(row) = rows.next()? else { break };
         let mut obj = Map::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
-            obj.insert(name.clone(), to_json(row.get_ref(i)?));
+            obj.insert(name.clone(), to_json(row.get_ref(i)?, bufs));
         }
         out.push(Value::Object(obj));
     }

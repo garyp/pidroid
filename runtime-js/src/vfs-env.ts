@@ -32,13 +32,12 @@ import { hostCall } from "./host.ts";
 /** Bytes per `vfs_reader_read` of the text, line and scan readers. */
 const CHUNK = 64 * 1024;
 /**
- * Most bytes one host call carries (Rust's `vfs_reader_read` returns at most this too). Base64 decoding in JS
- * costs about 0.1 s of CPU per MiB, and only a fresh 2 s CPU slice starts after each host call, so larger
- * transfers are split.
+ * Most bytes one host call carries in its buffers (Rust's `MAX_CALL_BYTES`): the most one `writeFile`/`appendFile`
+ * writes, and the most one `vfs_reader_read` returns.
  */
-const CALL_BYTES = 1 << 20;
+const MAX_CALL_BYTES = 32 << 20;
 /** Largest file `readBinaryFile` and `readTextFile` return whole; larger ones need a binary reader. */
-const MAX_WHOLE_READ = 16 << 20;
+const MAX_WHOLE_READ = MAX_CALL_BYTES;
 
 type HostResult<T> = { ok: true; value: T } | { ok: false; error: { code: FileErrorCode; message: string } };
 
@@ -107,14 +106,14 @@ class Handle {
   }
 
   /**
-   * Up to `length` bytes at `offset`: Rust returns at most 1 MiB per call and may return fewer, so this reads
-   * until it has `length` bytes or reaches the end of the file (ruling V4), asking for `CALL_BYTES` at a time.
+   * Up to `length` bytes at `offset`: Rust returns at most `MAX_CALL_BYTES` per call and may return fewer, so this
+   * reads until it has `length` bytes or reaches the end of the file (ruling V4).
    */
   async read(offset: number, length: number, context: Context): Promise<Result<Uint8Array, FileError>> {
     const chunks: Uint8Array[] = [];
     let total = 0;
     while (total < length) {
-      const got = await vfs<Uint8Array>("vfs_reader_read", { id: this.id, offset: offset + total, length: Math.min(length - total, CALL_BYTES) }, context, this.path);
+      const got = await vfs<Uint8Array>("vfs_reader_read", { id: this.id, offset: offset + total, length: Math.min(length - total, MAX_CALL_BYTES) }, context, this.path);
       if (!got.ok) return got;
       if (got.value.length === 0) break;
       chunks.push(got.value);
@@ -389,8 +388,8 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 
   /**
-   * Through a binary reader, so no single host call carries more than `CALL_BYTES`. The size of the opened file
-   * is checked before any byte is read and fills one buffer; a file that grows meanwhile is read up to that size.
+   * Through a binary reader: normally one `vfs_reader_read`, read on after a short read. The size of the opened
+   * file is checked before any byte is read; a file that grows meanwhile is read up to that size.
    */
   async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
     const opened = await openHandle(this.resolve(path), false, context);
@@ -403,16 +402,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
       if (size > MAX_WHOLE_READ) {
         return err(new FileError("invalid", `${handle.path}: file is ${size} bytes; whole-file reads are limited to ${MAX_WHOLE_READ} (use a binary reader)`, handle.path));
       }
-      const bytes = new Uint8Array(size);
-      let at = 0;
-      while (at < size) {
-        const got = await vfs<Uint8Array>("vfs_reader_read", { id: handle.id, offset: at, length: Math.min(size - at, CALL_BYTES) }, context, handle.path);
-        if (!got.ok) return got;
-        if (got.value.length === 0) break;
-        bytes.set(got.value, at);
-        at += got.value.length;
-      }
-      return ok(at === size ? bytes : bytes.subarray(0, at));
+      return await handle.read(0, size, context);
     } finally {
       await handle.close();
     }
@@ -423,18 +413,15 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return handle.ok ? ok(new VfsBinaryReader(handle.value)) : handle;
   }
 
-  /** Writes `content` in host calls of at most `CALL_BYTES`: the first truncates unless `append`, the rest append. */
+  /** Writes `content` with one `vfs_write` (one authorization); over `MAX_CALL_BYTES` is refused before any call. */
   private async write(path: string, content: string | Uint8Array, append: boolean, context: Context): Promise<Result<void, FileError>> {
     const p = this.resolve(path);
-    const bytes = bytesOf(content);
-    let at = 0;
-    do {
-      const data = bytes.subarray(at, at + CALL_BYTES);
-      const done = await vfs<object>("vfs_write", { path: p, data, append: append || at > 0 }, context, p);
-      if (!done.ok) return done;
-      at += data.length;
-    } while (at < bytes.length);
-    return ok(undefined);
+    const data = bytesOf(content);
+    if (data.length > MAX_CALL_BYTES) {
+      return err(new FileError("invalid", `LimitExceeded: ${p}: ${data.length} bytes; one write carries at most ${MAX_CALL_BYTES}`, p));
+    }
+    const done = await vfs<object>("vfs_write", { path: p, data, append }, context, p);
+    return done.ok ? ok(undefined) : done;
   }
 
   writeFile(path: string, content: string | Uint8Array, context: Context): Promise<Result<void, FileError>> {

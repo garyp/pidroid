@@ -19,13 +19,13 @@ const { assertions: a } = await load("src/conformance.ts");
 function fakeHost(fail = new Set()) {
   const calls = [];
   globalThis.__host = new Proxy({}, {
-    get: (_t, name) => async (json) => {
-      calls.push([name, JSON.parse(json)]);
+    get: (_t, name) => async (json, bufs) => {
+      calls.push([name, JSON.parse(json), bufs]);
       await new Promise(r => setTimeout(r, 1));
       if (fail.has(name)) throw new Error(`SqlError: ${name} failed`);
-      if (name === "sql_open") return '{"handle":7}';
-      if (name === "sql_get") return '{"row":{"n":{"$bigint":"1152921504606846976"},"b":{"$b64":"AP8="}}}';
-      return "{}";
+      if (name === "sql_open") return ['{"handle":7}', []];
+      if (name === "sql_get") return ['{"row":{"n":{"$bigint":"1152921504606846976"},"b":{"$buf":0}}}', [new Uint8Array([0, 255])]];
+      return ["{}", []];
     },
   });
   return calls;
@@ -40,6 +40,7 @@ test("transaction commits and queues other calls behind it", async () => {
   await other;
   assert.deepEqual(calls.map(c => c[0]), ["sql_open", "sql_begin", "sql_run", "sql_run", "sql_commit", "sql_exec"]);
   assert.deepEqual(calls[2][1], { handle: 7, sql: "INSERT 1", params: [{ $bigint: "1" }] });
+  assert.deepEqual(calls[2][2], []);
 });
 
 test("a rejected callback rolls back and rejects with its error; the handle dies", async () => {
@@ -84,4 +85,16 @@ test("assertions mirror Jest matchers", async () => {
   await a.rejects(Promise.reject(new Error("has ID 1 in it")), "ID 1");
   await assert.rejects(a.rejects(Promise.resolve(1), "x"));
   await assert.rejects(a.rejects(Promise.reject(new Error("other")), "x"));
+});
+
+test("blob parameters cross as attached buffers", async () => {
+  const calls = fakeHost();
+  const db = await hostSqliteDatabase("a.db");
+  const blob = new Uint8Array([1, 2, 3]);
+  await db.run("INSERT", blob, 5);
+  const [name, args, bufs] = calls[1];
+  assert.equal(name, "sql_run");
+  assert.deepEqual(args, { handle: 7, sql: "INSERT", params: [{ $buf: 0 }, 5] });
+  assert.equal(bufs.length, 1);
+  assert.equal(bufs[0], blob);
 });
