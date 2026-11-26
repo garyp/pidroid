@@ -37,7 +37,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 
 use crate::broker::capability::Defaults;
-use crate::broker::{Broker, Grant, SystemClock};
+use crate::broker::{validate_spec, Broker, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, EXPORT_STAGING_PREFIX, REPLACED,
     REPLACED_DONE, RESTORE_STAGING, SWAPPED,
@@ -52,6 +52,13 @@ const POLICY_DB: &str = "policy/policy.db";
 const VFS_EXPORTED: [&str; 2] = ["vfs/files", "vfs/extensions"];
 /// How long a snapshot waits between tries while its database is busy.
 const BUSY_PAUSE: Duration = Duration::from_millis(20);
+/// How long a snapshot keeps retrying a busy database before the export fails.
+const BUSY_DEADLINE: Duration = Duration::from_secs(30);
+/// Largest scrypt work factor (`log2 N`) a restore accepts: N = 2^20 needs 1 GiB and a few
+/// seconds. age calibrates exports to about one second (typically 2^17 to 2^19), so this
+/// leaves headroom while bounding what a crafted archive can cost (age's own cap is the
+/// calibrated value + 4, about 16 s and up to 16× the memory).
+const MAX_WORK_FACTOR: u8 = 20;
 
 /// Test-only scrypt work factor (`log2 N`); 0 keeps age's default (about a second).
 static WORK_FACTOR: AtomicU8 = AtomicU8::new(0);
@@ -337,25 +344,30 @@ fn walk(
 
 /// Copies the database at `src` to a new file `dst` in one backup step (a consistent snapshot,
 /// even while another connection writes), in rollback-journal mode.
-fn snapshot_db(src: &Path, dst: &Path) -> rusqlite::Result<()> {
+fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
+    let e = |e: rusqlite::Error| e.to_string();
     let from = Connection::open_with_flags(
         src,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    let mut to = Connection::open(dst)?;
+    )
+    .map_err(e)?;
+    let mut to = Connection::open(dst).map_err(e)?;
     {
-        let backup = Backup::new(&from, &mut to)?;
-        loop {
-            match backup.step(-1)? {
-                StepResult::Done => break,
-                StepResult::More | StepResult::Busy | StepResult::Locked => {
-                    std::thread::sleep(BUSY_PAUSE)
-                }
-                _ => std::thread::sleep(BUSY_PAUSE),
+        let backup = Backup::new(&from, &mut to).map_err(e)?;
+        let deadline = std::time::Instant::now() + BUSY_DEADLINE;
+        while backup.step(-1).map_err(e)? != StepResult::Done {
+            if std::time::Instant::now() > deadline {
+                return Err(format!("still busy after {BUSY_DEADLINE:?}"));
             }
+            std::thread::sleep(BUSY_PAUSE);
         }
     }
-    to.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+    // The copy holds the source's schema; nothing in it may run with trust.
+    to.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(e)?;
+    to.execute_batch("PRAGMA trusted_schema=OFF").map_err(e)?;
+    to.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+        .map_err(e)?;
     Ok(())
 }
 
@@ -417,17 +429,21 @@ fn restore_inner(
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
     let (summary, policy) = stage(archive, passphrase, &staging)?;
-    policy.record(AuditEvent {
-        ext: None,
-        kind: AuditKind::Restore {
-            grants_restored: u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
-        },
-    });
+    policy
+        .try_record(&AuditEvent {
+            ext: None,
+            kind: AuditKind::Restore {
+                grants_restored: u32::try_from(summary.grants_restored.len()).unwrap_or(u32::MAX),
+            },
+        })
+        .map_err(|e| ExportError::Io(format!("recording the restore: {e}")))?;
     drop(policy);
     for rel in SWAPPED {
         let d = staging.join(rel);
         std::fs::create_dir_all(&d).map_err(io_err(&d))?;
     }
+    // Everything staged reaches the disk before the swap points the data directory at it.
+    sync_tree(&staging).map_err(io_err(&staging))?;
     // 4. Swap: each live directory to `.replaced`, then the staged one in.
     let replaced = root.join(REPLACED);
     let mut moves = 0;
@@ -480,7 +496,8 @@ fn stage(
     std::fs::create_dir_all(staging).map_err(io_err(staging))?;
     let file = File::open(archive).map_err(io_err(archive))?;
     let decryptor = age::Decryptor::new(BufReader::new(file)).map_err(age_err)?;
-    let identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
+    let mut identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
+    identity.set_max_work_factor(MAX_WORK_FACTOR);
     let reader = decryptor
         .decrypt(std::iter::once(&identity as &dyn age::Identity))
         .map_err(age_err)?;
@@ -540,11 +557,24 @@ fn stage(
                 "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
                 [],
             )?;
+            // Spending caps change only from the trusted UI: the archive's limits and counts
+            // are reset to a fresh database's (none stored: the defaults apply).
+            tx.execute("DELETE FROM settings", [])?;
+            tx.execute("DELETE FROM budget_usage", [])?;
             Ok(())
         })
         .map_err(corrupt)?;
     let broker = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock));
     let grants_restored = broker.admin().list().map_err(corrupt)?;
+    for g in &grants_restored {
+        validate_spec(&GrantSpec {
+            capability: g.capability.clone(),
+            target: g.target.clone(),
+            mode: g.mode,
+            scope: GrantScope::Always,
+        })
+        .map_err(|e| corrupt(format!("grant {}: {e}", g.id)))?;
+    }
     Ok((
         RestoreSummary {
             databases,
@@ -595,6 +625,19 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
         return unsafe_("outside the archive's roots");
     }
     Ok((rel, is_dir))
+}
+
+/// fsyncs every file and directory under `dir`, `dir` included.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            sync_tree(&e.path())?;
+        } else {
+            File::open(e.path())?.sync_all()?;
+        }
+    }
+    sync_dir(dir)
 }
 
 /// Opens an archive's database for checking: read-only, defensive, untrusted schema.

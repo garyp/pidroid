@@ -23,6 +23,7 @@ use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
+pub(crate) use grants::validate_spec;
 use grants::Leases;
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 

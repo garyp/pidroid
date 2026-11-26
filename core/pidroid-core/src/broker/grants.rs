@@ -324,6 +324,36 @@ pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option
         .or_else(|| applicable(Mode::Ask).next())
 }
 
+/// The checks [`GrantAdmin::set`] applies to a grant before storing it (and a restore to every
+/// grant it keeps): no `Once` grant (only an approval mints a lease, ruling O9), a canonical
+/// capability, an `Exact` target that is a valid normalized use of it, and deny or ask grants
+/// capability-wide only (ruling O3).
+pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
+    let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
+    if spec.scope == GrantScope::Once {
+        return invalid("only an approval mints a once lease".into());
+    }
+    if spec.mode != Mode::Allow && spec.target != Target::Any {
+        return invalid("a deny or ask grant must be capability-wide".into());
+    }
+    let name = spec.capability.to_string();
+    if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
+    {
+        return invalid(format!("capability {name:?} is not canonical"));
+    }
+    if let Target::Exact(p) = &spec.target {
+        match CapabilityRequest::new(spec.capability.clone(), p.clone()) {
+            Ok(r) if r.params() == p => {}
+            _ => {
+                return invalid(format!(
+                    "parameters {p:?} are not a normalized use of {name}"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Grant management for the trusted UI only (spec §7.3: changing grants is core-only).
 pub struct GrantAdmin {
     pub(crate) broker: Arc<Broker>,
@@ -342,28 +372,7 @@ impl GrantAdmin {
     /// not a valid normalized use of it, and a deny or ask grant that is not capability-wide
     /// (ruling O3).
     pub fn set(&self, spec: GrantSpec) -> Result<i64, BrokerError> {
-        let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
-        if spec.scope == GrantScope::Once {
-            return invalid("only an approval mints a once lease".into());
-        }
-        if spec.mode != Mode::Allow && spec.target != Target::Any {
-            return invalid("a deny or ask grant must be capability-wide".into());
-        }
-        let name = spec.capability.to_string();
-        if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
-        {
-            return invalid(format!("capability {name:?} is not canonical"));
-        }
-        if let Target::Exact(p) = &spec.target {
-            match CapabilityRequest::new(spec.capability.clone(), p.clone()) {
-                Ok(r) if r.params() == p => {}
-                _ => {
-                    return invalid(format!(
-                        "parameters {p:?} are not a normalized use of {name}"
-                    ))
-                }
-            }
-        }
+        validate_spec(&spec)?;
         let now = self.broker.clock.now_ms();
         let id = self
             .broker

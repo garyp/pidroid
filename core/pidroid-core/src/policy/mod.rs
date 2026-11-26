@@ -259,6 +259,12 @@ impl PolicyStore {
         Ok(self.lock().execute(sql, [])?)
     }
 
+    /// Records `event`, failing the caller if it cannot be stored (unlike
+    /// [`AuditSink::record`]).
+    pub(crate) fn try_record(&self, event: &AuditEvent) -> Result<(), PolicyError> {
+        self.insert_audit(event)
+    }
+
     fn insert_audit(&self, event: &AuditEvent) -> Result<(), PolicyError> {
         let (kind, detail) = event.kind.split();
         self.lock().execute(

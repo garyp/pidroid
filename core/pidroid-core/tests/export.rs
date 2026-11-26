@@ -10,11 +10,13 @@ use std::time::Duration;
 use common::{config_without_key, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentError, ProviderConfig};
 use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock, Target};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, ExportError, RestoreConfirm};
+use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::{ApiPreset, SecretStore, KEY_FILE, SECRETS_FILE};
+use std::sync::Arc;
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -109,6 +111,15 @@ async fn source() -> Source {
         None,
     );
     agent.secrets().set(other, OTHER_VALUE).unwrap();
+    // Archived spending caps and counts must not come back (only the trusted UI sets caps).
+    agent
+        .budget()
+        .set_limits(BudgetLimits {
+            daily_requests: None,
+            daily_bytes: None,
+        })
+        .unwrap();
+    assert_eq!(agent.budget().status().requests, 1);
     let out = tmp.path().join("out.age");
     let summary = within("export", agent.export(&out, PASS)).await.unwrap();
     assert!(summary.databases.contains(&"db/harness.db".to_string()));
@@ -309,6 +320,9 @@ async fn roundtrip() {
         );
         assert!(kinds.iter().any(|(k, _)| k == "GrantSet"), "{kinds:?}");
         assert!(kinds.iter().any(|(k, _)| k == "SecretChanged"), "{kinds:?}");
+        let budget = ModelBudget::new(policy, Arc::new(SystemClock)).status();
+        assert_eq!(budget.limits, BudgetLimits::default());
+        assert_eq!((budget.requests, budget.bytes), (0, 0));
     }
 
     let server = hello_server(1).await;
@@ -439,6 +453,12 @@ async fn bad_restores_change_nothing() {
         ),
         ("extra view", "CREATE VIEW v AS SELECT 1;"),
         ("version 99", "PRAGMA user_version = 99;"),
+        (
+            "narrow deny grant",
+            "INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
+             VALUES ('fs:/files:write', '{\"kind\":\"prefix\",\"path\":\"/files/a\"}', \
+             'deny', 'always', 0);",
+        ),
     ];
     for (what, sql) in crafted {
         let out = dir.join("crafted.age");
@@ -513,16 +533,19 @@ async fn interrupted_restore_rolled_back() {
     let src = source().await;
     let root = src.root();
     let before = snapshot(&root);
-    let res = export::debug_restore_interrupted(&root, &src.archive(), PASS, 1);
-    assert!(res.is_err());
-    assert!(!root.join("db").exists(), "db/ was moved away");
-    assert!(root.join(".replaced").exists());
-    assert!(root.join(".restore-staging").exists());
+    // 1: the live db/ moved away only; 2: and the staged db/ moved in.
+    for moves in [1, 2] {
+        let res = export::debug_restore_interrupted(&root, &src.archive(), PASS, moves);
+        assert!(res.is_err());
+        assert!(root.join(".replaced/db").exists());
+        assert_eq!(root.join("db").exists(), moves == 2, "moves {moves}");
+        assert!(root.join(".restore-staging").exists());
 
-    drop(DataDir::open(root.clone()).unwrap());
-    assert!(!root.join(".replaced").exists());
-    assert!(!root.join(".restore-staging").exists());
-    assert!(snapshot(&root) == before, "files changed");
+        drop(DataDir::open(root.clone()).unwrap());
+        assert!(!root.join(".replaced").exists());
+        assert!(!root.join(".restore-staging").exists());
+        assert!(snapshot(&root) == before, "moves {moves}: files changed");
+    }
 }
 
 #[tokio::test]
