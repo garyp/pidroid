@@ -239,6 +239,25 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
     })
 }
 
+/// `void alarm()`: the heartbeat alarm fired. [`App::alarm`] spawns a resume (unless paused,
+/// or before `App::start`, which wakes the agent itself) and returns at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_alarm<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) {
+    crate::init_android_logging();
+    unowned_env
+        .with_env(|_| -> Result<(), ::jni::errors::Error> {
+            match CORE.get() {
+                Some(core) => core.app.alarm(),
+                None => log::warn!("alarm: the core is not initialized"),
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `String setProviderKey(String key)`: blocks until the key is stored (and the agent booted
 /// if it was not running); returns the status JSON or `{"error"}`. Never logs the key.
 #[unsafe(no_mangle)]

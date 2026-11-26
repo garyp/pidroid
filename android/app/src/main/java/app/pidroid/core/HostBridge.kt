@@ -1,7 +1,7 @@
 package app.pidroid.core
 
 import android.content.Context
-import android.util.Log
+import app.pidroid.lifecycle.Waker
 
 /**
  * What Rust calls in Kotlin. There is no catch-all here: an exception propagates to Rust,
@@ -20,12 +20,8 @@ class HostBridge(context: Context) {
     fun unwrapKey(alias: String, wrapped: ByteArray): ByteArray =
         KeystoreWrapper.unwrap(alias, wrapped)
 
-    /** Carries out a wake plan; -1 is "none". Logs only until the lifecycle code (Task 8). */
+    /** Carries out a wake plan ([Waker.apply]); -1 is "none". Called on every change and tick. */
     fun applyWake(service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
-        Log.i(TAG, "applyWake service=$service wakelockMs=$wakelockMs alarmAtMs=$alarmAtMs")
-    }
-
-    private companion object {
-        const val TAG = "Pidroid"
+        Waker.apply(context, service, wakelockMs, alarmAtMs)
     }
 }

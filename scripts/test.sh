@@ -25,7 +25,8 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   echo "== android: unit tests and both APKs (x86_64) =="
   cd "$ROOT/android"
   ./gradlew -Ppidroid.abis=x86_64 :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep -q lib/x86_64/libpidroid_core.so
+  # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2
 fi

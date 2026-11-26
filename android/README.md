@@ -97,14 +97,54 @@ Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust). A fresh install logs
 
 1. sets `TMPDIR` to the app's cache directory, before anything loads the library;
 2. in the `:restore` process, stops there (Task 10);
-3. otherwise calls `Core.init`: `DebugHooks.beforeInit` (debug: starts the mock), then
-   `Native.init` on the main thread. Init opens `filesDir/pidroid/keys/secret.key` with one
+3. otherwise calls `Core.init`: `DebugHooks.beforeInit` (debug: starts the mock), the user-Stop
+   check (`UserStop.checkAtStart`, below), then `Native.init` on the main thread. Init opens `filesDir/pidroid/keys/secret.key` with one
    Keystore call (alias `pidroid-secrets-wrap-v1`; the first run creates the Keystore key and a
    fresh data key) and returns while the agent boots in the background.
 
 If the Keystore key is gone but the data stays (credentials cleared), init reports `failed` with
 an error naming the key file, and changes nothing. There is no migration before release: delete
 the app's data and start again.
+
+## Lifecycle (spec §7.1)
+
+Rust decides, Kotlin carries out. `App` (`core/pidroid-core/src/app.rs`) computes a wake plan
+(`waker.rs`) on every change of the agent's wake state and every 30 s while the service runs, and
+calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which is
+`lifecycle/Waker.apply`:
+
+- **Service:** `AgentService`, `foregroundServiceType="specialUse"`, a low-importance
+  notification on channel `agent`, `START_NOT_STICKY`. Running while a task is active, or a sleep
+  is due within 2 minutes (`GRACE_MS`). A start outside a background-start exemption
+  (`ForegroundServiceStartNotAllowedException`) is logged; the alarm stays armed and the next
+  alarm starts it.
+- **Wakelock:** one `PARTIAL_WAKE_LOCK` `pidroid:agent`, not reference-counted, acquired for at
+  most 10 minutes per plan (each plan renews it).
+- **Alarm:** one `setExactAndAllowWhileIdle(RTC_WAKEUP)` alarm (one `PendingIntent`), ~60 s ahead
+  while work runs (the heartbeat: it fires only if the process died) or at the next due sleep.
+  Cancel is `AlarmManager.cancel(pi)` plus `pi.cancel()`. Its time is kept in prefs `waker`.
+- **`PlatformReceiver`:** the alarm starts `AgentService` (inside the alarm's start window) and
+  calls `Native.alarm()`; the plan stops the service again if nothing is due. `BOOT_COMPLETED`
+  only re-arms the stored alarm. No time-zone broadcast: Rust asks bionic's `localtime_r` on
+  every call.
+- **User Stop:** at every process start `UserStop.checkAtStart` reads the newest
+  `getHistoricalProcessExitReasons`; a new `REASON_USER_REQUESTED` (Task Manager "Stop", force
+  stop) pauses the agent (plan off: nothing runs or is armed) until the app is opened
+  (`MainActivity.onResume` calls `UserStop.clear`, then `Native.appOpened`).
+
+### Owner's Pixel checklist (needs adb; the emulator cannot show these)
+
+1. **Doze:** start a long task, `adb shell dumpsys deviceidle force-idle`, then
+   `adb shell am kill app.pidroid.dev` (or wait for a crash): the heartbeat alarm still fires
+   (allow-while-idle alarms are rate-limited in Doze, ~9 min) and the task finishes. Record the
+   recovery time. `adb shell dumpsys deviceidle unforce` after.
+2. **Task Manager Stop:** while the agent works, stop PiDroid from the notification shade's
+   active-apps list. The next process start (e.g. a reboot or another alarm) must log
+   `user stop: the agent stays paused` and arm nothing; opening the app resumes the work.
+3. **Boot:** with a sleep due in more than 2 minutes, reboot: `adb shell dumpsys alarm | grep
+   app.pidroid.dev` shows the alarm again.
+4. **Notification:** grant notifications and check the low-importance "agent is working" entry
+   appears only while work runs.
 
 ## Self-tests (debug build)
 
@@ -123,8 +163,28 @@ scripts/emulator-selftest.sh core
 
 builds the debug APK for x86_64, pushes it, creates a run.cloud emulator, launches the app, opens
 the deep link, prints the `PidroidTest` lines until `SELFTEST DONE` and deletes the emulator. It
-exits non-zero on any `FAIL` or after 25 minutes.
+exits non-zero on any `FAIL`, on a crash of the app, or 25 minutes after the launch. The
+self-test activity keeps the `BROWSABLE` category: `runcloud android open-url` finds no app
+without it. Every run starts by logging the app's newest exit record,
+`last exit: reason=<n> <description>`; `scripts/emulator-selftest.sh --after-terminate <suite>`
+runs `terminate-app` and `launch-app` first, to record what a terminate leaves. Recorded on
+the emulator (API 36, 2026-11-26): `last exit: reason=10 [FORCE STOP] stop app.pidroid.debug due
+to from pid <n>`. That is `REASON_USER_REQUESTED`, so the user-Stop check pauses the agent after a
+`terminate-app` too (a force stop also drops the app's alarms) until the app is opened; the
+script's `launch-app` opens `MainActivity`, which unpauses. A self-kill
+(`Process.killProcess`) records `reason=2` (`REASON_SIGNALED`) and does not pause.
 
 Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_extension`,
 `storage_conformance` (33 passed), `env_conformance` (Durable's `ExecutionEnv` suite, the exec
 cases the only expected failures) and `turn_against_mock`.
+
+Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
+wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,
+no wakelock, no alarm), `clock_matches_platform` (Rust's `localtime_r` offset equals
+`TimeZone.getDefault()`, now and half a year on), `boot_rearms_alarm` (`BOOT_COMPLETED` arms the
+alarm stored in prefs) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
+screen (a process killed under a visible activity is relaunched at once, start reason
+`LAUNCHER`), kills its own process and writes `filesDir/selftest/pending.json`; the heartbeat
+alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn, and the
+continuation checks the transcript gained exactly the stalled message and `Hello there.` within
+90 s of the kill.

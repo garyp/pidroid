@@ -2,9 +2,9 @@
 //! `SqliteStorage` over the locked-down host facade (Task 7). The runner is shared with the
 //! Android self-tests (`pidroid_core::conformance`).
 
-use pidroid_core::conformance::run_storage_conformance;
+use pidroid_core::conformance::{check_storage_result, run_storage_conformance, STORAGE_CASES};
 use pidroid_core::datadir::DataDir;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const BUNDLE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -17,20 +17,26 @@ fn bundle_source() -> String {
     })
 }
 
-/// Asserts a run passed: cases ran and none failed.
+/// Asserts a run passed exactly as the Android self-test checks it ([`check_storage_result`]).
 fn assert_passed(v: &Value) {
-    let passed = v["passed"].as_u64().expect("passed count");
-    let failed = v["failed"].as_array().expect("failed list");
-    for f in failed {
-        eprintln!("FAILED {}: {}", f["name"], f["error"]);
+    match check_storage_result(v) {
+        Ok(summary) => eprintln!("conformance: {summary}"),
+        Err(e) => panic!("storage conformance: {e}"),
     }
-    eprintln!("conformance: {passed} passed, {} failed", failed.len());
-    assert!(passed > 0, "no conformance cases ran");
-    assert!(
-        failed.is_empty(),
-        "{} conformance case(s) failed",
-        failed.len()
-    );
+}
+
+/// [`check_storage_result`] wants exactly [`STORAGE_CASES`] passes and no failure.
+#[test]
+fn check_storage_result_is_exact() {
+    let ok = json!({ "passed": STORAGE_CASES, "failed": [] });
+    assert!(check_storage_result(&ok).is_ok());
+    let fewer = json!({ "passed": STORAGE_CASES - 1, "failed": [] });
+    assert!(check_storage_result(&fewer).unwrap_err().contains("not 33"));
+    let failed = json!({ "passed": STORAGE_CASES, "failed": [{ "name": "x", "error": "e" }] });
+    assert!(check_storage_result(&failed)
+        .unwrap_err()
+        .contains("1 case(s) failed"));
+    assert!(check_storage_result(&json!({ "failed": [] })).is_err());
 }
 
 #[tokio::test]

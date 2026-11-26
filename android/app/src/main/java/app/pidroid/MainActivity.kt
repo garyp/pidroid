@@ -11,6 +11,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.pidroid.core.Native
+import app.pidroid.lifecycle.UserStop
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -62,6 +63,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Opening the app undoes a user Stop (before the core unpauses).
+        UserStop.clear(this)
         status.text = Native.appOpened()
         main.postDelayed(poll, POLL_MS)
     }

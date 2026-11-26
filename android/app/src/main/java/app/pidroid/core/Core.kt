@@ -3,6 +3,7 @@ package app.pidroid.core
 import android.app.Application
 import android.util.Log
 import app.pidroid.DebugHooks
+import app.pidroid.lifecycle.UserStop
 import org.json.JSONObject
 import java.io.File
 
@@ -17,6 +18,7 @@ object Core {
 
     /**
      * Installs the core: [DebugHooks.beforeInit] (the debug build may start the in-app mock),
+     * the user-Stop check ([UserStop.checkAtStart]: a user Stop starts the core paused),
      * then [Native.init] on the calling (main) thread, then [DebugHooks.afterInit] (the debug
      * build resumes a pending self-test). Cheap: one Keystore call, and the agent
      * boots in the background. Does nothing once the core is installed.
@@ -27,7 +29,7 @@ object Core {
         val mockOrigin = DebugHooks.beforeInit(app)
         val config = JSONObject()
             .put("dataDir", dataDir(app).path)
-            .put("paused", false) // UserStop (Task 8)
+            .put("paused", UserStop.checkAtStart(app))
         if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
         val status = JSONObject(Native.init(config.toString(), HostBridge(app)))
         ready = status.optString("status") != "failed"

@@ -33,6 +33,9 @@ pub const SYMLINK_CASES: [&str; 3] = [
     "watch reports changes to the file a watched symbolic link points to",
 ];
 
+/// Durable's storage suite: how many cases a full run passes (pi-durable 1.6.0).
+pub const STORAGE_CASES: u64 = 33;
+
 /// How long one suite may run.
 const SUITE_TIMEOUT: Duration = Duration::from_secs(600);
 /// The module name the bundle is loaded under.
@@ -162,6 +165,32 @@ pub async fn run_storage_conformance(dir: &Path, source: String) -> Result<Value
     rt.shutdown().await;
     let out = out?;
     serde_json::from_str(&out.json).map_err(|e| format!("storage conformance result: {e}"))
+}
+
+/// Checks a storage conformance result exactly: nothing failed and exactly [`STORAGE_CASES`]
+/// cases passed. Returns a one-line summary, or what is wrong.
+pub fn check_storage_result(v: &Value) -> Result<String, String> {
+    let passed = v["passed"]
+        .as_u64()
+        .ok_or_else(|| format!("passed: expected a count, got {}", v["passed"]))?;
+    let failed = v["failed"]
+        .as_array()
+        .ok_or_else(|| format!("failed: expected an array, got {}", v["failed"]))?;
+    if !failed.is_empty() {
+        let list: Vec<String> = failed
+            .iter()
+            .map(|f| format!("{}: {}", f["name"], f["error"]))
+            .collect();
+        return Err(format!(
+            "{} case(s) failed: {}",
+            failed.len(),
+            list.join("; ")
+        ));
+    }
+    if passed != STORAGE_CASES {
+        return Err(format!("{passed} cases passed, not {STORAGE_CASES}"));
+    }
+    Ok(format!("{passed} passed, 0 failed"))
 }
 
 /// `PRAGMA compile_options` of the linked SQLite, from an in-memory connection.

@@ -32,6 +32,10 @@ object Native {
     @JvmStatic
     external fun setProviderKey(key: String): String
 
+    /** The heartbeat alarm fired: wakes the agent (unless paused) and returns at once. */
+    @JvmStatic
+    external fun alarm()
+
     /** Runs a turn. Blocks: call it off the main thread. `{"outcome":"answered|parked"}` or `{"error"}`. */
     @JvmStatic
     external fun submit(text: String, requestId: String): String

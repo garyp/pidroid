@@ -8,7 +8,10 @@ import java.io.IOException
 
 /** Debug-build hooks around the core's init. */
 object DebugHooks {
-    private var mock: MockServer? = null
+    /** The in-app mock provider, once [beforeInit] started it. */
+    @Volatile
+    var mock: MockServer? = null
+        private set
 
     /** Why the in-app mock is not running, or null when it is. */
     @Volatile

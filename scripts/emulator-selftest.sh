@@ -1,27 +1,36 @@
 #!/usr/bin/env bash
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
-#   scripts/emulator-selftest.sh <suite>        # `all` or a suite name, e.g. `core`
+#   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
+#   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
 # with it installed, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
-# Exits non-zero on any FAIL, on a missing DONE line, or after 25 minutes.
+# `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
+# `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
+# not a test). Exits non-zero on any FAIL, on a missing DONE line, on a crash of the app
+# (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME (and the toolchain in android/README.md) and RUN_CLOUD_API_KEY; in a
 # Claude cloud session the proxy injects the real key, so a dummy one is set (CLAUDE.md).
 set -euo pipefail
 
+AFTER_TERMINATE=
+if [ "${1:-}" = "--after-terminate" ]; then
+  AFTER_TERMINATE=1
+  shift
+fi
 if [ $# -ne 1 ]; then
-  echo "usage: $0 <suite>" >&2
+  echo "usage: $0 [--after-terminate] <suite>" >&2
   exit 2
 fi
 SUITE="$1"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUNCLOUD_VERSION=0.2.232
 RUNCLOUD_DIR="${RUNCLOUD_DIR:-$HOME/.cache/pidroid-runcloud}"
-TIMEOUT_S=$((25 * 60)) # from the script's start ($SECONDS)
+TIMEOUT_S=$((25 * 60)) # from the launch
 PACKAGE=app.pidroid.debug
 
 if [ -f /root/.ccr/ca-bundle.crt ]; then
@@ -50,7 +59,8 @@ ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" | node -e '
 echo "asset $ASSET" >&2
 
 echo "== create the emulator ==" >&2
-EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --json | node -e '
+# The default inactivity timeout (60 s) ends the session while a test waits for an alarm.
+EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inactivity-timeout 10m --json | node -e '
   const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
   const id = j.id ?? j.sessionId ?? j.session?.id;
   if (!id) { console.error("no session id in " + JSON.stringify(j)); process.exit(1); }
@@ -64,9 +74,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+LAUNCHED=$SECONDS
 "$RC" android launch-app "$EMU" "$PACKAGE" >&2
 # Let the process start (the core init and the mock) before the deep link.
 sleep 5
+if [ -n "$AFTER_TERMINATE" ]; then
+  echo "== terminate and launch again ==" >&2
+  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
+  sleep 2
+  "$RC" android launch-app "$EMU" "$PACKAGE" >&2
+  sleep 5
+fi
 "$RC" android open-url --id "$EMU" "pidroid-debug://selftest/$SUITE" >&2
 
 echo "== follow logcat (PidroidTest) ==" >&2
@@ -88,6 +106,11 @@ FILTER='
     const m = /\sPidroidTest\s*: (.*)$/.exec(text);
     if (m) console.log(m[1]);
     else if (tag === "PidroidTest") console.log(text);
+    // A crash of the app: the Java runtime ("FATAL EXCEPTION" then "Process: <pkg>, PID: n")
+    // or a native fatal signal ("Fatal signal ... (<pkg>)", debuggerd ">>> <pkg> <<<").
+    else if (/Process: app\.pidroid\.debug, PID/.test(text) ||
+             /Fatal signal .*\(app\.pidroid\.debug\)/.test(text) ||
+             />>> app\.pidroid\.debug <<</.test(text)) console.log("CRASH " + text.trim());
   }'
 PRINTED=0
 STREAM_ENDED=
@@ -96,23 +119,43 @@ while :; do
   tail -n +$((PRINTED + 1)) "$LOG"
   PRINTED=$(wc -l <"$LOG")
   grep -q 'SELFTEST DONE' "$LOG" && break
+  if grep -q '^CRASH ' "$LOG"; then
+    sleep 3 # the rest of the crash report
+    node -e "$FILTER" "$RAW" >"$LOG"
+    tail -n +$((PRINTED + 1)) "$LOG"
+    echo "FAILED: $PACKAGE crashed" >&2
+    kill "$LOGS_PID" 2>/dev/null || true
+    exit 1
+  fi
   if ! kill -0 "$LOGS_PID" 2>/dev/null; then
     STREAM_ENDED=1
     break
   fi
-  [ "$SECONDS" -ge "$TIMEOUT_S" ] && break
+  # The follower does not notice a session that ended (say an idle timeout): ask every 30 s.
+  if [ $((SECONDS % 30)) -lt 5 ] && "$RC" android get "$EMU" --json | node -e '
+      const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
+      process.exit(j.releasedAt ? 0 : 1);'; then
+    echo "FAILED: the emulator session ended" >&2
+    STREAM_ENDED=1
+    break
+  fi
+  [ $((SECONDS - LAUNCHED)) -ge "$TIMEOUT_S" ] && break
   sleep 5
 done
 kill "$LOGS_PID" 2>/dev/null || true
 wait "$LOGS_PID" 2>/dev/null || true
 
+if [ -n "$AFTER_TERMINATE" ]; then
+  echo "== the exit record after terminate-app ==" >&2
+  grep '^last exit:' "$LOG" | head -1 >&2 || echo "no last exit: line" >&2
+fi
 DONE="$(grep -o 'SELFTEST DONE passed=[0-9]* failed=[0-9]*' "$LOG" | tail -1 || true)"
 if [ -z "$DONE" ]; then
   if [ -n "$STREAM_ENDED" ]; then
     echo "FAILED: the log stream ended without SELFTEST DONE; its last lines:" >&2
     tail -n 20 "$RAW" >&2
   else
-    echo "FAILED: no SELFTEST DONE within $TIMEOUT_S s" >&2
+    echo "FAILED: no SELFTEST DONE within $TIMEOUT_S s of the launch" >&2
   fi
   exit 1
 fi

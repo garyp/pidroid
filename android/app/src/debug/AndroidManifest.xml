@@ -8,6 +8,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <!-- Kept: run.cloud's `open-url` (no adb there) resolves only BROWSABLE
+                     activities; without it, it answers 422 "No Android app is registered". -->
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="pidroid-debug" android:host="selftest" />
             </intent-filter>

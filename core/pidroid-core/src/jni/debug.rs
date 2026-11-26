@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::{entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
-use crate::broker::{GrantScope, GrantSpec, Target};
+use crate::broker::{Clock, GrantScope, GrantSpec, SystemClock, Target};
 use crate::conformance;
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
@@ -79,6 +79,12 @@ struct TurnArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ClockArgs {
+    at_ms: u64,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GrantArgs {
     capability: String,
@@ -99,12 +105,19 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),
         "storageConformance" => {
             let a: StorageArgs = parse(op, args)?;
-            core()?
+            let v = core()?
                 .rt
-                .block_on(conformance::run_storage_conformance(&a.dir, a.source))
+                .block_on(conformance::run_storage_conformance(&a.dir, a.source))?;
+            conformance::check_storage_result(&v).map(|summary| json!({ "summary": summary }))
         }
         "envConformance" => env_conformance(core()?, &parse::<SourceArgs>(op, args)?.source),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
+        "transcript" => transcript(core()?),
+        "clockOffset" => {
+            // What the budget's local day uses (Q9): bionic's `localtime_r`, asked on every call.
+            let at_ms = parse::<ClockArgs>(op, args)?.at_ms;
+            Ok(json!({ "offsetSecs": SystemClock.local_offset_secs(at_ms) }))
+        }
         "status" => {
             let core = core()?;
             serde_json::from_str(&status_json(&core.app, &core.app.status()))
@@ -198,6 +211,19 @@ fn turn(core: &Core, text: &str) -> Result<Value, String> {
             .map_err(|e| e.to_string())?;
         Ok(json!({ "outcome": outcome, "transcript": transcript }))
     })
+}
+
+/// The running agent's transcript: `{"transcript": [[role, text]]}`.
+fn transcript(core: &Core) -> Result<Value, String> {
+    let transcript = core
+        .rt
+        .block_on(
+            core.app
+                .with_agent(async |agent: &Agent| agent.transcript().await),
+        )
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(json!({ "transcript": transcript }))
 }
 
 /// An allow grant of `capability` with scope `Always` and target `FsPrefix(path)` (Q8).

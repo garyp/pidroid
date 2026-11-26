@@ -3,6 +3,14 @@
 
     <!-- Egress to the model provider (and, in the debug build, the in-app mock on 127.0.0.1). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The lifecycle (spec §7.1): the specialUse foreground service, the wakelock, the exact
+         heartbeat alarm, re-arming it after boot, and the service's notification. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- No backup and no device transfer: the data key is wrapped by this device's Keystore,
          and an old secrets.sealed must not come back through a restore. -->
@@ -19,5 +27,23 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Started and stopped only by the wake plan Rust computes (Waker). -->
+        <service
+            android:name=".lifecycle.AgentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs the user's on-device AI agent tasks while they are active or due within 2 minutes" />
+        </service>
+        <!-- The heartbeat alarm (an explicit PendingIntent) and BOOT_COMPLETED (sent by the
+             system, which reaches a receiver that is not exported). -->
+        <receiver
+            android:name=".lifecycle.PlatformReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

@@ -1,13 +1,22 @@
 package app.pidroid.debug
 
+import android.app.ActivityManager
+import android.app.ApplicationStartInfo
 import android.content.Context
+import android.content.Intent
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import app.pidroid.DebugHooks
 import app.pidroid.core.Native
+import app.pidroid.lifecycle.AgentService
+import app.pidroid.lifecycle.PlatformReceiver
+import app.pidroid.lifecycle.Waker
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -23,12 +32,17 @@ object SelfTest {
     private const val TAG = "PidroidTest"
     /** The self-tests' own Keystore alias (Q1); the app's `pidroid-secrets-wrap-v1` is never touched. */
     private const val PROBE_ALIAS = "pidroid-selftest-wrap"
-    /** Durable's storage suite: the cases the Linux run passes. */
-    private const val STORAGE_CASES = 33
+    /** The dummy provider key of every self-test; never a real key. */
+    private const val TEST_KEY = "test-key"
+    /** The spec §4 recovery target after a kill (outside Doze), from the kill to the answer. */
+    private const val RECOVERY_MS = 90_000L
 
     private class Skip(reason: String) : Exception(reason)
 
-    private class Ctx(val context: Context) {
+    /** The results so far of the run in progress. */
+    private class Counts(var passed: Int = 0, var failed: Int = 0)
+
+    private class Ctx(val context: Context, val counts: Counts = Counts()) {
         val scratch = File(context.cacheDir, "selftest")
 
         /** A fresh, empty scratch directory `name`. */
@@ -48,6 +62,14 @@ object SelfTest {
             "storage_conformance" to ::storageConformance,
             "env_conformance" to ::envConformance,
             "turn_against_mock" to ::turnAgainstMock,
+        ),
+        "lifecycle" to listOf(
+            "active_turn_arms_heartbeat" to ::activeTurnArmsHeartbeat,
+            "idle_stops_service" to ::idleStopsService,
+            "clock_matches_platform" to ::clockMatchesPlatform,
+            "boot_rearms_alarm" to ::bootRearmsAlarm,
+            // Last: it ends the process; the next start finishes it (resumePending).
+            "kill_resume_via_alarm" to ::killResumeViaAlarm,
         ),
     )
 
@@ -69,54 +91,91 @@ object SelfTest {
         }
     }
 
+    private fun pendingFile(context: Context) = File(context.filesDir, "selftest/pending.json")
+
     /**
-     * Resumes a run that ended its own process: `filesDir/selftest/pending.json` (`{"suite"}`),
-     * written by a test before it kills the process, is removed and its suite run again in the
-     * background. No test in suite `core` writes one.
+     * Finishes a run that ended its own process: `filesDir/selftest/pending.json`
+     * (`{"suite","test","passed","failed",...}`), written by [test] before it killed the
+     * process, is removed, the test's continuation runs in the background, and the run's
+     * `SELFTEST DONE` line follows (counting the results logged before the kill).
      */
     fun resumePending(context: Context) {
-        val pending = File(context.filesDir, "selftest/pending.json")
+        val pending = pendingFile(context)
         if (!pending.exists()) return
-        val suite = try {
-            JSONObject(pending.readText()).getString("suite")
+        val state = try {
+            JSONObject(pending.readText())
         } catch (e: Exception) {
             Log.e(TAG, "FAIL resume: unreadable ${pending.path}: $e")
             null
         } finally {
             pending.delete()
         }
-        if (suite != null) {
-            Log.i(TAG, "INFO resume: suite $suite")
-            thread(name = "selftest-resume") { run(context, suite) }
+        val test = state?.optString("test")
+        val continuation = continuations[test]
+        if (state == null || continuation == null) {
+            Log.e(TAG, "FAIL resume: no continuation for $state")
+            Log.i(TAG, "SELFTEST DONE passed=${state?.optInt("passed") ?: 0} failed=${(state?.optInt("failed") ?: 0) + 1}")
+            return
+        }
+        Log.i(TAG, "INFO resume: $test (suite ${state.optString("suite")})")
+        thread(name = "selftest-resume") {
+            if (!running.compareAndSet(false, true)) return@thread
+            try {
+                logLastExit(context)
+                val ctx = Ctx(context.applicationContext, Counts(state.getInt("passed"), state.getInt("failed")))
+                runTest(ctx, test!!) { continuation(ctx, state) }
+                Log.i(TAG, "SELFTEST DONE passed=${ctx.counts.passed} failed=${ctx.counts.failed}")
+            } finally {
+                running.set(false)
+            }
         }
     }
 
+    /** The second half of each test that kills its process, by test name. */
+    private val continuations: Map<String, (Ctx, JSONObject) -> Unit> = mapOf(
+        "kill_resume_via_alarm" to ::killResumeContinued,
+    )
+
     private fun runSuite(ctx: Ctx, suite: String): String {
         val tests = if (suite == "all") suites.values.flatten() else suites[suite]
-        var passed = 0
-        var failed = 0
+        val counts = ctx.counts
+        logLastExit(ctx.context)
         if (tests == null) {
             Log.e(TAG, "FAIL $suite: unknown suite (known: all, ${suites.keys.joinToString()})")
-            failed++
+            counts.failed++
         } else {
             Log.i(TAG, "INFO start: suite $suite, ${tests.size} tests, core ${Native.status()}")
             for ((name, test) in tests) {
-                val t0 = System.nanoTime()
-                try {
-                    test(ctx)
-                    Log.i(TAG, "PASS $name (${(System.nanoTime() - t0) / 1_000_000} ms)")
-                    passed++
-                } catch (e: Skip) {
-                    Log.i(TAG, "SKIP $name: ${e.message}")
-                } catch (e: Throwable) {
-                    Log.e(TAG, "FAIL $name: ${oneLine(e)}")
-                    failed++
-                }
+                runTest(ctx, name) { test(ctx) }
             }
         }
-        val done = "SELFTEST DONE passed=$passed failed=$failed"
+        val done = "SELFTEST DONE passed=${counts.passed} failed=${counts.failed}"
         Log.i(TAG, done)
         return done
+    }
+
+    private fun runTest(ctx: Ctx, name: String, test: () -> Unit) {
+        val t0 = System.nanoTime()
+        try {
+            test()
+            Log.i(TAG, "PASS $name (${(System.nanoTime() - t0) / 1_000_000} ms)")
+            ctx.counts.passed++
+        } catch (e: Skip) {
+            Log.i(TAG, "SKIP $name: ${e.message}")
+        } catch (e: Throwable) {
+            Log.e(TAG, "FAIL $name: ${oneLine(e)}")
+            ctx.counts.failed++
+        }
+    }
+
+    /**
+     * The newest exit record of this app (Q7: a record for the README, not a test), logged at
+     * every run start as `last exit: reason=<n> <description>`.
+     */
+    private fun logLastExit(context: Context) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val last = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
+        Log.i(TAG, if (last == null) "last exit: none" else "last exit: reason=${last.reason} ${last.description}")
     }
 
     private fun oneLine(e: Throwable): String =
@@ -183,11 +242,8 @@ object SelfTest {
             "storageConformance",
             JSONObject().put("dir", dir.path).put("source", ctx.asset("conformance.mjs")),
         )
-        val passed = out.getInt("passed")
-        val failed = out.getJSONArray("failed")
-        info("storage_conformance", "$passed passed, ${failed.length()} failed")
-        check(failed.length() == 0) { "${failed.length()} failed: $failed" }
-        check(passed == STORAGE_CASES) { "$passed passed, not $STORAGE_CASES" }
+        // Checked in Rust with conformance::check_storage_result, as on Linux.
+        info("storage_conformance", out.getString("summary"))
     }
 
     /** Durable's `ExecutionEnv` suite on Android (1a R-d), checked exactly as on Linux. */
@@ -205,10 +261,7 @@ object SelfTest {
 
     /** A turn with the dummy key, answered by the in-app mock through the bytecode bundle. */
     private fun turnAgainstMock(ctx: Ctx) {
-        DebugHooks.mockError?.let { throw IllegalStateException(it) }
-        val stored = JSONObject(Native.setProviderKey("test-key"))
-        check(!stored.has("error")) { "setProviderKey: ${stored.getString("error")}" }
-        check(stored.optString("status") == "running") { "after setProviderKey: $stored" }
+        storeTestKey()
         val out = call("turn", JSONObject().put("text", "hello"))
         check(out.getString("outcome") == "answered") { "turn: $out" }
         val transcript = out.getJSONArray("transcript")
@@ -216,6 +269,192 @@ object SelfTest {
         check(last.getString(0) == "assistant" && last.getString(1) == "Hello there.") {
             "last transcript entry: $last"
         }
+    }
+
+    /** Stores the dummy key (the mock must be up) and checks the agent runs. */
+    private fun storeTestKey() {
+        DebugHooks.mockError?.let { throw IllegalStateException(it) }
+        val stored = JSONObject(Native.setProviderKey(TEST_KEY))
+        check(!stored.has("error")) { "setProviderKey: ${stored.getString("error")}" }
+        check(stored.optString("status") == "running") { "after setProviderKey: $stored" }
+    }
+
+    private fun mock(): MockServer =
+        DebugHooks.mock ?: throw IllegalStateException(DebugHooks.mockError ?: "the mock is not running")
+
+    /** Polls [cond] every 100 ms for up to [ms]; throws naming [what] if it never holds. */
+    private fun waitFor(ms: Long, what: String, cond: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + ms
+        while (!cond()) {
+            check(SystemClock.elapsedRealtime() < end) { "no $what within $ms ms" }
+            Thread.sleep(100)
+        }
+    }
+
+    private fun transcript(): List<List<String>> {
+        val t = call("transcript").getJSONArray("transcript")
+        return (0 until t.length()).map { t.getJSONArray(it).strings() }
+    }
+
+    // --- suite lifecycle (spec §7.1) ---
+
+    /**
+     * During a stalled turn the service runs, the wakelock is held and the heartbeat alarm is
+     * armed ~60 s ahead.
+     */
+    private fun activeTurnArmsHeartbeat(ctx: Ctx) {
+        storeTestKey()
+        mock().stallArmed.set(true)
+        var out: JSONObject? = null
+        var error: Throwable? = null
+        val turn = thread(name = "selftest-stalled-turn") {
+            try {
+                out = call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+            } catch (e: Throwable) {
+                error = e
+            }
+        }
+        try {
+            waitFor(8_000, "service, wakelock and alarm during the turn") {
+                AgentService.running && Waker.wakelockHeld() && Waker.armedAtMs(ctx.context) != null
+            }
+            val ahead = Waker.armedAtMs(ctx.context)!! - System.currentTimeMillis()
+            info("active_turn_arms_heartbeat", "alarm armed ${ahead} ms ahead")
+            check(ahead in 59_000..61_000) { "the alarm is ${ahead} ms ahead, not ~60 s" }
+        } finally {
+            turn.join(MockServer.STALL_MS + 20_000)
+        }
+        error?.let { throw it }
+        check(out?.getString("outcome") == "answered") { "turn: $out" }
+    }
+
+    /** After an answered turn, nothing is due: the service stops and the alarm is cancelled. */
+    private fun idleStopsService(ctx: Ctx) {
+        storeTestKey()
+        val out = call("turn", JSONObject().put("text", "hello"))
+        check(out.getString("outcome") == "answered") { "turn: $out" }
+        waitFor(5_000, "stopped service, released wakelock and no alarm") {
+            !AgentService.running && !Waker.wakelockHeld() && !Waker.isArmed(ctx.context)
+        }
+    }
+
+    /**
+     * Q9, Review Focus 4: Rust's offset (bionic `localtime_r`, what the budget's local day
+     * uses) equals Kotlin's `TimeZone.getDefault()`, now and half a year on (the other side of
+     * any DST change).
+     */
+    private fun clockMatchesPlatform(ctx: Ctx) {
+        val now = System.currentTimeMillis()
+        val zone = TimeZone.getDefault()
+        for (at in listOf(now, now + 182L * 24 * 3_600_000)) {
+            val rust = call("clockOffset", JSONObject().put("atMs", at)).getInt("offsetSecs")
+            val kotlin = zone.getOffset(at) / 1000
+            check(rust == kotlin) { "at $at: Rust offset $rust s, Kotlin ${zone.id} $kotlin s" }
+        }
+        info("clock_matches_platform", "zone ${zone.id}, offset ${zone.getOffset(now) / 1000} s")
+    }
+
+    /**
+     * Q13: an alarm stored in prefs `waker` is armed again by `BOOT_COMPLETED`, deterministic:
+     * arm, cancel, put the time back in the prefs (as a reboot leaves them), deliver the boot.
+     */
+    private fun bootRearmsAlarm(ctx: Ctx) {
+        val app = ctx.context
+        val at = System.currentTimeMillis() + 10 * 60_000
+        try {
+            Waker.apply(app, false, -1, at)
+            check(Waker.armedAtMs(app) == at) { "armed at ${Waker.armedAtMs(app)}, not $at" }
+            Waker.apply(app, false, -1, -1)
+            check(!Waker.isArmed(app)) { "still armed after the cancel" }
+            app.getSharedPreferences("waker", Context.MODE_PRIVATE).edit().putLong("alarmAtMs", at).commit()
+            PlatformReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            check(Waker.isArmed(app)) { "BOOT_COMPLETED did not arm the alarm" }
+            check(Waker.armedAtMs(app) == at) { "re-armed at ${Waker.armedAtMs(app)}, not $at" }
+        } finally {
+            Waker.apply(app, false, -1, -1)
+        }
+    }
+
+    /**
+     * Kill mid-turn, recovered by the heartbeat alarm. Starts a stalled turn, goes to the home
+     * screen, waits 3 s, writes `pending.json` and kills the process; [killResumeContinued]
+     * runs at the next start.
+     */
+    private fun killResumeViaAlarm(ctx: Ctx) {
+        storeTestKey()
+        val before = transcript().size
+        val pending = pendingFile(ctx.context)
+        pending.parentFile!!.mkdirs()
+        val state = JSONObject()
+            .put("suite", "lifecycle")
+            .put("test", "kill_resume_via_alarm")
+            .put("passed", ctx.counts.passed)
+            .put("failed", ctx.counts.failed)
+            .put("before", before)
+        try {
+            mock().stallArmed.set(true)
+            thread(name = "selftest-killed-turn") {
+                try {
+                    call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "the turn to be killed ended: $e")
+                }
+            }
+            // Home first: a process killed under a visible activity is restarted at once to
+            // show it again (start reason LAUNCHER); in the background only the alarm brings
+            // it back.
+            ctx.context.startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            Thread.sleep(3_000)
+            check(AgentService.running && Waker.isArmed(ctx.context)) {
+                "before the kill: service running ${AgentService.running}, alarm armed ${Waker.isArmed(ctx.context)}"
+            }
+            val killedAt = System.currentTimeMillis()
+            pending.writeText(state.put("killedAtMs", killedAt).toString())
+            info("kill_resume_via_alarm", "killing the process mid-turn; alarm due in ${Waker.armedAtMs(ctx.context)!! - killedAt} ms")
+            Process.killProcess(Process.myPid())
+            Thread.sleep(10_000)
+            error("the process survived killProcess")
+        } catch (e: Throwable) {
+            pending.delete()
+            throw e
+        }
+    }
+
+    /**
+     * After the kill: this process was started by the alarm; the core resumes the turn on its
+     * own. Waits for `running`, the answer and an idle wake, then checks the transcript gained
+     * exactly the stalled message and its answer, all within [RECOVERY_MS] of the kill.
+     */
+    private fun killResumeContinued(ctx: Ctx, state: JSONObject) {
+        val killedAt = state.getLong("killedAtMs")
+        val before = state.getInt("before")
+        val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+        val am = ctx.context.getSystemService(ActivityManager::class.java)
+        val start = am.getHistoricalProcessStartReasons(1).firstOrNull()
+        info("kill_resume_via_alarm", "process started ${startedAt - killedAt} ms after the kill; start reason ${start?.reason}")
+        start?.let {
+            check(it.reason == ApplicationStartInfo.START_REASON_ALARM) { "process start reason ${it.reason}, not the alarm" }
+        }
+        waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
+        val want = listOf(listOf("user", MockServer.STALL_MARKER), listOf("assistant", "Hello there."))
+        var added: List<List<String>> = emptyList()
+        waitFor(60_000, "answer to the interrupted turn") {
+            added = transcript().drop(before)
+            added.any { it.firstOrNull() == "assistant" }
+        }
+        val answeredAt = System.currentTimeMillis()
+        check(added == want) { "transcript since the kill test: $added, not $want" }
+        waitFor(10_000, "idle wake after the answer") {
+            val plan = JSONObject(Native.status()).optJSONObject("plan")
+            plan != null && !plan.getBoolean("service") && !AgentService.running
+        }
+        info(
+            "kill_resume_via_alarm",
+            "restart to answered ${answeredAt - startedAt} ms; kill to answered ${answeredAt - killedAt} ms",
+        )
+        check(answeredAt - killedAt < RECOVERY_MS) { "recovered ${answeredAt - killedAt} ms after the kill, not within $RECOVERY_MS" }
     }
 
     private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
