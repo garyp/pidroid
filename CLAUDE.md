@@ -19,3 +19,10 @@
 - run.cloud Android emulators run Android 16 (API 36, `sdk_gphone64_x86_64`, checked 2026-11-25).
   An APK with a higher minSdk fails to install, and run.cloud reports that failure as a
   misleading `api_origin_unavailable` error and ends the session (seen via the MCP `install_app` tool).
+
+## Pre-release data policy
+
+- PiDroid v2 has no users and no data to preserve. Write no backwards-compatibility or migration
+  code. On a breaking change to any stored format (databases, sealed files, data-dir layout),
+  bump the version, refuse to open older data with a clear "delete the data dir" error, and
+  start from scratch. Keep one current schema, not a chain of migrations.
