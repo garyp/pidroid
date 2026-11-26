@@ -581,9 +581,12 @@ impl Agent {
     /// or closed by a failed restart) has no harness left to close. Every step runs even when
     /// an earlier one fails, and the first failure is returned; storage still in use then
     /// keeps the directory locked until its last owner is gone.
-    pub async fn close(self) -> Result<(), AgentError> {
+    pub async fn close(mut self) -> Result<(), AgentError> {
         // No recovery may start after this; one under way finishes in its own task first.
+        // Waited for, since the task holds the `Diag` (and through its policy store, the
+        // data directory) until it is dropped.
         self.recovery.abort();
+        let _ = (&mut self.recovery).await;
         let mut p = self.parts.write().await;
         let closed = if p.sqlite.is_none() {
             Ok(())
@@ -767,7 +770,8 @@ async fn restart(
 
 /// The storage recovery task: for each attempt [`Diag`] makes due, waits its backoff, then
 /// restarts the parts and reports the boot's outcome. Holds the agent only weakly between
-/// attempts, so it never keeps the data directory open; ends when the agent is gone.
+/// attempts; `diag` (whose policy store holds the data directory) goes when the task is
+/// aborted, at the agent's close or drop.
 async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
     loop {
         let attempt = diag.attempt_due().await;

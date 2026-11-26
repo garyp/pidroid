@@ -12,7 +12,8 @@
 //! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
 //! `<dir>/keys/secret.key`). When `ANTHROPIC_API_KEY` is set and not empty, it is imported as
 //! that secret before the agent starts. Both commands print the transcript as JSON lines
-//! (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for
+//! (`{"role": ..., "text": ...}`); a turn that parks (waiting on an approval) then prints
+//! `{"status":"parked"}`. `--origin-rewrite` sends requests for
 //! `https://api.anthropic.com` to another origin (a loopback mock); it needs a build with the
 //! `test-hooks` feature and is refused otherwise.
 //!
@@ -34,7 +35,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pidroid_core::agent::{store_provider_key, Agent, AgentConfig};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::broker::{local_day, SystemClock};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
@@ -243,22 +244,28 @@ async fn run(args: Args) -> Result<(), String> {
         cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to)];
     }
     let agent = Agent::start(cfg).await.map_err(|e| format!("start: {e}"))?;
-    match &args.command {
-        Command::Turn { text, request_id } => agent
-            .submit(text, request_id)
-            .await
-            .map(|_| ())
-            .map_err(|e| format!("turn: {e}"))?,
-        Command::Resume => agent
-            .resume()
-            .await
-            .map(|_| ())
-            .map_err(|e| format!("resume: {e}"))?,
+    // Every path closes the agent; the command's own error wins over a close error.
+    let res = drive(&agent, &args.command).await;
+    let closed = agent.close().await.map_err(|e| format!("close: {e}"));
+    res.and(closed)
+}
+
+/// Runs an agent command and prints its output.
+async fn drive(agent: &Agent, command: &Command) -> Result<(), String> {
+    let parked = match command {
+        Command::Turn { text, request_id } => {
+            let outcome = agent
+                .submit(text, request_id)
+                .await
+                .map_err(|e| format!("turn: {e}"))?;
+            outcome == SubmitOutcome::Parked
+        }
+        Command::Resume => {
+            agent.resume().await.map_err(|e| format!("resume: {e}"))?;
+            false
+        }
         Command::Usage => {
-            let usage = agent.usage().await;
-            let closed = agent.close().await.map_err(|e| format!("close: {e}"));
-            let usage = usage.map_err(|e| format!("usage: {e}"))?;
-            closed?;
+            let usage = agent.usage().await.map_err(|e| format!("usage: {e}"))?;
             let day = local_day(&SystemClock);
             println!("{}", json!({ "day": day, "usage": usage }));
             return Ok(());
@@ -266,15 +273,19 @@ async fn run(args: Args) -> Result<(), String> {
         Command::Budget | Command::Export { .. } | Command::Restore { .. } => {
             unreachable!("handled without an agent")
         }
-    }
+    };
     let transcript = agent
         .transcript()
         .await
         .map_err(|e| format!("transcript: {e}"))?;
     for (role, text) in transcript {
-        println!("{}", serde_json::json!({ "role": role, "text": text }));
+        println!("{}", json!({ "role": role, "text": text }));
     }
-    agent.close().await.map_err(|e| format!("close: {e}"))
+    if parked {
+        // The turn waits on an approval (or a later sleep): answer it, then `resume`.
+        println!("{}", json!({ "status": "parked" }));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

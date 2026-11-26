@@ -45,7 +45,8 @@ let root: Conversation | undefined;
 let telemetry: { store: SqliteTelemetry; db: SqliteDatabase } | undefined;
 /** The settings the Harness was opened with (read by `settingsForTest`). */
 let settings: HarnessSettings | undefined;
-const reports: Report[] = [];
+/** Highest `restarts` among the `task_interrupted` reports since boot (tasks ended for crashes). */
+let interruptedRestarts = 0;
 /** Highest `restarts` among the live task records right after `Harness.open` recovered them. */
 let bootRestarts = 0;
 
@@ -277,11 +278,11 @@ export async function debugAbort(): Promise<void> {
 }
 
 /**
- * Kept for `restartCount`, and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
+ * Counted for `restartCount` (a `task_interrupted` one), and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
  * storage on `storage_failed`. The error crosses as its message.
  */
 function onReport(r: Report): void {
-  reports.push(r);
+  if (r.kind === "task_interrupted") interruptedRestarts = Math.max(interruptedRestarts, r.restarts);
   const { error, ...info } = r;
   const report = { ...info, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
   hostCall("diag_report", { report }).catch(() => {});
@@ -294,9 +295,7 @@ export function settingsForTest(): HarnessSettings | undefined {
 
 export async function restartCount(): Promise<number> {
   const { harness } = booted();
-  let n = Math.max(bootRestarts, await liveRestarts(harness));
-  for (const r of reports) if (r.kind === "task_interrupted") n = Math.max(n, r.restarts);
-  return n;
+  return Math.max(bootRestarts, interruptedRestarts, await liveRestarts(harness));
 }
 
 /**

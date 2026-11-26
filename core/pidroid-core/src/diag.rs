@@ -34,6 +34,11 @@ pub const STORAGE_ATTEMPTS: u8 = 3;
 pub const REPORT_RING: i64 = 10_000;
 /// Longest `error` text of a stored report, in bytes (longer ones are cut).
 pub const REPORT_ERROR_MAX: usize = 4 * 1024;
+/// Longest stored report, serialized, in bytes: a larger one is stored as its `kind` and the
+/// start of its `error` only, marked `"truncated": true`.
+pub const REPORT_MAX: usize = 8 * 1024;
+/// Longest `kind` of a stored report, in bytes.
+const REPORT_KIND_MAX: usize = 64;
 
 /// Where the agent's storage stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,14 +115,25 @@ impl Diag {
         HashMap::from([("diag_report".to_string(), f)])
     }
 
-    /// Stores `report` (its `error` cut to [`REPORT_ERROR_MAX`] bytes); a `storage_failed`
-    /// one starts recovery.
+    /// Stores `report` (its `error` cut to [`REPORT_ERROR_MAX`] bytes, the whole capped at
+    /// [`REPORT_MAX`]); a `storage_failed` one starts recovery.
     pub fn report(&self, report: &Value) -> Result<(), PolicyError> {
         let mut report = report.clone();
         if let Some(Value::String(error)) = report.get_mut("error") {
             truncate_utf8(error, REPORT_ERROR_MAX);
         }
-        let kind = report["kind"].as_str().unwrap_or("unknown");
+        let mut kind = report["kind"].as_str().unwrap_or("unknown").to_string();
+        truncate_utf8(&mut kind, REPORT_KIND_MAX);
+        if let Some(o) = report.as_object_mut() {
+            o.insert("kind".into(), json!(kind));
+        }
+        if report.to_string().len() > REPORT_MAX {
+            // Escaping can grow a string up to 6 times, so 1 KiB of error always fits.
+            let mut error = report["error"].as_str().unwrap_or_default().to_string();
+            truncate_utf8(&mut error, REPORT_MAX / 8);
+            report = json!({"kind": kind, "error": error, "truncated": true});
+        }
+        let kind = kind.as_str();
         let stored = self.policy.add_report(kind, &report);
         if kind == "storage_failed" {
             let reason = report["error"].as_str().unwrap_or("storage failed");
@@ -291,9 +307,11 @@ fn truncate_utf8(s: &mut String, max: usize) {
 mod tests {
     use super::*;
 
-    fn diag() -> Arc<Diag> {
-        let dir = tempfile::tempdir().unwrap().keep();
-        Diag::new(PolicyStore::open(&dir.join("policy.db")).unwrap(), "h.db")
+    /// A diag over a fresh `policy.db` in the returned directory (removed when dropped).
+    fn diag() -> (tempfile::TempDir, Arc<Diag>) {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        (dir, Diag::new(policy, "h.db"))
     }
 
     fn storage_failed(d: &Diag) {
@@ -303,7 +321,7 @@ mod tests {
 
     #[test]
     fn failed_boots_count_as_attempts() {
-        let d = diag();
+        let (_dir, d) = diag();
         storage_failed(&d);
         assert_eq!(d.state(), AgentState::Recovering { attempt: 1 });
         // A report from the boot under way is not another failure.
@@ -327,7 +345,7 @@ mod tests {
 
     #[test]
     fn only_a_commit_while_running_resets() {
-        let d = diag();
+        let (_dir, d) = diag();
         storage_failed(&d);
         // A recovery boot's commit does not reset the count.
         d.committed(true);
@@ -342,7 +360,7 @@ mod tests {
 
     #[test]
     fn failure_during_resolved_boot_counts() {
-        let d = diag();
+        let (_dir, d) = diag();
         storage_failed(&d);
         d.boot_started();
         // Storage fails during the boot, yet the boot call resolves.
@@ -359,7 +377,7 @@ mod tests {
 
     #[test]
     fn report_error_is_cut() {
-        let d = diag();
+        let (_dir, d) = diag();
         let long = "é".repeat(REPORT_ERROR_MAX);
         d.report(&json!({"kind": "task_error", "error": long}))
             .unwrap();
@@ -370,8 +388,31 @@ mod tests {
     }
 
     #[test]
+    fn whole_report_is_capped() {
+        let (_dir, d) = diag();
+        let big = "x".repeat(4 * REPORT_MAX);
+        let ctl = "\u{1}".repeat(REPORT_ERROR_MAX);
+        d.report(&json!({"kind": "k".repeat(500), "error": ctl, "detail": big}))
+            .unwrap();
+        let stored = &d.reports(1).unwrap()[0];
+        assert!(
+            stored.to_string().len() <= REPORT_MAX,
+            "{}",
+            stored.to_string().len()
+        );
+        assert_eq!(stored["truncated"], true);
+        assert_eq!(stored["kind"].as_str().unwrap().len(), REPORT_KIND_MAX);
+        // A report under the cap is stored whole.
+        d.report(&json!({"kind": "small", "detail": "x"})).unwrap();
+        assert_eq!(
+            d.reports(1).unwrap()[0],
+            json!({"kind": "small", "detail": "x"})
+        );
+    }
+
+    #[test]
     fn watches_only_its_database() {
-        let d = diag();
+        let (_dir, d) = diag();
         assert!(d.watches("h.db"));
         assert!(!d.watches("telemetry.db"));
     }

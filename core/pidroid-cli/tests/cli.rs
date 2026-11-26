@@ -75,6 +75,40 @@ async fn turn_then_resume_print_transcript() {
     assert_eq!(server.requests().len(), 1);
 }
 
+/// A turn that parks on an approval prints its transcript, then `{"status":"parked"}`.
+#[tokio::test(flavor = "multi_thread")]
+async fn parked_turn_says_so() {
+    const TOOL_WRITE: &str =
+        include_str!("../../pidroid-core/tests/fixtures/anthropic_tool_write.sse");
+    let mut steps: Vec<Step> = TOOL_WRITE
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![steps])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let args = vec![
+        "--data".to_string(),
+        dir.path().display().to_string(),
+        "--origin-rewrite".into(),
+        server.origin(),
+        "turn".into(),
+        "write it".into(),
+    ];
+    let out = cli("test-key", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = lines(&out);
+    assert_eq!(
+        out.first(),
+        Some(&json!({"role": "user", "text": "write it"}))
+    );
+    assert_eq!(out.last(), Some(&json!({"status": "parked"})));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn missing_key_fails() {
     let dir = tempfile::tempdir().unwrap();
