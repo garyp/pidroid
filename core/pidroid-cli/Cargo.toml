@@ -11,6 +11,8 @@ test-hooks = ["pidroid-core/test-hooks"]
 pidroid-core = { path = "../pidroid-core" }
 tokio = { workspace = true }
 serde_json = { workspace = true }
+clap = { workspace = true }
+rpassword = { workspace = true }
 
 [dev-dependencies]
 # Tests drive the binary against a mock server through `--origin-rewrite`, which needs test-hooks.

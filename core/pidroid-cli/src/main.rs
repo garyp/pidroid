@@ -40,7 +40,8 @@
 //! back, `{"databases", "files", "grants": [{"capability", "mode", "scope", "target"}]}`; only
 //! with `--yes` does it then replace all data in `<dir>` (keeping `keys/`), printing the same.
 //! Both run offline (no agent may hold `<dir>`) and take the passphrase from
-//! `PIDROID_PASSPHRASE`, or else from the first line of stdin.
+//! `PIDROID_PASSPHRASE`, or else from the first line of stdin (a prompt without echo when stdin
+//! is a terminal).
 //!
 //! The terminal is the trusted channel: the runtime never sees the commands below. Each runs
 //! offline, under the data directory's lock (so not while a `turn` or `resume` holds it), and
@@ -63,12 +64,13 @@
 //!   "ext", "kind", "detail"}`. `notices`: the undismissed Inbox notices, newest first,
 //!   `{"id", "atMs", "kind", "detail"}`.
 
-use std::io::Read;
+use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, ProviderConfig, SubmitOutcome};
 use pidroid_core::broker::capability::{
     parse_capability, Capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
@@ -84,29 +86,12 @@ use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::{ApiPreset, FileKeyCipher, PlainKey, SecretStore};
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] \
-(turn <text> | resume | budget | usage | export <file> | restore <file> [--yes] | approvals list \
-| approvals answer <id> (allow|deny) [--scope once|1h|always] | grants list \
-| grants set <capability> (allow|ask|deny) [--path <p>] [--scope 1h|always] | grants revoke <id> \
-| secrets list | secrets set <name> --preset <api> --origin <o> [--provider <p>] \
-| secrets remove <name> | audit [--limit <n>] | notices)";
 /// Where `export` and `restore` read the passphrase from, before stdin.
 const PASSPHRASE_ENV: &str = "PIDROID_PASSPHRASE";
 /// How many rows `audit` prints without `--limit`.
 const DEFAULT_AUDIT_LIMIT: usize = 50;
 /// The exit code of a `turn` or `resume` that parks on approvals.
 const EXIT_PARKED: u8 = 3;
-/// Flags that take a value and belong to particular commands.
-const COMMAND_FLAGS: [&str; 7] = [
-    "--request-id",
-    "--scope",
-    "--path",
-    "--preset",
-    "--origin",
-    "--provider",
-    "--limit",
-];
-
 #[derive(Debug, PartialEq)]
 enum Command {
     Turn {
@@ -156,130 +141,274 @@ struct Args {
     command: Command,
 }
 
-/// The command-specific flags given; each command takes the ones it accepts.
-struct Flags(Vec<(String, String)>);
+/// The command line as clap sees it. Every flag is global, so it may come before or after the
+/// command words (`--request-id r turn hi`, `resume --data d`); [`parse`] then refuses a flag
+/// on a command it does not apply to, and checks what clap cannot.
+#[derive(Parser, Debug)]
+#[command(
+    name = "pidroid-cli",
+    about = "Headless PiDroid agent, and the terminal stand-in for the trusted UI",
+    disable_help_subcommand = true
+)]
+struct Cli {
+    /// The data directory (required).
+    #[arg(long, global = true, value_name = "DIR", overrides_with = "data")]
+    data: Option<PathBuf>,
+    /// Send requests for https://api.anthropic.com to this origin (test-hooks builds only).
+    #[arg(
+        long,
+        global = true,
+        value_name = "URL",
+        overrides_with = "origin_rewrite"
+    )]
+    origin_rewrite: Option<String>,
+    /// `turn`: the request ID that makes the turn idempotent (default: a fresh one).
+    #[arg(long, global = true, value_name = "ID")]
+    request_id: Option<String>,
+    /// `restore`: replace the data after checking the archive.
+    #[arg(long, global = true, overrides_with = "yes")]
+    yes: bool,
+    /// `approvals answer` (once|1h|always, default once), `grants set` (1h|always, default
+    /// always).
+    #[arg(long, global = true)]
+    scope: Option<String>,
+    /// `grants set ... allow`: the folder an fs grant covers.
+    #[arg(long, global = true, value_name = "P")]
+    path: Option<String>,
+    /// `secrets set`: the pi-ai API whose header carries the secret.
+    #[arg(long, global = true, value_name = "API")]
+    preset: Option<String>,
+    /// `secrets set`: the origin the secret is bound to.
+    #[arg(long, global = true, value_name = "O")]
+    origin: Option<String>,
+    /// `secrets set`: the provider name.
+    #[arg(long, global = true, value_name = "P")]
+    provider: Option<String>,
+    /// `audit`: how many rows (default 50).
+    #[arg(long, global = true, value_name = "N")]
+    limit: Option<usize>,
+    #[command(subcommand)]
+    command: Cmd,
+}
 
-impl Flags {
-    fn take(&mut self, flag: &str) -> Option<String> {
-        let i = self.0.iter().position(|(f, _)| f == flag)?;
-        Some(self.0.remove(i).1)
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Run a turn with this user text.
+    Turn {
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Deliver answered approvals and run until idle.
+    Resume,
+    /// Print today's model budget.
+    Budget,
+    /// Print Durable's spend for today.
+    Usage,
+    /// Write an encrypted archive of the data directory.
+    Export { file: PathBuf },
+    /// Check an archive, and with --yes replace the data with it.
+    Restore { file: PathBuf },
+    /// Pending approvals.
+    Approvals {
+        #[command(subcommand)]
+        command: ApprovalsCmd,
+    },
+    /// Grants.
+    Grants {
+        #[command(subcommand)]
+        command: GrantsCmd,
+    },
+    /// Secret bindings.
+    Secrets {
+        #[command(subcommand)]
+        command: SecretsCmd,
+    },
+    /// The newest audit rows.
+    Audit,
+    /// The undismissed Inbox notices.
+    Notices,
+}
+
+#[derive(Subcommand, Debug)]
+enum ApprovalsCmd {
+    List,
+    /// Answer approval <id>.
+    Answer {
+        id: String,
+        decision: Decision,
+    },
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum Decision {
+    Allow,
+    Deny,
+}
+
+#[derive(Subcommand, Debug)]
+enum GrantsCmd {
+    List,
+    /// Set a grant.
+    Set {
+        /// e.g. fs:/files:write or net:https://example.com.
+        capability: String,
+        /// allow, ask or deny.
+        mode: String,
+    },
+    Revoke {
+        #[arg(allow_hyphen_values = true)]
+        id: i64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SecretsCmd {
+    List,
+    /// Bind the secret <name> (value read from stdin).
+    Set {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+/// Why the command line was refused: clap's own error (it prints itself, with usage), or a
+/// check made after parsing.
+enum ParseError {
+    Clap(clap::Error),
+    Invalid(String),
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Clap(e) => write!(f, "{e}"),
+            Self::Invalid(e) => f.write_str(e),
+        }
     }
 }
 
+#[cfg(test)]
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut data = None;
-    let mut origin_rewrite = None;
-    let mut yes = false;
-    let mut flags = Flags(Vec::new());
-    let mut rest = Vec::new();
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} needs a value"));
-        match a.as_str() {
-            "--data" => data = Some(PathBuf::from(value("--data")?)),
-            "--origin-rewrite" => origin_rewrite = Some(value("--origin-rewrite")?),
-            "--yes" => yes = true,
-            f if COMMAND_FLAGS.contains(&f) => {
-                let v = value(f)?;
-                if flags.0.iter().any(|(g, _)| g == f) {
-                    return Err(format!("{f} given twice"));
-                }
-                flags.0.push((a, v));
-            }
-            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
-            _ => rest.push(a),
-        }
-    }
-    let data = data.ok_or("--data is required")?;
-    if yes && rest.first().map(String::as_str) != Some("restore") {
+    parse_cli(args).map_err(|e| e.to_string())
+}
+
+fn parse_cli(args: impl IntoIterator<Item = String>) -> Result<Args, ParseError> {
+    let argv = std::iter::once("pidroid-cli".to_string()).chain(args);
+    let cli = Cli::try_parse_from(argv).map_err(ParseError::Clap)?;
+    from_cli(cli).map_err(ParseError::Invalid)
+}
+
+/// The checks clap does not make: `--data` given, each flag on a command it applies to, and the
+/// values of the command's flags.
+fn from_cli(mut cli: Cli) -> Result<Args, String> {
+    let data = cli.data.take().ok_or("--data is required")?;
+    let name = match &cli.command {
+        Cmd::Turn { .. } => "turn",
+        Cmd::Resume => "resume",
+        Cmd::Budget => "budget",
+        Cmd::Usage => "usage",
+        Cmd::Export { .. } => "export",
+        Cmd::Restore { .. } => "restore",
+        Cmd::Approvals { command } => match command {
+            ApprovalsCmd::List => "approvals list",
+            ApprovalsCmd::Answer { .. } => "approvals answer",
+        },
+        Cmd::Grants { command } => match command {
+            GrantsCmd::List => "grants list",
+            GrantsCmd::Set { .. } => "grants set",
+            GrantsCmd::Revoke { .. } => "grants revoke",
+        },
+        Cmd::Secrets { command } => match command {
+            SecretsCmd::List => "secrets list",
+            SecretsCmd::Set { .. } => "secrets set",
+            SecretsCmd::Remove { .. } => "secrets remove",
+        },
+        Cmd::Audit => "audit",
+        Cmd::Notices => "notices",
+    };
+    if cli.yes && name != "restore" {
         return Err("--yes applies to restore only".into());
     }
-    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
-    let command = command(&words, yes, &mut flags)?;
-    if let Some((flag, _)) = flags.0.first() {
-        return Err(format!("{flag} does not apply to `{}`", words.join(" ")));
+    let given = [
+        ("--request-id", cli.request_id.is_some(), &["turn"][..]),
+        (
+            "--scope",
+            cli.scope.is_some(),
+            &["approvals answer", "grants set"],
+        ),
+        ("--path", cli.path.is_some(), &["grants set"]),
+        ("--preset", cli.preset.is_some(), &["secrets set"]),
+        ("--origin", cli.origin.is_some(), &["secrets set"]),
+        ("--provider", cli.provider.is_some(), &["secrets set"]),
+        ("--limit", cli.limit.is_some(), &["audit"]),
+    ];
+    if let Some((flag, ..)) = given
+        .iter()
+        .find(|(_, set, commands)| *set && !commands.contains(&name))
+    {
+        return Err(format!("{flag} does not apply to `{name}`"));
     }
+    let command = match cli.command {
+        Cmd::Turn { text } => Command::Turn {
+            text,
+            request_id: cli.request_id.unwrap_or_else(default_request_id),
+        },
+        Cmd::Resume => Command::Resume,
+        Cmd::Budget => Command::Budget,
+        Cmd::Usage => Command::Usage,
+        Cmd::Export { file } => Command::Export { file },
+        Cmd::Restore { file } => Command::Restore { file, yes: cli.yes },
+        Cmd::Approvals { command } => match command {
+            ApprovalsCmd::List => Command::ApprovalsList,
+            ApprovalsCmd::Answer { id, decision } => {
+                let scope = match cli.scope {
+                    Some(s) => parse_scope(&s)?,
+                    None => GrantScope::Once,
+                };
+                let answer = match decision {
+                    Decision::Allow => ApprovalAnswer::Allow(scope),
+                    Decision::Deny => ApprovalAnswer::Deny(scope),
+                };
+                Command::ApprovalsAnswer { id, answer }
+            }
+        },
+        Cmd::Grants { command } => match command {
+            GrantsCmd::List => Command::GrantsList,
+            GrantsCmd::Set { capability, mode } => {
+                Command::GrantsSet(grant_spec(&capability, &mode, cli.path, cli.scope)?)
+            }
+            GrantsCmd::Revoke { id } => Command::GrantsRevoke { id },
+        },
+        Cmd::Secrets { command } => match command {
+            SecretsCmd::List => Command::SecretsList,
+            SecretsCmd::Set { name } => {
+                let api = cli.preset.ok_or("secrets set needs --preset <api>")?;
+                let preset = ApiPreset::from_api(&api).ok_or_else(|| {
+                    format!(
+                        "unknown preset {api:?} (anthropic-messages, openai-completions or \
+                         google-generative-ai)"
+                    )
+                })?;
+                Command::SecretsSet {
+                    name,
+                    preset,
+                    origin: cli.origin.ok_or("secrets set needs --origin <origin>")?,
+                    provider: cli.provider,
+                }
+            }
+            SecretsCmd::Remove { name } => Command::SecretsRemove { name },
+        },
+        Cmd::Audit => Command::Audit {
+            limit: cli.limit.unwrap_or(DEFAULT_AUDIT_LIMIT),
+        },
+        Cmd::Notices => Command::Notices,
+    };
     Ok(Args {
         data,
-        origin_rewrite,
+        origin_rewrite: cli.origin_rewrite,
         command,
-    })
-}
-
-/// The command named by the positional `words`, taking its flags from `flags`.
-fn command(words: &[&str], yes: bool, flags: &mut Flags) -> Result<Command, String> {
-    Ok(match words {
-        ["turn", text] => Command::Turn {
-            text: text.to_string(),
-            request_id: flags
-                .take("--request-id")
-                .unwrap_or_else(default_request_id),
-        },
-        ["resume"] => Command::Resume,
-        ["budget"] => Command::Budget,
-        ["usage"] => Command::Usage,
-        ["export", file] => Command::Export { file: file.into() },
-        ["restore", file] => Command::Restore {
-            file: file.into(),
-            yes,
-        },
-        ["approvals", "list"] => Command::ApprovalsList,
-        ["approvals", "answer", id, decision] => {
-            let scope = match flags.take("--scope") {
-                Some(s) => parse_scope(&s)?,
-                None => GrantScope::Once,
-            };
-            let answer = match *decision {
-                "allow" => ApprovalAnswer::Allow(scope),
-                "deny" => ApprovalAnswer::Deny(scope),
-                d => return Err(format!("answer must be allow or deny, not {d:?}")),
-            };
-            Command::ApprovalsAnswer {
-                id: id.to_string(),
-                answer,
-            }
-        }
-        ["grants", "list"] => Command::GrantsList,
-        ["grants", "set", capability, mode] => Command::GrantsSet(grant_spec(
-            capability,
-            mode,
-            flags.take("--path"),
-            flags.take("--scope"),
-        )?),
-        ["grants", "revoke", id] => Command::GrantsRevoke {
-            id: id.parse().map_err(|_| format!("bad grant id {id:?}"))?,
-        },
-        ["secrets", "list"] => Command::SecretsList,
-        ["secrets", "set", name] => {
-            let api = flags
-                .take("--preset")
-                .ok_or("secrets set needs --preset <api>")?;
-            let preset = ApiPreset::from_api(&api).ok_or_else(|| {
-                format!(
-                    "unknown preset {api:?} (anthropic-messages, openai-completions or \
-                     google-generative-ai)"
-                )
-            })?;
-            Command::SecretsSet {
-                name: name.to_string(),
-                preset,
-                origin: flags
-                    .take("--origin")
-                    .ok_or("secrets set needs --origin <origin>")?,
-                provider: flags.take("--provider"),
-            }
-        }
-        ["secrets", "remove", name] => Command::SecretsRemove {
-            name: name.to_string(),
-        },
-        ["audit"] => Command::Audit {
-            limit: match flags.take("--limit") {
-                Some(n) => n.parse().map_err(|_| format!("bad --limit {n:?}"))?,
-                None => DEFAULT_AUDIT_LIMIT,
-            },
-        },
-        ["notices"] => Command::Notices,
-        _ => return Err("unknown command".into()),
     })
 }
 
@@ -378,10 +507,13 @@ fn budget(data: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-/// The passphrase from [`PASSPHRASE_ENV`], or else the first line of stdin.
+/// The passphrase from [`PASSPHRASE_ENV`], or else the first line of stdin: prompted for
+/// without echo when stdin is a terminal.
 fn passphrase() -> Result<String, String> {
     let pass = match std::env::var(PASSPHRASE_ENV) {
         Ok(p) => p,
+        Err(_) if std::io::stdin().is_terminal() => rpassword::prompt_password("Passphrase: ")
+            .map_err(|e| format!("reading the passphrase: {e}"))?,
         Err(_) => {
             let mut line = String::new();
             std::io::stdin()
@@ -695,10 +827,12 @@ async fn drive(agent: &Agent, command: &Command) -> Result<bool, String> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse(std::env::args().skip(1)) {
+    let args = match parse_cli(std::env::args().skip(1)) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("pidroid-cli: {e}\n{USAGE}");
+        // Help goes to stdout with exit 0; a usage error to stderr with exit 2.
+        Err(ParseError::Clap(e)) => e.exit(),
+        Err(ParseError::Invalid(e)) => {
+            eprintln!("pidroid-cli: {e}\n\n{}", Cli::command().render_usage());
             return ExitCode::from(2);
         }
     };
