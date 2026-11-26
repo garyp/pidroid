@@ -35,16 +35,17 @@ export const Approvals = defineExtension({
   hooks: [
     hook(ToolTask, {
       beforeTool: async (call, api, context) => {
-        const declare = declarationOf(call.name);
-        if (!declare) return undefined;
+        const declaration = declarationOf(call.name);
+        if (!declaration) return undefined;
         const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
-        const requests = declare(call.arguments, cwd);
+        const requests = declaration.declare(call.arguments, cwd);
         if (requests.length === 0) return undefined;
         const taskId = String(api.taskId);
         const v = await hostCall<Verdict>("broker_check", {
           taskId,
           tool: call.name,
           requests,
+          agentSays: declaration.agentSays?.(call.arguments),
           nested: call.parent !== undefined,
         });
         switch (v.verdict) {

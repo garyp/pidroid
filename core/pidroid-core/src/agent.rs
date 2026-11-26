@@ -645,6 +645,14 @@ impl Agent {
         self.parts.read().await.host.get(name).cloned()
     }
 
+    /// Test-only: the names in the current runtime's host-function table, sorted.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_host_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.parts.read().await.host.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// Test-only: the current runtime's SQLite host (`None` once closed). While it lives, the
     /// data-directory lock stays held.
     #[cfg(feature = "test-hooks")]

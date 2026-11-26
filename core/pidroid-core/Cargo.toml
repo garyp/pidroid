@@ -36,6 +36,7 @@ notify = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
+unicode-general-category = { workspace = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.

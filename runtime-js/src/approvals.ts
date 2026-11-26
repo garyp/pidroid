@@ -20,15 +20,21 @@ export const ApprovalSignal = defineSignal({
 });
 
 type Declare = (args: JsonObject, cwd: string) => CapabilityRequestJson[];
-const declarations = new Map<string, Declare>();
+/** The agent's explanation for a call, shown on its approval card marked "the agent says". */
+type AgentSays = (args: JsonObject) => string | undefined;
+export type Declaration = { declare: Declare; agentSays?: AgentSays };
+const declarations = new Map<string, Declaration>();
 
-/** Declares what calls of `tool` use; the gate asks the broker about these before the call runs. */
-export function declareCapabilities(tool: string, declare: Declare): void {
-  declarations.set(tool, declare);
+/**
+ * Declares what calls of `tool` use; the gate asks the broker about these before the call runs. `agentSays`, if
+ * given, is the call's explanation for the card.
+ */
+export function declareCapabilities(tool: string, declare: Declare, agentSays?: AgentSays): void {
+  declarations.set(tool, { declare, agentSays });
 }
 
 /** The declaration of `tool`, if any. */
-export function declarationOf(tool: string): Declare | undefined {
+export function declarationOf(tool: string): Declaration | undefined {
   return declarations.get(tool);
 }
 
@@ -48,6 +54,13 @@ function fsPath(op: "read" | "write"): Declare {
 declareCapabilities("read", fsPath("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsPath("write"));
+// `request_grant` declares the capability it asks for, as given: Rust validates it (P5), so a value that is not a
+// capability request is refused there, never dropped here (an empty declaration would let the call run).
+declareCapabilities(
+  "request_grant",
+  args => [args.capability as unknown as CapabilityRequestJson],
+  args => (typeof args.reason === "string" ? args.reason : undefined),
+);
 
 /**
  * The tool call each `Context` belongs to (ruling O9). Durable passes the same `Context` to `beforeTool` and to

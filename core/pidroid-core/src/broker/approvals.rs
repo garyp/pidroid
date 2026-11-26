@@ -8,7 +8,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::capability::{card_description, CapabilityRequest, Mode, Params};
+use super::capability::{card_description, card_unsafe, CapabilityRequest, Mode, Params};
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
 use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target, LEASE_MS};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
@@ -37,7 +37,15 @@ pub struct PendingApproval {
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
     pub created_ms: u64,
+    /// Whether `Allow(Once)` is an answer this card takes (false for [`REQUEST_GRANT`]); a UI
+    /// hides the option when it is not.
+    pub once_allowed: bool,
 }
+
+/// The built-in tool with which the agent asks for a capability. Its call does nothing but
+/// ask, so a lease on it (`Allow(Once)`, ruling O9) would end unused with that call:
+/// [`Broker::answer`] refuses it.
+pub const REQUEST_GRANT: &str = "request_grant";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
@@ -264,18 +272,21 @@ impl Broker {
         };
         let decision = if allow { "allow" } else { "deny" };
         let answered = self.policy.with_tx(|tx| {
-            let row: Option<(String, String, Option<String>)> = tx
+            let row: Option<(String, String, String, Option<String>)> = tx
                 .query_row(
-                    "SELECT task_id, request_json, answer FROM approvals WHERE id = ?1",
+                    "SELECT task_id, tool, request_json, answer FROM approvals WHERE id = ?1",
                     [&id.0],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((task_id, rj, previous)) = row else {
+            let Some((task_id, tool, rj, previous)) = row else {
                 return Ok(Err(BrokerError::UnknownApproval(id.0.clone())));
             };
             if previous.is_some() {
                 return Ok(Err(BrokerError::AlreadyAnswered(id.0.clone())));
+            }
+            if answer == ApprovalAnswer::Allow(GrantScope::Once) && tool == REQUEST_GRANT {
+                return Ok(Err(BrokerError::OnceNotAllowed(id.0.clone())));
             }
             tx.execute(
                 "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
@@ -334,6 +345,7 @@ impl Broker {
                 let (id, task_id, tool, rj, agent_says, created) = row?;
                 let request = request_from_json(&rj)?;
                 Ok(PendingApproval {
+                    once_allowed: tool != REQUEST_GRANT,
                     id: ApprovalId(id),
                     task_id,
                     tool,
@@ -445,6 +457,24 @@ impl ApprovalChannel {
     }
 }
 
+/// Text the trusted approval card may show as given: no [card-unsafe](card_unsafe) character.
+fn card_safe(s: &str) -> bool {
+    !s.chars().any(card_unsafe)
+}
+
+/// The agent's text for the card: line breaks and tabs (`\n`, `\r`, `\t`, U+2028, U+2029)
+/// become spaces; `None` if any other card-unsafe character remains.
+fn normalize_agent_says(s: &str) -> Option<String> {
+    let s: String = s
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
+        })
+        .collect();
+    card_safe(&s).then_some(s)
+}
+
 /// `broker_check` arguments, from the runtime's `beforeTool` gate.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -490,12 +520,25 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
-        // The tool name is shown on the approval card: no control characters, bounded length.
-        if args.tool.chars().any(char::is_control) {
+        // The tool name and the agent's text are shown on the approval card: no control or
+        // format (bidi, zero-width) characters, bounded length.
+        if !card_safe(&args.tool) {
             return Ok(json!({
                 "verdict": "invalid",
-                "detail": "tool name contains control characters",
+                "detail": "tool name contains control or format characters",
             }));
+        }
+        if let Some(says) = &args.agent_says {
+            // `gate` cuts it to length after this.
+            match normalize_agent_says(says) {
+                Some(s) => args.agent_says = Some(s),
+                None => {
+                    return Ok(json!({
+                        "verdict": "invalid",
+                        "detail": "agent text contains control or format characters",
+                    }))
+                }
+            }
         }
         args.tool = args.tool.chars().take(MAX_TOOL_NAME).collect();
         let mut reqs = Vec::with_capacity(args.requests.len());

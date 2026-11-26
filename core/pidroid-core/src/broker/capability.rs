@@ -152,11 +152,25 @@ fn identifier(what: &str, s: &str) -> Result<String, CapabilityParseError> {
     }
 }
 
-/// Refuses control characters: the URL parser would silently drop some (tab, newline), and
-/// values reach the trusted card text.
-fn no_control_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
-    if s.chars().any(char::is_control) {
-        Err(err(format!("{what} {s:?} contains a control character")))
+/// Whether the trusted approval card must not show `c`: a control character (Cc), a Unicode
+/// format character (Cf: bidi overrides, zero-width characters, …) or a line or paragraph
+/// separator (Zl, Zp). Each could make the card read differently from what it holds.
+pub(crate) fn card_unsafe(c: char) -> bool {
+    use unicode_general_category::{get_general_category, GeneralCategory as G};
+    c.is_control()
+        || matches!(
+            get_general_category(c),
+            G::Format | G::LineSeparator | G::ParagraphSeparator
+        )
+}
+
+/// Refuses [card-unsafe](card_unsafe) characters: the URL parser would silently drop some
+/// (tab, newline), and values reach the trusted card text.
+fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
+    if s.chars().any(card_unsafe) {
+        Err(err(format!(
+            "{what} {s:?} contains a control or format character"
+        )))
     } else {
         Ok(s)
     }
@@ -165,7 +179,7 @@ fn no_control_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityPar
 /// Parses an `http`/`https` URL without credentials or a trailing-dot host.
 fn parse_http_url(what: &str, s: &str) -> Result<url::Url, CapabilityParseError> {
     let bad = |why: &str| err(format!("{what} {s:?} {why}"));
-    let url = url::Url::parse(no_control_chars(what, s)?).map_err(|e| bad(&e.to_string()))?;
+    let url = url::Url::parse(no_card_unsafe_chars(what, s)?).map_err(|e| bad(&e.to_string()))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(bad("is not http(s)"));
     }
@@ -341,7 +355,7 @@ impl CapabilityRequest {
 /// Resolves `.` and `..` lexically and collapses repeated `/`. The path must be absolute,
 /// without NUL, and must not climb above `/`.
 fn normalize_path(path: &str) -> Result<String, CapabilityParseError> {
-    no_control_chars("path", path)?;
+    no_card_unsafe_chars("path", path)?;
     if !path.starts_with('/') {
         return Err(err(format!("path {path:?} must be absolute")));
     }

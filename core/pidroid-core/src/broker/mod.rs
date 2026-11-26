@@ -17,7 +17,8 @@ use serde_json::json;
 
 pub(crate) use approvals::Deliver;
 pub use approvals::{
-    Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict, PendingApproval,
+    Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
+    PendingApproval, REQUEST_GRANT,
 };
 use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
@@ -51,6 +52,9 @@ pub enum BrokerError {
     UnknownApproval(String),
     #[error("approval {0} already answered")]
     AlreadyAnswered(String),
+    /// `Allow(Once)` on a `request_grant` card: the lease would end with that call, unused.
+    #[error("approval {0} asks for a lasting grant: allow it for 1h or always, or deny it")]
+    OnceNotAllowed(String),
     #[error("approval {0} not answered yet")]
     Unanswered(String),
     #[error("invalid grant: {0}")]
