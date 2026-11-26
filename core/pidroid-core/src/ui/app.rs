@@ -41,9 +41,10 @@ impl App {
     }
 
     /// Reads Home from `<data>/db` (no `DataDir`: it may run before the agent starts) and
-    /// publishes it. A failing read (another version, say) logs and publishes an empty Home;
+    /// publishes it, one reload at a time. A failing read (another version, say) logs and publishes an empty Home;
     /// the agent's start then fails with the same error.
     pub(crate) fn reload_home(&self) {
+        let _one = self.home_lock.lock().unwrap_or_else(|e| e.into_inner());
         let home = match read_home(&self.cfg.agent.data_dir.join("db")) {
             Ok(rows) => rows.into_iter().map(UiSurface::from).collect(),
             Err(e) => {

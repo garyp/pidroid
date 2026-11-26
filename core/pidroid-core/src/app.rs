@@ -148,6 +148,8 @@ pub struct App {
     pub(crate) agent: RwLock<Option<Agent>>,
     /// Home ([`App::watch_home`]): read by [`App::start`] and after every pin or unpin.
     pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
+    /// Held across each Home read and its publish, so an older read never replaces a newer.
+    pub(crate) home_lock: Mutex<()>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
     status: Mutex<AppStatus>,
@@ -178,6 +180,7 @@ impl App {
             cfg,
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
+            home_lock: Mutex::new(()),
             wake: Mutex::new(None),
             status: Mutex::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
@@ -474,6 +477,8 @@ impl App {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
                 *self.agent.write().await = Some(agent);
+                // The started agent may have created the store, or a restore replaced it.
+                self.reload_home();
                 AppStatus::Running
             }
             Err(AgentError::MissingSecret(_)) => AppStatus::MissingKey,

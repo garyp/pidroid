@@ -9,7 +9,10 @@ use std::time::Duration;
 
 use common::{config_without_key, test_config, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::surfaces::{SurfaceError, BASIC_CATALOG_V1, MAX_SURFACES, SURFACES_DB};
+use pidroid_core::surfaces::{
+    read_home, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_SURFACES, MAX_SURFACE_BYTES,
+    SURFACES_DB,
+};
 use pidroid_core::ui::api::types::UiSurfaceInput;
 use pidroid_core::waker::RecordingPlatform;
 
@@ -91,58 +94,92 @@ async fn missing_db_is_empty_home() {
     assert!(!dir.path().join("db").join(SURFACES_DB).exists());
 }
 
+/// Components `[{"id":"root","component":"Text","text":"<pad>"}]` sized so that they and
+/// `data_json` total `total` bytes.
+fn sized_components(total: usize, data_json: &str) -> String {
+    let frame = r#"[{"id":"root","component":"Text","text":""}]"#.len();
+    let s = format!(
+        r#"[{{"id":"root","component":"Text","text":"{}"}}]"#,
+        "x".repeat(total - data_json.len() - frame)
+    );
+    assert_eq!(s.len() + data_json.len(), total);
+    s
+}
+
 #[tokio::test]
 async fn pin_checks() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path()).await;
-    let valid = surface("ok");
     let with = |f: &dyn Fn(&mut UiSurfaceInput)| {
         let mut s = surface("ok");
         f(&mut s);
         s
     };
-    let pad = 256 * 1024 + 1
-        - valid.data_json.len()
-        - r#"[{"id":"root","component":"Text","text":""}]"#.len();
-    let big = format!(
-        r#"[{{"id":"root","component":"Text","text":"{}"}}]"#,
-        "x".repeat(pad)
-    );
-    assert_eq!(big.len() + valid.data_json.len(), 256 * 1024 + 1);
-    let cases: Vec<(&str, UiSurfaceInput)> = vec![
+    let comps = |c: &'static str| with(&move |s| s.components_json = c.into());
+    let data = |d: &'static str| with(&move |s| s.data_json = d.into());
+    let big = sized_components(MAX_SURFACE_BYTES + 1, &surface("ok").data_json);
+    let cases: Vec<(&str, UiSurfaceInput, &str)> = vec![
         (
             "other catalog",
             with(&|s| s.catalog_id = "https://example.com/catalog.json".into()),
+            "is not the basic catalog",
         ),
         (
             "no root",
-            with(&|s| s.components_json = r#"[{"id":"a","component":"Text"}]"#.into()),
+            comps(r#"[{"id":"a","component":"Text"}]"#),
+            r#"no component has id "root""#,
         ),
         (
             "duplicate ids",
-            with(&|s| {
-                s.components_json =
-                    r#"[{"id":"root","component":"Column"},{"id":"root","component":"Text"}]"#
-                        .into()
-            }),
+            comps(r#"[{"id":"root","component":"Column"},{"id":"root","component":"Text"}]"#),
+            r#"duplicate component id "root""#,
         ),
         (
             "no component",
-            with(&|s| s.components_json = r#"[{"id":"root","text":"hi"}]"#.into()),
+            comps(r#"[{"id":"root","text":"hi"}]"#),
+            "has no string component",
         ),
-        ("data an array", with(&|s| s.data_json = "[]".into())),
-        ("too big", with(&|s| s.components_json = big.clone())),
+        (
+            "no id",
+            comps(r#"[{"component":"Text"}]"#),
+            "component 0 has no string id",
+        ),
+        (
+            "components an object",
+            comps(r#"{"id":"root","component":"Text"}"#),
+            "components is not a JSON array",
+        ),
+        (
+            "components not JSON",
+            comps("[{"),
+            "components is not a JSON array",
+        ),
+        (
+            "entry not an object",
+            comps(r#"[{"id":"root","component":"Text"}, "x"]"#),
+            "component 1 is not an object",
+        ),
+        ("data an array", data("[]"), "data is not a JSON object"),
+        ("data not JSON", data("{"), "data is not a JSON object"),
+        (
+            "too big",
+            with(&|s| s.components_json = big.clone()),
+            "bytes of components and data",
+        ),
     ];
-    for (what, s) in cases {
-        let res = app.pin_surface(s).await;
-        assert!(
-            matches!(res, Err(AppError::Surface(SurfaceError::Invalid(_)))),
-            "{what}: {res:?}"
-        );
+    for (what, s, reason) in cases {
+        match app.pin_surface(s).await {
+            Err(AppError::Surface(SurfaceError::Invalid(why))) => {
+                assert!(why.contains(reason), "{what}: {why}")
+            }
+            res => panic!("{what}: {res:?}"),
+        }
     }
     assert!(app.watch_home().borrow().is_empty());
-    let id = app.pin_surface(valid).await.unwrap();
-    assert_eq!(home_ids(&app), [id]);
+    let id = app.pin_surface(surface("ok")).await.unwrap();
+    let exact = with(&|s| s.components_json = sized_components(MAX_SURFACE_BYTES, &s.data_json));
+    let exact_id = app.pin_surface(exact).await.unwrap();
+    assert_eq!(home_ids(&app), [id, exact_id]);
 }
 
 #[tokio::test]
@@ -206,4 +243,45 @@ async fn old_version_refused() {
         other => panic!("expected Failed, got {other:?}"),
     }
     assert!(app.watch_home().borrow().is_empty());
+}
+
+#[tokio::test]
+async fn version_zero_is_empty_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("db");
+    std::fs::create_dir_all(&db).unwrap();
+    rusqlite::Connection::open(db.join(SURFACES_DB))
+        .unwrap()
+        .execute_batch("CREATE TABLE t(x);")
+        .unwrap();
+    assert!(read_home(&db).unwrap().is_empty());
+    let app = app(dir.path());
+    app.start(true).await;
+    assert!(app.watch_home().borrow().is_empty());
+}
+
+/// Rows written behind the store's back (a restored archive, say) are read defensively: at
+/// most [`MAX_SURFACES`], oversized ones skipped.
+#[test]
+fn read_home_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(SurfaceStore::open(dir.path()).unwrap());
+    let c = rusqlite::Connection::open(dir.path().join(SURFACES_DB)).unwrap();
+    let big = "x".repeat(MAX_SURFACE_BYTES);
+    c.execute(
+        "INSERT INTO surfaces VALUES ('srf_big', 0, 'c', ?1, '{}', 0)",
+        [&big],
+    )
+    .unwrap();
+    for i in 1..=MAX_SURFACES + 5 {
+        c.execute(
+            "INSERT INTO surfaces VALUES (?1, ?2, 'c', '[]', '{}', 0)",
+            rusqlite::params![format!("srf_{i}"), i as i64],
+        )
+        .unwrap();
+    }
+    let home = read_home(dir.path()).unwrap();
+    assert_eq!(home.len(), MAX_SURFACES);
+    assert_eq!(home[0].id, "srf_1");
+    assert!(home.iter().all(|s| s.id != "srf_big"));
 }

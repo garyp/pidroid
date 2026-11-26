@@ -950,6 +950,15 @@ async fn surfaces_other_schema_refused() {
             "extra trigger",
             "CREATE TRIGGER t AFTER DELETE ON surfaces BEGIN SELECT 1; END;",
         ),
+        (
+            "51 rows",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 51) \
+             INSERT INTO surfaces SELECT 'srf_' || i, i, 'c', '[]', '{}', 0 FROM n;",
+        ),
+        (
+            "oversized row",
+            "INSERT INTO surfaces VALUES ('srf_big', 1, 'c', hex(zeroblob(131073)), '{}', 0);",
+        ),
     ] {
         let out = src.tmp.path().join("surfaces.age");
         rebuild(
@@ -968,4 +977,21 @@ async fn surfaces_other_schema_refused() {
             matches!(e, ExportError::Corrupt(_))
         });
     }
+}
+
+/// A directory entry under `db/` named like a database is refused: the database checks look
+/// only at files, so it would slip a `*.db` name past them.
+#[tokio::test]
+async fn db_named_directory_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let mut h = raw_header("db/x.db", tar::EntryType::Directory, 0, None);
+    h.set_mode(0o755);
+    h.set_cksum();
+    let out = src.tmp.path().join("dir.age");
+    rebuild(&src.archive(), &out, |_, d| Some(d), &[(h, vec![])]);
+    assert_untouched("db/x.db dir", &root, &before, restore(&root, &out), |e| {
+        matches!(e, ExportError::UnsafeArchive(_))
+    });
 }

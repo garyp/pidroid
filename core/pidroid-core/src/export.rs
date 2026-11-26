@@ -17,7 +17,8 @@
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
 //! files and directories under the allowed roots, opens every database read-only in defensive
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
-//! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present), keeps only `always` grants (but no `fs:/shared`
+//! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
+//! within the pin limits), keeps only `always` grants (but no `fs:/shared`
 //! grant: the trees are install state) and drops pending or
 //! undelivered approvals. Only then does it swap the directories in through `<root>/.replaced`;
 //! [`DataDir::open`] rolls back a swap that was interrupted before it committed. `keys/` is never
@@ -637,7 +638,7 @@ fn stage(
             crate::policy::check_schema(&c).map_err(corrupt)?;
         }
         if rel == SURFACES_DB {
-            crate::surfaces::check_schema(&c).map_err(corrupt)?;
+            crate::surfaces::check_archived(&c).map_err(corrupt)?;
         }
     }
 
@@ -732,7 +733,8 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
         [MANIFEST] => !is_dir,
         ["policy"] => is_dir,
         ["policy", "policy.db"] => !is_dir,
-        ["db", ..] => is_dir || rel.ends_with(".db"),
+        // A directory named like a database would slip past the database checks.
+        ["db", ..] => is_dir != rel.ends_with(".db"),
         ["vfs", "files" | "extensions", ..] => true,
         _ => false,
     };

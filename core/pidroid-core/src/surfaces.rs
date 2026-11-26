@@ -33,6 +33,8 @@ pub const MAX_SURFACES: usize = 50;
 /// Largest `components_json` plus `data_json`, in bytes.
 pub const MAX_SURFACE_BYTES: usize = 256 * 1024;
 
+/// A row's components plus data, in bytes (as stored; `CAST` counts bytes, not characters).
+const SIZE: &str = "length(CAST(components AS BLOB)) + length(CAST(data AS BLOB))";
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -172,7 +174,9 @@ impl SurfaceStore {
 }
 
 /// The pinned surfaces in Home order, read with a fresh read-only connection (no agent
-/// needed). A missing file, or one never given a schema, is an empty Home.
+/// needed). A missing file, or one never given a schema, is an empty Home. Read defensively,
+/// since the file may come from a restored archive: rows over [`MAX_SURFACE_BYTES`] are
+/// skipped and at most [`MAX_SURFACES`] are returned.
 pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
     let path = db_dir.join(SURFACES_DB);
     if !path.exists() {
@@ -190,25 +194,30 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
         0 => return Ok(vec![]),
         other => return Err(SurfaceError::Version(other)),
     }
-    let mut stmt = c.prepare(
-        "SELECT id, catalog_id, components, data, updated_ms FROM surfaces ORDER BY position",
+    let mut stmt = c.prepare(&format!(
+        "SELECT id, catalog_id, components, data, updated_ms FROM surfaces \
+         WHERE {SIZE} <= ?1 ORDER BY position LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(
+        params![MAX_SURFACE_BYTES as i64, MAX_SURFACES as i64],
+        |r| {
+            Ok(StoredSurface {
+                id: r.get(0)?,
+                catalog_id: r.get(1)?,
+                components_json: r.get(2)?,
+                data_json: r.get(3)?,
+                updated_ms: r.get(4)?,
+            })
+        },
     )?;
-    let rows = stmt.query_map([], |r| {
-        Ok(StoredSurface {
-            id: r.get(0)?,
-            catalog_id: r.get(1)?,
-            components_json: r.get(2)?,
-            data_json: r.get(3)?,
-            updated_ms: r.get(4)?,
-        })
-    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Checks an untrusted `surfaces.db` (an archive's): its version must be [`SURFACES_VERSION`]
-/// and its `sqlite_schema` rows exactly those of a fresh store, so it carries no extra table,
-/// index, view or trigger that [`SurfaceStore`] would then run.
-pub(crate) fn check_schema(c: &Connection) -> Result<(), SurfaceError> {
+/// Checks an untrusted `surfaces.db` (an archive's): its version must be [`SURFACES_VERSION`],
+/// its `sqlite_schema` rows exactly those of a fresh store (so it carries no extra table,
+/// index, view or trigger that [`SurfaceStore`] would then run), and its rows within what a
+/// pin allows: at most [`MAX_SURFACES`], none over [`MAX_SURFACE_BYTES`].
+pub(crate) fn check_archived(c: &Connection) -> Result<(), SurfaceError> {
     let version = user_version(c)?;
     if version != SURFACES_VERSION {
         return Err(SurfaceError::Version(version));
@@ -219,6 +228,22 @@ pub(crate) fn check_schema(c: &Connection) -> Result<(), SurfaceError> {
         return Err(SurfaceError::Sql(
             "surfaces.db schema differs from this build's".into(),
         ));
+    }
+    let rows: i64 = c.query_row("SELECT COUNT(*) FROM surfaces", [], |r| r.get(0))?;
+    if rows > MAX_SURFACES as i64 {
+        return Err(SurfaceError::Invalid(format!(
+            "surfaces.db has {rows} surfaces; at most {MAX_SURFACES}"
+        )));
+    }
+    let big: i64 = c.query_row(
+        &format!("SELECT COUNT(*) FROM surfaces WHERE {SIZE} > ?1"),
+        [MAX_SURFACE_BYTES as i64],
+        |r| r.get(0),
+    )?;
+    if big > 0 {
+        return Err(SurfaceError::Invalid(format!(
+            "surfaces.db has {big} surfaces over {MAX_SURFACE_BYTES} bytes"
+        )));
     }
     Ok(())
 }
@@ -300,11 +325,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_store_matches_check_schema() {
+    fn fresh_store_passes_check_archived() {
         let dir = tempfile::tempdir().unwrap();
         drop(SurfaceStore::open(dir.path()).unwrap());
         let c = Connection::open(dir.path().join(SURFACES_DB)).unwrap();
-        check_schema(&c).unwrap();
+        check_archived(&c).unwrap();
     }
 
     #[test]
