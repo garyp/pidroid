@@ -8,11 +8,10 @@
 //!
 //! `vfs_watch` takes a snapshot of `(kind, size, mtime_ns, inode)` per path, keyed by absolute
 //! VFS path, and puts the watch in the shared handle table. Polling runs inside a pending
-//! `vfs_watch_next`: every [`POLL_INTERVAL`] it takes a new snapshot on the blocking pool
-//! (charged to the runtime's [`CpuAccount`](crate::runtime::CpuAccount)) and answers as soon as
-//! one differs from the last. Changes made while no `vfs_watch_next` is pending are found by the
-//! next one's first poll, since it compares against the last snapshot. Polling therefore ends
-//! with the runtime that awaits it: no task outlives it.
+//! `vfs_watch_next`: every [`POLL_INTERVAL`] it takes a new snapshot on the blocking pool and
+//! answers as soon as one differs from the last. Changes made while no `vfs_watch_next` is
+//! pending are found by the next one's first poll, since it compares against the last
+//! snapshot. Polling therefore ends with the runtime that awaits it: no task outlives it.
 //!
 //! A directory is compared by kind and inode only: its entries are in the snapshot themselves,
 //! so a new file reports the file, not its parent. A missing target is recorded as missing, so
@@ -461,7 +460,7 @@ pub(super) fn next_fn(vfs: Arc<Vfs>) -> HostFn {
                     return stopped();
                 }
                 let (pw, pvfs) = (w.clone(), vfs.clone());
-                let polled = vfs.cpu.spawn_blocking(move || pw.poll(&pvfs, id)).await;
+                let polled = tokio::task::spawn_blocking(move || pw.poll(&pvfs, id)).await;
                 match polled {
                     Ok(Poll::Stopped) => return stopped(),
                     Ok(Poll::Changes(c)) if c.is_empty() => {}

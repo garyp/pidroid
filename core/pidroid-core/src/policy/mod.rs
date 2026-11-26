@@ -4,9 +4,7 @@
 //! outside every facade's directory, has no authorizer, and the storage facade refuses its
 //! name. The `audit` table is append-only: triggers abort every `UPDATE` and `DELETE`.
 //!
-//! Calls are synchronous and short. They are Rust-initiated, so they are not charged to any
-//! runtime's [`CpuAccount`](crate::runtime::CpuAccount); an audit recorded from inside a
-//! facade call is charged with that call, as part of its blocking closure.
+//! Calls are synchronous and short.
 
 mod audit;
 mod migrations;

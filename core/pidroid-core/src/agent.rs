@@ -39,8 +39,7 @@ use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
-    AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
-    RuntimeLimits, Trust,
+    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
@@ -653,18 +652,11 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         origin_rewrites: settings.origin_rewrites.clone(),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
-    // Each runtime gets a fresh budget, shared with its storage's blocking closures.
-    let cpu = CpuAccount::new(&settings.limits);
     let sqlite = Arc::new(SqliteHost::in_data_dir(
         settings.data_dir.clone(),
-        cpu.clone(),
         settings.policy.clone(),
     ));
-    let vfs = Vfs::in_data_dir(
-        settings.data_dir.clone(),
-        settings.broker.clone(),
-        cpu.clone(),
-    );
+    let vfs = Vfs::in_data_dir(settings.data_dir.clone(), settings.broker.clone());
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.host_fns());
@@ -677,7 +669,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let cwd = settings.cwd.clone();
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, cpu))
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
     let mut parts = Parts {

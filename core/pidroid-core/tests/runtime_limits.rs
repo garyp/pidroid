@@ -1,18 +1,15 @@
 use std::collections::HashMap;
+#[cfg(feature = "test-hooks")]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 #[cfg(feature = "test-hooks")]
 use std::sync::Mutex;
 use std::time::Duration;
-#[cfg(feature = "test-hooks")]
-use std::time::Instant;
 
 use futures::FutureExt;
 #[cfg(feature = "test-hooks")]
 use pidroid_core::runtime::{AgentRuntime, Trust};
-use pidroid_core::runtime::{
-    CpuAccount, HostFn, RuntimeError, RuntimeHandle, RuntimeLimits, ThreadCpuClock,
-};
+use pidroid_core::runtime::{HostFn, RuntimeError, RuntimeHandle, RuntimeLimits};
 
 const MIB: usize = 1024 * 1024;
 
@@ -27,7 +24,7 @@ fn limits(heap_bytes: usize, cpu_slice_ms: u64) -> RuntimeLimits {
     RuntimeLimits {
         heap_bytes,
         cpu_slice: Duration::from_millis(cpu_slice_ms),
-        ..RuntimeLimits::default()
+        trusted_load_slice: RuntimeLimits::default().trusted_load_slice,
     }
 }
 
@@ -305,16 +302,6 @@ async fn flush_shares_the_command_slice() {
     assert_eq!(err, RuntimeError::Poisoned);
 }
 
-/// Limits for the cumulative-budget tests: a 500 ms bucket draining 50 ms per wall second,
-/// with the default (2 s) slice, far above anything one callback burns.
-fn bucket_limits() -> RuntimeLimits {
-    RuntimeLimits {
-        cpu_window: Duration::from_secs(10),
-        cpu_window_budget: Duration::from_millis(500),
-        ..RuntimeLimits::default()
-    }
-}
-
 /// JS that burns `ms` of the actor thread's CPU.
 #[cfg(feature = "test-hooks")]
 fn burn_js(ms: u32) -> String {
@@ -351,186 +338,42 @@ async fn bundled_load_gets_trusted_slice() {
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
 }
 
+/// A runtime with a 100 ms slice whose `sleep` host function resolves after 200 ms and whose
+/// `count` host function counts its calls.
 #[cfg(feature = "test-hooks")]
-#[tokio::test]
-async fn async_runaway_stopped() {
-    // Each callback burns 20 ms, far below the slice, then re-arms itself: only the
-    // cumulative budget can stop it. At ~100% CPU against a 50 ms/s drain, the 500 ms
-    // bucket overflows after about 0.55 s.
-    let rt = RuntimeHandle::spawn(bucket_limits(), HashMap::new()).unwrap();
-    rt.load_module(
-        "m",
-        format!(
-            r#"export function start(){{
-                 const tick = () => {{ {} setTimeout(tick, 0); }};
-                 setTimeout(tick, 0);
-                 return 1;
-               }}
-               export function ok(){{ return 1 }}"#,
-            burn_js(20)
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(rt.call("m", "start", "[]".into()).await.unwrap(), "1");
-    let t0 = Instant::now();
-    loop {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        match rt.call("m", "ok", "[]".into()).await {
-            Ok(_) => assert!(
-                t0.elapsed() < Duration::from_secs(3),
-                "async runaway still running after {:?}",
-                t0.elapsed()
-            ),
-            Err(e) => {
-                // The trip happened in a timer callback: the first command to observe it
-                // reports it.
-                assert_eq!(e, RuntimeError::CpuBudgetExceeded);
-                break;
-            }
-        }
-    }
-    let took = t0.elapsed();
-    assert!(took < Duration::from_millis(2500), "stopped after {took:?}");
-    let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
-    assert_eq!(err, RuntimeError::Poisoned);
-}
-
-#[cfg(feature = "test-hooks")]
-#[tokio::test]
-async fn bounded_bursts_survive() {
-    // 40 x 20 ms = 800 ms in total, above the 500 ms capacity: only draining (20 ms per
-    // 400 ms gap) keeps the bucket below it.
-    let sleep: HostFn = Arc::new(|s: String| {
-        async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            Ok(s)
-        }
-        .boxed()
-    });
-    let host = HashMap::from([("sleep".to_string(), sleep)]);
-    let rt = RuntimeHandle::spawn(bucket_limits(), host).unwrap();
-    rt.load_module(
-        "m",
-        format!(
-            r#"export async function bursts(){{
-                 for (let i = 0; i < 40; i++) {{ {} await __host.sleep("null"); }}
-                 return "done";
-               }}
-               export function ok(){{ return 1 }}"#,
-            burn_js(20)
-        ),
-    )
-    .await
-    .unwrap();
-    let out = tokio::time::timeout(Duration::from_secs(60), rt.call("m", "bursts", "[]".into()))
-        .await
-        .expect("bursts did not finish");
-    assert_eq!(out, Ok(r#""done""#.to_string()));
-    assert_eq!(rt.call("m", "ok", "[]".into()).await, Ok("1".to_string()));
-}
-
-/// Burns `ms` of the calling thread's CPU.
-fn burn_thread_cpu(ms: u64) {
-    let t = ThreadCpuClock::now();
-    while ThreadCpuClock::now() - t < Duration::from_millis(ms) {
-        std::hint::spin_loop();
-    }
-}
-
-/// A host function that runs `work` on the blocking pool inside `cpu.charged(..)`, as the
-/// SQLite (and later VFS) host functions do.
-fn blocking_host(cpu: &CpuAccount, work: fn()) -> HostFn {
-    let cpu = cpu.clone();
-    Arc::new(move |_s: String| {
-        let cpu = cpu.clone();
-        async move {
-            tokio::task::spawn_blocking(move || cpu.charged(work))
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok("null".to_string())
-        }
-        .boxed()
-    })
-}
-
-/// Spawns a runtime whose `work` host function is [`blocking_host`] over `work`, sharing the
-/// runtime's account, and calls it 5 times from JS. Returns whether the runtime is poisoned.
-async fn five_blocking_calls(work: fn()) -> bool {
-    let lim = bucket_limits();
-    let cpu = CpuAccount::new(&lim);
-    let host = HashMap::from([("work".to_string(), blocking_host(&cpu, work))]);
-    let rt = RuntimeHandle::spawn_with_cpu(lim, host, cpu).unwrap();
-    rt.load_module(
-        "m",
-        r#"export async function run(){
-             for (let i = 0; i < 5; i++) await __host.work("null");
-             return 1;
-           }
-           export function ok(){ return 1 }"#
-            .into(),
-    )
-    .await
-    .unwrap();
-    let run = tokio::time::timeout(Duration::from_secs(20), rt.call("m", "run", "[]".into()))
-        .await
-        .expect("blocking calls did not finish");
-    match rt.call("m", "ok", "[]".into()).await {
-        Ok(_) => {
-            assert_eq!(run, Ok("1".to_string()));
-            false
-        }
-        Err(e) => {
-            // The trip is seen when a blocking call's promise resolves (or at the next host
-            // call): the awaiting command gets it, and the runtime is poisoned after.
-            assert_eq!(run, Err(RuntimeError::CpuBudgetExceeded));
-            assert_eq!(e, RuntimeError::Poisoned);
-            true
-        }
-    }
-}
-
-#[tokio::test]
-async fn blocking_host_cpu_charged() {
-    // Ruling R-c: 5 x 200 ms of blocking-closure CPU in ~1 s overflows the 500 ms bucket.
-    assert!(five_blocking_calls(|| burn_thread_cpu(200)).await);
-    // Sleeping on the blocking pool costs no CPU.
-    assert!(!five_blocking_calls(|| std::thread::sleep(Duration::from_millis(200))).await);
-}
-
-/// A runtime whose `burn` host function burns 600 ms on the blocking pool (more than the
-/// whole 500 ms bucket) and whose `count` host function counts its calls.
-fn burn_and_count() -> (RuntimeHandle, Arc<AtomicUsize>) {
-    let lim = bucket_limits();
-    let cpu = CpuAccount::new(&lim);
+fn sleep_and_count() -> (RuntimeHandle, Arc<AtomicUsize>) {
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
     let count: HostFn = Arc::new(move |_s: String| {
         c.fetch_add(1, AtomicOrdering::SeqCst);
         async { Ok("null".to_string()) }.boxed()
     });
-    let host = HashMap::from([
-        (
-            "burn".to_string(),
-            blocking_host(&cpu, || burn_thread_cpu(600)),
-        ),
-        ("count".to_string(), count),
-    ]);
+    let sleep: HostFn = Arc::new(|s: String| {
+        async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(s)
+        }
+        .boxed()
+    });
+    let host = HashMap::from([("sleep".to_string(), sleep), ("count".to_string(), count)]);
     (
-        RuntimeHandle::spawn_with_cpu(lim, host, cpu).unwrap(),
+        RuntimeHandle::spawn(limits(256 * MIB, 100), host).unwrap(),
         calls,
     )
 }
 
+#[cfg(feature = "test-hooks")]
 #[tokio::test]
 async fn no_host_call_after_trip() {
-    // A blocking call overflows the bucket by itself. Past that point the awaiting JS must not
-    // resume (its `catch` and `finally` are skipped), and no host function may run.
-    let (rt, calls) = burn_and_count();
+    // A timer callback burns CPU without end while a host call is pending, and trips the
+    // slice. Past that point the awaiting JS must not resume (its `catch` and `finally` are
+    // skipped), and no host function may run.
+    let (rt, calls) = sleep_and_count();
     rt.load_module(
         "m",
         r#"export async function guarded(){
-             try { await __host.burn("null") } catch (e) { __host.count("null") }
+             setTimeout(() => { for (;;) __test_cpu_ms() }, 0);
+             try { await __host.sleep("null") } catch (e) { __host.count("null") }
              finally { __host.count("null") }
              __host.count("null");
              return 1;
@@ -540,12 +383,7 @@ async fn no_host_call_after_trip() {
     )
     .await
     .unwrap();
-    let run = tokio::time::timeout(
-        Duration::from_secs(20),
-        rt.call("m", "guarded", "[]".into()),
-    )
-    .await
-    .expect("guarded did not finish");
+    let run = within(rt.call("m", "guarded", "[]".into())).await;
     assert_eq!(run, Err(RuntimeError::CpuBudgetExceeded));
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
     assert_eq!(
@@ -553,13 +391,14 @@ async fn no_host_call_after_trip() {
         Err(RuntimeError::Poisoned)
     );
 
-    // The same with the rejection handled by `.then` handlers, which run as promise jobs in no
-    // command: they may run, but every host call they make is refused.
-    let (rt, calls) = burn_and_count();
+    // The same with the host call settled through `.then` handlers, which run as promise jobs
+    // in no command: they may run, but every host call they make is refused.
+    let (rt, calls) = sleep_and_count();
     rt.load_module(
         "m",
         r#"export function handled(){
-             __host.burn("null").then(
+             setTimeout(() => { for (;;) __test_cpu_ms() }, 0);
+             __host.sleep("null").then(
                () => __host.count("null"),
                () => { __host.count("null"); for (;;) __host.count("null") });
              return 1;

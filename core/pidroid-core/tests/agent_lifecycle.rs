@@ -12,8 +12,8 @@ use common::test_config;
 use pidroid_core::agent::{Agent, AgentError};
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::runtime::{
-    AgentRuntime, CpuAccount, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory,
-    RuntimeHandle, RuntimeLimits,
+    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeHandle,
+    RuntimeLimits,
 };
 use test_support::{ScriptedServer, Step};
 
@@ -59,10 +59,9 @@ impl RuntimeFactory for CountingFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
-        cpu: CpuAccount,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         self.spawns.fetch_add(1, Ordering::SeqCst);
-        self.inner.spawn(limits, host, cpu)
+        self.inner.spawn(limits, host)
     }
 }
 
@@ -253,12 +252,11 @@ impl RuntimeFactory for OneRuntimeFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
-        cpu: CpuAccount,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         if self.spawns.fetch_add(1, Ordering::SeqCst) > 0 {
             return Err(RuntimeError::Js("no more runtimes".into()));
         }
-        QuickJsFactory.spawn(limits, host, cpu)
+        QuickJsFactory.spawn(limits, host)
     }
 }
 
