@@ -27,8 +27,10 @@
   bump the version, refuse to open older data with a clear "delete the data dir" error, and
   start from scratch. Keep one current schema, not a chain of migrations.
 
-## Android dependencies (owner, 2026-11-26)
+## Dependencies (owner, 2026-11-26)
 
-- Use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled code.
-- Ask the owner before adding any other third-party library, unless it is a de facto Android
-  standard (e.g. Okio, Retrofit, OkHttp).
+- **Android/Kotlin:** use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled
+  code. Ask the owner before adding any other third-party library, unless it is a de facto
+  Android standard (e.g. Okio, Retrofit, OkHttp).
+- **Flutter/Dart and Rust:** don't reinvent the wheel; use a widely used third-party package
+  when it provides what we need. Ask the owner before adding a lesser-known one.
