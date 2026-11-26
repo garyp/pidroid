@@ -422,7 +422,14 @@ impl Agent {
     /// fail with `SqlError` (`u32::MAX`: all of them); a recovery boot's commits never do.
     #[cfg(feature = "test-hooks")]
     pub fn debug_fail_storage_commits(&self, n: u32) {
-        self.settings.diag.fail_commits(n);
+        self.settings.diag.fail_commits(n, false);
+    }
+
+    /// Test-only: the next `n` commits to Durable's database fail with `SqlError`
+    /// (`u32::MAX`: all of them), a recovery boot's commits included.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_storage_commits_always(&self, n: u32) {
+        self.settings.diag.fail_commits(n, true);
     }
 
     /// Test-only: storage recovery attempts since the count last reset.
@@ -719,6 +726,7 @@ async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<P
         };
         log::warn!(target: "pidroid::agent", "storage recovery attempt {attempt}");
         let generation = parts.read().await.generation;
+        diag.boot_started();
         match restart(parts, settings, generation).await {
             Ok(()) => diag.booted(),
             Err(e) => diag.boot_failed(&e.to_string()),

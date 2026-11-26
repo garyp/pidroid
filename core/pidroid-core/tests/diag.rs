@@ -155,11 +155,20 @@ async fn storage_recovers() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Submits until the agent leaves `Running`, then waits for it to be `Running` again or
+/// Submits (failure `n`, 1-based) so that it fails, waits until the failure is counted (the
+/// submit does not await its report), then waits for the agent to be `Running` again or
 /// `Terminal`, and returns that state.
 async fn fail_once(agent: &Agent, n: usize) -> AgentState {
     let res = within("submit", agent.submit("hello", &format!("r{n}"))).await;
     assert!(res.is_err(), "submit with failing storage: {res:?}");
+    within("failure counted", async {
+        while usize::from(agent.debug_storage_attempts()) < n
+            && agent.state() == AgentState::Running
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
     until_state(agent, "recovery", |s| {
         matches!(s, AgentState::Running | AgentState::Terminal(_))
     })
@@ -228,5 +237,32 @@ async fn storage_terminal() {
             .unwrap(),
         SubmitOutcome::Answered
     );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Recovery boots whose commits fail too: each failed boot counts as an attempt (P7), and the
+/// failure after the third attempt makes the agent terminal.
+#[tokio::test]
+async fn failed_recovery_boots_reach_terminal() {
+    let server = hello_server(0).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within("start", Agent::start(fast_config(dir.path(), &server)))
+        .await
+        .unwrap();
+    agent.debug_fail_storage_commits_always(u32::MAX);
+    let res = within("submit", agent.submit("hello", "r1")).await;
+    assert!(res.is_err(), "submit with failing storage: {res:?}");
+    let state = until_state(&agent, "terminal", |s| matches!(s, AgentState::Terminal(_))).await;
+    assert!(matches!(state, AgentState::Terminal(_)), "{state:?}");
+    assert_eq!(agent.debug_storage_attempts(), 3);
+    let terminal: Vec<_> = agent
+        .notices()
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::StorageTerminal)
+        .collect();
+    assert_eq!(terminal.len(), 1, "{terminal:?}");
+    let res = agent.submit("hello", "after").await;
+    assert!(matches!(res, Err(AgentError::Terminal(_))), "{res:?}");
     within("close", agent.close()).await.unwrap();
 }

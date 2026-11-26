@@ -290,6 +290,7 @@ impl SqliteHost {
     fn commit(&self, args: &Value) -> Result<Value, StorageError> {
         let name = lock(&self.conn(handle_arg(args)?)?).name.clone();
         let diag = self.diag.as_ref().filter(|d| d.watches(&name));
+        #[cfg(feature = "test-hooks")]
         if diag.is_some_and(|d| d.take_injected_failure()) {
             return Err(StorageError::SqlError("injected commit failure".into()));
         }

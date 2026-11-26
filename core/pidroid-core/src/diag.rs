@@ -12,9 +12,14 @@
 //! boot that commits nothing does not reset it. A storage failure once [`STORAGE_ATTEMPTS`]
 //! attempts are spent makes the state [`AgentState::Terminal`] for good, with one
 //! `StorageTerminal` notice.
+//!
+//! Any JS in the runtime can call `diag_report`, so untrusted JS can force storage recoveries
+//! (and so restarts); that is acceptable, since it can already make `harness.db` fail.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+#[cfg(feature = "test-hooks")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -27,6 +32,8 @@ use crate::runtime::{json_host_fn, HostFn};
 pub const STORAGE_ATTEMPTS: u8 = 3;
 /// Rows kept in the `reports` ring.
 pub const REPORT_RING: i64 = 10_000;
+/// Longest `error` text of a stored report, in bytes (longer ones are cut).
+pub const REPORT_ERROR_MAX: usize = 4 * 1024;
 
 /// Where the agent's storage stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +63,15 @@ pub struct Diag {
     status: watch::Sender<Status>,
     /// Woken when an attempt is due.
     wake: Notify,
+    /// A `storage_failed` report arrived during the current recovery attempt: its boot failed
+    /// even if the boot call itself resolved.
+    failed_in_recovery: AtomicBool,
     /// Test hook: commits to the watched database still to fail (`u32::MAX`: all).
+    #[cfg(feature = "test-hooks")]
     fail_commits: AtomicU32,
+    /// Test hook: injected failures also hit a recovery boot's commits.
+    #[cfg(feature = "test-hooks")]
+    fail_in_recovery: AtomicBool,
 }
 
 impl Diag {
@@ -70,7 +84,11 @@ impl Diag {
                 attempts: 0,
             }),
             wake: Notify::new(),
+            failed_in_recovery: AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
             fail_commits: AtomicU32::new(0),
+            #[cfg(feature = "test-hooks")]
+            fail_in_recovery: AtomicBool::new(false),
         })
     }
 
@@ -92,10 +110,15 @@ impl Diag {
         HashMap::from([("diag_report".to_string(), f)])
     }
 
-    /// Stores `report`; a `storage_failed` one starts recovery.
+    /// Stores `report` (its `error` cut to [`REPORT_ERROR_MAX`] bytes); a `storage_failed`
+    /// one starts recovery.
     pub fn report(&self, report: &Value) -> Result<(), PolicyError> {
+        let mut report = report.clone();
+        if let Some(Value::String(error)) = report.get_mut("error") {
+            truncate_utf8(error, REPORT_ERROR_MAX);
+        }
         let kind = report["kind"].as_str().unwrap_or("unknown");
-        let stored = self.policy.add_report(kind, report);
+        let stored = self.policy.add_report(kind, &report);
         if kind == "storage_failed" {
             let reason = report["error"].as_str().unwrap_or("storage failed");
             self.failed(false, reason);
@@ -140,8 +163,17 @@ impl Diag {
         }
     }
 
-    /// A recovery boot completed.
+    /// A recovery attempt's boot is starting: reports from here on belong to it.
+    pub(crate) fn boot_started(&self) {
+        self.failed_in_recovery.store(false, Ordering::Relaxed);
+    }
+
+    /// A recovery boot completed. If storage failed during it, it counts as a failed boot.
     pub(crate) fn booted(&self) {
+        if self.failed_in_recovery.swap(false, Ordering::Relaxed) {
+            self.failed(true, "storage failed during the recovery boot");
+            return;
+        }
         self.status.send_if_modified(|s| {
             let recovering = matches!(s.state, AgentState::Recovering { .. });
             if recovering {
@@ -153,12 +185,18 @@ impl Diag {
 
     /// A recovery boot failed: the next attempt is due, or the agent is terminal.
     pub(crate) fn boot_failed(&self, reason: &str) {
+        self.failed_in_recovery.store(false, Ordering::Relaxed);
         self.failed(true, reason);
     }
 
     /// Storage failed while `Running` (`in_recovery` false), or a recovery boot failed
-    /// (`in_recovery` true). Anything else (a report from a boot under way, say) is ignored.
+    /// (`in_recovery` true). A report while `Recovering` marks the boot under way as failed
+    /// (see [`Diag::booted`]); anything else is ignored.
     fn failed(&self, in_recovery: bool, reason: &str) {
+        if !in_recovery && matches!(self.state(), AgentState::Recovering { .. }) {
+            self.failed_in_recovery.store(true, Ordering::Relaxed);
+            return;
+        }
         let mut terminal = false;
         self.status.send_if_modified(|s| {
             let applies = match s.state {
@@ -197,11 +235,13 @@ impl Diag {
         name == self.watched_db
     }
 
-    /// Test hook: whether this commit should fail (consumes one injected failure). Commits of
-    /// a recovery boot are never failed, so a boot completes (Durable commits at every open)
-    /// and the failures land on the agent's own work.
+    /// Test hook: whether this commit should fail (consumes one injected failure). Unless
+    /// [`Diag::fail_commits`] was asked to fail recovery boots too, commits of a recovery boot
+    /// are never failed, so a boot completes (Durable commits at every open) and the failures
+    /// land on the agent's own work.
+    #[cfg(feature = "test-hooks")]
     pub(crate) fn take_injected_failure(&self) -> bool {
-        if self.state() != AgentState::Running {
+        if self.state() != AgentState::Running && !self.fail_in_recovery.load(Ordering::Relaxed) {
             return false;
         }
         self.fail_commits
@@ -227,11 +267,23 @@ impl Diag {
         }
     }
 
-    /// Test hook: the next `n` commits to the watched database made while `Running` fail
-    /// (`u32::MAX`: all of them).
+    /// Test hook: the next `n` commits to the watched database fail (`u32::MAX`: all of
+    /// them): only those made while `Running`, or also a recovery boot's (`in_recovery`).
     #[cfg(feature = "test-hooks")]
-    pub fn fail_commits(&self, n: u32) {
+    pub fn fail_commits(&self, n: u32, in_recovery: bool) {
+        self.fail_in_recovery.store(in_recovery, Ordering::Relaxed);
         self.fail_commits.store(n, Ordering::Relaxed);
+    }
+}
+
+/// Cuts `s` to at most `max` bytes, at a char boundary.
+fn truncate_utf8(s: &mut String, max: usize) {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
     }
 }
 
@@ -286,6 +338,35 @@ mod tests {
         assert_eq!(d.attempts(), 1);
         d.committed(true);
         assert_eq!(d.attempts(), 0);
+    }
+
+    #[test]
+    fn failure_during_resolved_boot_counts() {
+        let d = diag();
+        storage_failed(&d);
+        d.boot_started();
+        // Storage fails during the boot, yet the boot call resolves.
+        storage_failed(&d);
+        assert_eq!(d.state(), AgentState::Recovering { attempt: 1 });
+        d.booted();
+        assert_eq!(d.state(), AgentState::Recovering { attempt: 2 });
+        // The next attempt starts clean and boots.
+        d.boot_started();
+        d.booted();
+        assert_eq!(d.state(), AgentState::Running);
+        assert_eq!(d.attempts(), 2);
+    }
+
+    #[test]
+    fn report_error_is_cut() {
+        let d = diag();
+        let long = "é".repeat(REPORT_ERROR_MAX);
+        d.report(&json!({"kind": "task_error", "error": long}))
+            .unwrap();
+        let stored = d.reports(1).unwrap();
+        let error = stored[0]["error"].as_str().unwrap();
+        assert!(error.len() <= REPORT_ERROR_MAX && error.len() > REPORT_ERROR_MAX - 2);
+        assert!(error.chars().all(|c| c == 'é'));
     }
 
     #[test]
