@@ -8,3 +8,4 @@ android/spike-app/build/
 android/spike-app/app/build/
 android/spike-app/local.properties
 android/spike-app/app/src/main/jniLibs/
+.claude/worktrees/
