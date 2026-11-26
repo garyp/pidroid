@@ -144,15 +144,21 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    `adb shell am kill app.pidroid.dev` (or wait for a crash): the heartbeat alarm still fires
    (allow-while-idle alarms are rate-limited in Doze, ~9 min) and the task finishes. Record the
    recovery time. `adb shell dumpsys deviceidle unforce` after.
-2. **Task Manager Stop:** while the agent works, stop PiDroid from the notification shade's
-   active-apps list. The next process start (e.g. a reboot or another alarm) must log
-   `user stop: the agent stays paused` and arm nothing; opening the app resumes the work.
+2. **Task Manager Stop, then an alarm:** while the agent works (heartbeat alarm armed), stop
+   PiDroid from the notification shade's active-apps list. The next process start (another
+   alarm, or a reboot) must log `user stop: the agent stays paused` and arm nothing; the agent
+   stays paused until the app is opened, which resumes the work. Compare
+   `adb shell dumpsys activity exit-info app.pidroid.dev` with run.cloud's stop, which
+   `scripts/emulator-selftest.sh --after-terminate <suite>` logged as
+   `last exit: reason=10 [FORCE STOP] ...` (`REASON_USER_REQUESTED`, see Self-tests).
 3. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
    `adb shell dumpsys alarm | grep -A3 app.pidroid.dev`, run `adb reboot`, unlock, and check
    the same command lists the alarm again at the same time (a real `BOOT_COMPLETED`, which the
    emulator self-test only simulates), and that it fires.
-4. **Notification:** grant notifications and check the low-importance "agent is working" entry
-   appears only while work runs.
+4. **Notification:** `POST_NOTIFICATIONS` is granted (Settings, or
+   `adb shell pm grant app.pidroid.dev android.permission.POST_NOTIFICATIONS`); without it the
+   service still runs but its notification is hidden. Check the low-importance "agent is working"
+   entry appears only while work runs.
 5. **Picked folder:** in the device build, "Pick folder" a real folder on device storage (say
    Download/pidroid-test with a file in it). It is listed as `/shared/<name>`; check
    `adb shell dumpsys activity permissions | grep -A3 app.pidroid.dev` shows the persisted
@@ -161,6 +167,16 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    Download, change something (say, send a turn), then "Restore…" that file: check the restore
    screen lists the databases and grants, "Replace all data" brings the app back with the old
    data and the provider key still set.
+7. **Real-key turn:** on the device build, paste a real provider key in the key field and send a
+   turn; it is answered (no real key is used anywhere else, tests included).
+8. **StrongBox:** on a fresh install of the device build, `adb logcat -s Pidroid | grep keystore`
+   shows `keystore: created pidroid-secrets-wrap-v1 in StrongBox` (a Pixel has it), not
+   `without StrongBox (TEE)`, and `keys/secret.key format=1 kind=1`.
+9. **Boot medians:** install the debug build, open it once, then
+   `adb shell am start -a android.intent.action.VIEW -d pidroid-debug://selftest/perf` and
+   `adb logcat -s PidroidTest`: the `INFO boot_source` and `INFO boot_bytecode` lines give 5
+   boots each and their median. Add them to `docs/perf/2026-11-26-phase1b-boot.md` (the Pixel
+   row).
 
 ## `/shared` (spec §7.4)
 
@@ -200,7 +216,7 @@ The debug APK carries in-app self-tests (`src/debug/java/app/pidroid/debug/SelfT
 by the deep link `pidroid-debug://selftest/<suite>` (`all` or a suite name) and reported to
 logcat under the tag `PidroidTest`: `PASS <name> (<ms> ms)`, `FAIL <name>: <reason>`,
 `SKIP <name>: <reason>`, `INFO <name>: <detail>`, and last
-`SELFTEST DONE passed=<n> failed=<m>`. They reach the core through
+`SELFTEST DONE passed=<n> failed=<m> expected=<k>` (`<k>`: the suite's test count). They reach the core through
 `DebugNative.debugCall(op, json)` (`core/pidroid-core/src/jni/debug.rs`, `test-hooks` only), use
 the dummy key `test-key` against the in-app mock, and wrap with their own Keystore alias
 `pidroid-selftest-wrap`, never the app's.
@@ -211,7 +227,8 @@ scripts/emulator-selftest.sh core
 
 builds the debug APK for x86_64, pushes it, creates a run.cloud emulator, launches the app, opens
 the deep link, prints the `PidroidTest` lines until `SELFTEST DONE` and deletes the emulator. It
-exits non-zero on any `FAIL`, on a crash of the app, or 25 minutes after the launch. The
+exits non-zero on any `FAIL`, on a `DONE` line whose passed + failed is not its expected count
+(a test lost across a resume), on a crash of the app, or 25 minutes after the launch. The
 self-test activity keeps the `BROWSABLE` category: `runcloud android open-url` finds no app
 without it. Every run starts by logging the app's newest exit record,
 `last exit: reason=<n> <description>`; `scripts/emulator-selftest.sh --after-terminate <suite>`
@@ -261,3 +278,9 @@ is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copi
 `debugPassphrase` extra (`RestoreActivity` inspects and replaces at once and logs
 `INFO restore: …`). After the relaunch the continuation checks status `running`, the marker reads
 `before`, the copy is gone and `keys/` is byte-identical.
+
+Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
+op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
+`cacheDir/boot-<i>` with `test-key` under a plain key and the mock origin, timing
+`Agent::start` and closing the agent before the next boot; each logs
+`INFO boot_<mode>: ms=[...] median=... max=...`. Results: `docs/perf/2026-11-26-phase1b-boot.md`.

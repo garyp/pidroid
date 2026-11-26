@@ -74,6 +74,14 @@ struct SourceArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct BootArgs {
+    n: usize,
+    /// Boot from the JS source (true) or the embedded bytecode (false).
+    source: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TurnArgs {
     text: String,
 }
@@ -113,6 +121,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
             conformance::check_storage_result(&v).map(|summary| json!({ "summary": summary }))
         }
         "envConformance" => env_conformance(core()?, &parse::<SourceArgs>(op, args)?.source),
+        "bootTimes" => boot_times(core()?, parse(op, args)?),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
         "transcript" => transcript(core()?),
         "clockOffset" => {
@@ -194,6 +203,59 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
             Err(e) => Ok(json!({ "error": e, "result": counts })),
         }
     })
+}
+
+/// A measurement: `n` boots of a fresh agent from source or bytecode, `{"ms": [..], "median"}`.
+/// Each boot gets a fresh `$TMPDIR/boot-<i>` (the
+/// cache dir) holding `test-key` under a plain (kind 0) key, times `Agent::start` with the mock
+/// origin only, then closes the agent before the next boot (no drop race) and removes the dir.
+fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
+    if a.n == 0 {
+        return Err("bootTimes: n must be at least 1".into());
+    }
+    let mut ms = Vec::with_capacity(a.n);
+    for i in 0..a.n {
+        let dir = std::env::temp_dir().join(format!("boot-{i}"));
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", dir.display())),
+        }
+        let cipher: Arc<dyn SecretCipher> = Arc::new(
+            FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey)
+                .map_err(|e| e.to_string())?,
+        );
+        let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+        cfg.debug_boot_from_source = a.source;
+        if let Some(to) = &core.mock_origin {
+            cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+        }
+        store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+        let elapsed = core.rt.block_on(async {
+            let t0 = std::time::Instant::now();
+            let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+            let elapsed = t0.elapsed();
+            agent.close().await.map_err(|e| format!("close: {e}"))?;
+            Ok::<_, String>(elapsed)
+        })?;
+        ms.push(elapsed.as_secs_f64() * 1000.0);
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            log::warn!("bootTimes: {}: {e}", dir.display());
+        }
+    }
+    Ok(json!({ "ms": ms, "median": median(&ms) }))
+}
+
+/// The median of `xs` (the mean of the middle two for an even count); `xs` is not empty.
+fn median(xs: &[f64]) -> f64 {
+    let mut v = xs.to_vec();
+    v.sort_by(f64::total_cmp);
+    let m = v.len() / 2;
+    if v.len() % 2 == 1 {
+        v[m]
+    } else {
+        (v[m - 1] + v[m]) / 2.0
+    }
 }
 
 /// `App::submit(text)`, then the transcript: `{"outcome", "transcript": [[role, text]]}`.

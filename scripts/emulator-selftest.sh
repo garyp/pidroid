@@ -9,7 +9,8 @@
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
-# not a test). Exits non-zero on any FAIL, on a missing DONE line, on a crash of the app
+# not a test). Exits non-zero on any FAIL, on a missing DONE line, on a DONE line whose
+# passed + failed is not its expected test count (a test lost across a resume), on a crash of the app
 # (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
@@ -149,7 +150,7 @@ if [ -n "$AFTER_TERMINATE" ]; then
   echo "== the exit record after terminate-app ==" >&2
   grep '^last exit:' "$LOG" | head -1 >&2 || echo "no last exit: line" >&2
 fi
-DONE="$(grep -o 'SELFTEST DONE passed=[0-9]* failed=[0-9]*' "$LOG" | tail -1 || true)"
+DONE="$(grep -o 'SELFTEST DONE passed=[0-9]* failed=[0-9]* expected=[0-9]*' "$LOG" | tail -1 || true)"
 if [ -z "$DONE" ]; then
   if [ -n "$STREAM_ENDED" ]; then
     echo "FAILED: the log stream ended without SELFTEST DONE; its last lines:" >&2
@@ -159,8 +160,13 @@ if [ -z "$DONE" ]; then
   fi
   exit 1
 fi
-if grep -q '^FAIL ' "$LOG" || ! echo "$DONE" | grep -q 'failed=0$'; then
+if grep -q '^FAIL ' "$LOG" || ! echo "$DONE" | grep -q 'failed=0 '; then
   echo "FAILED: $DONE" >&2
+  exit 1
+fi
+read -r PASSED FAILED EXPECTED < <(echo "$DONE" | sed 's/.*passed=\([0-9]*\) failed=\([0-9]*\) expected=\([0-9]*\)/\1 \2 \3/')
+if [ $((PASSED + FAILED)) -ne "$EXPECTED" ]; then
+  echo "FAILED: $DONE: passed + failed is not the expected $EXPECTED tests" >&2
   exit 1
 fi
 echo "$DONE" >&2

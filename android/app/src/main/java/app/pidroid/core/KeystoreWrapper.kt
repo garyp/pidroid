@@ -3,6 +3,7 @@ package app.pidroid.core
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.util.Log
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -78,10 +79,11 @@ object KeystoreWrapper {
                 .apply { init(spec) }
                 .generateKey()
         }
+        // Logged once per key, for the owner's StrongBox check (android/README.md).
         return try {
-            generate(strongBox = true)
+            generate(strongBox = true).also { Log.i("Pidroid", "keystore: created $alias in StrongBox") }
         } catch (e: StrongBoxUnavailableException) {
-            generate(strongBox = false)
+            generate(strongBox = false).also { Log.i("Pidroid", "keystore: created $alias without StrongBox (TEE)") }
         }
     }
 }

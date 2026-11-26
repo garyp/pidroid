@@ -30,7 +30,9 @@ import kotlin.concurrent.thread
  * `scripts/emulator-selftest.sh <suite>` through `pidroid-debug://selftest/<suite>`.
  *
  * Logcat tag `PidroidTest`: `PASS <name> (<ms> ms)`, `FAIL <name>: <reason>`,
- * `SKIP <name>: <reason>`, `INFO <name>: <detail>`, and last `SELFTEST DONE passed=<n> failed=<m>`.
+ * `SKIP <name>: <reason>`, `INFO <name>: <detail>`, and last
+ * `SELFTEST DONE passed=<n> failed=<m> expected=<k>`, where `<k>` is the suite's test count
+ * (the script fails unless passed + failed = expected, so a test lost across a resume shows).
  * Every test uses the dummy key `test-key` and the in-app mock provider; none uses a real key.
  */
 object SelfTest {
@@ -89,6 +91,11 @@ object SelfTest {
             // Last: it ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
         ),
+        // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
+        PERF to listOf(
+            "boot_source" to { ctx -> bootTimes(ctx, source = true) },
+            "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
+        ),
     )
 
     private val running = AtomicBoolean(false)
@@ -133,7 +140,8 @@ object SelfTest {
         val continuation = continuations[test]
         if (state == null || continuation == null) {
             Log.e(TAG, "FAIL resume: no continuation for $state")
-            Log.i(TAG, "SELFTEST DONE passed=${state?.optInt("passed") ?: 0} failed=${(state?.optInt("failed") ?: 0) + 1}")
+            val expected = state?.optString("suite")?.let { testsOf(it)?.size } ?: 0
+            Log.i(TAG, "SELFTEST DONE passed=${state?.optInt("passed") ?: 0} failed=${(state?.optInt("failed") ?: 0) + 1} expected=$expected")
             return
         }
         Log.i(TAG, "INFO resume: $test (suite ${state.optString("suite")})")
@@ -148,7 +156,7 @@ object SelfTest {
                 for ((name, next) in testsOf(suite).orEmpty().dropWhile { it.first != test }.drop(1)) {
                     runTest(ctx, name) { next(ctx) }
                 }
-                Log.i(TAG, "SELFTEST DONE passed=${ctx.counts.passed} failed=${ctx.counts.failed}")
+                Log.i(TAG, done(ctx.counts, suite))
             } finally {
                 running.set(false)
             }
@@ -173,7 +181,14 @@ object SelfTest {
         "export_inspect_restore" to ::exportInspectRestoreContinued,
     )
 
-    private fun testsOf(suite: String) = if (suite == "all") suites.values.flatten() else suites[suite]
+    private const val PERF = "perf"
+
+    private fun testsOf(suite: String) =
+        if (suite == "all") suites.filterKeys { it != PERF }.values.flatten() else suites[suite]
+
+    /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
+    private fun done(counts: Counts, suite: String) =
+        "SELFTEST DONE passed=${counts.passed} failed=${counts.failed} expected=${testsOf(suite)?.size ?: 0}"
 
     /**
      * Stores the run's state in `pending.json` for [resumePending] (with [extra]'s fields), as
@@ -204,7 +219,7 @@ object SelfTest {
                 runTest(ctx, name) { test(ctx) }
             }
         }
-        val done = "SELFTEST DONE passed=${counts.passed} failed=${counts.failed}"
+        val done = done(counts, suite)
         Log.i(TAG, done)
         return done
     }
@@ -251,6 +266,21 @@ object SelfTest {
         JSONObject(DebugNative.debugCall("keystoreProbe", JSONObject().put("dir", keys.path).toString()))
 
     // --- the tests ---
+
+    /**
+     * Suite `perf`: `bootTimes` boots 5 fresh agents ([source] or bytecode) in
+     * `cacheDir/boot-<i>`, each closed before the next, and logs the times and their median.
+     */
+    private fun bootTimes(ctx: Ctx, source: Boolean) {
+        val out = call("bootTimes", JSONObject().put("n", 5).put("source", source))
+        val ms = out.getJSONArray("ms").let { a -> (0 until a.length()).map { a.getDouble(it) } }
+        check(ms.size == 5 && ms.all { it > 0 }) { "times $ms" }
+        info(
+            if (source) "boot_source" else "boot_bytecode",
+            "ms=${ms.map { "%.1f".format(it) }} median=${"%.1f".format(out.getDouble("median"))} " +
+                "max=${"%.1f".format(ms.max())}",
+        )
+    }
 
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */
     private fun keystoreRoundtrip(ctx: Ctx) {

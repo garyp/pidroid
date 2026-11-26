@@ -1,0 +1,72 @@
+# Phase 1b boot measurements (2026-11-26)
+
+What is timed: `Agent::start` for a fresh agent (fresh data dir holding `test-key` under a plain
+key, the in-app mock as origin), until the agent runtime is ready. Each agent is closed before
+the next boot. Two modes: the embedded QuickJS **bytecode** (what both builds ship) and the JS
+**source** (the `debug_boot_from_source` control, test-hooks only). These are measurements,
+not tests.
+
+## Results
+
+| Mode | Host | Runs | Median | Max |
+|---|---|---|---|---|
+| bytecode | Linux, Rust `--release` (4 vCPU Xeon @ 2.30 GHz) | 3 × 5 boots | 454.7 / 470.8 / 440.5 ms | 567.7 / 499.0 / 447.6 ms |
+| source | Linux, Rust `--release` | 3 × 5 boots | 587.0 / 576.2 / 564.5 ms | 618.1 / 594.5 / 594.3 ms |
+| bytecode | run.cloud emulator, Android 16 / API 36, `sdk_gphone64_x86_64` | 2 × 5 boots | **384.6 / 374.5 ms** | 387.0 / 378.9 ms |
+| source | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | 526.8 / 522.9 ms | 604.3 / 606.5 ms |
+| source (spike 0.1, for comparison) | run.cloud emulator, API 36 x86_64 | 1 × 5 cold boots | 521 ms | 728 ms |
+| bytecode / source | Pixel (owner's device) | — | pending owner run | — |
+
+- **Linux:** `cd core && cargo test --release -p pidroid-core --features test-hooks --test
+  agent_lifecycle boot_times_source_vs_bytecode -- --ignored --nocapture`, run three times.
+- **Emulator:** `scripts/emulator-selftest.sh perf`, run twice (a fresh emulator each time,
+  deleted after). The build is the debug APK (`app.pidroid.debug`), whose
+  `libpidroid_core.so` is a `--release` build with `test-hooks`. Suite `perf`, ops `bootTimes
+  {n: 5, source}`:
+
+  ```
+  run 1  boot_source:   ms=[604.3, 522.4, 533.2, 525.4, 526.8] median=526.8 max=604.3
+         boot_bytecode: ms=[384.6, 384.6, 387.0, 380.0, 384.2] median=384.6 max=387.0
+  run 2  boot_source:   ms=[606.5, 565.1, 522.9, 518.4, 522.6] median=522.9 max=606.5
+         boot_bytecode: ms=[371.5, 376.8, 378.9, 372.6, 374.5] median=374.5 max=378.9
+  ```
+
+  Source ran first in each run; its first boot (about 605 ms) includes the warm-up of a just
+  started process.
+- The source figures match the spike's (521 ms median), so the setups are comparable.
+  Bytecode saves about 145 ms (about 28 %) on the emulator and about 120 ms on Linux.
+
+## Against the guideline (OD-18)
+
+The spec's guideline is "Rust core plus agent runtime ready within 300 ms". **Bytecode still
+misses it on the emulator: median 375–385 ms, about 25 % over.** Source misses it by about 75 %.
+Linux release is slower than the emulator here (440–470 ms bytecode), so it says nothing for
+the guideline. The emulator is not representative hardware; the Pixel numbers decide. **For the
+project owner to decide (OD-18).**
+
+The app's own process start is not on this path: `Native.init` returns after one Keystore call
+and the agent boots in the background (`App::boot_ms` records it; the status JSON shows it as
+`bootMs`).
+
+## Kill recovery (from the `all` run of this task, emulator)
+
+`kill_resume_via_alarm`: the heartbeat alarm was due 57.0 s after the kill; the process started
+57.1 s after the kill (start reason `ALARM`); restart to answered 10.6 s, including the mock's
+deliberate 10 s stall; kill to answered 67.7 s, inside the 90 s target. (Task 8's run: 57.7 s
+with no stall.)
+
+## Sizes (x86_64 builds, from `scripts/test.sh`)
+
+| Artifact | Bytes |
+|---|---|
+| `app-release.apk` (device build, x86_64 only) | 23,013,681 |
+| `libpidroid_core.so`, release (no features) | 20,649,888 |
+| `app-debug.apk` (x86_64 only) | 73,130,749 |
+| `libpidroid_core.so`, debug APK (`test-hooks`) | 35,507,288 |
+| `runtime-js/dist/agent.mjs` (source bundle) | 3,593,238 |
+| `agent.qbc` (embedded bytecode, `strip_source`) | 2,241,871 |
+
+## Pixel
+
+Pending owner run: checklist item 9 in `android/README.md` (debug build,
+`pidroid-debug://selftest/perf`). Add a row per mode above.
