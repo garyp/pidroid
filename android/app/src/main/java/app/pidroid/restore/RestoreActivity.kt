@@ -260,7 +260,8 @@ class RestoreActivity : ComponentActivity() {
      */
     private fun trustedFrame(dp: Float, vararg content: android.view.View): LinearLayout {
         val accent = theme.obtainStyledAttributes(intArrayOf(android.R.attr.colorAccent)).run {
-            try { getColor(0, 0) } finally { recycle() }
+            // An opaque fallback (Material teal) if the theme has no accent: never invisible.
+            try { getColor(0, ACCENT_FALLBACK) } finally { recycle() }
         }
         val pad = (12 * dp).toInt()
         return LinearLayout(this).apply {
@@ -311,4 +312,9 @@ class RestoreActivity : ComponentActivity() {
 
     /** The data dir (this process never inits the core; `Core.dataDir` only names the path). */
     private fun dataDir() = Core.dataDir(application)
+
+    private companion object {
+        /** The trusted frame's border when the theme gives no `colorAccent` (opaque). */
+        const val ACCENT_FALLBACK = 0xFF009688.toInt()
+    }
 }

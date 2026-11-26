@@ -75,15 +75,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"
+# right after create; try 4 times, 12 s apart, and fail after the last.
+launch() {
+  local i
+  for i in 1 2 3 4; do
+    if "$RC" android launch-app "$EMU" "$PACKAGE" >&2; then
+      return 0
+    fi
+    if [ "$i" -lt 4 ]; then
+      echo "launch-app failed (attempt $i of 4); retrying in 12 s" >&2
+      sleep 12
+    fi
+  done
+  echo "FAIL: launch-app failed 4 times" >&2
+  exit 1
+}
+
 LAUNCHED=$SECONDS
-"$RC" android launch-app "$EMU" "$PACKAGE" >&2
+launch
 # Let the process start (the core init and the mock) before the deep link.
 sleep 5
 if [ -n "$AFTER_TERMINATE" ]; then
   echo "== terminate and launch again ==" >&2
   "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
   sleep 2
-  "$RC" android launch-app "$EMU" "$PACKAGE" >&2
+  launch
   sleep 5
 fi
 "$RC" android open-url --id "$EMU" "pidroid-debug://selftest/$SUITE" >&2

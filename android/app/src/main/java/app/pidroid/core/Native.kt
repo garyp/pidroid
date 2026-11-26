@@ -44,22 +44,22 @@ object Native {
      * The user picked tree [name] (registered by `SafTrees.add`): an `always` read grant on
      * `/shared/<name>`. Rust decides freshness: without that grant, every `/shared` grant left at
      * or below the path is revoked first; a re-pick keeps them. `{"id"}` or
-     * `{"error","notRunning"?}`; needs a running agent. Blocks.
+     * `{"error","message","notRunning"?}`; needs a running agent. Blocks.
      */
     @JvmStatic
     external fun addSharedTree(name: String): String
 
     /**
      * Revokes every `/shared` grant at or below `/shared/<name>`. `{"revoked"}` or
-     * `{"error","notRunning"?}`; needs a running agent. Blocks.
+     * `{"error","message","notRunning"?}`; needs a running agent. Blocks.
      */
     @JvmStatic
     external fun forgetSharedTree(name: String): String
 
     /**
      * Exports the running agent's data to [path], encrypted with [passphrase] (`keys/` is never
-     * exported). `{"databases","files","bytes"}` or `{"error","message"?,"notRunning"?}`
-     * (`message`: readable text for an export failure). Blocks.
+     * exported). `{"databases","files","bytes"}` or `{"error","message","notRunning"?}`
+     * (`message`: the readable text). Blocks.
      */
     @JvmStatic
     external fun exportTo(path: String, passphrase: String): String

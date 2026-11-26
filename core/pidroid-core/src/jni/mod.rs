@@ -309,13 +309,11 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
     })
 }
 
-/// `{"error","notRunning"?}`: `notRunning` when the agent is not running (the UI asks the user
-/// to open the app with a key first).
+/// `{"error","message","notRunning"?}`: `message` is [`AppError::user_message`], the text the
+/// UI shows; `notRunning` when the agent is not running (the UI asks the user to open the app
+/// with a key first).
 fn app_error_json(e: &AppError) -> String {
-    let mut v = json!({ "error": e.to_string() });
-    if let AppError::Export(_) = e {
-        v["message"] = json!(e.user_message());
-    }
+    let mut v = json!({ "error": e.to_string(), "message": e.user_message() });
     if matches!(e, AppError::NotRunning(_)) {
         v["notRunning"] = json!(true);
     }
@@ -324,7 +322,7 @@ fn app_error_json(e: &AppError) -> String {
 
 /// `String addSharedTree(String name)`: the user picked tree `name` (already registered by
 /// `SafTrees.add`): [`App::add_shared_tree`], which decides whether the name is fresh.
-/// `{"id"}` or `{"error","notRunning"?}`.
+/// `{"id"}` or `{"error","message","notRunning"?}`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_addSharedTree<'caller>(
     unowned_env: EnvUnowned<'caller>,
@@ -343,7 +341,7 @@ pub extern "system" fn Java_app_pidroid_core_Native_addSharedTree<'caller>(
 }
 
 /// `String forgetSharedTree(String name)`: [`App::forget_shared_tree`].
-/// `{"revoked"}` or `{"error","notRunning"?}`.
+/// `{"revoked"}` or `{"error","message","notRunning"?}`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_forgetSharedTree<'caller>(
     unowned_env: EnvUnowned<'caller>,
@@ -366,14 +364,15 @@ fn export_json(s: &crate::export::ExportSummary) -> String {
     json!({ "databases": s.databases, "files": s.files, "bytes": s.bytes }).to_string()
 }
 
-/// `{"databases","files","grants":[{"capability","target","mode"}]}`: what a restore brings
-/// back (the 1c trusted card's data).
 /// A failed inspect or restore: `{"error": <Display>, "message": <user_message>}`; the trusted
-/// UI shows `message`.
+/// UI shows `message`, `error` is for logs.
 fn export_error_json(e: &ExportError) -> String {
     json!({ "error": e.to_string(), "message": e.user_message() }).to_string()
 }
 
+/// `{"databases","files","grants":[{"capability","target","mode"}],"digest"}`: what a restore
+/// brings back (the trusted card's data) and the archive's SHA-256 (hex), which the restore
+/// must be confirmed with.
 fn restore_json(s: &RestoreSummary) -> String {
     let grants: Vec<Value> = s
         .grants_restored
@@ -401,8 +400,8 @@ fn restore_json(s: &RestoreSummary) -> String {
 }
 
 /// `String exportTo(String path, String passphrase)`: [`App::export`] (the agent must run).
-/// `{"databases","files","bytes"}` or `{"error","message"?,"notRunning"?}` (`message`, the
-/// readable text, on export failures). Blocks.
+/// `{"databases","files","bytes"}` or `{"error","message","notRunning"?}` (`message`: the
+/// readable text). Blocks.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_exportTo<'caller>(
     unowned_env: EnvUnowned<'caller>,
