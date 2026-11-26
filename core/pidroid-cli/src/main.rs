@@ -57,9 +57,9 @@
 //!   or `always` (default): only an approval mints a `once` lease. `core:` names are core-only
 //!   and never grantable.
 //! - `secrets list`: each binding, `{"name", "origins", "header", "prefix", "provider"}`, never
-//!   a value. `secrets set` reads the value from stdin (one trailing newline dropped), never
-//!   from the command line, and binds it to `--origin` through the header of `--preset`, a
-//!   pi-ai API name (`anthropic-messages`, `openai-completions`, `google-generative-ai`).
+//!   a value. `secrets set` reads the value from stdin (one trailing newline dropped; a prompt
+//!   without echo on a terminal), never from the command line, and binds it to `--origin`
+//!   through the header of `--preset`, a pi-ai API name (`anthropic-messages`, `openai-completions`, `google-generative-ai`).
 //! - `audit`: the newest `--limit` (default 50) audit rows, newest first, `{"id", "atMs",
 //!   "ext", "kind", "detail"}`. `notices`: the undismissed Inbox notices, newest first,
 //!   `{"id", "atMs", "kind", "detail"}`.
@@ -634,12 +634,19 @@ fn offline_broker(policy: Arc<PolicyStore>) -> Arc<Broker> {
     Broker::new(policy, defaults, Arc::new(SystemClock))
 }
 
-/// The secret value: stdin, with one trailing newline dropped. Never from the command line.
+/// The secret value: a prompt without echo when stdin is a terminal, else stdin with one
+/// trailing newline dropped. Never from the command line.
 fn secret_value() -> Result<String, String> {
-    let mut value = String::new();
-    std::io::stdin()
-        .read_to_string(&mut value)
-        .map_err(|e| format!("reading the secret value from stdin: {e}"))?;
+    let value = if std::io::stdin().is_terminal() {
+        rpassword::prompt_password("Secret value: ")
+            .map_err(|e| format!("reading the secret value: {e}"))?
+    } else {
+        let mut value = String::new();
+        std::io::stdin()
+            .read_to_string(&mut value)
+            .map_err(|e| format!("reading the secret value from stdin: {e}"))?;
+        value
+    };
     let value = value
         .strip_suffix('\n')
         .map(|v| v.strip_suffix('\r').unwrap_or(v))

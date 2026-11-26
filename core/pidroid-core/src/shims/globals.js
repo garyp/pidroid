@@ -568,6 +568,7 @@
     // Boxed primitives come back unboxed, as from the earlier JSON-based clone.
     if (v instanceof Number || v instanceof String || v instanceof Boolean) return v.valueOf();
     if (v instanceof BigInt) throw cloneError("BigInt object");
+    if (v instanceof WeakMap || v instanceof WeakSet || v instanceof Promise) throw cloneError(Object.prototype.toString.call(v));
     let out;
     if (v instanceof Date) out = new Date(v.getTime());
     else if (v instanceof RegExp) out = new RegExp(v.source, v.flags);
@@ -598,7 +599,10 @@
       // getters, never `toJSON`; the prototype is not kept.
       out = Array.isArray(v) ? new Array(v.length) : {};
       seen.set(v, out);
-      for (const k of Object.keys(v)) out[k] = cloneValue(v[k], seen);
+      // Defined, not assigned: an own "__proto__" key must stay a key, not set the prototype.
+      for (const k of Object.keys(v)) {
+        Object.defineProperty(out, k, { value: cloneValue(v[k], seen), writable: true, enumerable: true, configurable: true });
+      }
       return out;
     }
     seen.set(v, out);

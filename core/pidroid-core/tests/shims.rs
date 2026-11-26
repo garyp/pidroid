@@ -428,6 +428,27 @@ async fn structured_clone_values_and_errors() {
 }
 
 #[tokio::test]
+async fn structured_clone_own_proto_key_and_uncloneables() {
+    let v = run(
+        r#"const c = structuredClone(JSON.parse('{"__proto__": {"admin": true}, "p": {"__proto__": 1}}'));
+                   const code = (x) => { try { structuredClone(x); return "ok"; } catch (e) { return `${e.name}:${e.code}`; } };
+                   return { admin: c.admin === undefined, plain: Object.getPrototypeOf(c) === Object.prototype,
+                            own: Object.hasOwn(c, "__proto__") && c.__proto__ !== Object.prototype
+                                 && Object.getOwnPropertyDescriptor(c, "__proto__").value.admin,
+                            prim: Object.getOwnPropertyDescriptor(c.p, "__proto__")?.value,
+                            weakMap: code(new WeakMap()), weakSet: code(new WeakSet()),
+                            promise: code(Promise.resolve(1)) };"#,
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"admin": true, "plain": true, "own": true, "prim": 1,
+               "weakMap": "DataCloneError:25", "weakSet": "DataCloneError:25",
+               "promise": "DataCloneError:25"})
+    );
+}
+
+#[tokio::test]
 async fn console_performance_process() {
     let v = run(
         r#"console.log("hello", { a: 1 }); console.error(new Error("e"));
