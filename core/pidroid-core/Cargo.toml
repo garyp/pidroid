@@ -32,6 +32,7 @@ serde = { workspace = true }
 libc = { workspace = true }
 ignore = { workspace = true }
 aes-gcm = { workspace = true }
+notify = { workspace = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.

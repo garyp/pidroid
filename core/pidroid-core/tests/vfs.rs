@@ -21,10 +21,15 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_polling(false).await
+    }
+
+    /// A fixture whose watches poll (`debug_watch_polling`) instead of using OS events.
+    async fn with_polling(polling: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let agent = Agent::start(test_config(dir.path(), NO_SERVER))
-            .await
-            .unwrap();
+        let mut cfg = test_config(dir.path(), NO_SERVER);
+        cfg.debug_watch_polling = polling;
+        let agent = Agent::start(cfg).await.unwrap();
         Self { dir, agent }
     }
 
@@ -705,11 +710,54 @@ async fn list_files_needs_read_and_a_mount() {
     );
 }
 
-/// Starts a watch over `targets` and returns its id.
+/// Starts a watch over `targets` and returns its id; it must use OS events (`native`).
 async fn watch(f: &Fixture, targets: Value) -> Result<Value, (String, String)> {
     let v = f.call("vfs_watch", json!({ "targets": targets })).await?;
-    assert_eq!(v["mode"], "polling");
+    assert_eq!(v["mode"], "native");
     Ok(v["id"].clone())
+}
+
+/// Watches `/workspace/d` (recursive) in `f`, expecting `mode`, and checks that a file created
+/// with `std::fs` in a new subdirectory is reported within 2 s.
+async fn reports_a_new_file(f: &Fixture, mode: &str) {
+    std::fs::create_dir_all(f.vfs_dir().join("workspace/d")).unwrap();
+    let v = f
+        .call(
+            "vfs_watch",
+            json!({ "targets": [{ "path": "/workspace/d", "recursive": true }] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(v["mode"], mode, "{v}");
+    let next = f.call("vfs_watch_next", json!({ "id": v["id"] }));
+    let write = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        std::fs::create_dir(f.vfs_dir().join("workspace/d/e")).unwrap();
+        std::fs::write(f.vfs_dir().join("workspace/d/e/f.txt"), b"f").unwrap();
+    };
+    let (next, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(next, write)
+    })
+    .await
+    .expect("the change was not reported within 2 s");
+    let next = next.unwrap();
+    let paths = next["changes"][0]["paths"].as_array().expect("paths");
+    assert!(
+        paths
+            .iter()
+            .any(|p| ["/workspace/d/e", "/workspace/d/e/f.txt"].contains(&p.as_str().unwrap())),
+        "{next}"
+    );
+}
+
+#[tokio::test]
+async fn watch_mode_native() {
+    reports_a_new_file(&Fixture::new().await, "native").await;
+}
+
+#[tokio::test]
+async fn watch_mode_polling_fallback() {
+    reports_a_new_file(&Fixture::with_polling(true).await, "polling").await;
 }
 
 /// `files` empty files in a new directory `dir` (on disk, under the VFS root).
@@ -963,9 +1011,9 @@ async fn watch_stops_after_a_later_deny() {
     );
 }
 
-/// A `Once` grant allows one read: the first snapshot. The watch ends on its first poll.
+/// A `Once` grant allows one read: the first snapshot. The watch ends when it first wakes.
 #[tokio::test]
-async fn watch_under_a_once_grant_ends_on_its_first_poll() {
+async fn watch_under_a_once_grant_ends_on_its_first_wake() {
     let f = Fixture::new().await;
     for (target, mode, scope) in [
         (Target::Any, Mode::Ask, GrantScope::Always),
@@ -977,6 +1025,7 @@ async fn watch_under_a_once_grant_ends_on_its_first_poll() {
             .unwrap();
     }
     let id = watch(&f, json!([{ "path": "/files/w" }])).await.unwrap();
+    std::fs::write(f.vfs_dir().join("files/w"), b"w").unwrap();
     let (code, message) = failed_change(&watch_next(&f, &id).await);
     assert_eq!(code, "permission_denied");
     assert!(message.starts_with("CapabilityRequired"), "{message}");

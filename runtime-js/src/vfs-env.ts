@@ -1,7 +1,7 @@
 // Durable's ExecutionEnv over the Rust VFS (core/pidroid-core/src/vfs): every file operation is a
 // `vfs_*` host call on an absolute VFS path, answering Durable's `Result` shape with a
 // `FileErrorCode`. Readers of text, lines and directories are built here; `exec` is unsupported
-// in v1, and `watch` polls in Rust (`VfsWatcher`).
+// in v1, and `watch` runs in Rust (`VfsWatcher`): OS events, or polling as the fallback.
 import type { Context } from "@earendil-works/chord/context";
 import {
   ExecutionError,
@@ -273,24 +273,28 @@ class VfsDirReader implements DirReader {
 type WireChange = { kind: "paths"; paths: string[] } | { kind: "overflow" } | { kind: "failed"; error: { code: FileErrorCode; message: string } };
 
 /**
- * Loops `vfs_watch_next` (which polls in Rust every 200 ms) and reports each change. `stop` ends the watch in Rust
+ * Loops `vfs_watch_next` (which waits in Rust for OS events, or polls every 200 ms) and reports each change. `stop` ends the watch in Rust
  * and resolves only once the loop has ended, so no `onChange` call starts after it.
  */
 class VfsWatcher implements FileWatcher {
-  readonly mode = "polling";
   private stopped = false;
   private readonly loop: Promise<void>;
 
+  /** The mode in effect: Rust reports a later switch from `native` to `polling` in a `vfs_watch_next` answer. */
+  mode: "native" | "polling";
+
   constructor(
     private readonly id: number,
+    mode: "native" | "polling",
     private readonly onChange: (change: FileChange) => void,
   ) {
+    this.mode = mode;
     this.loop = this.run();
   }
 
   private async run(): Promise<void> {
     while (!this.stopped) {
-      let next: HostResult<{ changes?: WireChange[]; stopped?: boolean }>;
+      let next: HostResult<{ changes?: WireChange[]; stopped?: boolean; mode?: "polling" }>;
       try {
         next = await hostCall<typeof next>("vfs_watch_next", { id: this.id });
       } catch (e) {
@@ -303,6 +307,7 @@ class VfsWatcher implements FileWatcher {
         return;
       }
       if (next.value.stopped) return;
+      if (next.value.mode !== undefined) this.mode = next.value.mode;
       for (const change of next.value.changes ?? []) {
         if (change.kind === "failed") {
           // Rust has already ended the watch; nothing follows a failure.
@@ -488,11 +493,11 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return ok(new VfsDirReader(info.value.path));
   }
 
-  /** A polling watcher (`vfs_watch`): coverage starts with Rust's first snapshot, taken before this resolves. */
+  /** A watcher (`vfs_watch`): coverage starts with Rust's first snapshot, taken before this resolves. */
   async watch(targets: readonly WatchTarget[], onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
     const resolved = targets.map(t => ({ path: this.resolve(t.path), recursive: t.recursive === true, exclude: t.exclude }));
-    const started = await vfs<{ id: number; mode: "polling" }>("vfs_watch", { targets: resolved }, context);
-    return started.ok ? ok(new VfsWatcher(started.value.id, onChange)) : started;
+    const started = await vfs<{ id: number; mode: "native" | "polling" }>("vfs_watch", { targets: resolved }, context);
+    return started.ok ? ok(new VfsWatcher(started.value.id, started.value.mode, onChange)) : started;
   }
 
   async canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {

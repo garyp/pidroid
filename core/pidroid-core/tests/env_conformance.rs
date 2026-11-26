@@ -37,13 +37,18 @@ const SYMLINK_CASES: [&str; 3] = [
 ];
 
 async fn agent_with_bundle() -> (tempfile::TempDir, Agent) {
+    agent_with_bundle_polling(false).await
+}
+
+/// [`agent_with_bundle`], with watches that poll (`debug_watch_polling`) when `polling`.
+async fn agent_with_bundle_polling(polling: bool) -> (tempfile::TempDir, Agent) {
     let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
         panic!("{BUNDLE}: {e}. Run `npm run build:conformance` in runtime-js first")
     });
     let dir = tempfile::tempdir().unwrap();
-    let agent = Agent::start(test_config(dir.path(), NO_SERVER))
-        .await
-        .unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.debug_watch_polling = polling;
+    let agent = Agent::start(cfg).await.unwrap();
     agent
         .debug_load_module("conformance", &source)
         .await
@@ -63,9 +68,20 @@ fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
+/// Native watching (OS events).
 #[tokio::test]
 async fn durable_env_conformance() {
-    let (_dir, agent) = agent_with_bundle().await;
+    env_conformance(false).await;
+}
+
+/// The polling fallback.
+#[tokio::test]
+async fn durable_env_conformance_polling() {
+    env_conformance(true).await;
+}
+
+async fn env_conformance(polling: bool) {
+    let (_dir, agent) = agent_with_bundle_polling(polling).await;
     let out = tokio::time::timeout(
         Duration::from_secs(600),
         agent.debug_call("conformance", "runEnvConformance", r#"[{"watch":true}]"#),
@@ -83,7 +99,7 @@ async fn durable_env_conformance() {
     let expected_failures = names(&v["expectedFailures"]);
     let skipped = names(&v["skipped"]);
     eprintln!(
-        "env conformance: {} generated, {} passed, {} expected failures, {} skipped, {} failed",
+        "env conformance (polling: {polling}): {} generated, {} passed, {} expected failures, {} skipped, {} failed",
         generated.len(),
         passed.len(),
         expected_failures.len(),
