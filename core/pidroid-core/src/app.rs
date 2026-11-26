@@ -124,6 +124,18 @@ pub enum AppError {
     BadTreeName(String),
 }
 
+impl AppError {
+    /// The error as the UI shows it to the user: readable text for export failures and a
+    /// stopped agent, the `Display` text otherwise.
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Export(e) => e.user_message(),
+            Self::NotRunning(_) => "PiDroid is not running. Open it and try again.".into(),
+            e => e.to_string(),
+        }
+    }
+}
+
 pub struct App {
     cfg: AppConfig,
     agent: RwLock<Option<Agent>>,

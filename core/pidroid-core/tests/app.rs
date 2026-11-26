@@ -751,3 +751,18 @@ async fn shared_tree_grants_follow_registration() {
     assert_eq!(shared_grants().await, vec![read]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+#[test]
+fn app_error_user_messages() {
+    use pidroid_core::export::ExportError;
+    assert_eq!(
+        AppError::Export(ExportError::BadPassphrase).user_message(),
+        "The passphrase is wrong."
+    );
+    assert_eq!(
+        AppError::NotRunning(AppStatus::Paused).user_message(),
+        "PiDroid is not running. Open it and try again."
+    );
+    let other = AppError::BadTreeName("a/b".into());
+    assert_eq!(other.user_message(), other.to_string());
+}

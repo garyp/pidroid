@@ -130,6 +130,9 @@ kotlin {
 }
 
 dependencies {
+    // RestoreActivity: ComponentActivity, OnBackPressedCallback and its ViewModel (J1).
+    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
     testImplementation("junit:junit:4.13.2")
 }
 

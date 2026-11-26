@@ -195,6 +195,11 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 12. **Init time:** cold-start the device build a few times; `adb logcat -s Pidroid | grep
     'core init:'` gives `Native.init`'s time (the Keystore unwrap included), once per process.
     Record it next to the boot medians.
+13. **Rotate during a restore:** on the restore screen (item 7), tap "Replace all data" and
+    rotate the device while it runs. The screen stays busy (buttons disabled, Back ignored),
+    no second restore starts, and the restore finishes and brings the app back. The summary
+    and "Replace all data" sit inside the trusted frame (accent border, lock badge,
+    "PiDroid asks").
 
 ## `/shared` (spec §7.4)
 

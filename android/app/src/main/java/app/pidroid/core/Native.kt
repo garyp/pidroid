@@ -58,7 +58,8 @@ object Native {
 
     /**
      * Exports the running agent's data to [path], encrypted with [passphrase] (`keys/` is never
-     * exported). `{"databases","files","bytes"}` or `{"error","notRunning"?}`. Blocks.
+     * exported). `{"databases","files","bytes"}` or `{"error","message"?,"notRunning"?}`
+     * (`message`: readable text for an export failure). Blocks.
      */
     @JvmStatic
     external fun exportTo(path: String, passphrase: String): String
@@ -72,8 +73,9 @@ object Native {
 
     /**
      * Checks [archive] as a restore would, changing nothing (staged under TMPDIR, the cache
-     * dir); needs no core. `{"databases","files","grants":[{"capability","target","mode"}]}`
-     * or `{"error"}`. Blocks.
+     * dir); needs no core.
+     * `{"databases","files","grants":[{"capability","target","mode"}],"digest"}` (`digest`: the
+     * archive file's SHA-256, hex) or `{"error","message"}` (`message` is for the user). Blocks.
      */
     @JvmStatic
     external fun inspectArchive(archive: String, passphrase: String): String
@@ -81,8 +83,10 @@ object Native {
     /**
      * Replaces the data in [dataDir] with [archive]'s (`keys/` is kept). Only the `:restore`
      * process calls it, after the main process exited: it fails while the data dir is locked.
-     * Same JSON as [inspectArchive]. Blocks.
+     * [digest] is the one [inspectArchive] showed the user; if the archive's bytes changed
+     * since, it fails ("The backup file changed after it was checked"). Same JSON as
+     * [inspectArchive]. Blocks.
      */
     @JvmStatic
-    external fun restore(dataDir: String, archive: String, passphrase: String): String
+    external fun restore(dataDir: String, archive: String, passphrase: String, digest: String): String
 }

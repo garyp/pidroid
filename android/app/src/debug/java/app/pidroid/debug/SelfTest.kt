@@ -752,8 +752,13 @@ object SelfTest {
         check((0 until grants.length()).map { grants.getJSONObject(it) }.any {
             it.getString("capability") == "fs:/files:write" && it.getString("target") == MARKER
         }) { "the marker's write grant is not restored: $grants" }
+        // The digest RestoreActivity passes to Native.restore: the archive file's SHA-256.
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        check(inspected.optString("digest") == sha) { "inspect's digest ${inspected.optString("digest")} is not the file's $sha" }
         val wrong = JSONObject(Native.inspectArchive(archive.path, "not-the-passphrase"))
         check(wrong.optString("error") == "wrong passphrase") { "a wrong passphrase gave $wrong" }
+        check(wrong.optString("message") == "The passphrase is wrong.") { "a wrong passphrase's message: $wrong" }
         val left = cache.list()!!.filter { it.startsWith("pidroid-inspect-") }
         check(left.isEmpty()) { "inspect left $left in the cache dir" }
 

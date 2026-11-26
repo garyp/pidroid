@@ -255,8 +255,23 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Lowercase hex SHA-256 of `archive`'s bytes: what `inspect_archive` reports.
+fn digest_of(archive: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The digest the user confirmed: the file's own, as `inspect_archive` would report it (also
+/// for archives that fail before inspect could report one).
+fn confirmed(archive: &Path) -> RestoreConfirm {
+    RestoreConfirm::Digest(digest_of(archive))
+}
+
 fn restore(root: &Path, archive: &Path) -> Result<export::RestoreSummary, ExportError> {
-    export::restore(root, archive, PASS, RestoreConfirm::Confirmed)
+    export::restore(root, archive, PASS, confirmed(archive))
 }
 
 /// Asserts that `res` failed as `matches` and nothing under `root` changed.
@@ -368,7 +383,7 @@ async fn bad_restores_change_nothing() {
     let corrupt = |e: &ExportError| matches!(e, ExportError::Corrupt(_));
     let unsafe_ = |e: &ExportError| matches!(e, ExportError::UnsafeArchive(_));
 
-    let res = export::restore(&root, &src.archive(), "wrong", RestoreConfirm::Confirmed);
+    let res = export::restore(&root, &src.archive(), "wrong", confirmed(&src.archive()));
     assert_untouched("wrong passphrase", &root, &before, res, |e| {
         matches!(e, ExportError::BadPassphrase)
     });
@@ -535,7 +550,13 @@ async fn interrupted_restore_rolled_back() {
     let before = snapshot(&root);
     // 1: the live db/ moved away only; 2: and the staged db/ moved in.
     for moves in [1, 2] {
-        let res = export::debug_restore_interrupted(&root, &src.archive(), PASS, moves);
+        let res = export::debug_restore_interrupted(
+            &root,
+            &src.archive(),
+            PASS,
+            confirmed(&src.archive()),
+            moves,
+        );
         assert!(res.is_err());
         assert!(root.join(".replaced/db").exists());
         assert_eq!(root.join("db").exists(), moves == 2, "moves {moves}");
@@ -770,4 +791,109 @@ async fn shared_grants_not_restored() {
         .unwrap();
     always_only(&agent.grants().list().unwrap());
     agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn inspect_reports_digest() {
+    let src = source().await;
+    let summary = export::inspect_archive(&src.archive(), PASS).unwrap();
+    assert_eq!(summary.digest, digest_of(&src.archive()));
+    assert_eq!(summary.digest.len(), 64);
+    assert!(summary
+        .digest
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+}
+
+/// A second valid export of `src`'s data with the same passphrase (a different archive: new
+/// age salt and nonce).
+fn second_export(src: &Source) -> PathBuf {
+    let out = src.tmp.path().join("second.age");
+    export::export_dir(&src.root(), &out, PASS).unwrap();
+    out
+}
+
+#[tokio::test]
+async fn restore_needs_the_inspected_digest() {
+    let src = source().await;
+    let root = src.root();
+    let archive = src.archive();
+    let old = export::inspect_archive(&archive, PASS).unwrap().digest;
+    let second = second_export(&src);
+    std::fs::rename(&second, &archive).unwrap();
+    assert_ne!(digest_of(&archive), old);
+    let before = snapshot(&root);
+    let res = export::restore(&root, &archive, PASS, RestoreConfirm::Digest(old));
+    assert_untouched("replaced archive", &root, &before, res, |e| {
+        matches!(e, ExportError::ArchiveChanged)
+    });
+}
+
+#[tokio::test]
+async fn appended_byte_changes_nothing() {
+    let src = source().await;
+    let root = src.root();
+    let archive = src.archive();
+    let old = export::inspect_archive(&archive, PASS).unwrap().digest;
+    let mut bytes = std::fs::read(&archive).unwrap();
+    bytes.push(0);
+    std::fs::write(&archive, bytes).unwrap();
+    let before = snapshot(&root);
+    let res = export::restore(&root, &archive, PASS, RestoreConfirm::Digest(old));
+    assert_untouched("appended byte", &root, &before, res, |e| {
+        matches!(e, ExportError::Corrupt(_) | ExportError::ArchiveChanged)
+    });
+}
+
+#[tokio::test]
+async fn restore_with_matching_digest() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    let inspected = export::inspect_archive(&src.archive(), PASS).unwrap();
+    let summary = export::restore(
+        &dest,
+        &src.archive(),
+        PASS,
+        RestoreConfirm::Digest(inspected.digest.clone()),
+    )
+    .unwrap();
+    assert_eq!(summary, inspected);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("vfs/files/a.md")).unwrap(),
+        FILE_TEXT
+    );
+}
+
+#[test]
+fn user_messages() {
+    let cases = [
+        (
+            ExportError::Locked,
+            "PiDroid is still using its data. Close it and try again.",
+        ),
+        (ExportError::BadPassphrase, "The passphrase is wrong."),
+        (
+            ExportError::Corrupt("x".into()),
+            "This file is not a PiDroid backup, or it is damaged.",
+        ),
+        (
+            ExportError::UnsafeArchive("x".into()),
+            "This backup contains entries PiDroid will not restore.",
+        ),
+        (
+            ExportError::UnsupportedFormat(2),
+            "This backup was made by a different version of PiDroid (format 2).",
+        ),
+        (
+            ExportError::Io("disk full".into()),
+            "The file could not be read or written (disk full).",
+        ),
+        (
+            ExportError::ArchiveChanged,
+            "The backup file changed after it was checked. Check it again.",
+        ),
+    ];
+    for (e, want) in cases {
+        assert_eq!(e.user_message(), want, "{e:?}");
+    }
 }

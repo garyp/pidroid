@@ -1,18 +1,26 @@
 package app.pidroid.restore
 
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Process
 import android.text.InputType
 import android.util.Log
+import android.view.Gravity
 import android.view.WindowManager
-import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.viewModels
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.ViewModel
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.core.Core
@@ -52,14 +60,108 @@ object Restore {
     internal const val TAG = "Pidroid"
 }
 
+/** What [RestoreActivity] shows; [RestoreViewModel] holds it across recreates. */
+sealed interface RestoreState {
+    data object Idle : RestoreState
+    data object Checking : RestoreState
+
+    /**
+     * The archive was inspected: [summary] is what it would restore, [digest] the archive's
+     * SHA-256 the user is shown it for, [passphrase] the one it was inspected with. "Replace
+     * all data" restores with both. Not a data class: `toString` must not print the passphrase.
+     */
+    class Checked(val summary: String, val digest: String, val passphrase: String) : RestoreState {
+        override fun toString() = "Checked(digest=$digest)"
+    }
+
+    data object Restoring : RestoreState
+
+    /** A check or a restore failed; [message] is the core's readable text. */
+    data class Failed(val message: String) : RestoreState
+    data object Done : RestoreState
+}
+
+/**
+ * Runs `Native.inspectArchive` and `Native.restore` on a background thread and posts
+ * [RestoreState]. It survives a recreate (rotation), so a running job keeps going and its
+ * result reaches the new activity. The `:restore` process never inits the core; these calls
+ * need none. A call while a job runs is ignored.
+ */
+class RestoreViewModel : ViewModel() {
+    private val _state = MutableLiveData<RestoreState>(RestoreState.Idle)
+    val state: LiveData<RestoreState> = _state
+
+    /** Debug build only: the self-test's inspect-then-restore run (set on the first create). */
+    var auto = false
+
+    private val busy get() = _state.value.let { it is RestoreState.Checking || it is RestoreState.Restoring }
+
+    fun inspect(archive: File, passphrase: String) {
+        if (busy || passphrase.isEmpty()) return
+        _state.value = RestoreState.Checking
+        worker("restore-inspect") {
+            val out = JSONObject(Native.inspectArchive(archive.path, passphrase))
+            if (out.has("error")) failed("inspect", out)
+            else RestoreState.Checked(describe(out), out.getString("digest"), passphrase)
+        }
+    }
+
+    /** Restores the [RestoreState.Checked] archive with its passphrase and digest. */
+    fun restore(dataDir: File, archive: File) {
+        val checked = _state.value as? RestoreState.Checked ?: return
+        _state.value = RestoreState.Restoring
+        worker("restore") {
+            val out = JSONObject(Native.restore(dataDir.path, archive.path, checked.passphrase, checked.digest))
+            if (out.has("error")) failed("restore", out) else RestoreState.Done
+        }
+    }
+
+    private fun failed(what: String, out: JSONObject): RestoreState {
+        Log.e(Restore.TAG, "$what failed: ${out.getString("error")}")
+        return RestoreState.Failed(out.optString("message", out.getString("error")))
+    }
+
+    /** Runs [body] on a new thread and posts its state; anything it throws becomes [RestoreState.Failed]. */
+    private fun worker(name: String, body: () -> RestoreState) {
+        thread(name = name) {
+            val next = try {
+                body()
+            } catch (e: Throwable) {
+                Log.e(Restore.TAG, "$name: $e")
+                RestoreState.Failed("Something went wrong ($e).")
+            }
+            _state.postValue(next)
+        }
+    }
+
+    private fun describe(o: JSONObject): String {
+        val dbs = o.getJSONArray("databases").let { a -> (0 until a.length()).map { a.getString(it) } }
+        val grants = o.getJSONArray("grants").let { a ->
+            (0 until a.length()).map { a.getJSONObject(it) }
+                .map { "  ${it.getString("mode")} ${it.getString("capability")} on ${it.getString("target")}" }
+        }
+        return buildString {
+            appendLine("Restore replaces all of PiDroid's data with this backup's:")
+            appendLine("Databases: ${dbs.joinToString()}")
+            appendLine("Files: ${o.getLong("files")}")
+            appendLine("Permissions restored (always): ${if (grants.isEmpty()) "none" else ""}")
+            grants.forEach { appendLine(it) }
+        }
+    }
+}
+
 /**
  * Asks for the archive's passphrase, shows what a restore would bring back
- * (`Native.inspectArchive`: the databases, the file count and the `always` grants; the 1c
- * trusted card's data), and on "Replace all data" runs `Native.restore`, deletes the archive
- * copy, relaunches [MainActivity] and exits. "Cancel" (and Back) deletes the copy and goes back
- * too; while a check or a restore runs, every button is disabled and Back does nothing.
+ * (`Native.inspectArchive`: the databases, the file count and the `always` grants) in a trusted
+ * frame ("PiDroid asks", lock badge, accent border) around the summary and "Replace all data",
+ * which runs `Native.restore` with the inspected passphrase and digest (a changed archive is
+ * refused), deletes the archive copy, relaunches [MainActivity] and exits. "Cancel" (and Back)
+ * deletes the copy and goes back too. While a check or a restore runs, every button is
+ * disabled and Back does nothing. The state lives in [RestoreViewModel]: a recreate re-renders
+ * it and starts nothing.
  */
-class RestoreActivity : Activity() {
+class RestoreActivity : ComponentActivity() {
+    private val vm: RestoreViewModel by viewModels()
     private lateinit var archive: File
     private lateinit var pass: EditText
     private lateinit var summary: TextView
@@ -67,128 +169,124 @@ class RestoreActivity : Activity() {
     private lateinit var replace: Button
     private lateinit var cancel: Button
 
-    /** The passphrase the shown summary was inspected with; "Replace all data" uses it. */
-    private var inspectedWith: String? = null
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         archive = File(intent.getStringExtra(Restore.EXTRA_ARCHIVE) ?: run { finish(); return })
+        val dp = resources.displayMetrics.density
         pass = EditText(this).apply {
             hint = "Backup passphrase"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
         }
-        summary = TextView(this)
+        summary = TextView(this).apply { setTextIsSelectable(true) }
         check = Button(this).apply {
             text = "Check backup"
-            setOnClickListener { inspect(pass.text.toString()) }
+            setOnClickListener { vm.inspect(archive, pass.text.toString()) }
         }
         replace = Button(this).apply {
             text = "Replace all data"
-            isEnabled = false
-            setOnClickListener { inspectedWith?.let { restore(it) } }
+            setOnClickListener { vm.restore(dataDir(), archive) }
         }
         cancel = Button(this).apply {
             text = "Cancel"
             setOnClickListener { leave() }
         }
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        val pad = (16 * dp).toInt()
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply {
                 text = "Restore replaces all of PiDroid's data with the backup's. The provider key and other secrets stay as they are."
             })
-            listOf(pass, check, summary, replace, cancel).forEach { addView(it) }
+            listOf(pass, check).forEach { addView(it) }
+            addView(trustedFrame(dp, summary, replace), LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = pad / 2; bottomMargin = pad / 2 })
+            addView(cancel)
         })
-        // Back is Cancel, except while busy (Cancel disabled): then it is ignored.
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-            if (cancel.isEnabled) leave()
-        }
+        // Back is Cancel while idle; while a check or a restore runs (Cancel disabled) it is
+        // swallowed, so the activity is never finished under a running restore.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (cancel.isEnabled) leave()
+            }
+        })
+        // Nothing runs in this VM yet: an earlier process may have left inspect staging behind.
+        if (vm.state.value == RestoreState.Idle) clearInspectLeftovers()
+        vm.state.observe(this, ::render)
         // Only on the first create: a recreate must not start a second inspect and restore.
-        if (savedInstanceState == null) DebugHooks.restorePassphrase(intent)?.let { auto(it) }
-    }
-
-    /** `Native.inspectArchive` off the main thread; shows the result. */
-    private fun inspect(passphrase: String) {
-        if (passphrase.isEmpty()) return
-        busy()
-        inspectedWith = null
-        summary.text = "Checking…"
-        worker("restore-inspect", "Cannot restore") {
-            clearInspectLeftovers()
-            val out = JSONObject(Native.inspectArchive(archive.path, passphrase))
-            runOnUiThread {
-                idle()
-                if (out.has("error")) {
-                    summary.text = "Cannot restore: ${out.getString("error")}"
-                } else {
-                    summary.text = describe(out)
-                    inspectedWith = passphrase
-                    replace.isEnabled = true
-                }
+        if (savedInstanceState == null) {
+            DebugHooks.restorePassphrase(intent)?.let {
+                vm.auto = true
+                vm.inspect(archive, it)
             }
         }
     }
 
-    /** `Native.restore` off the main thread; on success, back to the app. */
-    private fun restore(passphrase: String) {
-        busy()
-        summary.text = "Restoring…"
-        worker("restore", "Restore failed") {
-            val out = JSONObject(Native.restore(dataDir().path, archive.path, passphrase))
-            if (out.has("error")) {
-                runOnUiThread {
-                    summary.text = "Restore failed: ${out.getString("error")}"
-                    idle()
-                }
-            } else {
-                runOnUiThread { leave() }
-            }
+    private fun render(s: RestoreState) {
+        val busy = s is RestoreState.Checking || s is RestoreState.Restoring || s is RestoreState.Done
+        check.isEnabled = !busy
+        cancel.isEnabled = !busy
+        pass.isEnabled = !busy
+        replace.isEnabled = s is RestoreState.Checked
+        summary.text = when (s) {
+            RestoreState.Idle -> "Check the backup to see what it restores."
+            RestoreState.Checking -> "Checking…"
+            is RestoreState.Checked -> s.summary
+            RestoreState.Restoring, RestoreState.Done -> "Restoring…"
+            is RestoreState.Failed -> "Cannot restore: ${s.message}"
         }
+        if (vm.auto) auto(s)
+        if (s == RestoreState.Done) leave()
     }
 
-    /** Disables every button while a check or a restore runs. */
-    private fun busy() {
-        check.isEnabled = false
-        replace.isEnabled = false
-        cancel.isEnabled = false
-    }
-
-    /** Enables "Check backup" and "Cancel" again ("Replace all data" needs a fresh check). */
-    private fun idle() {
-        check.isEnabled = true
-        cancel.isEnabled = true
+    /** Debug build only: the self-test confirms the inspected archive at once and logs the end. */
+    private fun auto(s: RestoreState) {
+        when (s) {
+            is RestoreState.Checked -> vm.restore(dataDir(), archive)
+            is RestoreState.Failed -> {
+                DebugHooks.restoreFinished("failed: ${s.message}")
+                leave()
+            }
+            RestoreState.Done -> DebugHooks.restoreFinished("restored")
+            else -> {}
+        }
     }
 
     /**
-     * Runs [body] on a new thread named [name]. Anything it throws is shown as
-     * "[failure]: <error>" and the buttons come back, so the screen never stays stuck.
+     * The trusted frame around [content]: a 2 dp border in the theme's accent color, a lock
+     * badge and the title "PiDroid asks" (spec §7.3; the Inbox's `TrustedFrame` equivalent).
      */
-    private fun worker(name: String, failure: String, body: () -> Unit) {
-        thread(name = name) {
-            try {
-                body()
-            } catch (e: Throwable) {
-                Log.e(Restore.TAG, "$name: $e")
-                runOnUiThread {
-                    summary.text = "$failure: $e"
-                    idle()
-                }
-            }
+    private fun trustedFrame(dp: Float, vararg content: android.view.View): LinearLayout {
+        val accent = theme.obtainStyledAttributes(intArrayOf(android.R.attr.colorAccent)).run {
+            try { getColor(0, 0) } finally { recycle() }
         }
-    }
-
-    /** Debug build only: inspect and replace at once with [passphrase], then back to the app. */
-    private fun auto(passphrase: String) {
-        thread(name = "restore-auto") {
-            clearInspectLeftovers()
-            val inspected = JSONObject(Native.inspectArchive(archive.path, passphrase))
-            val out = if (inspected.has("error")) inspected
-            else JSONObject(Native.restore(dataDir().path, archive.path, passphrase))
-            DebugHooks.restoreFinished("inspect $inspected; restore $out")
-            runOnUiThread { leave() }
+        val pad = (12 * dp).toInt()
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setStroke((2 * dp).toInt().coerceAtLeast(1), accent)
+                cornerRadius = 8 * dp
+            }
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(ImageView(context).apply {
+                    setImageResource(android.R.drawable.ic_lock_lock)
+                    setColorFilter(accent)
+                    contentDescription = null // the title says it
+                }, LinearLayout.LayoutParams((24 * dp).toInt(), (24 * dp).toInt()).apply {
+                    marginEnd = (8 * dp).toInt()
+                })
+                addView(TextView(context).apply {
+                    text = "PiDroid asks"
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(accent)
+                })
+            })
+            content.forEach { addView(it) }
         }
     }
 
@@ -213,18 +311,4 @@ class RestoreActivity : Activity() {
 
     /** The data dir (this process never inits the core; `Core.dataDir` only names the path). */
     private fun dataDir() = Core.dataDir(application)
-
-    private fun describe(o: JSONObject): String {
-        val dbs = o.getJSONArray("databases").let { a -> (0 until a.length()).map { a.getString(it) } }
-        val grants = o.getJSONArray("grants").let { a ->
-            (0 until a.length()).map { a.getJSONObject(it) }
-                .map { "  ${it.getString("mode")} ${it.getString("capability")} on ${it.getString("target")}" }
-        }
-        return buildString {
-            appendLine("Databases: ${dbs.joinToString()}")
-            appendLine("Files: ${o.getLong("files")}")
-            appendLine("Permissions restored (always): ${if (grants.isEmpty()) "none" else ""}")
-            grants.forEach { appendLine(it) }
-        }
-    }
 }

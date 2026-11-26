@@ -543,7 +543,7 @@ fn restore_json(s: &RestoreSummary) -> serde_json::Value {
             })
         })
         .collect();
-    json!({ "databases": s.databases, "files": s.files, "grants": grants })
+    json!({ "databases": s.databases, "files": s.files, "grants": grants, "digest": s.digest })
 }
 
 /// `export` and `restore`, offline under the data directory's lock.
@@ -569,7 +569,13 @@ fn archive_command(data: PathBuf, command: Command) -> Result<(), String> {
             ))
         }
         Command::Restore { file, yes: true } => {
-            let s = export::restore(&data, &file, &passphrase()?, RestoreConfirm::Confirmed)
+            // `--yes` confirms the archive as it is now: inspect it, then restore exactly
+            // those bytes (a change in between fails `ArchiveChanged`).
+            let passphrase = passphrase()?;
+            let digest = export::inspect_archive(&file, &passphrase)
+                .map_err(|e| format!("restore: {e}"))?
+                .digest;
+            let s = export::restore(&data, &file, &passphrase, RestoreConfirm::Digest(digest))
                 .map_err(|e| format!("restore: {e}"))?;
             println!("{}", restore_json(&s));
             Ok(())

@@ -22,7 +22,10 @@
 //! undelivered approvals. Only then does it swap the directories in through `<root>/.replaced`;
 //! [`DataDir::open`] rolls back a swap that was interrupted before it committed. `keys/` is never
 //! touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
-//! UI can show the grants a restore would bring back before the user confirms.
+//! UI can show the grants a restore would bring back before the user confirms. Both hash the
+//! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
+//! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
+//! inspection is refused.
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -36,6 +39,7 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::broker::capability::Defaults;
@@ -87,12 +91,16 @@ pub struct RestoreSummary {
     /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
     pub grants_restored: Vec<Grant>,
+    /// Lowercase hex SHA-256 of every byte of the archive file that was read (all of it).
+    pub digest: String,
 }
 
 /// The trusted UI's "replace all data" answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestoreConfirm {
-    Confirmed,
+    /// The [`RestoreSummary::digest`] of the inspection the user saw. [`restore`] refuses an
+    /// archive whose bytes no longer have it ([`ExportError::ArchiveChanged`]).
+    Digest(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -109,6 +117,29 @@ pub enum ExportError {
     UnsupportedFormat(u32),
     #[error("io: {0}")]
     Io(String),
+    #[error("the archive changed after it was checked")]
+    ArchiveChanged,
+}
+
+impl ExportError {
+    /// The error as the trusted UI shows it to the user (the `Display` text is for logs).
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Locked => "PiDroid is still using its data. Close it and try again.".into(),
+            Self::BadPassphrase => "The passphrase is wrong.".into(),
+            Self::Corrupt(_) => "This file is not a PiDroid backup, or it is damaged.".into(),
+            Self::UnsafeArchive(_) => {
+                "This backup contains entries PiDroid will not restore.".into()
+            }
+            Self::UnsupportedFormat(n) => {
+                format!("This backup was made by a different version of PiDroid (format {n}).")
+            }
+            Self::Io(e) => format!("The file could not be read or written ({e})."),
+            Self::ArchiveChanged => {
+                "The backup file changed after it was checked. Check it again.".into()
+            }
+        }
+    }
 }
 
 impl From<DataDirError> for ExportError {
@@ -441,8 +472,7 @@ pub fn restore(
     passphrase: &str,
     confirm: RestoreConfirm,
 ) -> Result<RestoreSummary, ExportError> {
-    let RestoreConfirm::Confirmed = confirm;
-    restore_inner(root, archive, passphrase, None)
+    restore_inner(root, archive, passphrase, &confirm, None)
 }
 
 /// Test-only: [`restore`] that stops, as a crash would, right after its `moves`-th directory
@@ -452,15 +482,17 @@ pub fn debug_restore_interrupted(
     root: &Path,
     archive: &Path,
     passphrase: &str,
+    confirm: RestoreConfirm,
     moves: usize,
 ) -> Result<RestoreSummary, ExportError> {
-    restore_inner(root, archive, passphrase, Some(moves))
+    restore_inner(root, archive, passphrase, &confirm, Some(moves))
 }
 
 fn restore_inner(
     root: &Path,
     archive: &Path,
     passphrase: &str,
+    confirm: &RestoreConfirm,
     stop_after: Option<usize>,
 ) -> Result<RestoreSummary, ExportError> {
     // 1. The lock (opening also rolls back an interrupted restore).
@@ -469,6 +501,12 @@ fn restore_inner(
     let mut cleanup = RemoveOnDrop(Some(staging.clone()));
     // 2, 3. Unpack and check.
     let (summary, policy) = stage(archive, passphrase, &staging)?;
+    // The bytes just unpacked and checked must be the ones the user saw inspected; on a
+    // mismatch `cleanup` removes the staging directory and nothing was moved.
+    let RestoreConfirm::Digest(confirmed) = confirm;
+    if summary.digest != *confirmed {
+        return Err(ExportError::ArchiveChanged);
+    }
     policy
         .try_record(&AuditEvent {
             ext: None,
@@ -534,8 +572,11 @@ fn stage(
     staging: &Path,
 ) -> Result<(RestoreSummary, Arc<PolicyStore>), ExportError> {
     std::fs::create_dir_all(staging).map_err(io_err(staging))?;
-    let file = File::open(archive).map_err(io_err(archive))?;
-    let decryptor = age::Decryptor::new(BufReader::new(file)).map_err(age_err)?;
+    let mut hashed = HashingReader {
+        file: File::open(archive).map_err(io_err(archive))?,
+        hasher: Sha256::new(),
+    };
+    let decryptor = age::Decryptor::new(BufReader::new(&mut hashed)).map_err(age_err)?;
     let mut identity = age::scrypt::Identity::new(SecretString::from(passphrase.to_owned()));
     identity.set_max_work_factor(MAX_WORK_FACTOR);
     let reader = decryptor
@@ -559,6 +600,14 @@ fn stage(
     }
     // Read to the end, so the stream's final chunk is authenticated too.
     io::copy(&mut tar.into_inner(), &mut io::sink()).map_err(read_err)?;
+    // And the file to its end, so the digest covers every byte, trailing ones included.
+    io::copy(&mut hashed, &mut io::sink()).map_err(io_err(archive))?;
+    let digest: String = hashed
+        .hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     let manifest =
         std::fs::read(staging.join(MANIFEST)).map_err(|_| corrupt("no manifest.json"))?;
@@ -627,9 +676,24 @@ fn stage(
             databases,
             files,
             grants_restored,
+            digest,
         },
         policy,
     ))
+}
+
+/// The archive file, hashing every byte read from it.
+struct HashingReader {
+    file: File,
+    hasher: Sha256,
+}
+
+impl Read for HashingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
 }
 
 /// Checks one archive entry against the unpacking rules and returns its path (`/`-joined)
