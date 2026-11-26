@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::test_config;
-use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::agent::{Agent, AgentError, SubmitOutcome, WakeState};
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::runtime::{
     AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeHandle,
@@ -18,9 +18,15 @@ use pidroid_core::runtime::{
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 
 fn hello_script() -> Vec<Step> {
-    let mut steps: Vec<Step> = FIXTURE
+    script(FIXTURE)
+}
+
+/// A fixture as one `Chunk` per SSE event, then `End`.
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
         .split_inclusive("\n\n")
         .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
         .collect();
@@ -289,5 +295,110 @@ async fn close_poisoned_runtime() {
         .await
         .unwrap();
     within("close", agent.close()).await.unwrap();
+    DataDir::open(dir.path().to_path_buf()).expect("released by close");
+}
+
+/// Every value of `agent.wake_state()` from now on, collected by a spawned task.
+fn collect_wakes(agent: &Agent) -> Arc<std::sync::Mutex<Vec<WakeState>>> {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut rx = agent.wake_state();
+    let out = seen.clone();
+    tokio::spawn(async move {
+        out.lock().unwrap().push(*rx.borrow_and_update());
+        while rx.changed().await.is_ok() {
+            out.lock().unwrap().push(*rx.borrow_and_update());
+        }
+    });
+    seen
+}
+
+/// Waits until `pred` holds for the collected values.
+async fn wakes_until(
+    seen: &std::sync::Mutex<Vec<WakeState>>,
+    pred: impl Fn(&[WakeState]) -> bool,
+) -> Vec<WakeState> {
+    within("wake reports", async {
+        loop {
+            let v = seen.lock().unwrap().clone();
+            if pred(&v) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+const IDLE: WakeState = WakeState {
+    active: false,
+    at_ms: None,
+};
+
+#[tokio::test]
+async fn wake_reported_during_turn() {
+    let mut script = vec![Step::Sleep(Duration::from_millis(500))];
+    script.extend(hello_script());
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within(
+        "start",
+        Agent::start(test_config(dir.path(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(*agent.wake_state().borrow(), IDLE);
+    let seen = collect_wakes(&agent);
+    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let wakes = wakes_until(&seen, |v| {
+        v.iter().any(|w| w.active) && v.last() == Some(&IDLE)
+    })
+    .await;
+    assert_eq!(wakes.last(), Some(&IDLE), "{wakes:?}");
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn parked_turn_reports_inactive() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_WRITE), hello_script()],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within(
+        "start",
+        Agent::start(test_config(dir.path(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    let seen = collect_wakes(&agent);
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let wakes = wakes_until(&seen, |v| {
+        v.iter().any(|w| w.active) && v.last().is_some_and(|w| !w.active)
+    })
+    .await;
+    let latest = *agent.wake_state().borrow();
+    assert!(!latest.active, "{latest:?} after {wakes:?}");
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn close_timeout_releases_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.close_timeout = Duration::from_secs(1);
+    let agent = within("start", Agent::start(cfg)).await.unwrap();
+    agent
+        .debug_call("agent", "debugHangClose", "[]")
+        .await
+        .unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(6), agent.close())
+        .await
+        .expect("close returns within 6 s");
+    assert!(matches!(res, Err(AgentError::CloseTimeout(_))), "{res:?}");
     DataDir::open(dir.path().to_path_buf()).expect("released by close");
 }

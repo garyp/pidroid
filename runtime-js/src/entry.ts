@@ -16,6 +16,7 @@ export {
   close,
   debugToolResults,
   debugAbort,
+  debugHangClose,
   settingsForTest,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
