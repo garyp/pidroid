@@ -47,3 +47,10 @@ tar = "=0.4.46"
 # CPU slice, so debug test runs would trip the watchdog under load.
 [profile.dev.package.rquickjs-sys]
 opt-level = 3
+
+# Exports use a fixed scrypt work factor (2^18, export.rs); unoptimised, each export or restore
+# would spend about 30 s in scrypt in debug builds and tests.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3

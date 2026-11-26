@@ -54,14 +54,18 @@ const VFS_EXPORTED: [&str; 2] = ["vfs/files", "vfs/extensions"];
 const BUSY_PAUSE: Duration = Duration::from_millis(20);
 /// How long a snapshot keeps retrying a busy database before the export fails.
 const BUSY_DEADLINE: Duration = Duration::from_secs(30);
-/// Largest scrypt work factor (`log2 N`) a restore accepts: N = 2^20 needs 1 GiB and a few
-/// seconds. age calibrates exports to about one second (typically 2^17 to 2^19), so this
-/// leaves headroom while bounding what a crafted archive can cost (age's own cap is the
-/// calibrated value + 4, about 16 s and up to 16× the memory).
+/// The scrypt work factor (`log2 N`) every export uses: N = 2^18, 256 MiB, about a second.
+/// Fixed rather than age's per-machine calibration, so an export always stays within
+/// [`MAX_WORK_FACTOR`] and the user's own backup is never refused.
+const EXPORT_WORK_FACTOR: u8 = 18;
+/// The largest work factor a restore accepts: N = 2^20, 1 GiB and a few seconds. It bounds what
+/// a crafted archive can cost (age's own cap is its calibration + 4, about 16 s and up to 16×
+/// the memory).
 const MAX_WORK_FACTOR: u8 = 20;
+const _: () = assert!(EXPORT_WORK_FACTOR <= MAX_WORK_FACTOR);
 
-/// Test-only scrypt work factor (`log2 N`); 0 keeps age's default (about a second).
-static WORK_FACTOR: AtomicU8 = AtomicU8::new(0);
+/// Test-only override of [`EXPORT_WORK_FACTOR`]; 0 keeps it.
+static TEST_WORK_FACTOR: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportSummary {
@@ -152,11 +156,11 @@ impl Drop for RemoveOnDrop {
     }
 }
 
-/// Test-only: export with scrypt work factor `2^log_n` (`None`: age's default, about a second
-/// per use), so tests stay fast. Process-wide.
+/// Test-only: export with scrypt work factor `2^log_n` (`None`: [`EXPORT_WORK_FACTOR`]), so
+/// tests stay fast. Process-wide.
 #[cfg(feature = "test-hooks")]
 pub fn debug_set_work_factor(log_n: Option<u8>) {
-    WORK_FACTOR.store(log_n.unwrap_or(0), Ordering::Relaxed);
+    TEST_WORK_FACTOR.store(log_n.unwrap_or(0), Ordering::Relaxed);
 }
 
 /// Exports the data directory `root`, taking its lock (it fails with [`ExportError::Locked`]
@@ -223,10 +227,10 @@ fn write_archive(
 
     let file = File::create(out).map_err(io_err(out))?;
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(passphrase.to_owned()));
-    match WORK_FACTOR.load(Ordering::Relaxed) {
-        0 => {}
-        log_n => recipient.set_work_factor(log_n),
-    }
+    recipient.set_work_factor(match TEST_WORK_FACTOR.load(Ordering::Relaxed) {
+        0 => EXPORT_WORK_FACTOR,
+        log_n => log_n,
+    });
     let encryptor =
         age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
             .map_err(|e| ExportError::Io(e.to_string()))?;
