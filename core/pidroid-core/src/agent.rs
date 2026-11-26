@@ -21,7 +21,9 @@
 //! failed start), never while an old runtime can still write.
 //!
 //! The agent opens the trusted [`PolicyStore`] (`policy/policy.db`) once at start; storage and
-//! egress of every runtime record their audit events there.
+//! egress of every runtime record their audit events there. The store holds the data directory
+//! too, so a [`GrantAdmin`], [`ApprovalChannel`] or [`ModelBudget`] kept after the agent closes
+//! keeps the directory locked until it is dropped (a restore cannot swap `policy/` under it).
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
@@ -126,8 +128,8 @@ pub fn store_provider_key(
     key: &str,
 ) -> Result<(), AgentError> {
     let binding = provider.binding()?;
-    let dir = DataDir::open(data_dir.to_path_buf())?;
-    let policy = PolicyStore::open(&dir.policy_db())?;
+    let dir = Arc::new(DataDir::open(data_dir.to_path_buf())?);
+    let policy = PolicyStore::in_data_dir(dir.clone())?;
     SecretStore::open(dir.secrets_file(), cipher, policy).set(binding, key)?;
     Ok(())
 }
@@ -288,10 +290,9 @@ impl From<DataDirError> for AgentError {
 
 /// What [`Agent`] needs to build its parts again.
 struct Settings {
-    /// The open data directory. Each [`SqliteHost`] holds a clone too, so its lock outlives
-    /// the agent until the last storage owner (an old runtime's host functions) is gone.
-    /// The trusted policy store; the audit sink of every runtime's storage and egress.
-    /// Declared before `data_dir`, so it closes before the lock can be released.
+    /// The trusted policy store; the audit sink of every runtime's storage and egress. It holds
+    /// the data directory too, so the lock outlives every handle on it (a [`GrantAdmin`],
+    /// [`ApprovalChannel`] or [`ModelBudget`] kept after [`Agent::close`]).
     policy: Arc<PolicyStore>,
     /// The report ring and storage state; told each commit of every runtime's storage.
     diag: Arc<Diag>,
@@ -304,6 +305,8 @@ struct Settings {
     /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
     /// through [`Agent::secrets`].
     egress_secrets: EgressSecrets,
+    /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
+    /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
     provider: ProviderConfig,
     origin_rewrites: Vec<(String, String)>,
@@ -362,7 +365,7 @@ impl Agent {
         }
         cfg.provider.binding()?;
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
-        let policy = PolicyStore::open(&data_dir.policy_db())?;
+        let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
         let name = &cfg.provider.provider;
         let bindings = secrets.bindings_with_values()?;
@@ -470,15 +473,24 @@ impl Agent {
 
     /// The trusted approval channel: each answer is recorded, then delivered to its parked
     /// task on the live runtime (an answer not delivered is delivered at the next boot).
+    ///
+    /// The channel holds the runtime only weakly: once the agent is closed or dropped, answers
+    /// are recorded but not delivered (the next boot delivers them). Its broker still holds the
+    /// data directory's lock until the channel is dropped.
     pub fn approvals(&self) -> ApprovalChannel {
-        let parts = self.parts.clone();
+        let parts = Arc::downgrade(&self.parts);
         let broker = self.settings.broker.clone();
         let deliver: Deliver = Arc::new(move |a: Answered| {
             let parts = parts.clone();
             let broker = broker.clone();
             async move {
+                let Some(parts) = parts.upgrade() else {
+                    log::info!(target: "pidroid::agent", "approval {} recorded; the agent is gone, so the next boot delivers it", a.id.0);
+                    return;
+                };
                 // Not holding the lock while delivering, so a restart is not held up.
                 let rt = parts.read().await.rt.clone();
+                drop(parts);
                 deliver_answer(&rt, &broker, &a).await;
             }
             .boxed()

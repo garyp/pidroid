@@ -90,7 +90,7 @@ const SCHEMA: &str = r#"
 
 /// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at
 /// [`VERSION`]. Any other version, older or newer, is refused as corrupt and left untouched.
-pub(crate) fn migrate(c: &mut Connection) -> Result<(), PolicyError> {
+pub(crate) fn open_schema(c: &mut Connection) -> Result<(), PolicyError> {
     let current: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match current {
         VERSION => Ok(()),
@@ -120,7 +120,7 @@ pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
         )));
     }
     let mut fresh = Connection::open_in_memory()?;
-    migrate(&mut fresh)?;
+    open_schema(&mut fresh)?;
     if schema_rows(c)? != schema_rows(&fresh)? {
         return Err(PolicyError::Corrupt(
             "policy.db schema differs from this build's".into(),

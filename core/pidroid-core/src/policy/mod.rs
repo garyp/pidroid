@@ -7,7 +7,7 @@
 //! Calls are synchronous and short.
 
 mod audit;
-mod migrations;
+mod schema;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,10 +16,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+use crate::datadir::DataDir;
+
 #[cfg(any(test, feature = "test-hooks"))]
 pub use audit::RecordingSink;
 pub use audit::{AuditEvent, AuditKind, AuditSink};
-pub(crate) use migrations::check_schema;
+pub(crate) use schema::check_schema;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,12 +98,34 @@ pub struct Notice {
 
 pub struct PolicyStore {
     conn: Mutex<Connection>,
+    /// The data directory's lock, held while any handle on this store (a broker, grant admin,
+    /// approval channel or model budget) lives, so a restore cannot swap `policy/` under it.
+    /// Declared last so it is dropped after `conn`.
+    _data_dir: Option<Arc<DataDir>>,
 }
 
 impl PolicyStore {
+    /// Opens `data_dir`'s policy database ([`DataDir::policy_db`]) and keeps the data
+    /// directory (and its lock) open while the store lives.
+    pub fn in_data_dir(data_dir: Arc<DataDir>) -> Result<Arc<Self>, PolicyError> {
+        let conn = Self::open_conn(&data_dir.policy_db())?;
+        Ok(Arc::new(Self {
+            conn: Mutex::new(conn),
+            _data_dir: Some(data_dir),
+        }))
+    }
+
     /// Opens (creating it and its directory if needed) the policy database at `path` in WAL
-    /// mode and brings its schema up to date.
+    /// mode and checks its schema. It holds no data-directory lock: for a store inside a data
+    /// directory use [`PolicyStore::in_data_dir`].
     pub fn open(path: &Path) -> Result<Arc<Self>, PolicyError> {
+        Ok(Arc::new(Self {
+            conn: Mutex::new(Self::open_conn(path)?),
+            _data_dir: None,
+        }))
+    }
+
+    fn open_conn(path: &Path) -> Result<Connection, PolicyError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| PolicyError::Sqlite(format!("cannot create {dir:?}: {e}")))?;
@@ -115,10 +139,8 @@ impl PolicyStore {
         }
         c.execute_batch("PRAGMA synchronous=NORMAL")?;
         c.busy_timeout(BUSY_TIMEOUT)?;
-        migrations::migrate(&mut c)?;
-        Ok(Arc::new(Self {
-            conn: Mutex::new(c),
-        }))
+        schema::open_schema(&mut c)?;
+        Ok(c)
     }
 
     /// The newest `limit` audit rows, newest first.

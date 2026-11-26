@@ -42,7 +42,8 @@ pub(crate) fn read_entries(path: &Path) -> Result<BTreeMap<String, String>, Secr
         .map_err(|e| SecretError::Cipher(format!("{}: not a secrets file: {e}", path.display())))?;
     if file.format != FORMAT {
         return Err(SecretError::Cipher(format!(
-            "{}: format {} is not {FORMAT}",
+            "{}: secrets file format {}, but this build reads only format {FORMAT}; there is \
+             no migration before release, so delete the data directory and start again",
             path.display(),
             file.format
         )));

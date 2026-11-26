@@ -200,6 +200,11 @@ fn validate(b: &SecretBinding, value: &str) -> Result<(), SecretError> {
         if normalized_origin(o).is_none() {
             return invalid(format!("origin {o:?} is not an http(s) origin"));
         }
+        // Over plain http the key would cross the network in the clear.
+        let https = Url::parse(o).is_ok_and(|u| u.scheme() == "https");
+        if !https && !crate::egress::is_loopback_origin(o) {
+            return invalid(format!("origin {o:?} must be https (or loopback)"));
+        }
     }
     if HeaderName::from_bytes(b.header.as_bytes()).is_err() {
         return invalid(format!("header {:?} is not a header name", b.header));

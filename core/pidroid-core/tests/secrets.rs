@@ -101,7 +101,12 @@ fn unknown_format_refused() {
     let mut v = sealed_json(root);
     v["format"] = 2.into();
     write_json(root, &v);
-    assert!(matches!(store.list(), Err(SecretError::Cipher(_))));
+    let err = store.list().unwrap_err();
+    assert!(matches!(err, SecretError::Cipher(_)), "{err}");
+    assert!(
+        err.to_string().contains("delete the data directory"),
+        "{err}"
+    );
     // A later change refuses too, rather than overwriting what it cannot read.
     assert!(matches!(
         store.set(binding("b"), "value-b"),
@@ -313,6 +318,9 @@ fn invalid_binding_refused() {
         preset.binding("x", vec!["ftp://api.example.com".into()], None),
         preset.binding("x", vec!["file:///etc".into()], None),
         preset.binding("x", vec!["not an origin".into()], None),
+        // Plain http would send the key in the clear.
+        preset.binding("x", vec!["http://api.example.com".into()], None),
+        preset.binding("x", vec!["http://10.0.0.2:8080".into()], None),
         preset.binding("", vec!["https://api.example.com".into()], None),
         preset.binding("a b", vec!["https://api.example.com".into()], None),
     ];
@@ -331,11 +339,14 @@ fn invalid_binding_refused() {
     assert!(matches!(err, SecretError::InvalidBinding(_)), "{err}");
     assert!(!err.to_string().contains("Injected"));
     assert!(store.list().unwrap().is_empty());
-    // http (not only https) is a valid origin scheme.
-    store
-        .set(
-            preset.binding("local", vec!["http://localhost:8080".into()], None),
-            VALUE,
-        )
-        .unwrap();
+    // Plain http is allowed for loopback only.
+    for o in [
+        "http://localhost:8080",
+        "http://127.0.0.1:9",
+        "http://[::1]:9",
+    ] {
+        store
+            .set(preset.binding("local", vec![o.into()], None), VALUE)
+            .unwrap();
+    }
 }

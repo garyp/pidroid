@@ -139,7 +139,7 @@ fn default_request_id() -> String {
 /// Prints today's model budget, read from `policy.db` under the data directory's lock.
 fn budget(data: PathBuf) -> Result<(), String> {
     let dir = DataDir::open(data).map_err(|e| format!("data directory: {e}"))?;
-    let policy = PolicyStore::open(&dir.policy_db()).map_err(|e| format!("policy: {e}"))?;
+    let policy = PolicyStore::in_data_dir(Arc::new(dir)).map_err(|e| format!("policy: {e}"))?;
     let s = ModelBudget::new(policy, Arc::new(SystemClock)).status();
     println!(
         "{}",

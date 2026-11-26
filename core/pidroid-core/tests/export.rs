@@ -646,6 +646,35 @@ async fn restore_refused_while_running() {
     agent.close().await.unwrap();
 }
 
+/// A grant handle kept after the agent closes holds the data directory's lock, so a restore
+/// cannot swap `policy/` under it (its writes would land in the replaced file); dropping it
+/// releases the directory.
+#[tokio::test]
+async fn kept_grant_handle_blocks_restore() {
+    let src = source().await;
+    let server = hello_server(1).await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    let grants = agent.grants();
+    let budget = agent.budget();
+    within("close", agent.close()).await.unwrap();
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    drop(grants);
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    drop(budget);
+    restore(&src.root(), &src.archive()).unwrap();
+}
+
 #[tokio::test]
 async fn live_export_consistent() {
     cheap_scrypt();

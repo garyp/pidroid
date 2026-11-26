@@ -14,6 +14,7 @@ use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
     Target,
 };
+use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
@@ -353,6 +354,52 @@ async fn answer_while_stopped_delivered_on_boot() {
         .unwrap();
     assert_eq!(mtime, mtime2, "nothing written again");
     assert_eq!(server.requests().len(), 2);
+}
+
+/// A channel kept after its agent is dropped holds the runtime only weakly: the runtime and
+/// its storage go with the agent, an answer is recorded but not delivered (the next boot
+/// delivers it), and dropping the channel then releases the data directory.
+#[tokio::test]
+async fn channel_outliving_agent_releases_runtime() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let origin = server.origin();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let channel = agent.approvals();
+    let sqlite = Arc::downgrade(&agent.debug_sqlite().await.unwrap());
+    drop(agent);
+    within("runtime and storage released", async {
+        while sqlite.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    let card = the_card(&channel.pending().unwrap());
+    within(
+        "answer",
+        channel.answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(offline_broker(dir.path()).undelivered().unwrap().len(), 1);
+    // The channel's broker still holds the lock; dropping it releases the directory.
+    assert!(matches!(
+        DataDir::open(dir.path().to_path_buf()),
+        Err(DataDirError::Locked)
+    ));
+    drop(channel);
+    drop(DataDir::open(dir.path().to_path_buf()).expect("unlocked once the channel is gone"));
+
+    let agent = restart(dir.path(), || test_config(dir.path(), &origin)).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    within("close", agent.close()).await.unwrap();
 }
 
 /// A 529 retry sleeps with a deadline under the 2-minute grace window: not a park, and the

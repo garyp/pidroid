@@ -102,7 +102,7 @@ pub enum ExportError {
     Corrupt(String),
     #[error("unsafe archive: {0}")]
     UnsafeArchive(String),
-    #[error("unsupported format {0}")]
+    #[error("archive format {0}, but this build reads only format {FORMAT}")]
     UnsupportedFormat(u32),
     #[error("io: {0}")]
     Io(String),
@@ -166,9 +166,10 @@ pub fn debug_set_work_factor(log_n: Option<u8>) {
 /// Exports the data directory `root`, taking its lock (it fails with [`ExportError::Locked`]
 /// while an agent runs there; use [`Agent::export`](crate::agent::Agent::export) then).
 pub fn export_dir(root: &Path, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError> {
-    let dir = DataDir::open(root.to_path_buf())?;
+    let dir = Arc::new(DataDir::open(root.to_path_buf())?);
     // Opening creates policy.db in a fresh directory, so there is always one to export.
-    let policy = PolicyStore::open(&dir.policy_db()).map_err(|e| ExportError::Io(e.to_string()))?;
+    let policy =
+        PolicyStore::in_data_dir(dir.clone()).map_err(|e| ExportError::Io(e.to_string()))?;
     let summary = export_locked(&dir, out, passphrase)?;
     record_export(&policy);
     Ok(summary)
@@ -376,23 +377,30 @@ fn snapshot_db(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// Checks `archive` as [`restore`] would and returns what it would restore, changing nothing.
-/// It unpacks into a temporary directory beside the archive, removed before it returns.
+/// It unpacks into a private (0700) temporary directory in the OS temp dir ([`private_staging`]),
+/// removed before it returns; never beside the archive, where others could read the decrypted
+/// data.
 pub fn inspect_archive(archive: &Path, passphrase: &str) -> Result<RestoreSummary, ExportError> {
-    let parent = archive
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let staging = parent.join(format!(".{name}.inspect"));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(io_err(&staging))?;
-    }
-    let _cleanup = RemoveOnDrop(Some(staging.clone()));
-    let (summary, _policy) = stage(archive, passphrase, &staging)?;
+    let staging = private_staging()?;
+    let (summary, policy) = stage(archive, passphrase, staging.path())?;
+    drop(policy);
     Ok(summary)
+}
+
+/// A fresh directory only its owner can enter (0700), so every file staged in it is private
+/// whatever mode the archive gives it. Removed when dropped.
+fn private_staging() -> Result<tempfile::TempDir, ExportError> {
+    let dir = tempfile::Builder::new()
+        .prefix("pidroid-inspect-")
+        .tempdir()
+        .map_err(|e| ExportError::Io(format!("creating a private staging directory: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(io_err(dir.path()))?;
+    }
+    Ok(dir)
 }
 
 /// Replaces the data in `root` with `archive`'s, after checking it (see the module docs).
@@ -653,4 +661,18 @@ fn open_untrusted(path: &Path) -> rusqlite::Result<Connection> {
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     c.execute_batch("PRAGMA trusted_schema=OFF")?;
     Ok(c)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn inspect_staging_is_private() {
+        let dir = private_staging().unwrap();
+        let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(dir.path().starts_with(std::env::temp_dir()));
+    }
 }
