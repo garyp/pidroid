@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Egress to api.anthropic.com (real-key mode) and the in-app mock on 127.0.0.1. -->
+    <!-- Egress to the model provider (and, in the debug build, the in-app mock on 127.0.0.1). -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- No backup and no device transfer: the data key is wrapped by this device's Keystore,
+         and an old secrets.sealed must not come back through a restore. -->
     <application
+        android:name=".PidroidApp"
         android:allowBackup="false"
-        android:label="PiDroid spike">
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:label="${appLabel}">
         <activity
             android:name=".MainActivity"
             android:exported="true">

@@ -1,0 +1,37 @@
+package app.pidroid.core
+
+import android.app.Application
+import android.util.Log
+import app.pidroid.DebugHooks
+import org.json.JSONObject
+import java.io.File
+
+/** The once-per-process entry into the Rust core. */
+object Core {
+    private const val TAG = "Pidroid"
+
+    /** True once [init] installed the core; false before, or if its key file could not be opened. */
+    @Volatile
+    var ready: Boolean = false
+        private set
+
+    /**
+     * Installs the core: [DebugHooks.beforeInit] (the debug build may start the in-app mock),
+     * then [Native.init] on the calling (main) thread. Cheap: one Keystore call, and the agent
+     * boots in the background. Does nothing once the core is installed.
+     */
+    @Synchronized
+    fun init(app: Application) {
+        if (ready) return
+        val mockOrigin = DebugHooks.beforeInit(app)
+        val config = JSONObject()
+            .put("dataDir", dataDir(app).path)
+            .put("paused", false) // UserStop (Task 8)
+        if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
+        val status = JSONObject(Native.init(config.toString(), HostBridge(app)))
+        ready = status.optString("status") != "failed"
+        Log.i(TAG, "core init: $status")
+    }
+
+    fun dataDir(app: Application): File = File(app.filesDir, "pidroid")
+}

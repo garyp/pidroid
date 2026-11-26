@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "pidroid-spike"
+rootProject.name = "pidroid"
 include(":app")

@@ -62,10 +62,24 @@ pub trait SecretCipher: Send + Sync {
 }
 
 /// What one entry seals.
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct Entry {
     binding: SecretBinding,
     value: String,
+}
+
+/// [`Entry`] borrowed for sealing, so the value is not copied outside the zeroized buffer.
+#[derive(Serialize)]
+struct EntryRef<'a> {
+    binding: &'a SecretBinding,
+    value: &'a str,
+}
+
+/// [`Entry`] without its value: what [`SecretStore::list`] reads, so the value is never
+/// copied out of the zeroized plaintext.
+#[derive(Deserialize)]
+struct EntryBinding {
+    binding: SecretBinding,
 }
 
 /// The secrets in the sealed file.
@@ -102,9 +116,9 @@ impl SecretStore {
             .collect();
         let name = binding.name.clone();
         let plain = Zeroizing::new(
-            serde_json::to_vec(&Entry {
-                binding,
-                value: value.to_string(),
+            serde_json::to_vec(&EntryRef {
+                binding: &binding,
+                value,
             })
             .expect("entries serialize"),
         );
@@ -137,13 +151,19 @@ impl SecretStore {
         synced
     }
 
-    /// Every binding, by name. Never values. Bindings are sealed too, so this needs the key.
+    /// Every binding, by name. Never values: bindings are sealed with their values, so this
+    /// opens each entry, but only the binding is read out of the (zeroized) plaintext.
     pub fn list(&self) -> Result<Vec<SecretBinding>, SecretError> {
-        Ok(self
-            .bindings_with_values()?
+        file::read_entries(&self.path)?
             .into_iter()
-            .map(|(b, _)| b)
-            .collect())
+            .map(|(name, entry)| {
+                let plain = self.open_plain(&name, &entry)?;
+                let EntryBinding { binding } = serde_json::from_slice(&plain)
+                    .map_err(|_| bad_entry(&name, "sealed entry is malformed"))?;
+                check_name(&name, &binding)?;
+                Ok(binding)
+            })
+            .collect()
     }
 
     /// Every binding with its opened value, by name, for egress.
@@ -165,17 +185,19 @@ impl SecretStore {
     /// Opens the entry stored under `name`. One sealed for another name, or whose binding
     /// names another secret, is [`SecretError::Cipher`].
     fn open_entry(&self, name: &str, entry: &str) -> Result<(SecretBinding, String), SecretError> {
-        let bad = |what: &str| SecretError::Cipher(format!("secret {name:?}: {what}"));
+        let plain = self.open_plain(name, entry)?;
+        let Entry { binding, value } = serde_json::from_slice(&plain)
+            .map_err(|_| bad_entry(name, "sealed entry is malformed"))?;
+        check_name(name, &binding)?;
+        Ok((binding, value))
+    }
+
+    /// The opened plaintext of the base64 entry stored under `name`.
+    fn open_plain(&self, name: &str, entry: &str) -> Result<Zeroizing<Vec<u8>>, SecretError> {
         let sealed = STANDARD
             .decode(entry)
-            .map_err(|_| bad("entry is not base64"))?;
-        let plain = self.cipher.open(&sealed, name.as_bytes())?;
-        let Entry { binding, value } =
-            serde_json::from_slice(&plain).map_err(|_| bad("sealed entry is malformed"))?;
-        if binding.name != name {
-            return Err(bad("binding names another secret"));
-        }
-        Ok((binding, value))
+            .map_err(|_| bad_entry(name, "entry is not base64"))?;
+        self.cipher.open(&sealed, name.as_bytes())
     }
 
     fn audit(&self, name: String, removed: bool) {
@@ -184,6 +206,18 @@ impl SecretStore {
             kind: AuditKind::SecretChanged { name, removed },
         });
     }
+}
+
+fn bad_entry(name: &str, what: &str) -> SecretError {
+    SecretError::Cipher(format!("secret {name:?}: {what}"))
+}
+
+/// Refuses an entry whose binding names another secret than the one it is stored under.
+fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
+    if binding.name != name {
+        return Err(bad_entry(name, "binding names another secret"));
+    }
+    Ok(())
 }
 
 /// Refuses a binding egress could not apply as written, or a value that cannot be sent in a

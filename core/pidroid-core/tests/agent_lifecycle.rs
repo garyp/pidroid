@@ -461,6 +461,27 @@ async fn foreign_bytecode_refused() {
     rt.shutdown().await;
 }
 
+/// The embedded bytecode is the module named "agent": it is never loaded under another name.
+#[tokio::test]
+async fn agent_bytecode_only_as_agent() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HostTable::new()).unwrap();
+    let res = within(
+        "load",
+        AgentRuntime::load_bytecode(
+            &rt,
+            "other",
+            pidroid_core::agent::BUNDLE_BYTECODE,
+            pidroid_core::runtime::Trust::Bundled,
+        ),
+    )
+    .await;
+    assert!(
+        matches!(&res, Err(RuntimeError::Js(m)) if m.contains("only as module \"agent\"")),
+        "{res:?}"
+    );
+    rt.shutdown().await;
+}
+
 /// A measurement, not a test: the median of 5 `Agent::start` times booting from bytecode and
 /// from source. Run with `--ignored --nocapture`.
 #[tokio::test]

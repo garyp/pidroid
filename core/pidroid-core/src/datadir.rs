@@ -17,7 +17,8 @@
 //! `<root>/.restore-staging`; [`DataDir::open`] rolls back one that was interrupted before it
 //! committed (see [`roll_back_restore`]).
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 /// Lock file inside the root.
@@ -72,10 +73,14 @@ impl DataDir {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| io(&lock_path, e))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(DataDirError::Locked),
-            Err(TryLockError::Error(e)) => return Err(io(&lock_path, e)),
+        // flock(2) directly: std's `File::try_lock` is "not supported" on Android.
+        // SAFETY: `lock` is an open file for the whole call.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(match e.raw_os_error() {
+                Some(libc::EWOULDBLOCK) => DataDirError::Locked,
+                _ => io(&lock_path, e),
+            });
         }
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };

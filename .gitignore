@@ -2,10 +2,9 @@ node_modules/
 runtime-js/node_modules/
 runtime-js/dist/
 core/target/
-android/spike-app/.gradle/
-android/spike-app/.kotlin/
-android/spike-app/build/
-android/spike-app/app/build/
-android/spike-app/local.properties
-android/spike-app/app/src/main/jniLibs/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
 .claude/worktrees/

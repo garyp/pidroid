@@ -379,6 +379,13 @@ impl Engine {
                     "only the embedded agent bundle bytecode can be loaded".into(),
                 ));
             }
+            // build.rs compiles it as module "agent", and the name inside the bytecode is the
+            // one QuickJS registers: loading it under another name would not rename it.
+            if name != "agent" {
+                return Err(RuntimeError::Js(
+                    "the agent bundle bytecode loads only as module \"agent\"".into(),
+                ));
+            }
         }
         let refused = match trust {
             Trust::Bundled => self.slice.start_trusted(),

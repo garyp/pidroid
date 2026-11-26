@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Builds libpidroid_core.so for the Android app (called by the Gradle tasks buildRustDebug and
+# buildRustRelease; see android/README.md).
+#
+#   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
+#
+# <outDir> receives <abi>/libpidroid_core.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# With `test-hooks` the library is built with that feature (the debug APK); without it, with
+# no features (the device build). Both are --release builds.
+set -euo pipefail
+
+if [ $# -lt 2 ] || [ $# -gt 3 ] || { [ $# -eq 3 ] && [ "$3" != test-hooks ]; }; then
+  echo "usage: $0 <outDir> <abis> [test-hooks]" >&2
+  exit 2
+fi
+OUT="$1"
+ABIS="$2"
+FEATURES=()
+if [ $# -eq 3 ]; then
+  FEATURES=(--features test-hooks)
+fi
+: "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the NDK (r30, 30.0.16248370)}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+
+# pidroid-core embeds the agent bundle (runtime-js/dist/agent.mjs) at compile time.
+cd "$ROOT/runtime-js"
+if [ ! -d node_modules ]; then
+  npm ci
+fi
+npm run build
+npm run build:conformance
+
+# Bindgen (rquickjs on Android) needs the NDK's libclang and an API-versioned target: NDK r30's
+# sys/cdefs.h refuses unversioned triples, and cargo-ndk 4.1.2 passes unversioned ones. The
+# dashed variables take precedence over cargo-ndk's, so they repeat its --sysroot and -I.
+HOST_TAG="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
+if [ ! -d "$LLVM" ]; then
+  # Most NDKs ship x86_64 host tools only (emulated on arm64 hosts).
+  LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64"
+fi
+SYSROOT="$LLVM/sysroot"
+export LIBCLANG_PATH="${LIBCLANG_PATH:-$LLVM/lib}"
+
+TARGETS=()
+IFS=, read -r -a ABI_LIST <<<"$ABIS"
+for abi in "${ABI_LIST[@]}"; do
+  TARGETS+=(-t "$abi")
+done
+
+# From core/, so core/.cargo/config.toml applies (SQLite without load_extension); cargo-ndk
+# 4.1.2 ignores --manifest-path.
+cd "$ROOT/core"
+# The variable names contain dashes, so they are set with env rather than export.
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core "${FEATURES[@]}"

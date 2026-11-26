@@ -44,7 +44,8 @@ fn embed_bundle() -> String {
 ///
 /// `strip_source` keeps the functions' source text out of the bytecode (Q13), so
 /// `Function.prototype.toString` cannot return it; debug info (file names, line numbers) is
-/// kept for readable stack traces.
+/// kept for readable stack traces. `strip_source` only makes a difference because
+/// `strip_debug` is false: stripping debug info would drop the source text as well.
 fn compile_bundle(source: &str) {
     use rquickjs::{Context, Module, Runtime, WriteOptions, WriteOptionsEndianness};
 

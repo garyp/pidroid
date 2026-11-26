@@ -1,0 +1,259 @@
+//! JNI entry points for the Android app (`app.pidroid.core.Native`).
+//!
+//! One [`Core`] per process: a tokio runtime and the [`App`]. `Native.init` installs it once
+//! (`Core.init` in Kotlin calls it from `Application.onCreate`); every other call uses it.
+//! Calls return JSON strings; failures are reported in the JSON (`error`), never thrown, so
+//! the app can always show a result. Upcalls into Kotlin are in [`bridge`].
+
+mod bridge;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use ::jni::errors::ThrowRuntimeExAndDefault;
+use ::jni::objects::{JObject, JString};
+use ::jni::EnvUnowned;
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::agent::{AgentConfig, SubmitOutcome};
+use crate::app::{App, AppConfig, AppStatus};
+use crate::broker::SystemClock;
+use crate::secrets::FileKeyCipher;
+use bridge::AndroidBridge;
+
+/// The Keystore alias of the key that wraps the data key (`keys/secret.key`).
+const WRAP_ALIAS: &str = "pidroid-secrets-wrap-v1";
+/// The close bound on Android: the restore path waits this long, then exits anyway.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct Core {
+    rt: tokio::runtime::Runtime,
+    app: Arc<App>,
+}
+
+static CORE: OnceLock<Core> = OnceLock::new();
+/// Serializes `init`; holds the last init failure, reported by `status` while no core runs.
+static INIT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Runs `f` inside a JNI entry point and returns its string to Java. A JNI failure (not a
+/// core failure: those are in the JSON) becomes a `RuntimeException`.
+fn entry<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    f: impl FnOnce(&mut ::jni::Env<'caller>) -> Result<String, ::jni::errors::Error>,
+) -> JString<'caller> {
+    crate::init_android_logging();
+    unowned_env
+        .with_env(|env| -> Result<_, ::jni::errors::Error> {
+            let out = f(env)?;
+            JString::from_str(env, out)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+fn error_json(e: impl std::fmt::Display) -> String {
+    json!({ "error": e.to_string() }).to_string()
+}
+
+/// `{"status","error"?,"plan":{"service","wakelockMs","alarmAtMs"}|null,"bootMs"}`; a plan's
+/// absent wakelock or alarm is `null`.
+fn status_json(app: &App, status: &AppStatus) -> String {
+    let mut v = json!({
+        "status": status.name(),
+        "plan": app.last_plan().map(|p| json!({
+            "service": p.service,
+            "wakelockMs": p.wakelock_ms,
+            "alarmAtMs": p.alarm_at_ms,
+        })),
+        "bootMs": app.boot_ms(),
+    });
+    if let AppStatus::Failed(e) = status {
+        v["error"] = json!(e);
+    }
+    v.to_string()
+}
+
+/// The status while no core is installed: init has not run, or failed.
+fn no_core_json(error: Option<&str>) -> String {
+    json!({
+        "status": "failed",
+        "error": error.unwrap_or("the core is not initialized"),
+        "plan": Value::Null,
+        "bootMs": Value::Null,
+    })
+    .to_string()
+}
+
+/// `{"dataDir","paused","mockOrigin"?}`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InitConfig {
+    data_dir: PathBuf,
+    paused: bool,
+    mock_origin: Option<String>,
+}
+
+/// Installs the core unless one runs (then returns its status). Opens the key file on the
+/// calling thread (one Keystore unwrap, or a wrap on first run), spawns `App::start` and
+/// returns at once. A cipher failure installs nothing and reports `failed`.
+fn init(
+    env: &mut ::jni::Env,
+    config: &str,
+    host: &JObject,
+) -> Result<String, ::jni::errors::Error> {
+    let mut last_error = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(core) = CORE.get() {
+        return Ok(status_json(&core.app, &core.app.status()));
+    }
+    let failed = |last_error: &mut Option<String>, e: String| {
+        log::error!("core init failed: {e}");
+        log::info!("core status=failed");
+        let out = no_core_json(Some(&e));
+        *last_error = Some(e);
+        out
+    };
+    let cfg: InitConfig = match serde_json::from_str(config) {
+        Ok(c) => c,
+        Err(e) => return Ok(failed(&mut last_error, format!("init config: {e}"))),
+    };
+    let bridge = Arc::new(AndroidBridge::new(env, host, WRAP_ALIAS)?);
+    let keys = cfg.data_dir.join("keys");
+    let cipher = match FileKeyCipher::open_or_create(&keys, bridge.as_ref()) {
+        Ok(c) => c,
+        Err(e) => return Ok(failed(&mut last_error, e.to_string())),
+    };
+    log_key_file(&keys);
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("pidroid-tokio")
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => return Ok(failed(&mut last_error, format!("tokio runtime: {e}"))),
+    };
+    let mut agent = AgentConfig::new(cfg.data_dir, Arc::new(cipher));
+    agent.close_timeout = CLOSE_TIMEOUT;
+    agent.clock = Arc::new(SystemClock);
+    if let Some(to) = cfg.mock_origin {
+        // Only a test-hooks build honours a rewrite; any other build fails at start.
+        agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];
+        agent.retry_base_delay_ms = Some(100);
+    }
+    let paused = cfg.paused;
+    let app = App::new(AppConfig::new(agent, bridge));
+    let starting = app.clone();
+    rt.spawn(async move { starting.start(paused).await });
+    let status = if paused {
+        AppStatus::Paused
+    } else {
+        AppStatus::Starting
+    };
+    let out = status_json(&app, &status);
+    *last_error = None;
+    if CORE.set(Core { rt, app }).is_err() {
+        unreachable!("CORE is set only under INIT");
+    }
+    Ok(out)
+}
+
+/// Logs the key file's format and wrapper kind bytes (never the key).
+fn log_key_file(keys: &std::path::Path) {
+    let head = std::fs::read(keys.join(crate::secrets::KEY_FILE))
+        .map(|b| b.iter().take(2).copied().collect::<Vec<u8>>());
+    match head.as_deref() {
+        Ok([format, kind]) => log::info!("keys/secret.key format={format} kind={kind}"),
+        other => log::warn!("keys/secret.key: unexpected head {other:?}"),
+    }
+}
+
+fn with_core(f: impl FnOnce(&Core) -> String) -> String {
+    match CORE.get() {
+        Some(core) => f(core),
+        None => {
+            let last = INIT.lock().unwrap_or_else(|e| e.into_inner());
+            no_core_json(last.as_deref())
+        }
+    }
+}
+
+/// `String init(String configJson, HostBridge bridge)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_init<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    config: JString<'caller>,
+    bridge: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let config = config.try_to_string(env)?;
+        init(env, &config, &bridge)
+    })
+}
+
+/// `String status()`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_status<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |_| {
+        Ok(with_core(|core| status_json(&core.app, &core.app.status())))
+    })
+}
+
+/// `String appOpened()`: spawns `App::app_opened` and returns the current status at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |_| {
+        Ok(with_core(|core| {
+            let app = core.app.clone();
+            core.rt.spawn(async move { app.app_opened().await });
+            status_json(&core.app, &core.app.status())
+        }))
+    })
+}
+
+/// `String setProviderKey(String key)`: blocks until the key is stored (and the agent booted
+/// if it was not running); returns the status JSON or `{"error"}`. Never logs the key.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_setProviderKey<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    key: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let key = Zeroizing::new(key.try_to_string(env)?);
+        Ok(with_core(|core| {
+            match core.rt.block_on(core.app.set_provider_key(&key)) {
+                Ok(status) => status_json(&core.app, &status),
+                Err(e) => error_json(e),
+            }
+        }))
+    })
+}
+
+/// `String submit(String text, String requestId)`: blocks until the turn settles;
+/// `{"outcome":"answered|parked"}` or `{"error"}`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    text: JString<'caller>,
+    request_id: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let text = text.try_to_string(env)?;
+        let request_id = request_id.try_to_string(env)?;
+        Ok(with_core(|core| {
+            match core.rt.block_on(core.app.submit(&text, &request_id)) {
+                Ok(SubmitOutcome::Answered) => json!({ "outcome": "answered" }).to_string(),
+                Ok(SubmitOutcome::Parked) => json!({ "outcome": "parked" }).to_string(),
+                Err(e) => error_json(e),
+            }
+        }))
+    })
+}

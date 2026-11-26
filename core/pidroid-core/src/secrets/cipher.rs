@@ -90,11 +90,12 @@ fn check_private(path: &Path, meta: &Metadata) -> Result<(), SecretError> {
 }
 
 /// Opens the private regular file at `path` for reading, never through a symlink. A missing
-/// file is `Ok(None)`.
+/// file is `Ok(None)`. `O_NONBLOCK` keeps a FIFO planted at `path` from blocking the open (it is
+/// then refused as not a regular file); it changes nothing for a regular file.
 pub(super) fn open_private(path: &Path) -> Result<Option<File>, SecretError> {
     let f = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
     {
         Ok(f) => f,

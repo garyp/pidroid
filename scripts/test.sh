@@ -19,23 +19,14 @@ cargo test -p pidroid-core
 echo "== core: workspace with test hooks =="
 cargo test --workspace --features pidroid-core/test-hooks
 
-if [ -n "${ANDROID_NDK_HOME:-}" ]; then
-  echo "== core: Android check (jni.rs), with and without test hooks =="
-  HOST_TAG="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-  LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$HOST_TAG"
-  if [ ! -d "$LLVM" ]; then
-    # Most NDKs ship x86_64 host tools only (emulated on arm64 hosts).
-    LLVM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64"
-  fi
-  SYSROOT="$LLVM/sysroot"
-  export LIBCLANG_PATH="${LIBCLANG_PATH:-$LLVM/lib}"
-  for features in "" "--features test-hooks"; do
-    # shellcheck disable=SC2086 # $features is empty or one flag and its value
-    env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
-    "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
-      cargo ndk -t arm64-v8a check -p pidroid-core $features
-  done
+if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
+  # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
+  # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
+  echo "== android: unit tests and both APKs (x86_64) =="
+  cd "$ROOT/android"
+  ./gradlew -Ppidroid.abis=x86_64 :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep -q lib/x86_64/libpidroid_core.so
 else
-  echo "SKIPPED: Android check (ANDROID_NDK_HOME unset); jni.rs not compiled" >&2
+  echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2
 fi
 echo "== all steps passed =="

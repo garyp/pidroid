@@ -392,6 +392,48 @@ fn unsafe_modes_refused() {
     }
 }
 
+/// A FIFO planted as the key file or the secrets file is refused at once: the read open does
+/// not wait for a writer.
+#[test]
+fn fifo_refused_without_blocking() {
+    for target in [KEY_FILE, SECRETS_FILE] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        if target == SECRETS_FILE {
+            let (_policy, store) = store_at(&root, "keys");
+            store.set(binding("a"), "value-a").unwrap();
+            std::fs::remove_file(sealed_path(&root)).unwrap();
+        } else {
+            std::fs::create_dir(root.join("keys")).unwrap();
+            chmod(&root.join("keys"), 0o700);
+        }
+        let fifo = std::ffi::CString::new(
+            root.join("keys")
+                .join(target)
+                .into_os_string()
+                .into_encoded_bytes(),
+        )
+        .unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = root.clone();
+        std::thread::spawn(move || {
+            let res = if target == KEY_FILE {
+                FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map(|_| ())
+            } else {
+                store_at(&dir, "keys").1.list().map(|_| ())
+            };
+            let _ = tx.send(res.map_err(|e| e.to_string()));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{target}: open blocked on a FIFO"));
+        let err = res.unwrap_err();
+        assert!(err.contains("not a regular file"), "{target}: {err}");
+    }
+}
+
 /// Android's `/data/user/0` is itself a symlink: an ancestor of `keys/` may be one.
 #[test]
 fn symlinked_ancestor_allowed() {

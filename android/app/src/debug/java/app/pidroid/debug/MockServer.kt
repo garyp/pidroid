@@ -1,5 +1,6 @@
-package app.pidroid.spike
+package app.pidroid.debug
 
+import android.util.Log
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -13,23 +14,25 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
- * Minimal HTTP/1.1 server on 127.0.0.1 standing in for the Anthropic API: every request gets
- * [sse] as a chunked `text/event-stream`, one SSE event per chunk, flushed per event, with no
- * sleeps. Connections are kept alive (the Rust client pools them).
+ * Debug build only. Minimal HTTP/1.1 server on 127.0.0.1:[PORT] standing in for the Anthropic
+ * API: every request gets [sse] as a chunked `text/event-stream`, one SSE event per chunk,
+ * flushed per event, with no sleeps. Connections are kept alive (the Rust client pools them).
  *
  * Stall mode ([stallArmed]): the first request whose body contains [STALL_MARKER] stops for
  * [STALL_MS] after its first text delta, so the runtime can be poisoned mid-stream.
  */
 class MockServer(sse: String) : AutoCloseable {
     companion object {
-        /** Must match `STALL_MARKER` in `jni.rs`. */
+        /** A fixed port, so the origin is the same in every process. */
+        const val PORT = 18080
+        /** Text a test sends to make its request stall (see [stallArmed]). */
         const val STALL_MARKER = "pidroid-stall-once"
         const val STALL_MS = 10_000L
     }
 
     private val events: List<ByteArray> =
         sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
-    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
 
     val origin: String get() = "http://127.0.0.1:${server.localPort}"
     val stallArmed = AtomicBoolean(false)
@@ -53,6 +56,10 @@ class MockServer(sse: String) : AutoCloseable {
 
     override fun close() = server.close()
 
+    private fun log(msg: String) {
+        Log.i("Pidroid", msg)
+    }
+
     private fun serve(sock: Socket) {
         try {
             sock.use {
@@ -69,7 +76,7 @@ class MockServer(sse: String) : AutoCloseable {
                     }
                     val body = readBody(input, headers)
                     if (path != "/v1/messages") {
-                        Spike.log("mock: 404 for ${lines[0]}")
+                        log("mock: 404 for ${lines[0]}")
                         out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
                         out.flush()
                         continue
@@ -85,7 +92,7 @@ class MockServer(sse: String) : AutoCloseable {
                         writeChunk(out, ev)
                         if (stall && !stalled && String(ev).contains("text_delta")) {
                             stalled = true
-                            Spike.log("mock: stalling ${STALL_MS} ms after the first text delta")
+                            log("mock: stalling ${STALL_MS} ms after the first text delta")
                             Thread.sleep(STALL_MS)
                         }
                     }
@@ -96,7 +103,7 @@ class MockServer(sse: String) : AutoCloseable {
             }
         } catch (e: IOException) {
             // The client went away (e.g. the stalled request aborted by a runtime restart).
-            Spike.log("mock: connection ended: $e")
+            log("mock: connection ended: $e")
         }
     }
 

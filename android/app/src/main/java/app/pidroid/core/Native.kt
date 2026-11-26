@@ -1,0 +1,38 @@
+package app.pidroid.core
+
+/**
+ * JNI bindings into `pidroid-core` (`core/pidroid-core/src/jni/`). Every call returns JSON;
+ * core failures are in the JSON, never thrown. Only [Core] calls [init].
+ */
+object Native {
+    init {
+        System.loadLibrary("pidroid_core")
+    }
+
+    /**
+     * Installs the per-process core once: `{"dataDir","paused","mockOrigin"?}` -> status JSON.
+     * Opens the key file through [bridge] (one Keystore call) and returns while the agent boots.
+     * A second call returns the current status.
+     */
+    @JvmStatic
+    external fun init(configJson: String, bridge: HostBridge): String
+
+    /**
+     * `{"status":"paused|starting|running|missing_key|failed","error"?,
+     * "plan":{"service","wakelockMs","alarmAtMs"}|null,"bootMs"}`.
+     */
+    @JvmStatic
+    external fun status(): String
+
+    /** Boots or wakes the agent in the background; returns the current status at once. */
+    @JvmStatic
+    external fun appOpened(): String
+
+    /** Stores the provider key and boots the agent. Blocks: call it off the main thread. */
+    @JvmStatic
+    external fun setProviderKey(key: String): String
+
+    /** Runs a turn. Blocks: call it off the main thread. `{"outcome":"answered|parked"}` or `{"error"}`. */
+    @JvmStatic
+    external fun submit(text: String, requestId: String): String
+}

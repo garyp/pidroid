@@ -70,7 +70,8 @@ pub enum AppStatus {
 }
 
 impl AppStatus {
-    fn name(&self) -> &'static str {
+    /// The status as the JNI status JSON and the `core status=` log line name it.
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Paused => "paused",
             Self::Starting => "starting",
