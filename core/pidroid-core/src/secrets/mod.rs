@@ -10,8 +10,13 @@
 //!
 //! A secrets file that cannot be read or opened (corrupt, another format, a lost key) blocks
 //! `set` and agent start; it is never overwritten. To recover, delete the file and set the
-//! secrets again. Nothing detects a rollback to an older copy of the file (an old value or
-//! binding restored from a backup); that protection is left to plan 1b.
+//! secrets again.
+//!
+//! Nothing in the file detects a rollback to an older copy (an old value or binding). Backup
+//! is what could bring one back, and the app allows none: `android:allowBackup="false"`, and
+//! its `dataExtractionRules` exclude every domain for both cloud backup and device transfer.
+//! The key is wrapped by a Keystore key that cannot be opened on another device, so a copy
+//! restored elsewhere does not open either.
 
 mod cipher;
 mod file;
@@ -25,11 +30,12 @@ use base64::Engine as _;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::egress::{origin_of, SecretBinding, PLACEHOLDER_MARKER};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 
-pub use cipher::{FileKeyCipher, KEY_FILE};
+pub use cipher::{FileKeyCipher, KeyWrapper, PlainKey, KEY_FILE, KEY_FILE_FORMAT};
 pub use presets::ApiPreset;
 
 /// The sealed secrets file's name inside the keys directory.
@@ -49,10 +55,10 @@ pub enum SecretError {
 }
 
 /// Seals and opens secret values. `aad` is authenticated, not encrypted: opening with a
-/// different `aad` than sealing fails.
+/// different `aad` than sealing fails. Opened plaintext is zeroized when dropped.
 pub trait SecretCipher: Send + Sync {
     fn seal(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError>;
-    fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError>;
+    fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError>;
 }
 
 /// What one entry seals.
@@ -95,11 +101,13 @@ impl SecretStore {
             .filter_map(|o| normalized_origin(o))
             .collect();
         let name = binding.name.clone();
-        let plain = serde_json::to_vec(&Entry {
-            binding,
-            value: value.to_string(),
-        })
-        .expect("entries serialize");
+        let plain = Zeroizing::new(
+            serde_json::to_vec(&Entry {
+                binding,
+                value: value.to_string(),
+            })
+            .expect("entries serialize"),
+        );
         let sealed = self.cipher.seal(&plain, name.as_bytes())?;
         let synced = {
             let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());

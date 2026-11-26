@@ -125,6 +125,7 @@ async fn start(
 ) -> Result<Agent, AgentError> {
     let cipher = Arc::new(crate::secrets::FileKeyCipher::open_or_create(
         &dir.join("keys"),
+        &crate::secrets::PlainKey,
     )?);
     let mut cfg = AgentConfig::new(dir.to_path_buf(), cipher);
     if !api_key.is_empty() {

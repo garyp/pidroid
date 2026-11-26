@@ -32,6 +32,7 @@ serde = { workspace = true }
 libc = { workspace = true }
 ignore = { workspace = true }
 aes-gcm = { workspace = true }
+zeroize = { workspace = true }
 notify = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }

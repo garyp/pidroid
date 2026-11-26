@@ -6,7 +6,7 @@
 //! <root>/db/ext/                  per-extension databases
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
-//! <root>/keys/secret.key          FileKeyCipher key (Linux; Android interim until 1b)
+//! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! ```
 //!

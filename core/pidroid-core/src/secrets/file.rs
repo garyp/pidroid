@@ -1,24 +1,28 @@
 //! The on-disk form of the secret store: one JSON file, replaced atomically on every change.
 //!
 //! ```text
-//! {"format":1,"secrets":{"<name>":"<entry>"}}
+//! {"format":2,"secrets":{"<name>":"<entry>"}}
 //! ```
 //!
 //! Each entry is the standard base64 of a [`SecretCipher`](super::SecretCipher) seal; the store
-//! decides what is sealed. This module only reads and writes the map.
+//! decides what is sealed. Entries carry no version of their own: `format` versions them all.
+//! This module only reads and writes the map. The file is read with `O_NOFOLLOW` and must be
+//! a regular file owned by the effective uid with no group or other permission bits.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-use std::io::{ErrorKind, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::cipher::open_private;
 use super::SecretError;
 
-/// The only format this build reads and writes.
-const FORMAT: u32 = 1;
+/// The only format this build reads and writes. Format 2 (K1): entries sealed under a key
+/// file of [`KEY_FILE_FORMAT`](super::KEY_FILE_FORMAT) 1.
+const FORMAT: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct SecretsFile {
@@ -31,13 +35,14 @@ fn io(path: &Path, e: std::io::Error) -> SecretError {
 }
 
 /// The entries of the file at `path`, by name. A missing file holds none. A file this build
-/// cannot parse, or of another format, is [`SecretError::Cipher`]: it is never overwritten.
+/// cannot parse, of another format, a symlink, or not private to the effective uid is
+/// [`SecretError::Cipher`]: it is never overwritten.
 pub(crate) fn read_entries(path: &Path) -> Result<BTreeMap<String, String>, SecretError> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(e) => return Err(io(path, e)),
+    let Some(mut f) = open_private(path)? else {
+        return Ok(BTreeMap::new());
     };
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(|e| io(path, e))?;
     let file: SecretsFile = serde_json::from_slice(&bytes)
         .map_err(|e| SecretError::Cipher(format!("{}: not a secrets file: {e}", path.display())))?;
     if file.format != FORMAT {
