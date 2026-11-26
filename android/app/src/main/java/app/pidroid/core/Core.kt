@@ -1,6 +1,7 @@
 package app.pidroid.core
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import app.pidroid.DebugHooks
 import app.pidroid.lifecycle.UserStop
@@ -31,9 +32,12 @@ object Core {
             .put("dataDir", dataDir(app).path)
             .put("paused", UserStop.checkAtStart(app))
         if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
+        val t0 = SystemClock.elapsedRealtimeNanos()
         val status = JSONObject(Native.init(config.toString(), HostBridge(app)))
+        val ms = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000
         ready = status.optString("status") != "failed"
-        Log.i(TAG, "core init: $status")
+        // Once per process: Native.init with its Keystore unwrap (or the first run's wrap).
+        Log.i(TAG, "core init: $ms ms, $status")
         DebugHooks.afterInit(app)
     }
 

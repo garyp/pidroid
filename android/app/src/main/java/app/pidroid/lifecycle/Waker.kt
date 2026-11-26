@@ -12,7 +12,7 @@ import android.util.Log
  * foreground service, one partial wakelock and one exact alarm. Kotlin decides nothing here.
  *
  * The alarm's time is kept in SharedPreferences `waker` (`alarmAtMs`, removed on cancel), so
- * `BOOT_COMPLETED` can arm it again ([rearmFromPrefs]).
+ * `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` can arm it again ([rearmFromPrefs]).
  */
 object Waker {
     private const val TAG = "Pidroid"
@@ -88,7 +88,10 @@ object Waker {
         }
     }
 
-    /** `BOOT_COMPLETED`: arms the stored alarm again (one already past fires at once). */
+    /**
+     * `BOOT_COMPLETED` or `MY_PACKAGE_REPLACED` (a reboot drops alarms, an update may): arms the stored
+     * alarm again (one already past fires at once).
+     */
     @Synchronized
     fun rearmFromPrefs(ctx: Context) {
         val app = ctx.applicationContext
@@ -111,10 +114,24 @@ object Waker {
 
     /**
      * Whether the alarm's `PendingIntent` exists: armed and not cancelled since (cancel also
-     * cancels the intent). It says nothing about whether AlarmManager still holds the alarm
-     * (a force stop drops alarms but not this answer).
+     * cancels the intent). It says nothing about whether AlarmManager still holds the alarm: a
+     * reboot drops alarms but not the prefs ([rearmFromPrefs] arms them again), and a force
+     * stop drops the alarms and the app's `PendingIntent`s alike, so after one this is false.
      */
     fun isArmed(ctx: Context): Boolean = pending(ctx.applicationContext, PendingIntent.FLAG_NO_CREATE) != null
+
+    /**
+     * The alarm fired and is about to start the service: holds the wakelock (unless held) for
+     * at most [HEARTBEAT_MS], so the device does not sleep while the boot it starts is still
+     * unsettled (Rust applies no plan, and so no wakelock, until then: `app.rs` module doc). The
+     * first plan applied renews or releases it; if none comes, the cap releases it and the
+     * backstop alarm fires again.
+     */
+    @Synchronized
+    fun holdForAlarm(ctx: Context) {
+        val lock = lock(ctx.applicationContext)
+        if (!lock.isHeld) lock.acquire(HEARTBEAT_MS)
+    }
 
     /** Whether the wakelock is held. */
     @Synchronized
@@ -153,6 +170,9 @@ object Waker {
 
     private fun prefs(app: Context) = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
+
+/** Rust's `HEARTBEAT_MS` (`waker.rs`): the wakelock cap of an alarm-started boot ([Waker.holdForAlarm]). */
+const val HEARTBEAT_MS = 60_000L
 
 /** The longest backstop delay: a boot that never settles wakes the device at most hourly. */
 const val BACKSTOP_MAX_MS = 3_600_000L

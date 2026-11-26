@@ -42,13 +42,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the user's on-device AI agent tasks while they are active or due within 2 minutes" />
         </service>
-        <!-- The heartbeat alarm (an explicit PendingIntent) and BOOT_COMPLETED (sent by the
-             system, which reaches a receiver that is not exported). -->
+        <!-- The heartbeat alarm (an explicit PendingIntent), BOOT_COMPLETED and
+             MY_PACKAGE_REPLACED (an update may drop the app's alarms; both are sent by the system,
+             which reaches a receiver that is not exported). -->
         <receiver
             android:name=".lifecycle.PlatformReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
     </application>

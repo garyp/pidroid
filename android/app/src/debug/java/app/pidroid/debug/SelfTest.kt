@@ -44,8 +44,6 @@ object SelfTest {
     /** The spec §4 recovery target after a kill (outside Doze), from the kill to the answer. */
     private const val RECOVERY_MS = 90_000L
 
-    private class Skip(reason: String) : Exception(reason)
-
     /** The results so far of the run in progress. */
     private class Counts(var passed: Int = 0, var failed: Int = 0)
 
@@ -88,6 +86,7 @@ object SelfTest {
             "idle_stops_service" to ::idleStopsService,
             "clock_matches_platform" to ::clockMatchesPlatform,
             "boot_rearms_alarm" to ::bootRearmsAlarm,
+            "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
             // Last: it ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
         ),
@@ -230,8 +229,6 @@ object SelfTest {
             test()
             Log.i(TAG, "PASS $name (${(System.nanoTime() - t0) / 1_000_000} ms)")
             ctx.counts.passed++
-        } catch (e: Skip) {
-            Log.i(TAG, "SKIP $name: ${e.message}")
         } catch (e: Throwable) {
             Log.e(TAG, "FAIL $name: ${oneLine(e)}")
             ctx.counts.failed++
@@ -455,6 +452,28 @@ object SelfTest {
             PlatformReceiver().onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
             check(Waker.isArmed(app)) { "BOOT_COMPLETED did not arm the alarm" }
             check(Waker.armedAtMs(app) == at) { "re-armed at ${Waker.armedAtMs(app)}, not $at" }
+        } finally {
+            Waker.apply(app, false, -1, -1)
+        }
+    }
+
+    /**
+     * Review Focus 3, the alarm side: an alarm in a process whose core could not be installed
+     * (its key file did not open, as in `keystore_alias_missing`) turns everything off and
+     * starts nothing, so no service, wakelock or alarm is left on for good. Deterministic:
+     * service, wakelock and alarm on, then the alarm delivered with `coreReady = false`.
+     */
+    private fun alarmWithoutCoreDisarms(ctx: Ctx) {
+        val app = ctx.context
+        try {
+            Waker.apply(app, true, 60_000, System.currentTimeMillis() + 10 * 60_000)
+            waitFor(5_000, "service, wakelock and alarm on") {
+                AgentService.running && Waker.wakelockHeld() && Waker.isArmed(app)
+            }
+            PlatformReceiver.onAlarm(app, coreReady = false)
+            waitFor(5_000, "no service, wakelock or alarm after the alarm without a core") {
+                !AgentService.running && !Waker.wakelockHeld() && !Waker.isArmed(app)
+            }
         } finally {
             Waker.apply(app, false, -1, -1)
         }
