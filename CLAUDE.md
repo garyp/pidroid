@@ -26,3 +26,9 @@
   code. On a breaking change to any stored format (databases, sealed files, data-dir layout),
   bump the version, refuse to open older data with a clear "delete the data dir" error, and
   start from scratch. Keep one current schema, not a chain of migrations.
+
+## Android dependencies (owner, 2026-11-26)
+
+- Use Jetpack (AndroidX) libraries freely and prefer them to hand-rolled code.
+- Ask the owner before adding any other third-party library, unless it is a de facto Android
+  standard (e.g. Okio, Retrofit, OkHttp).
