@@ -51,6 +51,8 @@ use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
+use crate::surfaces::SurfaceError;
+use crate::ui::api::types::UiSurface;
 use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
 
 /// Default [`AppConfig::tick`] (proposal).
@@ -122,6 +124,11 @@ pub enum AppError {
     Export(#[from] ExportError),
     #[error("bad /shared tree name {0:?}")]
     BadTreeName(String),
+    #[error(transparent)]
+    Surface(#[from] SurfaceError),
+    /// An argument from the UI was refused.
+    #[error("invalid: {0}")]
+    Invalid(String),
 }
 
 impl AppError {
@@ -137,8 +144,10 @@ impl AppError {
 }
 
 pub struct App {
-    cfg: AppConfig,
-    agent: RwLock<Option<Agent>>,
+    pub(crate) cfg: AppConfig,
+    pub(crate) agent: RwLock<Option<Agent>>,
+    /// Home ([`App::watch_home`]): read by [`App::start`] and after every pin or unpin.
+    pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
     status: Mutex<AppStatus>,
@@ -168,6 +177,7 @@ impl App {
         Arc::new(Self {
             cfg,
             agent: RwLock::new(None),
+            home: watch::Sender::new(Arc::new(Vec::new())),
             wake: Mutex::new(None),
             status: Mutex::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
@@ -185,9 +195,11 @@ impl App {
         })
     }
 
-    /// The process started. `paused` (the user stopped the agent): applies [`WakePlan::OFF`]
-    /// and does not boot. Otherwise boots the agent (if a key is stored) and wakes it.
+    /// The process started. Loads Home first ([`App::watch_home`]), before any boot.
+    /// `paused` (the user stopped the agent): applies [`WakePlan::OFF`] and does not boot.
+    /// Otherwise boots the agent (if a key is stored) and wakes it.
     pub async fn start(self: &Arc<Self>, paused: bool) -> AppStatus {
+        self.reload_home();
         if self.rt.set(tokio::runtime::Handle::current()).is_ok() {
             self.spawn_waker();
         }
@@ -419,7 +431,7 @@ impl App {
         Ok(f(self.running(&slot)?).await)
     }
 
-    fn running<'a>(&self, slot: &'a Option<Agent>) -> Result<&'a Agent, AppError> {
+    pub(crate) fn running<'a>(&self, slot: &'a Option<Agent>) -> Result<&'a Agent, AppError> {
         slot.as_ref()
             .ok_or_else(|| AppError::NotRunning(self.status()))
     }

@@ -25,6 +25,10 @@
 //! too, so a [`GrantAdmin`], [`ApprovalChannel`] or [`ModelBudget`] kept after the agent closes
 //! keeps the directory locked until it is dropped (a restore cannot swap `policy/` under it).
 //!
+//! The agent also opens the trusted [`SurfaceStore`] (`db/surfaces.db`, Home's pinned surfaces)
+//! once at start ([`Agent::surfaces`]); another stored version fails the start with
+//! [`AgentError::Surface`].
+//!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
 //!
@@ -58,6 +62,7 @@ use crate::runtime::{
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
+use crate::surfaces::{SurfaceError, SurfaceStore};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 /// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
@@ -324,6 +329,9 @@ pub enum AgentError {
     /// Storage could not be recovered ([`AgentState::Terminal`]); start a new agent.
     #[error("storage is unrecoverable: {0}")]
     Terminal(String),
+    /// `surfaces.db` could not be opened (another version, say).
+    #[error(transparent)]
+    Surface(#[from] SurfaceError),
 }
 
 impl From<DataDirError> for AgentError {
@@ -349,6 +357,9 @@ struct Settings {
     budget: Arc<ModelBudget>,
     /// The sealed secrets in `policy`.
     secrets: SecretStore,
+    /// Home's pinned surfaces (`db/surfaces.db`), the store's one read-write connection.
+    /// Declared before `data_dir`, so it closes before the lock is released.
+    surfaces: SurfaceStore,
     /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
     /// through [`Agent::secrets`].
     egress_secrets: EgressSecrets,
@@ -435,6 +446,7 @@ impl Agent {
         if !has_key {
             return Err(AgentError::MissingSecret(name.clone()));
         }
+        let surfaces = SurfaceStore::open(&data_dir.db_dir())?;
         let defaults = Defaults {
             model_providers: vec![name.clone()],
             ..Defaults::default()
@@ -447,6 +459,7 @@ impl Agent {
             broker,
             budget,
             secrets,
+            surfaces,
             egress_secrets: EgressSecrets::new(bindings),
             data_dir,
             provider: cfg.provider,
@@ -618,6 +631,11 @@ impl Agent {
             store: &self.settings.secrets,
             live: &self.settings.egress_secrets,
         }
+    }
+
+    /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
+    pub fn surfaces(&self) -> &SurfaceStore {
+        &self.settings.surfaces
     }
 
     /// Submits user input (idempotent per `request_id`) and waits until it is answered or

@@ -322,6 +322,16 @@ async fn policy_name_reserved() {
     assert!(!exists(&db.path("policy.db")));
 }
 
+#[tokio::test]
+async fn surfaces_db_reserved() {
+    let db = Db::new();
+    assert_code(
+        db.call("sql_open", json!({"name": "surfaces.db"})).await,
+        "BadHandle",
+    );
+    assert!(!exists(&db.path("surfaces.db")));
+}
+
 /// A blob parameter crosses as an attached buffer and comes back as one, byte for byte; a
 /// second tag naming the same buffer is not a blob (R5, ruling O5).
 #[tokio::test]

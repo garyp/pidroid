@@ -3,6 +3,7 @@
 //! ```text
 //! <root>/LOCK                     held (flock) for as long as a DataDir is open
 //! <root>/db/harness.db            Durable, opened by the SQLite facade
+//! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
 //! <root>/db/ext/                  per-extension databases
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/

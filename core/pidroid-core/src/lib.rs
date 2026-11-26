@@ -19,6 +19,8 @@ pub mod runtime;
 pub mod secrets;
 pub mod shims;
 pub mod storage;
+pub mod surfaces;
+pub mod ui;
 pub mod vfs;
 pub mod waker;
 

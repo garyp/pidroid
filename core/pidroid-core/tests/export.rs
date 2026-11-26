@@ -16,6 +16,7 @@ use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::{ApiPreset, SecretStore, KEY_FILE, SECRETS_FILE};
+use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;
 use test_support::{ScriptedServer, Step};
 
@@ -895,5 +896,76 @@ fn user_messages() {
     ];
     for (e, want) in cases {
         assert_eq!(e.user_message(), want, "{e:?}");
+    }
+}
+
+/// Plan 1c Task 2: `surfaces.db` is exported like every `db/**.db`, and a restore brings the
+/// pinned surfaces back.
+#[tokio::test]
+async fn export_includes_surfaces() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let pinned = SurfaceInput {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components_json: r#"[{"id":"root","component":"Text","text":"hi"}]"#.into(),
+        data_json: "{}".into(),
+    };
+    let id = agent.surfaces().pin(&pinned, 1_000).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert!(
+        summary.databases.contains(&"db/surfaces.db".to_string()),
+        "{:?}",
+        summary.databases
+    );
+    within("close", agent.close()).await.unwrap();
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    let home = surfaces::read_home(&dest.join("db")).unwrap();
+    assert_eq!(home.len(), 1, "{home:?}");
+    assert_eq!(home[0].id, id);
+    assert_eq!(home[0].components_json, pinned.components_json);
+    assert_eq!(home[0].data_json, pinned.data_json);
+    assert_eq!(home[0].updated_ms, 1_000);
+}
+
+/// An archive whose `surfaces.db` is not this build's version 1 or schema is refused up front,
+/// instead of restoring a directory the next start refuses.
+#[tokio::test]
+async fn surfaces_other_schema_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    for (what, sql) in [
+        ("version 2", "PRAGMA user_version = 2;"),
+        (
+            "extra trigger",
+            "CREATE TRIGGER t AFTER DELETE ON surfaces BEGIN SELECT 1; END;",
+        ),
+    ] {
+        let out = src.tmp.path().join("surfaces.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "db/surfaces.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(what, &root, &before, restore(&root, &out), |e| {
+            matches!(e, ExportError::Corrupt(_))
+        });
     }
 }

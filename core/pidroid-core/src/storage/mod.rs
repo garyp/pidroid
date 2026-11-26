@@ -34,8 +34,9 @@
 //! handler that fails a host call's statement with `SqlError: interrupted` once it has run for
 //! [`STATEMENT_WALL_LIMIT`].
 //!
-//! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
-//! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
+//! Every `SqlDenied` is recorded in the audit log. The names `policy.db` (the trusted
+//! [`PolicyStore`](crate::policy::PolicyStore)) and `surfaces.db` (the trusted
+//! [`SurfaceStore`](crate::surfaces::SurfaceStore)) are reserved and refused with `BadHandle`.
 
 mod authorizer;
 
@@ -66,8 +67,8 @@ const MAX_SQL_LENGTH: i32 = 1024 * 1024;
 const MAX_VALUE_LENGTH: i32 = 16 * 1024 * 1024;
 /// How long a statement waits for another connection's lock on the same file.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-/// The policy database's file name, which no facade may open.
-const RESERVED_NAME: &str = "policy.db";
+/// The trusted stores' file names, which no facade may open.
+const RESERVED_NAMES: [&str; 2] = ["policy.db", crate::surfaces::SURFACES_DB];
 /// Prepared statements cached per connection (as chord's Node adapter does).
 const STATEMENT_CACHE: usize = 256;
 /// Largest integer magnitude JS numbers hold exactly; larger ones cross as `$bigint`.
@@ -346,7 +347,7 @@ impl SqliteHost {
         // Not an object: no name, refused below like any invalid one.
         let name = host_args::parse::<OpenArgs>(args).map_or_else(|_| String::new(), |a| a.name);
         let name = name.as_str();
-        if !valid_name(name) || name == RESERVED_NAME {
+        if !valid_name(name) || RESERVED_NAMES.contains(&name) {
             return Err(StorageError::BadHandle(format!(
                 "invalid database name {name:?}"
             )));
