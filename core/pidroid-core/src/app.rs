@@ -192,13 +192,17 @@ impl App {
     /// Stores the provider key. With the agent running it replaces the secret (egress uses
     /// it from its next hop); otherwise it stores it and boots the agent, even while paused
     /// (the UI calls [`App::app_opened`] first, which unpauses). While `Failed` it first
-    /// recovers as [`App::app_opened`] does, and stores nothing if that fails.
+    /// recovers as [`App::app_opened`] does; if that cannot close the failed agent in time it
+    /// stores nothing and returns [`AgentError::CloseTimeout`].
     pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
         let cfg = &self.cfg.agent;
         {
             let _boot = self.boot_lock.lock().await;
             if !self.clear_failed().await {
-                return Ok(self.status());
+                return Err(AgentError::CloseTimeout(
+                    "failed agent still busy; key not stored".into(),
+                )
+                .into());
             }
             if let Some(agent) = self.agent.read().await.as_ref() {
                 let binding = cfg.provider.binding()?;

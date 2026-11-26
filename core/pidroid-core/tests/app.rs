@@ -328,8 +328,8 @@ async fn resume_calls_settled(app: &App) -> u32 {
 
 /// Starts an app (close timeout 1 s), holds a resume with the returned gate and times out a
 /// shutdown behind it.
-async fn shutdown_timed_out(dir: &Path) -> (Arc<App>, Arc<tokio::sync::Notify>) {
-    let mut cfg = test_config(dir, NO_SERVER);
+async fn shutdown_timed_out(dir: &Path, origin: &str) -> (Arc<App>, Arc<tokio::sync::Notify>) {
+    let mut cfg = test_config(dir, origin);
     cfg.close_timeout = Duration::from_secs(1);
     let (app, _p) = app_with(cfg, Duration::from_secs(30));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
@@ -358,32 +358,49 @@ async fn shutdown_timed_out(dir: &Path) -> (Arc<App>, Arc<tokio::sync::Notify>) 
 
 #[tokio::test]
 async fn open_after_timed_out_shutdown_is_bounded() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(FIXTURE)])]).await;
     let dir = tempfile::tempdir().unwrap();
-    let (app, gate) = shutdown_timed_out(dir.path()).await;
+    let (app, gate) = shutdown_timed_out(dir.path(), &server.origin()).await;
     let n = app.debug_resume_calls();
     // The held call still blocks the close: each attempt gives up within the bound.
     let status = tokio::time::timeout(Duration::from_secs(6), app.app_opened())
         .await
         .expect("app_opened returns within 6 s");
     assert!(matches!(status, AppStatus::Failed(_)), "{status:?}");
-    let status = tokio::time::timeout(Duration::from_secs(6), app.set_provider_key(TEST_KEY))
+    let res = tokio::time::timeout(Duration::from_secs(6), app.set_provider_key("test-key-2"))
         .await
-        .expect("set_provider_key returns within 6 s")
-        .unwrap();
-    assert!(matches!(status, AppStatus::Failed(_)), "{status:?}");
+        .expect("set_provider_key returns within 6 s");
+    assert!(
+        matches!(res, Err(AppError::Agent(AgentError::CloseTimeout(_)))),
+        "{res:?}"
+    );
+    assert!(
+        matches!(app.status(), AppStatus::Failed(_)),
+        "{:?}",
+        app.status()
+    );
     app.alarm();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(app.debug_resume_calls(), n, "no resume while Failed");
     assert_eq!(app.last_plan(), Some(WakePlan::OFF));
     gate.notify_one();
     assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    // The refused key was not stored: the next turn still sends the old one.
+    let outcome = within("turn", app.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let key = server.requests()[0]
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-api-key"))
+        .map(|(_, v)| v.clone());
+    assert_eq!(key.as_deref(), Some(TEST_KEY));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
 #[tokio::test]
 async fn shutdown_bounded_by_calls_in_flight() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, gate) = shutdown_timed_out(dir.path()).await;
+    let (app, gate) = shutdown_timed_out(dir.path(), NO_SERVER).await;
     assert!(
         matches!(app.status(), AppStatus::Failed(_)),
         "{:?}",
