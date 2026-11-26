@@ -260,6 +260,26 @@ async fn url_search_params_round_trip() {
     );
 }
 
+#[tokio::test]
+async fn url_search_params_form_edge_cases() {
+    let v = run(
+        r#"const p = new URLSearchParams("?a=%zz&b=%E9&c=%C3%A9%&d&=e&&f=1=2&+g+=h+%2B");
+                   const q = new URLSearchParams();
+                   q.append("!'()~*-._ \u{1F600}", "\uD800/?#[]@$,;:");
+                   // A lone surrogate is decoded as U+FFFD (WHATWG: the input is UTF-8 encoded).
+                   const r = new URLSearchParams("s=\uD800");
+                   return { p: [...p], q: q.toString(), r: r.get("s") === "\uFFFD" };"#,
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"p": [["a", "%zz"], ["b", "\u{FFFD}"], ["c", "é%"], ["d", ""], ["", "e"],
+                     ["f", "1=2"], [" g ", "h +"]],
+               "q": "%21%27%28%29%7E*-._+%F0%9F%98%80=%EF%BF%BD%2F%3F%23%5B%5D%40%24%2C%3B%3A",
+               "r": true})
+    );
+}
+
 // ---- abort ----
 
 #[tokio::test]
@@ -356,6 +376,54 @@ async fn structured_clone_deep_copies() {
         v,
         json!({"same": false, "sameA": false, "a": [1, {"b": 2}], "d": 0,
                "m": [[1, 2]], "s": ["x"], "u": [1, 2]})
+    );
+}
+
+#[tokio::test]
+async fn structured_clone_keeps_cycles_and_shared_refs() {
+    let v = run(r#"const shared = { n: 1 };
+                   const input = { x: shared, y: [shared], m: new Map([[shared, shared]]) };
+                   input.self = input;
+                   const buf = new ArrayBuffer(8);
+                   input.v1 = new Uint8Array(buf, 2, 4);
+                   input.v2 = new DataView(buf);
+                   const c = structuredClone(input);
+                   const [[mk, mv]] = [...c.m];
+                   return { cycle: c.self === c, shared: c.x === c.y[0] && c.x === mk && mk === mv,
+                            fresh: c.x !== shared, oneBuffer: c.v1.buffer === c.v2.buffer,
+                            newBuffer: c.v1.buffer !== buf, offset: c.v1.byteOffset,
+                            len: c.v1.length };"#)
+    .await;
+    assert_eq!(
+        v,
+        json!({"cycle": true, "shared": true, "fresh": true, "oneBuffer": true,
+               "newBuffer": true, "offset": 2, "len": 4})
+    );
+}
+
+#[tokio::test]
+async fn structured_clone_values_and_errors() {
+    let v = run(
+        r#"const c = structuredClone({ u: undefined, z: -0, nan: NaN, inf: -Infinity, big: 2n ** 70n,
+                                      re: /a+/gi, e: new RangeError("r"), arr: [1, , 3], arrU: [undefined],
+                                      num: new Number(4) });
+                   const code = (f) => { try { f(); return "ok"; } catch (e) { return `${e.name}:${e.code}`; } };
+                   return { hasU: "u" in c && c.u === undefined, z: Object.is(c.z, -0),
+                            nan: Number.isNaN(c.nan), inf: c.inf === -Infinity,
+                            big: c.big === 2n ** 70n, re: c.re instanceof RegExp && String(c.re),
+                            e: c.e instanceof RangeError && c.e.message, arr: c.arr.length,
+                            hole: !(1 in c.arr), arrU: 0 in c.arrU, num: c.num,
+                            fn: code(() => structuredClone({ f() {} })),
+                            sym: code(() => structuredClone(Symbol("s"))),
+                            getter: code(() => structuredClone({ get g() { throw new Error("x"); } })) };"#,
+    )
+    .await;
+    assert_eq!(
+        v,
+        json!({"hasU": true, "z": true, "nan": true, "inf": true, "big": true, "re": "/a+/gi",
+               "e": "r", "arr": 3, "hole": true, "arrU": true, "num": 4,
+               "fn": "DataCloneError:25", "sym": "DataCloneError:25",
+               "getter": "DataCloneError:25"})
     );
 }
 

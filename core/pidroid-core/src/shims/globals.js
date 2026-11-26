@@ -352,45 +352,16 @@
 
   // ---- URL, URLSearchParams ----
 
-  const formEncode = (s) =>
-    encodeURIComponent(wellFormed(s))
-      .replace(/[!'()~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
-      .replace(/%20/g, "+");
-  const percentDecode = (s) => {
-    try {
-      return decodeURIComponent(s);
-    } catch {
-      // Lenient: keep malformed escapes as-is and decode the bytes as UTF-8.
-      const bytes = [];
-      const enc = new TextEncoder();
-      for (let i = 0; i < s.length; i++) {
-        const hex = s.slice(i + 1, i + 3);
-        if (s[i] === "%" && /^[0-9a-fA-F]{2}$/.test(hex)) {
-          bytes.push(parseInt(hex, 16));
-          i += 2;
-        } else {
-          const cp = s.codePointAt(i);
-          const ch = String.fromCodePoint(cp);
-          bytes.push(...enc.encode(ch));
-          i += ch.length - 1;
-        }
-      }
-      return new TextDecoder().decode(new Uint8Array(bytes));
-    }
-  };
-  const formDecode = (s) => percentDecode(s.replace(/\+/g, " "));
+  // application/x-www-form-urlencoded, by the Rust `form_urlencoded` crate (WHATWG). Strings
+  // cross as well-formed UTF-16 (a lone surrogate becomes U+FFFD); pairs cross flattened.
   const parseForm = (s) => {
     if (s.startsWith("?")) s = s.slice(1);
+    const flat = N.formParse(wellFormed(s));
     const out = [];
-    for (const part of s.split("&")) {
-      if (part === "") continue;
-      const eq = part.indexOf("=");
-      const k = eq < 0 ? part : part.slice(0, eq);
-      const v = eq < 0 ? "" : part.slice(eq + 1);
-      out.push([formDecode(k), formDecode(v)]);
-    }
+    for (let i = 0; i < flat.length; i += 2) out.push([flat[i], flat[i + 1]]);
     return out;
   };
+  const serializeForm = (list) => N.formSerialize(list.flatMap(([k, v]) => [wellFormed(k), wellFormed(v)]));
 
   const kList = Symbol("list");
   const kOnChange = Symbol("onChange");
@@ -471,7 +442,7 @@
       return this.entries();
     }
     toString() {
-      return this[kList].map(([k, v]) => `${formEncode(k)}=${formEncode(v)}`).join("&");
+      return serializeForm(this[kList]);
     }
     get [Symbol.toStringTag]() {
       return "URLSearchParams";
@@ -578,85 +549,68 @@
   };
   define("crypto", crypto);
 
-  // ---- structuredClone (a JSON round trip with tagged values; buffers are copied aside) ----
+  // ---- structuredClone (an in-realm deep copy; `seen` keeps cycles and shared references) ----
 
-  const TAG = "\u0000pidroid-clone";
-  const tagged = (type, v) => ({ [TAG]: type, v });
   const cloneError = (what) => new DOMException(`${what} could not be cloned.`, "DataCloneError");
-  function cloneReplacer(buffers, key, v) {
-    const raw = this[key];
-    switch (typeof raw) {
-      case "undefined":
-        return tagged("undefined", 0);
-      case "bigint":
-        return tagged("bigint", String(raw));
-      case "number":
-        return Number.isFinite(raw) && !Object.is(raw, -0) ? raw : tagged("number", String(Object.is(raw, -0) ? "-0" : raw));
+  const cloneableViews = [...integerArrays, Float32Array, Float64Array, DataView];
+  function cloneValue(v, seen) {
+    switch (typeof v) {
       case "function":
       case "symbol":
-        throw cloneError(String(raw));
+        throw cloneError(String(v));
       case "object":
-        if (raw === null) return null;
-        if (raw instanceof Date) return tagged("Date", raw.getTime());
-        if (raw instanceof Map) return tagged("Map", [...raw]);
-        if (raw instanceof Set) return tagged("Set", [...raw]);
-        if (raw instanceof RegExp) return tagged("RegExp", [raw.source, raw.flags]);
-        if (raw instanceof ArrayBuffer) return tagged("ArrayBuffer", buffers.push(raw.slice(0)) - 1);
-        if (ArrayBuffer.isView(raw)) return tagged(raw.constructor.name, buffers.push(toBytes(raw).slice().buffer) - 1);
-        if (raw instanceof Error) return tagged("Error", { name: raw.name, message: raw.message, stack: raw.stack });
-        // Plain objects and arrays: serialise own data, without calling toJSON.
-        return raw;
+        if (v === null) return null;
+        break;
       default:
         return v;
     }
-  }
-  function cloneReviver(buffers, _key, v) {
-    if (typeof v !== "object" || v === null || !Object.hasOwn(v, TAG)) return v;
-    const x = v.v;
-    switch (v[TAG]) {
-      case "undefined":
-        return undefined;
-      case "bigint":
-        return BigInt(x);
-      case "number":
-        return Number(x);
-      case "Date":
-        return new Date(x);
-      case "Map":
-        return new Map(x);
-      case "Set":
-        return new Set(x);
-      case "RegExp":
-        return new RegExp(x[0], x[1]);
-      case "ArrayBuffer":
-        return buffers[x];
-      case "Error": {
-        const Ctor = typeof G[x.name] === "function" && G[x.name].prototype instanceof Error ? G[x.name] : Error;
-        const e = new Ctor(x.message);
-        if (x.stack !== undefined) e.stack = x.stack;
-        return e;
-      }
-      case "DataView":
-        return new DataView(buffers[x]);
-      default: {
-        const T = integerArrays.find((C) => C.name === v[TAG]) ?? (v[TAG] === "Float32Array" ? Float32Array : v[TAG] === "Float64Array" ? Float64Array : undefined);
-        if (T === undefined) throw cloneError(v[TAG]);
-        return new T(buffers[x]);
-      }
+    if (seen.has(v)) return seen.get(v);
+    // Boxed primitives come back unboxed, as from the earlier JSON-based clone.
+    if (v instanceof Number || v instanceof String || v instanceof Boolean) return v.valueOf();
+    if (v instanceof BigInt) throw cloneError("BigInt object");
+    let out;
+    if (v instanceof Date) out = new Date(v.getTime());
+    else if (v instanceof RegExp) out = new RegExp(v.source, v.flags);
+    else if (v instanceof ArrayBuffer) out = v.slice(0);
+    else if (ArrayBuffer.isView(v)) {
+      const T = cloneableViews.find((C) => v instanceof C);
+      if (T === undefined) throw cloneError(v.constructor.name);
+      // Views of one buffer share its clone; a view of any other buffer gets a copy of its bytes.
+      out = v.buffer instanceof ArrayBuffer
+        ? new T(cloneValue(v.buffer, seen), v.byteOffset, T === DataView ? v.byteLength : v.length)
+        : new T(toBytes(v).slice().buffer);
+    } else if (v instanceof Error) {
+      const Ctor = typeof G[v.name] === "function" && G[v.name].prototype instanceof Error ? G[v.name] : Error;
+      out = new Ctor(v.message);
+      if (v.stack !== undefined) out.stack = v.stack;
+    } else if (v instanceof Map) {
+      out = new Map();
+      seen.set(v, out);
+      for (const [k, x] of v) out.set(cloneValue(k, seen), cloneValue(x, seen));
+      return out;
+    } else if (v instanceof Set) {
+      out = new Set();
+      seen.set(v, out);
+      for (const x of v) out.add(cloneValue(x, seen));
+      return out;
+    } else {
+      // Arrays (holes kept) and every other object: own enumerable string keys, read through
+      // getters, never `toJSON`; the prototype is not kept.
+      out = Array.isArray(v) ? new Array(v.length) : {};
+      seen.set(v, out);
+      for (const k of Object.keys(v)) out[k] = cloneValue(v[k], seen);
+      return out;
     }
+    seen.set(v, out);
+    return out;
   }
   define("structuredClone", (value, _options) => {
-    const buffers = [];
-    let json;
     try {
-      json = JSON.stringify({ v: value }, function (key, v) {
-        return cloneReplacer.call(this, buffers, key, v);
-      });
+      return cloneValue(value, new Map());
     } catch (e) {
       if (e instanceof DOMException) throw e;
       throw new DOMException(`structuredClone: ${e?.message ?? e}`, "DataCloneError");
     }
-    return JSON.parse(json, (key, v) => cloneReviver(buffers, key, v)).v;
   });
 
   // ---- ReadableStream (minimal: default reader, async iteration, cancel, tee) ----

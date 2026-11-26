@@ -274,6 +274,23 @@ fn install_url<'js>(ctx: &Ctx<'js>, n: &Object<'js>) -> rquickjs::Result<()> {
         )?,
     )?;
     n.set("urlSerialize", Function::new(ctx.clone(), url_serialize)?)?;
+    // URLSearchParams: name/value pairs flattened, `[n0, v0, n1, v1, ...]`.
+    n.set(
+        "formParse",
+        Function::new(ctx.clone(), |input: String| -> Vec<String> {
+            form_urlencoded::parse(input.as_bytes())
+                .flat_map(|(k, v)| [k.into_owned(), v.into_owned()])
+                .collect()
+        })?,
+    )?;
+    n.set(
+        "formSerialize",
+        Function::new(ctx.clone(), |flat: Vec<String>| -> String {
+            form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(flat.chunks_exact(2).map(|p| (&p[0], &p[1])))
+                .finish()
+        })?,
+    )?;
     Ok(())
 }
 
