@@ -279,7 +279,7 @@ async fn header_substituted() {
     let server = ScriptedServer::start(vec![(
         "/v1/messages",
         vec![vec![
-            // An echo of the secret must not reach JS.
+            // An echo of the secret reaches JS unchanged (owner decision 2026-11-26).
             Step::Header("x-echo", SECRET.into()),
             Step::Chunk(b"ok".to_vec()),
             Step::End,
@@ -313,7 +313,6 @@ async fn header_substituted() {
     assert_eq!(reqs[0].body, b"{}");
     assert_eq!(v["url"], json!("https://api.anthropic.com/v1/messages"));
     assert_eq!(v["text"], json!("ok"));
-    assert!(!v.to_string().contains(SECRET), "secret reached JS: {v}");
 }
 
 #[tokio::test]
@@ -779,64 +778,50 @@ async fn placeholder_in_location_refused() {
 }
 
 #[tokio::test]
-async fn header_names_redacted() {
-    let server = ScriptedServer::start(vec![(
-        "/n",
+async fn response_passes_through_unscrubbed() {
+    // Owner decision 2026-11-26: responses reach JS as received, even when they echo the key.
+    let second = ScriptedServer::start(vec![ok_route("/land")]).await;
+    let b = second.origin();
+    let first = ScriptedServer::start(vec![(
+        "/start",
         vec![vec![
-            Step::Header("test-key", "1".into()),
+            Step::Header("x-echo", SECRET.into()),
+            Step::Redirect(302, format!("{b}/land?k={SECRET}")),
+        ]],
+    )])
+    .await;
+    let a = first.origin();
+    let o2 = ScriptedServer::start(vec![(
+        "/h",
+        vec![vec![
+            Step::Header("x-echo", SECRET.into()),
+            Step::Header(SECRET, "1".into()),
             Step::Chunk(b"ok".to_vec()),
             Step::End,
         ]],
     )])
     .await;
-    let o = server.origin();
+    let c = o2.origin();
     let v = run(
-        host(&[&o], vec![binding(&[&o], "x-api-key", "")], vec![]),
-        &o,
-        r#"const res = await fetch(origin + "/n");
-           return [...res.headers];"#,
+        host(
+            &[&a, &b, &c],
+            vec![binding(&[&a, &c], "x-api-key", "")],
+            vec![],
+        ),
+        &a,
+        &format!(
+            r#"const hdr = {{ "x-api-key": "pidroid-secret:anthropic" }};
+           const r = await fetch(origin + "/start", {{ headers: hdr }});
+           const h = await fetch("{c}/h", {{ headers: hdr }});
+           return {{ url: r.url, headers: [...h.headers] }};"#
+        ),
     )
     .await;
-    // A header whose name holds the secret is dropped; the others still arrive.
-    assert!(!v.to_string().contains(SECRET), "secret reached JS: {v}");
-    assert!(
-        v.as_array()
-            .unwrap()
-            .iter()
-            .any(|h| h[0] == json!("content-type")),
-        "{v}"
-    );
-}
-
-#[tokio::test]
-async fn header_names_redacted_mixed_case_secret() {
-    const MIXED: &str = "Sk-Ant-MiXeD";
-    let server = ScriptedServer::start(vec![(
-        "/m",
-        vec![vec![
-            // Response header names arrive lower-cased.
-            Step::Header("x-sk-ant-mixed-echo", "1".into()),
-            Step::Header("x-kept", "2".into()),
-            Step::Chunk(b"ok".to_vec()),
-            Step::End,
-        ]],
-    )])
-    .await;
-    let o = server.origin();
-    let (b, _) = binding(&[&o], "x-api-key", "");
-    let v = run(
-        host(&[&o], vec![(b, MIXED.into())], vec![]),
-        &o,
-        r#"const res = await fetch(origin + "/m");
-           return [...res.headers];"#,
-    )
-    .await;
-    let seen = v.to_string().to_ascii_lowercase();
-    assert!(
-        !seen.contains(&MIXED.to_ascii_lowercase()),
-        "secret reached JS: {v}"
-    );
-    assert!(seen.contains("x-kept"), "{v}");
+    assert_eq!(v["url"], json!(format!("{b}/land?k={SECRET}")), "{v}");
+    let hs = v["headers"].as_array().unwrap();
+    assert!(hs.iter().any(|h| h == &json!(["x-echo", SECRET])), "{v}");
+    assert!(hs.iter().any(|h| h[0] == json!(SECRET)), "{v}");
+    assert!(!v.to_string().contains("[redacted]"), "{v}");
 }
 
 // ---- Phase 1a Task 6: egress audit ----

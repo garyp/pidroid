@@ -3,7 +3,7 @@
 //! Rust is the only security boundary: JS hands over a request, and Rust checks the origin
 //! with the capability broker, applies the secret placeholder rule ([`secrets`]), follows
 //! redirects itself (re-checking both on every hop) and streams the body back. Secret values
-//! never enter JS: every string returned (URL, headers, error messages) is scrubbed of them.
+//! are never written into a response by egress, but responses are passed to JS as received.
 //!
 //! **Each hop**, in order: the placeholder rule (refused before any grant is checked), then the
 //! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
@@ -58,13 +58,9 @@
 //! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
 //! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
 //!
-//! **Residual risk: response bodies are not scrubbed.** Secret values are removed from the
-//! URL, headers and error messages returned to JS, but response body chunks are passed through
-//! as sent. An origin a secret is bound to that echoes a request header back in its body (a
-//! debugging endpoint, say) would hand the key to JS. The same holds for the error text of a
-//! model response (Durable's `model_error`), which is the provider's body. Bind secrets only
-//! to origins trusted not to reflect them; scrubbing bodies would need a streaming matcher
-//! across chunk boundaries and is not done.
+//! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
+//! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
+//! origins trusted not to reflect them (owner decision 2026-11-26).
 //!
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
@@ -72,7 +68,7 @@
 mod secrets;
 mod ssrf;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -100,8 +96,6 @@ use crate::runtime::{refuse_bufs, HostFn, Message};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
-/// Replaces a secret value in any string headed for JS.
-const REDACTED: &str = "[redacted]";
 /// Request headers Rust controls itself; JS-supplied ones are dropped (fetch's forbidden
 /// request headers that matter for the wire format and routing). `accept-encoding` is among
 /// them because the client does not decompress, so JS must never ask for an encoding.
@@ -214,9 +208,6 @@ pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>);
 #[derive(Default)]
 struct SecretSet {
     bindings: Vec<(SecretBinding, String)>,
-    /// Every value this handle ever held, as is and as it appears inside a JSON string: an
-    /// old value a server echoes back after a change is still scrubbed.
-    redact: Vec<String>,
 }
 
 impl SecretSet {
@@ -242,7 +233,7 @@ impl EgressSecrets {
     /// Replaces the bindings; new hops use them.
     pub fn replace(&self, bindings: Vec<(SecretBinding, String)>) {
         let mut cur = self.0.write().unwrap_or_else(|e| e.into_inner());
-        *cur = Arc::new(Self::set(&cur, bindings));
+        *cur = Arc::new(SecretSet { bindings });
     }
 
     /// Replaces the bindings with what `read` returns, holding the write lock while it runs,
@@ -258,21 +249,8 @@ impl EgressSecrets {
             Ok(b) => (b, Ok(())),
             Err(e) => (Vec::new(), Err(e)),
         };
-        *cur = Arc::new(Self::set(&cur, bindings));
+        *cur = Arc::new(SecretSet { bindings });
         res
-    }
-
-    fn set(old: &SecretSet, bindings: Vec<(SecretBinding, String)>) -> SecretSet {
-        let mut redact: HashSet<String> = old.redact.iter().cloned().collect();
-        for (_, v) in bindings.iter().filter(|(_, v)| !v.is_empty()) {
-            let quoted = serde_json::to_string(v).unwrap_or_default();
-            redact.insert(v.clone());
-            redact.insert(quoted[1..quoted.len() - 1].to_string());
-        }
-        SecretSet {
-            bindings,
-            redact: redact.into_iter().collect(),
-        }
     }
 
     fn current(&self) -> Arc<SecretSet> {
@@ -435,7 +413,6 @@ impl Egress {
                     .map_err(|e| EgressError::Network(format!("bad host-call arguments: {e}")))?;
                 op(inner, args, Bufs::new(msg.bufs)).await
             });
-            let scrub = egress.inner.clone();
             // The result resolves a host promise, which starts a new CPU slice before JS
             // resumes (see `runtime::quickjs::host_function`).
             async move {
@@ -443,12 +420,11 @@ impl Egress {
                     Ok(r) => r,
                     Err(e) => Err(EgressError::Network(format!("egress task failed: {e}"))),
                 };
-                // `fetch_open` scrubs its own strings; chunks are body bytes and pass as is.
                 res.map(|(v, bufs)| Message {
                     json: v.to_string(),
                     bufs,
                 })
-                .map_err(|e| scrub.redact(&e.to_string()))
+                .map_err(|e| e.to_string())
             }
             .boxed()
         })
@@ -547,27 +523,6 @@ impl Inner {
             });
         }
         e
-    }
-
-    /// Replaces every secret value in `s`.
-    fn redact(&self, s: &str) -> String {
-        let mut out = s.to_string();
-        for secret in &self.secrets.current().redact {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), REDACTED);
-            }
-        }
-        out
-    }
-
-    /// Whether a response header name (always lower-cased by hyper) holds a secret, in any
-    /// case. Such headers are dropped.
-    fn name_has_secret(&self, name: &str) -> bool {
-        self.secrets
-            .current()
-            .redact
-            .iter()
-            .any(|s| name.contains(s.to_ascii_lowercase().as_str()))
     }
 
     /// Readies the hop to `req.url` (see the module docs): strips substituted secrets not
@@ -785,18 +740,16 @@ impl Inner {
         drop(cancel);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let status = resp.status();
-        // A server may echo a secret back; JS must not see it.
         let headers: Vec<Value> = resp
             .headers()
             .iter()
-            .filter(|(k, _)| !self.name_has_secret(k.as_str()))
-            .map(|(k, v)| json!([k.as_str(), self.redact(&latin1(v.as_bytes()))]))
+            .map(|(k, v)| json!([k.as_str(), latin1(v.as_bytes())]))
             .collect();
         let result = json!({
             "id": id,
             "status": status.as_u16(),
             "statusText": status.canonical_reason().unwrap_or(""),
-            "url": self.redact(req.url.as_str()),
+            "url": req.url.as_str(),
             "headers": headers,
         });
         let (cancel, _) = watch::channel(false);
