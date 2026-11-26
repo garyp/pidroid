@@ -75,7 +75,8 @@ async fn turn_then_resume_print_transcript() {
     assert_eq!(server.requests().len(), 1);
 }
 
-/// A turn that parks on an approval prints its transcript, then `{"status":"parked"}`.
+/// A turn that parks on an approval prints its transcript, then `{"status":"parked"}`, and
+/// exits 3.
 #[tokio::test(flavor = "multi_thread")]
 async fn parked_turn_says_so() {
     const TOOL_WRITE: &str =
@@ -96,8 +97,9 @@ async fn parked_turn_says_so() {
         "write it".into(),
     ];
     let out = cli("test-key", args).await;
-    assert!(
-        out.status.success(),
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

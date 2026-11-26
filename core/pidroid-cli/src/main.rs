@@ -1,4 +1,4 @@
-//! Headless PiDroid agent.
+//! Headless PiDroid agent, and the terminal stand-in for the trusted UI (until plan 1c).
 //!
 //! ```text
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] turn <text>
@@ -7,15 +7,27 @@
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] usage
 //! pidroid-cli --data <dir> export <file>
 //! pidroid-cli --data <dir> restore <file> [--yes]
+//! pidroid-cli --data <dir> approvals list
+//! pidroid-cli --data <dir> approvals answer <id> (allow|deny) [--scope once|1h|always]
+//! pidroid-cli --data <dir> grants list
+//! pidroid-cli --data <dir> grants set <capability> (allow|ask|deny) [--path <p>] [--scope 1h|always]
+//! pidroid-cli --data <dir> grants revoke <id>
+//! pidroid-cli --data <dir> secrets list
+//! pidroid-cli --data <dir> secrets set <name> --preset <api> --origin <o> [--provider <p>]
+//! pidroid-cli --data <dir> secrets remove <name>
+//! pidroid-cli --data <dir> audit [--limit <n>]
+//! pidroid-cli --data <dir> notices
 //! ```
 //!
 //! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
 //! `<dir>/keys/secret.key`). When `ANTHROPIC_API_KEY` is set and not empty, it is imported as
-//! that secret before the agent starts. Both commands print the transcript as JSON lines
-//! (`{"role": ..., "text": ...}`); a turn that parks (waiting on an approval) then prints
-//! `{"status":"parked"}`. `--origin-rewrite` sends requests for
-//! `https://api.anthropic.com` to another origin (a loopback mock); it needs a build with the
-//! `test-hooks` feature and is refused otherwise.
+//! that secret before the agent starts. `turn` and `resume` print the transcript as JSON lines
+//! (`{"role": ..., "text": ...}`). When the work parks on approvals, they then print
+//! `{"status":"parked"}`, write the pending approvals to stderr (as `approvals list` prints
+//! them) and exit 3: answer them, then `resume`, which delivers the answers at boot and runs
+//! until idle. `--origin-rewrite` sends requests for `https://api.anthropic.com` to another
+//! origin (a loopback mock); it needs a build with the `test-hooks` feature and is refused
+//! otherwise.
 //!
 //! The read-only `budget` command prints the model budget of the current local day as one JSON
 //! line, `{"day", "requests", "bytes", "limits": {"daily_requests", "daily_bytes"}}`, without
@@ -29,33 +41,112 @@
 //! with `--yes` does it then replace all data in `<dir>` (keeping `keys/`), printing the same.
 //! Both run offline (no agent may hold `<dir>`) and take the passphrase from
 //! `PIDROID_PASSPHRASE`, or else from the first line of stdin.
+//!
+//! The terminal is the trusted channel: the runtime never sees the commands below. Each runs
+//! offline, under the data directory's lock (so not while a `turn` or `resume` holds it), and
+//! prints JSON lines:
+//!
+//! - `approvals list`: `{"id", "tool", "capability", "params", "description", "agentSays"}`
+//!   per pending approval. `approvals answer` records an answer; scoped `once` (the default) an
+//!   allow is a lease on that one tool call. The next `resume` delivers it.
+//! - `grants list`: `{"id", "capability", "mode", "scope", "target", "createdMs", "expiresMs",
+//!   "consumed", "approval"}`, `target` being `"any"`, `{"path"}` (a folder) or `{"exact":
+//!   params}` (minted by an approval). `grants set` prints `{"id"}`; `--path` (a folder, `fs`
+//!   only) applies to `allow` only, as `ask` and `deny` are capability-wide. Its scope is `1h`
+//!   or `always` (default): only an approval mints a `once` lease. `core:` names are core-only
+//!   and never grantable.
+//! - `secrets list`: each binding, `{"name", "origins", "header", "prefix", "provider"}`, never
+//!   a value. `secrets set` reads the value from stdin (one trailing newline dropped), never
+//!   from the command line, and binds it to `--origin` through the header of `--preset`, a
+//!   pi-ai API name (`anthropic-messages`, `openai-completions`, `google-generative-ai`).
+//! - `audit`: the newest `--limit` (default 50) audit rows, newest first, `{"id", "atMs",
+//!   "ext", "kind", "detail"}`. `notices`: the undismissed Inbox notices, newest first,
+//!   `{"id", "atMs", "kind", "detail"}`.
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
-use pidroid_core::broker::{local_day, SystemClock};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, ProviderConfig, SubmitOutcome};
+use pidroid_core::broker::capability::{
+    parse_capability, Capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
+};
+use pidroid_core::broker::{
+    local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Broker, Grant, GrantScope, GrantSpec,
+    PendingApproval, SystemClock, Target,
+};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
 use pidroid_core::gateway::ModelBudget;
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::secrets::FileKeyCipher;
-use serde_json::json;
+use pidroid_core::secrets::{ApiPreset, FileKeyCipher, SecretStore};
+use serde_json::{json, Value};
 
-const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume | budget | usage | export <file> | restore <file> [--yes])";
+const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] \
+(turn <text> | resume | budget | usage | export <file> | restore <file> [--yes] | approvals list \
+| approvals answer <id> (allow|deny) [--scope once|1h|always] | grants list \
+| grants set <capability> (allow|ask|deny) [--path <p>] [--scope 1h|always] | grants revoke <id> \
+| secrets list | secrets set <name> --preset <api> --origin <o> [--provider <p>] \
+| secrets remove <name> | audit [--limit <n>] | notices)";
 /// Where `export` and `restore` read the passphrase from, before stdin.
 const PASSPHRASE_ENV: &str = "PIDROID_PASSPHRASE";
+/// How many rows `audit` prints without `--limit`.
+const DEFAULT_AUDIT_LIMIT: usize = 50;
+/// The exit code of a `turn` or `resume` that parks on approvals.
+const EXIT_PARKED: u8 = 3;
+/// Flags that take a value and belong to particular commands.
+const COMMAND_FLAGS: [&str; 7] = [
+    "--request-id",
+    "--scope",
+    "--path",
+    "--preset",
+    "--origin",
+    "--provider",
+    "--limit",
+];
 
 #[derive(Debug, PartialEq)]
 enum Command {
-    Turn { text: String, request_id: String },
+    Turn {
+        text: String,
+        request_id: String,
+    },
     Resume,
     Budget,
     Usage,
-    Export { file: PathBuf },
-    Restore { file: PathBuf, yes: bool },
+    Export {
+        file: PathBuf,
+    },
+    Restore {
+        file: PathBuf,
+        yes: bool,
+    },
+    ApprovalsList,
+    ApprovalsAnswer {
+        id: String,
+        answer: ApprovalAnswer,
+    },
+    GrantsList,
+    GrantsSet(GrantSpec),
+    GrantsRevoke {
+        id: i64,
+    },
+    SecretsList,
+    SecretsSet {
+        name: String,
+        preset: ApiPreset,
+        origin: String,
+        provider: Option<String>,
+    },
+    SecretsRemove {
+        name: String,
+    },
+    Audit {
+        limit: usize,
+    },
+    Notices,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,11 +156,21 @@ struct Args {
     command: Command,
 }
 
+/// The command-specific flags given; each command takes the ones it accepts.
+struct Flags(Vec<(String, String)>);
+
+impl Flags {
+    fn take(&mut self, flag: &str) -> Option<String> {
+        let i = self.0.iter().position(|(f, _)| f == flag)?;
+        Some(self.0.remove(i).1)
+    }
+}
+
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut data = None;
     let mut origin_rewrite = None;
-    let mut request_id = None;
     let mut yes = false;
+    let mut flags = Flags(Vec::new());
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -77,8 +178,14 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match a.as_str() {
             "--data" => data = Some(PathBuf::from(value("--data")?)),
             "--origin-rewrite" => origin_rewrite = Some(value("--origin-rewrite")?),
-            "--request-id" => request_id = Some(value("--request-id")?),
             "--yes" => yes = true,
+            f if COMMAND_FLAGS.contains(&f) => {
+                let v = value(f)?;
+                if flags.0.iter().any(|(g, _)| g == f) {
+                    return Err(format!("{f} given twice"));
+                }
+                flags.0.push((a, v));
+            }
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => rest.push(a),
         }
@@ -87,44 +194,155 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if yes && rest.first().map(String::as_str) != Some("restore") {
         return Err("--yes applies to restore only".into());
     }
-    let command = match rest.as_slice() {
-        [c, text] if c == "turn" => Command::Turn {
-            text: text.clone(),
-            request_id: request_id.unwrap_or_else(default_request_id),
-        },
-        [c] if matches!(c.as_str(), "resume" | "budget" | "usage") => {
-            if request_id.is_some() {
-                return Err("--request-id applies to turn only".into());
-            }
-            match c.as_str() {
-                "resume" => Command::Resume,
-                "budget" => Command::Budget,
-                _ => Command::Usage,
-            }
-        }
-        [c, file] if c == "export" || c == "restore" => {
-            if request_id.is_some() {
-                return Err("--request-id applies to turn only".into());
-            }
-            let file = PathBuf::from(file);
-            if c == "export" {
-                Command::Export { file }
-            } else {
-                Command::Restore { file, yes }
-            }
-        }
-        _ => {
-            return Err(
-                "expected `turn <text>`, `resume`, `budget`, `usage`, `export <file>` or \
-                 `restore <file>`"
-                    .into(),
-            )
-        }
-    };
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let command = command(&words, yes, &mut flags)?;
+    if let Some((flag, _)) = flags.0.first() {
+        return Err(format!("{flag} does not apply to `{}`", words.join(" ")));
+    }
     Ok(Args {
         data,
         origin_rewrite,
         command,
+    })
+}
+
+/// The command named by the positional `words`, taking its flags from `flags`.
+fn command(words: &[&str], yes: bool, flags: &mut Flags) -> Result<Command, String> {
+    Ok(match words {
+        ["turn", text] => Command::Turn {
+            text: text.to_string(),
+            request_id: flags
+                .take("--request-id")
+                .unwrap_or_else(default_request_id),
+        },
+        ["resume"] => Command::Resume,
+        ["budget"] => Command::Budget,
+        ["usage"] => Command::Usage,
+        ["export", file] => Command::Export { file: file.into() },
+        ["restore", file] => Command::Restore {
+            file: file.into(),
+            yes,
+        },
+        ["approvals", "list"] => Command::ApprovalsList,
+        ["approvals", "answer", id, decision] => {
+            let scope = match flags.take("--scope") {
+                Some(s) => parse_scope(&s)?,
+                None => GrantScope::Once,
+            };
+            let answer = match *decision {
+                "allow" => ApprovalAnswer::Allow(scope),
+                "deny" => ApprovalAnswer::Deny(scope),
+                d => return Err(format!("answer must be allow or deny, not {d:?}")),
+            };
+            Command::ApprovalsAnswer {
+                id: id.to_string(),
+                answer,
+            }
+        }
+        ["grants", "list"] => Command::GrantsList,
+        ["grants", "set", capability, mode] => Command::GrantsSet(grant_spec(
+            capability,
+            mode,
+            flags.take("--path"),
+            flags.take("--scope"),
+        )?),
+        ["grants", "revoke", id] => Command::GrantsRevoke {
+            id: id.parse().map_err(|_| format!("bad grant id {id:?}"))?,
+        },
+        ["secrets", "list"] => Command::SecretsList,
+        ["secrets", "set", name] => {
+            let api = flags
+                .take("--preset")
+                .ok_or("secrets set needs --preset <api>")?;
+            let preset = ApiPreset::from_api(&api).ok_or_else(|| {
+                format!(
+                    "unknown preset {api:?} (anthropic-messages, openai-completions or \
+                     google-generative-ai)"
+                )
+            })?;
+            Command::SecretsSet {
+                name: name.to_string(),
+                preset,
+                origin: flags
+                    .take("--origin")
+                    .ok_or("secrets set needs --origin <origin>")?,
+                provider: flags.take("--provider"),
+            }
+        }
+        ["secrets", "remove", name] => Command::SecretsRemove {
+            name: name.to_string(),
+        },
+        ["audit"] => Command::Audit {
+            limit: match flags.take("--limit") {
+                Some(n) => n.parse().map_err(|_| format!("bad --limit {n:?}"))?,
+                None => DEFAULT_AUDIT_LIMIT,
+            },
+        },
+        ["notices"] => Command::Notices,
+        _ => return Err("unknown command".into()),
+    })
+}
+
+fn parse_scope(s: &str) -> Result<GrantScope, String> {
+    [GrantScope::Once, GrantScope::OneHour, GrantScope::Always]
+        .into_iter()
+        .find(|g| g.as_str() == s)
+        .ok_or_else(|| format!("scope must be once, 1h or always, not {s:?}"))
+}
+
+/// `grants set <capability> <mode> [--path] [--scope]`, checked as far as can be offline;
+/// [`pidroid_core::broker::GrantAdmin::set`] checks it again.
+fn grant_spec(
+    capability: &str,
+    mode: &str,
+    path: Option<String>,
+    scope: Option<String>,
+) -> Result<GrantSpec, String> {
+    let capability = match parse_capability(capability).map_err(|e| e.to_string())? {
+        ParsedCapability::Capability(c) => c,
+        ParsedCapability::CoreOnly(name) => {
+            return Err(format!("{name} is core-only and never grantable"))
+        }
+    };
+    let mode = match mode {
+        "allow" => Mode::Allow,
+        "ask" => Mode::Ask,
+        "deny" => Mode::Deny,
+        m => return Err(format!("mode must be allow, ask or deny, not {m:?}")),
+    };
+    let scope = match scope.as_deref() {
+        None => GrantScope::Always,
+        Some("once") => {
+            return Err(
+                "grants set takes --scope 1h or always: a once lease comes only from \
+                        `approvals answer <id> allow --scope once`"
+                    .into(),
+            )
+        }
+        Some(s) => parse_scope(s)?,
+    };
+    let target = match path {
+        None => Target::Any,
+        Some(_) if mode != Mode::Allow => {
+            return Err("--path applies to allow only: ask and deny are capability-wide".into())
+        }
+        Some(_) if !matches!(capability, Capability::Fs { .. }) => {
+            return Err("--path applies to fs capabilities only".into())
+        }
+        Some(path) => {
+            let req = CapabilityRequest::new(capability.clone(), Params::Fs { path })
+                .map_err(|e| e.to_string())?;
+            match req.params() {
+                Params::Fs { path } => Target::FsPrefix(path.clone()),
+                _ => unreachable!("an fs request has fs params"),
+            }
+        }
+    };
+    Ok(GrantSpec {
+        capability,
+        target,
+        mode,
+        scope,
     })
 }
 
@@ -137,10 +355,16 @@ fn default_request_id() -> String {
     format!("cli-{nanos}")
 }
 
+/// The data directory, locked, and its policy store.
+fn open_policy(data: PathBuf) -> Result<(Arc<DataDir>, Arc<PolicyStore>), String> {
+    let dir = Arc::new(DataDir::open(data).map_err(|e| format!("data directory: {e}"))?);
+    let policy = PolicyStore::in_data_dir(dir.clone()).map_err(|e| format!("policy: {e}"))?;
+    Ok((dir, policy))
+}
+
 /// Prints today's model budget, read from `policy.db` under the data directory's lock.
 fn budget(data: PathBuf) -> Result<(), String> {
-    let dir = DataDir::open(data).map_err(|e| format!("data directory: {e}"))?;
-    let policy = PolicyStore::in_data_dir(Arc::new(dir)).map_err(|e| format!("policy: {e}"))?;
+    let (_dir, policy) = open_policy(data)?;
     let s = ModelBudget::new(policy, Arc::new(SystemClock)).status();
     println!(
         "{}",
@@ -222,13 +446,184 @@ fn archive_command(data: PathBuf, command: Command) -> Result<(), String> {
     }
 }
 
-async fn run(args: Args) -> Result<(), String> {
-    match args.command {
-        Command::Budget => return budget(args.data),
-        c @ (Command::Export { .. } | Command::Restore { .. }) => {
-            return archive_command(args.data, c)
+fn params_json(p: &Params) -> Value {
+    match p {
+        Params::None => Value::Null,
+        Params::Fs { path } => json!({ "path": path }),
+        Params::Net { method, url } => json!({ "method": method, "url": url }),
+        Params::Device { args } => json!({ "args": args }),
+    }
+}
+
+fn mode_str(m: Mode) -> &'static str {
+    match m {
+        Mode::Allow => "allow",
+        Mode::Ask => "ask",
+        Mode::Deny => "deny",
+    }
+}
+
+fn approval_json(p: &PendingApproval) -> Value {
+    json!({
+        "id": p.id.0,
+        "tool": p.tool,
+        "capability": p.request.capability().to_string(),
+        "params": params_json(p.request.params()),
+        "description": p.description,
+        "agentSays": p.agent_says,
+    })
+}
+
+fn grant_json(g: &Grant) -> Value {
+    let target = match &g.target {
+        Target::Any => json!("any"),
+        Target::FsPrefix(path) => json!({ "path": path }),
+        Target::Exact(p) => json!({ "exact": params_json(p) }),
+    };
+    json!({
+        "id": g.id,
+        "capability": g.capability.to_string(),
+        "mode": mode_str(g.mode),
+        "scope": g.scope.as_str(),
+        "target": target,
+        "createdMs": g.created_ms,
+        "expiresMs": g.expires_ms,
+        "consumed": g.consumed,
+        "approval": g.approval.as_ref().map(|a| &a.0),
+    })
+}
+
+/// A broker over `policy`, configured as the agent's, for the offline commands.
+fn offline_broker(policy: Arc<PolicyStore>) -> Arc<Broker> {
+    let defaults = Defaults {
+        model_providers: vec![ProviderConfig::anthropic().provider],
+        ..Defaults::default()
+    };
+    Broker::new(policy, defaults, Arc::new(SystemClock))
+}
+
+/// The secret value: stdin, with one trailing newline dropped. Never from the command line.
+fn secret_value() -> Result<String, String> {
+    let mut value = String::new();
+    std::io::stdin()
+        .read_to_string(&mut value)
+        .map_err(|e| format!("reading the secret value from stdin: {e}"))?;
+    let value = value
+        .strip_suffix('\n')
+        .map(|v| v.strip_suffix('\r').unwrap_or(v))
+        .unwrap_or(&value);
+    if value.is_empty() {
+        return Err("empty secret value (pass it on stdin)".into());
+    }
+    Ok(value.to_string())
+}
+
+/// The trusted-UI commands: offline, under the data directory's lock, without the runtime.
+async fn offline_command(data: PathBuf, command: Command) -> Result<(), String> {
+    let (dir, policy) = open_policy(data)?;
+    match command {
+        Command::ApprovalsList => {
+            let channel = ApprovalChannel::offline(offline_broker(policy));
+            for p in channel.pending().map_err(|e| format!("approvals: {e}"))? {
+                println!("{}", approval_json(&p));
+            }
         }
-        _ => {}
+        Command::ApprovalsAnswer { id, answer } => {
+            ApprovalChannel::offline(offline_broker(policy))
+                .answer(&ApprovalId(id), answer)
+                .await
+                .map_err(|e| format!("approvals answer: {e}"))?;
+        }
+        Command::GrantsList => {
+            let grants = offline_broker(policy).admin().list();
+            for g in grants.map_err(|e| format!("grants: {e}"))? {
+                println!("{}", grant_json(&g));
+            }
+        }
+        Command::GrantsSet(spec) => {
+            let id = offline_broker(policy)
+                .admin()
+                .set(spec)
+                .map_err(|e| format!("grants set: {e}"))?;
+            println!("{}", json!({ "id": id }));
+        }
+        Command::GrantsRevoke { id } => {
+            offline_broker(policy)
+                .admin()
+                .revoke(id)
+                .map_err(|e| format!("grants revoke: {e}"))?;
+        }
+        Command::SecretsList | Command::SecretsSet { .. } | Command::SecretsRemove { .. } => {
+            let cipher = FileKeyCipher::open_or_create(&dir.keys_dir())
+                .map_err(|e| format!("key file: {e}"))?;
+            let store = SecretStore::open(dir.secrets_file(), Arc::new(cipher), policy);
+            match command {
+                Command::SecretsList => {
+                    for b in store.list().map_err(|e| format!("secrets: {e}"))? {
+                        println!("{}", json!(b));
+                    }
+                }
+                Command::SecretsSet {
+                    name,
+                    preset,
+                    origin,
+                    provider,
+                } => {
+                    let value = secret_value()?;
+                    store
+                        .set(preset.binding(&name, vec![origin], provider), &value)
+                        .map_err(|e| format!("secrets set: {e}"))?;
+                }
+                Command::SecretsRemove { name } => store
+                    .remove(&name)
+                    .map_err(|e| format!("secrets remove: {e}"))?,
+                _ => unreachable!("a secrets command"),
+            }
+        }
+        Command::Audit { limit } => {
+            for r in policy
+                .audit_tail(limit)
+                .map_err(|e| format!("audit: {e}"))?
+            {
+                println!(
+                    "{}",
+                    json!({
+                        "id": r.id,
+                        "atMs": r.at_ms,
+                        "ext": r.ext,
+                        "kind": r.kind,
+                        "detail": r.detail,
+                    })
+                );
+            }
+        }
+        Command::Notices => {
+            for n in policy.notices().map_err(|e| format!("notices: {e}"))? {
+                println!(
+                    "{}",
+                    json!({
+                        "id": n.id,
+                        "atMs": n.at_ms,
+                        "kind": n.kind.as_str(),
+                        "detail": n.detail,
+                    })
+                );
+            }
+        }
+        _ => unreachable!("not an offline command"),
+    }
+    Ok(())
+}
+
+/// Runs the command; `Ok(true)` when the work parked on approvals.
+async fn run(args: Args) -> Result<bool, String> {
+    match args.command {
+        Command::Budget => return budget(args.data).map(|()| false),
+        c @ (Command::Export { .. } | Command::Restore { .. }) => {
+            return archive_command(args.data, c).map(|()| false)
+        }
+        Command::Turn { .. } | Command::Resume | Command::Usage => {}
+        c => return offline_command(args.data, c).await.map(|()| false),
     }
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"))
         .map_err(|e| format!("key file: {e}"))?;
@@ -247,11 +642,11 @@ async fn run(args: Args) -> Result<(), String> {
     // Every path closes the agent; the command's own error wins over a close error.
     let res = drive(&agent, &args.command).await;
     let closed = agent.close().await.map_err(|e| format!("close: {e}"));
-    res.and(closed)
+    res.and_then(|parked| closed.map(|()| parked))
 }
 
-/// Runs an agent command and prints its output.
-async fn drive(agent: &Agent, command: &Command) -> Result<(), String> {
+/// Runs an agent command and prints its output; `Ok(true)` when the work parked.
+async fn drive(agent: &Agent, command: &Command) -> Result<bool, String> {
     let parked = match command {
         Command::Turn { text, request_id } => {
             let outcome = agent
@@ -261,18 +656,17 @@ async fn drive(agent: &Agent, command: &Command) -> Result<(), String> {
             outcome == SubmitOutcome::Parked
         }
         Command::Resume => {
-            agent.resume().await.map_err(|e| format!("resume: {e}"))?;
-            false
+            let wake = agent.resume().await.map_err(|e| format!("resume: {e}"))?;
+            let pending = agent.approvals().pending();
+            wake.active && !pending.map_err(|e| format!("approvals: {e}"))?.is_empty()
         }
         Command::Usage => {
             let usage = agent.usage().await.map_err(|e| format!("usage: {e}"))?;
             let day = local_day(&SystemClock);
             println!("{}", json!({ "day": day, "usage": usage }));
-            return Ok(());
+            return Ok(false);
         }
-        Command::Budget | Command::Export { .. } | Command::Restore { .. } => {
-            unreachable!("handled without an agent")
-        }
+        _ => unreachable!("handled without an agent"),
     };
     let transcript = agent
         .transcript()
@@ -282,10 +676,22 @@ async fn drive(agent: &Agent, command: &Command) -> Result<(), String> {
         println!("{}", json!({ "role": role, "text": text }));
     }
     if parked {
-        // The turn waits on an approval (or a later sleep): answer it, then `resume`.
+        // The work waits on approvals (or a later sleep): answer them, then `resume`.
         println!("{}", json!({ "status": "parked" }));
+        let pending = agent
+            .approvals()
+            .pending()
+            .map_err(|e| format!("approvals: {e}"))?;
+        eprintln!(
+            "pidroid-cli: parked on {} pending approval(s); answer with `approvals answer <id> \
+             allow|deny`, then `resume`",
+            pending.len()
+        );
+        for p in &pending {
+            eprintln!("{}", approval_json(p));
+        }
     }
-    Ok(())
+    Ok(parked)
 }
 
 fn main() -> ExitCode {
@@ -307,7 +713,8 @@ fn main() -> ExitCode {
         }
     };
     match rt.block_on(run(args)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::from(EXIT_PARKED),
         Err(e) => {
             eprintln!("pidroid-cli: {e}");
             ExitCode::FAILURE
@@ -373,6 +780,235 @@ mod tests {
         assert!(p(&["--data", "d", "--yes", "export", "f"]).is_err());
         assert!(p(&["--data", "d", "export"]).is_err());
         assert!(p(&["--data", "d", "--request-id", "r", "restore", "f"]).is_err());
+    }
+
+    #[test]
+    fn parse_new_commands() {
+        use pidroid_core::broker::capability::{Capability, FsOp, Mount};
+        use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+        let cmd = |v: &[&str]| {
+            let mut all = vec!["--data", "d"];
+            all.extend(v);
+            p(&all).map(|a| a.command)
+        };
+        let files_write = Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write,
+        };
+        let ok: Vec<(&[&str], Command)> = vec![
+            (
+                &["--request-id", "r", "turn", "hi"],
+                Command::Turn {
+                    text: "hi".into(),
+                    request_id: "r".into(),
+                },
+            ),
+            (&["resume"], Command::Resume),
+            (&["approvals", "list"], Command::ApprovalsList),
+            (
+                &["approvals", "answer", "apr_1", "allow"],
+                Command::ApprovalsAnswer {
+                    id: "apr_1".into(),
+                    answer: ApprovalAnswer::Allow(GrantScope::Once),
+                },
+            ),
+            (
+                &["approvals", "answer", "apr_1", "deny", "--scope", "always"],
+                Command::ApprovalsAnswer {
+                    id: "apr_1".into(),
+                    answer: ApprovalAnswer::Deny(GrantScope::Always),
+                },
+            ),
+            (
+                &["approvals", "answer", "apr_1", "allow", "--scope", "1h"],
+                Command::ApprovalsAnswer {
+                    id: "apr_1".into(),
+                    answer: ApprovalAnswer::Allow(GrantScope::OneHour),
+                },
+            ),
+            (&["grants", "list"], Command::GrantsList),
+            (
+                &[
+                    "grants",
+                    "set",
+                    "fs:/files:write",
+                    "allow",
+                    "--path",
+                    "/files/a/../b/",
+                ],
+                Command::GrantsSet(GrantSpec {
+                    capability: files_write.clone(),
+                    target: Target::FsPrefix("/files/b".into()),
+                    mode: Mode::Allow,
+                    scope: GrantScope::Always,
+                }),
+            ),
+            (
+                &["grants", "set", "fs:/files:write", "ask", "--scope", "1h"],
+                Command::GrantsSet(GrantSpec {
+                    capability: files_write.clone(),
+                    target: Target::Any,
+                    mode: Mode::Ask,
+                    scope: GrantScope::OneHour,
+                }),
+            ),
+            (
+                &["grants", "set", "net:https://a.example", "deny"],
+                Command::GrantsSet(GrantSpec {
+                    capability: Capability::Net {
+                        origin: "https://a.example".into(),
+                    },
+                    target: Target::Any,
+                    mode: Mode::Deny,
+                    scope: GrantScope::Always,
+                }),
+            ),
+            (&["grants", "revoke", "7"], Command::GrantsRevoke { id: 7 }),
+            (&["secrets", "list"], Command::SecretsList),
+            (
+                &[
+                    "secrets",
+                    "set",
+                    "k",
+                    "--preset",
+                    "anthropic-messages",
+                    "--origin",
+                    "https://a.example",
+                    "--provider",
+                    "p",
+                ],
+                Command::SecretsSet {
+                    name: "k".into(),
+                    preset: ApiPreset::AnthropicMessages,
+                    origin: "https://a.example".into(),
+                    provider: Some("p".into()),
+                },
+            ),
+            (
+                &[
+                    "secrets",
+                    "set",
+                    "k",
+                    "--preset",
+                    "openai-completions",
+                    "--origin",
+                    "https://a.example",
+                ],
+                Command::SecretsSet {
+                    name: "k".into(),
+                    preset: ApiPreset::OpenAiCompletions,
+                    origin: "https://a.example".into(),
+                    provider: None,
+                },
+            ),
+            (
+                &["secrets", "remove", "k"],
+                Command::SecretsRemove { name: "k".into() },
+            ),
+            (
+                &["audit"],
+                Command::Audit {
+                    limit: DEFAULT_AUDIT_LIMIT,
+                },
+            ),
+            (&["audit", "--limit", "5"], Command::Audit { limit: 5 }),
+            (&["notices"], Command::Notices),
+        ];
+        for (args, want) in ok {
+            assert_eq!(cmd(args), Ok(want), "{args:?}");
+        }
+        let bad: &[&[&str]] = &[
+            &["approvals", "answer", "x", "maybe"],
+            &["approvals", "answer", "x"],
+            &["approvals", "answer", "x", "allow", "--scope", "forever"],
+            &["approvals", "list", "--scope", "1h"],
+            &["approvals"],
+            &["grants", "set", "core:grants", "allow"],
+            &[
+                "grants",
+                "set",
+                "fs:/files:write",
+                "deny",
+                "--path",
+                "/files/a",
+            ],
+            &[
+                "grants",
+                "set",
+                "fs:/files:write",
+                "ask",
+                "--path",
+                "/files/a",
+            ],
+            &[
+                "grants",
+                "set",
+                "fs:/files:write",
+                "allow",
+                "--scope",
+                "once",
+            ],
+            &[
+                "grants",
+                "set",
+                "fs:/files:write",
+                "allow",
+                "--path",
+                "/inbox/a",
+            ],
+            &[
+                "grants",
+                "set",
+                "net:https://a.example",
+                "allow",
+                "--path",
+                "/a",
+            ],
+            &["grants", "set", "fs:/files:write", "maybe"],
+            &["grants", "set", "nope", "allow"],
+            &["grants", "revoke", "x"],
+            &["secrets", "set", "k", "--origin", "https://a.example"],
+            &["secrets", "set", "k", "--preset", "anthropic-messages"],
+            &[
+                "secrets",
+                "set",
+                "k",
+                "--preset",
+                "nope",
+                "--origin",
+                "https://a.example",
+            ],
+            &[
+                "secrets",
+                "set",
+                "k",
+                "v",
+                "--preset",
+                "anthropic-messages",
+                "--origin",
+                "https://a.example",
+            ],
+            &["secrets", "remove"],
+            &["audit", "--limit", "x"],
+            &["notices", "--limit", "3"],
+            &["--request-id", "r", "approvals", "list"],
+            &["--path", "/files/a", "resume"],
+        ];
+        for args in bad {
+            assert!(cmd(args).is_err(), "{args:?} parsed");
+        }
+        let e = cmd(&["grants", "set", "core:grants", "allow"]).unwrap_err();
+        assert!(e.contains("core-only"), "{e}");
+        let e = cmd(&[
+            "grants",
+            "set",
+            "fs:/files:write",
+            "allow",
+            "--scope",
+            "once",
+        ])
+        .unwrap_err();
+        assert!(e.contains("approvals answer"), "{e}");
     }
 
     #[test]
