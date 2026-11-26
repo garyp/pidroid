@@ -32,7 +32,9 @@ not tests.
   ```
 
   Source ran first in each run; its first boot (about 605 ms) includes the warm-up of a just
-  started process.
+  started process. On the emulator source runs before bytecode in one warm process (the
+  app's), while on Linux bytecode runs first in a fresh test process on other hardware: the
+  Linux and emulator setups differ, so compare modes within a host, not hosts.
 - The source figures match the spike's (521 ms median), so the setups are comparable.
   Bytecode saves about 145 ms (about 28 %) on the emulator and about 120 ms on Linux.
 
@@ -68,5 +70,5 @@ with no stall.)
 
 ## Pixel
 
-Pending owner run: checklist item 9 in `android/README.md` (debug build,
+Pending owner run: checklist item 10 in `android/README.md` (debug build,
 `pidroid-debug://selftest/perf`). Add a row per mode above.

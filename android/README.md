@@ -123,10 +123,14 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 - **Alarm:** one `setExactAndAllowWhileIdle(RTC_WAKEUP)` alarm (one `PendingIntent`), ~60 s ahead
   while work runs (the heartbeat: it fires only if the process died) or at the next due sleep.
   Cancel is `AlarmManager.cancel(pi)` plus `pi.cancel()`. Its time is kept in prefs `waker`.
-- **`PlatformReceiver`:** the alarm starts `AgentService` (inside the alarm's start window) and
-  calls `Native.alarm()`; the plan stops the service again if nothing is due. `BOOT_COMPLETED`
-  only re-arms the stored alarm. No time-zone broadcast: Rust asks bionic's `localtime_r` on
-  every call.
+- **`PlatformReceiver`:** the alarm holds the wakelock for at most 60 s (`Waker.holdForAlarm`;
+  Rust applies no plan, so no wakelock, until the boot it starts settles), starts `AgentService`
+  (inside the alarm's start window) and calls `Native.alarm()`; the first plan renews or
+  releases the wakelock and stops the service if nothing is due. Without a core (`Core.ready`
+  false: the key file could not be opened) the alarm turns the service, wakelock and alarm off
+  instead and starts nothing; the work waits until the app is opened. `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED` only re-arm the stored alarm. No time-zone broadcast: Rust asks bionic's
+  `localtime_r` on every call.
 - **Boot backstop:** until a boot settles (its first resume has finished), Rust applies no plan
   that would stop anything; it only calls `HostBridge.backstopAlarm(at)` (`Waker.backstop`),
   which keeps an alarm armed ~60 s ahead (or a sooner one already armed), so a crash during the
@@ -135,48 +139,62 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
   at most hourly.
 - **User Stop:** at every process start `UserStop.checkAtStart` reads the newest
   `getHistoricalProcessExitReasons`; a new `REASON_USER_REQUESTED` (Task Manager "Stop", force
-  stop) pauses the agent (plan off: nothing runs or is armed) until the app is opened
+  stop) pauses the agent, except one with the description `remove task` (a swipe from Recents,
+  which is not a Stop) (plan off: nothing runs or is armed) until the app is opened
   (`MainActivity.onResume` calls `UserStop.clear`, then `Native.appOpened`).
 
 ### Owner's Pixel checklist (needs adb; the emulator cannot show these)
 
-1. **Doze:** start a long task, `adb shell dumpsys deviceidle force-idle`, then
-   `adb shell am kill app.pidroid.dev` (or wait for a crash): the heartbeat alarm still fires
-   (allow-while-idle alarms are rate-limited in Doze, ~9 min) and the task finishes. Record the
-   recovery time. `adb shell dumpsys deviceidle unforce` after.
-2. **Task Manager Stop, then an alarm:** while the agent works (heartbeat alarm armed), stop
+1. **Device build boots (arm64 bytecode):** install the device build, open it and paste a key:
+   `adb logcat -s Pidroid pidroid` shows `core status=running` (the arm64 library and its
+   embedded bytecode load; the emulator only ever runs x86_64).
+2. **Doze:** start a long task, `adb shell dumpsys deviceidle force-idle`, then kill the process:
+   `adb shell kill <pid>` as root (`adb root`; the pid from `adb shell pidof app.pidroid.dev`),
+   or `adb shell am crash app.pidroid.dev` (`am kill` does not kill a process with a foreground
+   service). The heartbeat alarm still fires (allow-while-idle alarms are rate-limited in Doze,
+   ~9 min), the alarm receiver holds the wakelock until the boot settles (`adb shell dumpsys
+   power | grep pidroid:agent` shows it), and the task finishes. Record the recovery time.
+   `adb shell dumpsys deviceidle unforce` after.
+3. **Task Manager Stop, then an alarm:** while the agent works (heartbeat alarm armed), stop
    PiDroid from the notification shade's active-apps list. The next process start (another
    alarm, or a reboot) must log `user stop: the agent stays paused` and arm nothing; the agent
    stays paused until the app is opened, which resumes the work. Compare
    `adb shell dumpsys activity exit-info app.pidroid.dev` with run.cloud's stop, which
    `scripts/emulator-selftest.sh --after-terminate <suite>` logged as
    `last exit: reason=10 [FORCE STOP] ...` (`REASON_USER_REQUESTED`, see Self-tests).
-3. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
+4. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
    `adb shell dumpsys alarm | grep -A3 app.pidroid.dev`, run `adb reboot`, unlock, and check
    the same command lists the alarm again at the same time (a real `BOOT_COMPLETED`, which the
    emulator self-test only simulates), and that it fires.
-4. **Notification:** `POST_NOTIFICATIONS` is granted (Settings, or
+5. **Notification:** `POST_NOTIFICATIONS` is granted (Settings, or
    `adb shell pm grant app.pidroid.dev android.permission.POST_NOTIFICATIONS`); without it the
    service still runs but its notification is hidden. Check the low-importance "agent is working"
    entry appears only while work runs.
-5. **Picked folder:** in the device build, "Pick folder" a real folder on device storage (say
+6. **Picked folder:** in the device build, "Pick folder" a real folder on device storage (say
    Download/pidroid-test with a file in it). It is listed as `/shared/<name>`; check
    `adb shell dumpsys activity permissions | grep -A3 app.pidroid.dev` shows the persisted
    grant, and that it survives a reboot. "Forget" releases it (gone from that list).
-6. **Export and restore:** in the device build, type a backup passphrase, "Export…" to a file in
+7. **Export and restore:** in the device build, type a backup passphrase, "Export…" to a file in
    Download, change something (say, send a turn), then "Restore…" that file: check the restore
    screen lists the databases and grants, "Replace all data" brings the app back with the old
    data and the provider key still set.
-7. **Real-key turn:** on the device build, paste a real provider key in the key field and send a
+8. **Real-key turn:** on the device build, paste a real provider key in the key field and send a
    turn; it is answered (no real key is used anywhere else, tests included).
-8. **StrongBox:** on a fresh install of the device build, `adb logcat -s Pidroid | grep keystore`
+9. **StrongBox:** on a fresh install of the device build, `adb logcat -s Pidroid | grep keystore`
    shows `keystore: created pidroid-secrets-wrap-v1 in StrongBox` (a Pixel has it), not
    `without StrongBox (TEE)`, and `keys/secret.key format=1 kind=1`.
-9. **Boot medians:** install the debug build, open it once, then
-   `adb shell am start -a android.intent.action.VIEW -d pidroid-debug://selftest/perf` and
-   `adb logcat -s PidroidTest`: the `INFO boot_source` and `INFO boot_bytecode` lines give 5
-   boots each and their median. Add them to `docs/perf/2026-11-26-phase1b-boot.md` (the Pixel
-   row).
+10. **Boot medians:** install the debug build, open it once, then
+    `adb shell am start -a android.intent.action.VIEW -d pidroid-debug://selftest/perf` and
+    `adb logcat -s PidroidTest`: the `INFO boot_source` and `INFO boot_bytecode` lines give 5
+    boots each and their median. Add them to `docs/perf/2026-11-26-phase1b-boot.md` (the Pixel
+    row).
+11. **Recents swipe while idle:** with a sleep due in more than 2 minutes (alarm armed, no
+    service), swipe PiDroid away from Recents. `adb shell dumpsys activity exit-info
+    app.pidroid.dev` shows `REASON_USER_REQUESTED` with `remove task` (or no new record); when
+    the alarm fires, the next process start must not log `user stop`, and the agent resumes.
+12. **Init time:** cold-start the device build a few times; `adb logcat -s Pidroid | grep
+    'core init:'` gives `Native.init`'s time (the Keystore unwrap included), once per process.
+    Record it next to the boot medians.
 
 ## `/shared` (spec §7.4)
 
@@ -202,8 +220,9 @@ copies that into the document and deletes it. `keys/` is never exported.
 timeout; it applies the all-off plan), start `RestoreActivity`, kill the process. Restore runs
 only there (O12): `RestoreActivity` is not exported and runs in the `:restore` process, whose
 `PidroidApp` never inits the core. It asks for the passphrase, shows `Native.inspectArchive`
-(the databases, the file count and the `always` grants a restore brings back; the 1c trusted
-card's data), and on "Replace all data" calls `Native.restore(filesDir/pidroid, archive, pass)`,
+(the databases, the file count and the `always` grants a restore brings back, never a
+`fs:/shared` one: the picked trees and their URI permissions are this install's, so the user
+picks them again; the 1c trusted card's data), and on "Replace all data" calls `Native.restore(filesDir/pidroid, archive, pass)`,
 deletes the copy, relaunches `MainActivity` and exits. `keys/` is never touched, so the provider
 key survives. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
 directory under `TMPDIR`, which `PidroidApp` sets to `cacheDir` in both processes. The data dir
@@ -252,7 +271,8 @@ Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: ser
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,
 no wakelock, no alarm), `clock_matches_platform` (Rust's `localtime_r` offset equals
 `TimeZone.getDefault()`, now and half a year on), `boot_rearms_alarm` (`BOOT_COMPLETED` arms the
-alarm stored in prefs) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
+alarm stored in prefs), `alarm_without_core_disarms` (an alarm delivered as if the core had not
+been installed leaves no service, wakelock or alarm) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
 screen (a process killed under a visible activity is relaunched at once, start reason
 `LAUNCHER`), kills its own process and writes `filesDir/selftest/pending.json`; the heartbeat
 alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn. The mock

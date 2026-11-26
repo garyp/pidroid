@@ -179,7 +179,7 @@ The `.dev` suffix lets the device build install next to the current PiDroid (`ap
   - `PASS <name> (<ms> ms)`
   - `FAIL <name>: <reason>`
   - `SKIP <name>: <reason>`
-  - last: `SELFTEST DONE passed=<n> failed=<m>`
+  - last: `SELFTEST DONE passed=<n> failed=<m> expected=<k>` (`<k>`: the suite's test count)
 - **Deep link (debug only):** `pidroid-debug://selftest/<suite>`, where `<suite>` is `all` or a suite name.
 - **Continuation:** a test that kills the process stores its state in `filesDir/selftest/pending.json`. The debug `Application` resumes it at the next process start.
 
@@ -636,7 +636,7 @@ object SelfTest { fun run(context: Context, suite: String); fun resumePending(co
     5. `logs <id> -f --json` until `SELFTEST DONE`, printing `PidroidTest` lines.
     6. `delete <id>`. Exit non-zero on any `FAIL` or after 25 min.
   - **`SelfTestActivity`** handles the deep link and runs the suite on a background thread.
-- [ ] **Step 4: Verify.** Run `scripts/test.sh` (which now also runs `cargo test -p pidroid-core` without hooks, skipping `storage_conformance`), then `scripts/emulator-selftest.sh core`. Expected: PASS, and `SELFTEST DONE passed=6 failed=0`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh` (which now also runs `cargo test -p pidroid-core` without hooks, skipping `storage_conformance`), then `scripts/emulator-selftest.sh core`. Expected: PASS, and `SELFTEST DONE passed=6 failed=0 expected=6`.
 - [ ] **Step 5: Commit.** Run `git add core android scripts && git commit -m "test: in-app self-tests on the emulator; conformance runners shared with Linux; lock the storage conformance dir"`.
 
 ### Task 8: Foreground service, alarms, wakelock, boot, time zone check and user Stop
