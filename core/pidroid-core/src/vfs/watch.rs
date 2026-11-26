@@ -22,9 +22,8 @@
 //! watches (ruling S4/S5). `vfs_watch` over it fails `LimitExceeded`; a later poll that would
 //! pass it reports `{kind: "failed", error: {code: "invalid"}}` and stops the watch.
 //!
-//! Watching a directory reads its tree: like `vfs_list_files`, each target is refused when a
-//! deny or ask grant of `fs:<m>:read` covers a path below it ([`Vfs::check_below`]), checked
-//! before [`Vfs::authorize`]. Every poll checks each target again without consuming a grant
+//! Each target is authorized for `fs:<m>:read` ([`Vfs::authorize`]); a grant on a folder covers
+//! its whole subtree (ruling O3). Every poll checks each target again without consuming a grant
 //! ([`recheck`], ruling W2); a refused target stops the watch with a `failed` change whose
 //! error is `permission_denied`.
 
@@ -294,24 +293,15 @@ fn failed(e: &FsError) -> Value {
     json!({ "kind": "failed", "error": { "code": e.code, "message": e.message } })
 }
 
-/// Whether target `t` may still be read (ruling W2), checked on every poll. A deny or ask grant
-/// below it refuses it ([`Vfs::check_below`]), and so does any mode but `Allow` for the target
-/// itself from [`Broker::check`](crate::broker::Broker::check), which consumes nothing and
-/// records nothing. Only once that check refuses is the target passed to [`Vfs::authorize`],
-/// which audits the refusal and adds its notice (one per capability per local day) as the
-/// watch stops; a refusing `authorize` consumes nothing either.
+/// Whether target `t` may still be read (ruling W2), checked on every poll. Any mode but
+/// `Allow` from [`Broker::check`](crate::broker::Broker::check), which consumes nothing and
+/// records nothing, refuses it. Only once that check refuses is the target passed to
+/// [`Vfs::authorize`], which audits the refusal and adds its notice (one per capability per
+/// local day) as the watch stops; a refusing `authorize` consumes nothing either.
 ///
 /// A watch started under a `Once` grant therefore ends on its first poll: that grant allowed
 /// one read, the first snapshot. One started under a `1 h` grant ends when the grant expires.
 fn recheck(vfs: &Vfs, t: &Target) -> Result<(), FsError> {
-    if let Ok(disk) = validated_path(&t.mount_root, &t.rel) {
-        let r = Resolved {
-            mount: t.mount,
-            vfs: t.vfs.clone(),
-            disk,
-        };
-        vfs.check_below(&r, FsOp::Read)?;
-    }
     let req = CapabilityRequest::new(
         Capability::Fs {
             mount: t.mount,
@@ -350,8 +340,7 @@ fn limit_exceeded_entries() -> FsError {
     ))
 }
 
-/// The targets of `args`, each resolved, checked below with [`Vfs::check_below`] and then
-/// authorized for `fs:<m>:read`.
+/// The targets of `args`, each resolved and then authorized for `fs:<m>:read`.
 fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
     let list = args
         .get("targets")
@@ -371,8 +360,6 @@ fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
             Some(_) => return Err(FsError::invalid("exclude.names must be an array of names")),
         };
         let r = vfs.resolve_unchecked(str_arg(t, "path")?)?;
-        // Refused before any `authorize`, so a refusal spends no `Once` grant.
-        vfs.check_below(&r, FsOp::Read)?;
         out.push(Target {
             mount: r.mount,
             mount_root: vfs.mount_root(r.mount),

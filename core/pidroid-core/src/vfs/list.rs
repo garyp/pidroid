@@ -239,11 +239,7 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             "listFiles of / is not supported; list a mount",
         ));
     }
-    // A deny or ask grant below the listed directory refuses the whole listing, checked before
-    // `authorize` so a refusal spends no `Once` grant.
-    let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
-    vfs.check_below(&r, FsOp::Read)?;
-    vfs.authorize(&r, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
     let meta = std::fs::symlink_metadata(&r.disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     if !meta.is_dir() {
         return Err(FsError::new(

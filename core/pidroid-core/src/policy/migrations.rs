@@ -76,6 +76,16 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         sealed BLOB NOT NULL
     );
     "#,
+    // 4: deny and ask grants are capability-wide (ruling O3); drop narrower ones, auditing
+    // each as `GrantRevoked` (the shape `AuditKind::GrantRevoked` records).
+    r#"
+    INSERT INTO audit(at_ms, ext, kind, detail_json)
+    SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), NULL, 'GrantRevoked',
+           json_object('capability', capability)
+    FROM grants WHERE mode <> 'allow' AND json_extract(target_json, '$.kind') <> 'any'
+    ORDER BY id;
+    DELETE FROM grants WHERE mode <> 'allow' AND json_extract(target_json, '$.kind') <> 'any';
+    "#,
 ];
 
 /// Brings `c` up to the latest schema, one transaction per migration. A database from a newer

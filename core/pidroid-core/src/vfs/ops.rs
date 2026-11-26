@@ -134,7 +134,6 @@ pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let to = vfs.resolve_unchecked(str_arg(args, "to")?)?;
     refuse_mount_root(&from)?;
     refuse_mount_root(&to)?;
-    vfs.check_below(&from, FsOp::Write)?;
     vfs.authorize(&to, FsOp::Write)?;
     vfs.authorize(&from, FsOp::Write)?;
     std::fs::rename(&from.disk, &to.disk).map_err(|e| FsError::io(&from.vfs, &e))?;
@@ -162,9 +161,6 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let (recursive, force) = (bool_arg(args, "recursive"), bool_arg(args, "force"));
     let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
     refuse_mount_root(&r)?;
-    if recursive {
-        vfs.check_below(&r, FsOp::Write)?;
-    }
     vfs.authorize(&r, FsOp::Write)?;
     let meta = match lstat(&r) {
         Ok(meta) => meta,

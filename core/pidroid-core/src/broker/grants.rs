@@ -42,15 +42,6 @@ impl Target {
         }
     }
 
-    /// Higher is more specific.
-    fn specificity(&self) -> u8 {
-        match self {
-            Self::Any => 0,
-            Self::FsPrefix(_) => 1,
-            Self::Exact(_) => 2,
-        }
-    }
-
     fn to_json(&self) -> Value {
         match self {
             Self::Any => json!({"kind": "any"}),
@@ -290,17 +281,20 @@ pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, Poli
     Ok(query_grants(c, "WHERE id = ?1", [id])?.into_iter().next())
 }
 
-/// Precedence: any applicable deny wins; otherwise the most specific applicable grant
-/// (newest on a tie); otherwise `None`, and the default decides.
+/// Precedence (Global Constraints): a live capability-wide deny wins; otherwise an allow
+/// covering the request, a lasting one before a `Once` one, newest first; otherwise a
+/// capability-wide ask; otherwise `None`, and the default decides. Deny and ask grants are
+/// always capability-wide ([`GrantAdmin::set`], migration 4).
 pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
-    let applicable = || {
-        grants
-            .iter()
-            .filter(|g| g.capability == *req.capability() && g.target.covers(req.params()))
+    let applicable = |mode: Mode| {
+        grants.iter().filter(move |g| {
+            g.mode == mode && g.capability == *req.capability() && g.target.covers(req.params())
+        })
     };
-    applicable()
-        .find(|g| g.mode == Mode::Deny)
-        .or_else(|| applicable().max_by_key(|g| (g.target.specificity(), g.id)))
+    applicable(Mode::Deny)
+        .next()
+        .or_else(|| applicable(Mode::Allow).max_by_key(|g| (g.scope != GrantScope::Once, g.id)))
+        .or_else(|| applicable(Mode::Ask).next())
 }
 
 /// Grant management for the trusted UI only (spec §7.3: changing grants is core-only).
@@ -317,12 +311,17 @@ impl GrantAdmin {
     }
 
     /// Adds a grant and returns its id. Refuses a non-canonical capability, an `Exact`
-    /// target whose parameters are not a valid normalized use of it, and a `Once` scope on a
-    /// deny or ask grant (only an allow is consumed).
+    /// target whose parameters are not a valid normalized use of it, and a deny or ask grant
+    /// that is `Once` (only an allow is consumed) or not capability-wide (ruling O3).
     pub fn set(&self, spec: GrantSpec) -> Result<i64, BrokerError> {
         let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
-        if spec.scope == GrantScope::Once && spec.mode != Mode::Allow {
-            return invalid(format!("a {} grant cannot be once", mode_str(spec.mode)));
+        if spec.mode != Mode::Allow {
+            if spec.scope == GrantScope::Once {
+                return invalid(format!("a {} grant cannot be once", mode_str(spec.mode)));
+            }
+            if spec.target != Target::Any {
+                return invalid("a deny or ask grant must be capability-wide".into());
+            }
         }
         let name = spec.capability.to_string();
         if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)

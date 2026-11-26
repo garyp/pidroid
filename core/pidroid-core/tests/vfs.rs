@@ -597,72 +597,33 @@ async fn reader_read_is_capped_at_1_mib() {
 }
 
 #[tokio::test]
-async fn parent_rename_or_remove_cannot_bypass_grants_below() {
+async fn folder_grant_covers_rename_and_remove() {
     let f = Fixture::new().await;
-    let g = f.agent.grants();
-    g.set(files_write_grant(
-        prefix("/files/a"),
-        Mode::Allow,
-        GrantScope::Always,
-    ))
+    f.agent
+        .grants()
+        .set(files_write_grant(
+            prefix("/files/proj"),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    std::fs::create_dir_all(f.vfs_dir().join("files/proj/d/sub")).unwrap();
+    std::fs::write(f.vfs_dir().join("files/proj/d/a"), b"a").unwrap();
+    std::fs::write(f.vfs_dir().join("files/proj/d/sub/b"), b"b").unwrap();
+    f.call(
+        "vfs_rename",
+        json!({"from": "/files/proj/d", "to": "/files/proj/e"}),
+    )
+    .await
     .unwrap();
-    g.set(files_write_grant(
-        prefix("/files/a/private"),
-        Mode::Deny,
-        GrantScope::Always,
-    ))
+    assert!(f.vfs_dir().join("files/proj/e/sub/b").is_file());
+    f.call(
+        "vfs_remove",
+        json!({"path": "/files/proj/e", "recursive": true, "force": false}),
+    )
+    .await
     .unwrap();
-    std::fs::create_dir_all(f.vfs_dir().join("files/a/private")).unwrap();
-    std::fs::write(f.vfs_dir().join("files/a/private/secret"), b"s").unwrap();
-    let rename = |from: &str, to: &str| f.call("vfs_rename", json!({"from": from, "to": to}));
-    let remove = |p: &str| {
-        f.call(
-            "vfs_remove",
-            json!({"path": p, "recursive": true, "force": false}),
-        )
-    };
-    assert_err(
-        rename("/files/a", "/workspace/a").await,
-        "permission_denied",
-        "CapabilityDenied: fs:/files:write /files/a",
-    );
-    assert_err(
-        remove("/files/a").await,
-        "permission_denied",
-        "CapabilityDenied: fs:/files:write /files/a",
-    );
-    assert!(f.vfs_dir().join("files/a/private/secret").is_file());
-
-    // An ask below gives CapabilityRequired.
-    g.set(files_write_grant(
-        prefix("/files/b"),
-        Mode::Allow,
-        GrantScope::Always,
-    ))
-    .unwrap();
-    g.set(files_write_grant(
-        prefix("/files/b/x"),
-        Mode::Ask,
-        GrantScope::Always,
-    ))
-    .unwrap();
-    std::fs::create_dir_all(f.vfs_dir().join("files/b/x")).unwrap();
-    assert_err(
-        remove("/files/b").await,
-        "permission_denied",
-        "CapabilityRequired: fs:/files:write /files/b",
-    );
-    // A sibling grant with a shared name prefix is not below; files are unaffected.
-    std::fs::create_dir_all(f.vfs_dir().join("files/a2")).unwrap();
-    g.set(files_write_grant(
-        prefix("/files/a2"),
-        Mode::Allow,
-        GrantScope::Always,
-    ))
-    .unwrap();
-    rename("/files/a2", "/workspace/a2").await.unwrap();
-    f.write("/files/a/f", b"x").await.unwrap();
-    rename("/files/a/f", "/workspace/f").await.unwrap();
+    assert!(!f.vfs_dir().join("files/proj/e").exists());
 }
 
 #[tokio::test]
@@ -740,44 +701,6 @@ async fn list_files_needs_read_and_a_mount() {
     assert_err(list_files(&f, "/").await, "not_supported", "");
     assert_eq!(
         list_files(&f, "/inbox").await.unwrap(),
-        Vec::<String>::new()
-    );
-}
-
-#[tokio::test]
-async fn list_files_refuses_a_deny_grant_below() {
-    let f = Fixture::new().await;
-    std::fs::create_dir_all(f.vfs_dir().join("files/private")).unwrap();
-    std::fs::write(f.vfs_dir().join("files/private/secret"), b"s").unwrap();
-    std::fs::write(f.vfs_dir().join("files/open"), b"o").unwrap();
-    assert_eq!(
-        list_files(&f, "/files").await.unwrap(),
-        ["f open", "d private", "f private/secret"]
-    );
-    f.agent
-        .grants()
-        .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Read,
-            },
-            target: prefix("/files/private"),
-            mode: Mode::Deny,
-            scope: GrantScope::Always,
-        })
-        .unwrap();
-    assert_err(
-        list_files(&f, "/files").await,
-        "permission_denied",
-        "CapabilityDenied",
-    );
-    assert_err(
-        list_files(&f, "/files/private").await,
-        "permission_denied",
-        "",
-    );
-    assert_eq!(
-        list_files(&f, "/workspace").await.unwrap(),
         Vec::<String>::new()
     );
 }
@@ -903,7 +826,6 @@ async fn watch_reports_changes_and_stops() {
 #[tokio::test]
 async fn watch_needs_read() {
     let f = Fixture::new().await;
-    std::fs::create_dir_all(f.vfs_dir().join("files/private")).unwrap();
     watch(&f, json!([{ "path": "/files", "recursive": true }]))
         .await
         .unwrap();
@@ -916,16 +838,6 @@ async fn watch_needs_read() {
         mode: Mode::Deny,
         scope: GrantScope::Always,
     };
-    // A deny grant below the watched directory refuses it (a watch reads the whole tree).
-    f.agent
-        .grants()
-        .set(read_grant(prefix("/files/private")))
-        .unwrap();
-    assert_err(
-        watch(&f, json!([{ "path": "/files" }])).await,
-        "permission_denied",
-        "CapabilityDenied",
-    );
     watch(&f, json!([{ "path": "/workspace" }])).await.unwrap();
     f.agent.grants().set(read_grant(Target::Any)).unwrap();
     assert_err(
@@ -999,13 +911,12 @@ fn read_grant(mount: Mount, target: Target, mode: Mode, scope: GrantScope) -> Gr
 #[tokio::test]
 async fn watch_stops_after_a_later_deny() {
     let f = Fixture::new().await;
-    std::fs::create_dir_all(f.vfs_dir().join("files/d/private")).unwrap();
-    let below = watch(&f, json!([{ "path": "/files/d", "recursive": true }]))
+    std::fs::create_dir_all(f.vfs_dir().join("files/d")).unwrap();
+    let id = watch(&f, json!([{ "path": "/files/d", "recursive": true }]))
         .await
         .unwrap();
-    let direct = watch(&f, json!([{ "path": "/files/e" }])).await.unwrap();
 
-    // Unrelated grant changes leave both watches running.
+    // Unrelated grant changes leave the watch running.
     for g in [
         read_grant(
             Mount::Workspace,
@@ -1016,55 +927,35 @@ async fn watch_stops_after_a_later_deny() {
         read_grant(
             Mount::Files,
             prefix("/files/other"),
-            Mode::Deny,
+            Mode::Allow,
             GrantScope::Always,
         ),
-        files_write_grant(Target::Any, Mode::Allow, GrantScope::Always),
+        files_write_grant(Target::Any, Mode::Deny, GrantScope::Always),
     ] {
         f.agent.grants().set(g).unwrap();
     }
     std::fs::write(f.vfs_dir().join("files/d/x"), b"x").unwrap();
     assert_eq!(
-        watch_next(&f, &below).await,
+        watch_next(&f, &id).await,
         json!({"changes": [{"kind": "paths", "paths": ["/files/d/x"]}]})
     );
-    std::fs::write(f.vfs_dir().join("files/e"), b"e").unwrap();
-    assert_eq!(
-        watch_next(&f, &direct).await,
-        json!({"changes": [{"kind": "paths", "paths": ["/files/e"]}]})
-    );
 
-    // A deny below a watched directory stops its watch.
-    f.agent
-        .grants()
-        .set(read_grant(
-            Mount::Files,
-            prefix("/files/d/private"),
-            Mode::Deny,
-            GrantScope::Always,
-        ))
-        .unwrap();
-    let (code, message) = failed_change(&watch_next(&f, &below).await);
-    assert_eq!(code, "permission_denied");
-    assert!(message.starts_with("CapabilityDenied"), "{message}");
-    assert_eq!(watch_next(&f, &below).await, json!({ "stopped": true }));
-
-    // A deny of the target itself stops its watch, audited once.
+    // A capability-wide deny stops it, audited once.
     let before = audit_count(&f, "CapabilityDenied", "fs:/files:read");
     f.agent
         .grants()
         .set(read_grant(
             Mount::Files,
-            Target::Exact(Params::Fs {
-                path: "/files/e".into(),
-            }),
+            Target::Any,
             Mode::Deny,
             GrantScope::Always,
         ))
         .unwrap();
-    let (code, message) = failed_change(&watch_next(&f, &direct).await);
+    std::fs::write(f.vfs_dir().join("files/d/y"), b"y").unwrap();
+    let (code, message) = failed_change(&watch_next(&f, &id).await);
     assert_eq!(code, "permission_denied");
     assert!(message.starts_with("CapabilityDenied"), "{message}");
+    assert_eq!(watch_next(&f, &id).await, json!({ "stopped": true }));
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert_eq!(
         audit_count(&f, "CapabilityDenied", "fs:/files:read"),

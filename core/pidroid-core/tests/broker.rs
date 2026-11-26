@@ -7,8 +7,8 @@ use pidroid_core::broker::capability::{
     Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
 };
 use pidroid_core::broker::{
-    local_day, ApprovalAnswer, ApprovalChannel, Broker, CapabilityError, Clock, DenyReason,
-    GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
+    local_day, ApprovalAnswer, ApprovalChannel, Broker, BrokerError, CapabilityError, Clock,
+    DenyReason, GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
@@ -283,34 +283,118 @@ fn capability_wide_deny_beats_exact_allow() {
 }
 
 #[test]
-fn exact_ask_under_capability_wide_allow_asks() {
+fn folder_allow_covers_subtree() {
     let f = fixture();
     let b = &f.broker;
+    b.admin()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            target: Target::FsPrefix("/files/proj".into()),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(b.check(&files_write("/files/proj/a/b.md")), Mode::Allow);
+    assert_eq!(b.check(&files_write("/files/projx")), Mode::Ask);
+}
+
+/// A capability whose default is `Deny` stays denied even under a capability-wide `Always`
+/// allow: the default short-circuits before any grant is consulted.
+#[test]
+fn always_allow_cannot_open_default_deny_capabilities() {
+    let f = fixture();
+    let b = &f.broker;
+    for (mount, op, path) in [
+        (Mount::Inbox, FsOp::Write, "/inbox/a.md"),
+        (Mount::Extensions, FsOp::Read, "/extensions/x/manifest.json"),
+    ] {
+        b.admin()
+            .set(GrantSpec {
+                capability: Capability::Fs { mount, op },
+                target: Target::Any,
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+            })
+            .unwrap();
+        let req = fs(mount, op, path);
+        assert_eq!(b.check(&req), Mode::Deny, "{path}");
+        assert!(
+            matches!(b.authorize(&req, None), Err(CapabilityError::Denied(_))),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn allow_beats_capability_wide_ask() {
+    let f = fixture();
+    let b = &f.broker;
+    let admin = b.admin();
     let cap = Capability::Fs {
-        mount: Mount::Files,
+        mount: Mount::Workspace,
         op: FsOp::Write,
     };
-    let admin = b.admin();
     admin
         .set(GrantSpec {
             capability: cap.clone(),
             target: Target::Any,
-            mode: Mode::Allow,
+            mode: Mode::Ask,
             scope: GrantScope::Always,
         })
         .unwrap();
     admin
         .set(GrantSpec {
             capability: cap,
-            target: Target::Exact(Params::Fs {
-                path: "/files/a.md".into(),
-            }),
-            mode: Mode::Ask,
+            target: Target::FsPrefix("/workspace/ok".into()),
+            mode: Mode::Allow,
             scope: GrantScope::Always,
         })
         .unwrap();
-    assert_eq!(b.check(&files_write("/files/a.md")), Mode::Ask);
-    assert_eq!(b.check(&files_write("/files/b.md")), Mode::Allow);
+    let ws = |p: &str| fs(Mount::Workspace, FsOp::Write, p);
+    assert_eq!(b.check(&ws("/workspace/ok/x")), Mode::Allow);
+    assert_eq!(b.check(&ws("/workspace/other")), Mode::Ask);
+}
+
+#[test]
+fn lasting_allow_used_before_once() {
+    let f = fixture();
+    let b = &f.broker;
+    let admin = b.admin();
+    let cap = Capability::Fs {
+        mount: Mount::Files,
+        op: FsOp::Write,
+    };
+    admin
+        .set(GrantSpec {
+            capability: cap.clone(),
+            target: Target::FsPrefix("/files".into()),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    let once = admin
+        .set(GrantSpec {
+            capability: cap,
+            target: Target::Exact(Params::Fs {
+                path: "/files/a.md".into(),
+            }),
+            mode: Mode::Allow,
+            scope: GrantScope::Once,
+        })
+        .unwrap();
+    let req = files_write("/files/a.md");
+    b.authorize(&req, None).unwrap();
+    b.authorize(&req, None).unwrap();
+    let g = admin
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|g| g.id == once)
+        .unwrap();
+    assert!(!g.consumed);
 }
 
 #[test]
@@ -403,7 +487,9 @@ fn deny_always_mints_deny_grant() {
     let grants = b.admin().list().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].mode, Mode::Deny);
+    assert_eq!(grants[0].target, Target::Any);
     assert_eq!(b.check(&req), Mode::Deny);
+    assert_eq!(b.check(&files_write("/files/b.md")), Mode::Deny);
 }
 
 #[test]
@@ -858,6 +944,41 @@ fn admin_set_refuses_bad_specs() {
             scope: GrantScope::Always,
         })
         .is_err());
+    let narrow = [
+        (
+            files.clone(),
+            Target::FsPrefix("/files/a".into()),
+            Mode::Deny,
+        ),
+        (
+            files.clone(),
+            Target::Exact(Params::Fs {
+                path: "/files/a.md".into(),
+            }),
+            Mode::Ask,
+        ),
+        (
+            Capability::Net {
+                origin: "https://a.example".into(),
+            },
+            Target::Exact(Params::Net {
+                method: "GET".into(),
+                url: "https://a.example/x".into(),
+            }),
+            Mode::Deny,
+        ),
+    ];
+    for (capability, target, mode) in narrow {
+        assert!(matches!(
+            admin.set(GrantSpec {
+                capability,
+                target,
+                mode,
+                scope: GrantScope::Always,
+            }),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+    }
     assert!(admin.list().unwrap().is_empty());
     assert!(admin
         .set(GrantSpec {
@@ -878,59 +999,4 @@ proptest! {
         prop_assert!(!target.covers(&sibling), "covers sibling {:?}", sibling);
         prop_assert!(target.covers(&child), "misses child {:?}", child);
     }
-}
-
-#[test]
-fn restrictive_grant_below() {
-    let f = fixture();
-    let b = &f.broker;
-    let admin = b.admin();
-    let cap = Capability::Fs {
-        mount: Mount::Files,
-        op: FsOp::Write,
-    };
-    let grant = |target: Target, mode: Mode, scope: GrantScope| {
-        admin
-            .set(GrantSpec {
-                capability: cap.clone(),
-                target,
-                mode,
-                scope,
-            })
-            .unwrap()
-    };
-    let below = |dir: &str| b.has_restrictive_grant_below(&cap, dir);
-    grant(
-        Target::FsPrefix("/files/a".into()),
-        Mode::Allow,
-        GrantScope::Always,
-    );
-    assert_eq!(below("/files/a"), None, "an allow is not restrictive");
-    grant(
-        Target::Exact(Params::Fs {
-            path: "/files/a/b/c".into(),
-        }),
-        Mode::Ask,
-        GrantScope::Always,
-    );
-    assert_eq!(below("/files/a"), Some(Mode::Ask));
-    assert_eq!(below("/files"), Some(Mode::Ask));
-    assert_eq!(below("/files/a/b/c"), None, "strictly below only");
-    assert_eq!(below("/files/a/bb"), None);
-    let deny = grant(
-        Target::FsPrefix("/files/a/d".into()),
-        Mode::Deny,
-        GrantScope::OneHour,
-    );
-    assert_eq!(below("/files/a"), Some(Mode::Deny), "deny beats ask");
-    // Expired grants do not count.
-    f.clock.advance_ms(61 * MIN);
-    assert_eq!(below("/files/a"), Some(Mode::Ask));
-    admin.revoke(deny).unwrap();
-    // Other capabilities are not consulted.
-    let read = Capability::Fs {
-        mount: Mount::Files,
-        op: FsOp::Read,
-    };
-    assert_eq!(b.has_restrictive_grant_below(&read, "/files"), None);
 }

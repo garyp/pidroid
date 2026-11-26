@@ -241,9 +241,10 @@ impl Broker {
         })
     }
 
-    /// Records the user's answer. An allow, or a deny scoped `1h` or `always`, mints a grant
-    /// for exactly the card's parameters (the whole capability when it has none). A deny
-    /// scoped `once` mints nothing; the gate denies that task and request from then on.
+    /// Records the user's answer. An allow mints a grant for exactly the card's parameters
+    /// (the whole capability when it has none). A deny scoped `1h` or `always` mints a
+    /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
+    /// that task and request from then on.
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
         let (allow, scope) = match answer {
@@ -273,6 +274,7 @@ impl Broker {
                 let (capability, params) = request_from_json(&rj)?.into_parts();
                 let target = match params {
                     Params::None => Target::Any,
+                    _ if !allow => Target::Any,
                     p => Target::Exact(p),
                 };
                 let spec = GrantSpec {

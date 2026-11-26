@@ -19,7 +19,7 @@ pub(crate) use approvals::Deliver;
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict, PendingApproval,
 };
-use capability::{default_mode, Capability, CapabilityRequest, Defaults, Mode, Params};
+use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
@@ -145,40 +145,6 @@ impl Broker {
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "covered_by failed closed: {e}");
                 false
-            })
-    }
-
-    /// The most restrictive mode among the live deny and ask grants of `capability` (an `fs`
-    /// capability) whose path lies strictly below directory `dir`: `Deny` over `Ask`, `None`
-    /// when there is neither. A call that moves or removes `dir` as a whole would otherwise
-    /// reach those paths without matching their grants. A storage error is `Deny`.
-    pub fn has_restrictive_grant_below(&self, capability: &Capability, dir: &str) -> Option<Mode> {
-        let dir = dir.trim_end_matches('/');
-        let below = |p: &str| {
-            p.strip_prefix(dir)
-                .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
-        };
-        let live = self
-            .policy
-            .with_tx(|tx| grants::live_grants(tx, capability, self.clock.now_ms()));
-        let live = match live {
-            Ok(live) => live,
-            Err(e) => {
-                log::error!(target: "pidroid::broker", "grant query failed closed: {e}");
-                return Some(Mode::Deny);
-            }
-        };
-        live.iter()
-            .filter(|g| match &g.target {
-                Target::FsPrefix(p) => below(p.trim_end_matches('/')),
-                Target::Exact(Params::Fs { path }) => below(path),
-                _ => false,
-            })
-            .map(|g| g.mode)
-            .filter(|m| *m != Mode::Allow)
-            .min_by_key(|m| match m {
-                Mode::Deny => 0,
-                _ => 1,
             })
     }
 
