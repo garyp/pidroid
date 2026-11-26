@@ -998,7 +998,10 @@ mod tests {
     #[tokio::test]
     async fn origin_rewrite_refused_without_test_hooks() {
         let dir = tempfile::tempdir().unwrap();
-        let cipher = crate::secrets::FileKeyCipher::open_or_create(&dir.path().join("keys"));
+        let cipher = crate::secrets::FileKeyCipher::open_or_create(
+            &dir.path().join("keys"),
+            &crate::secrets::PlainKey,
+        );
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), Arc::new(cipher.unwrap()));
         cfg.origin_rewrites = vec![(
             ProviderConfig::anthropic().origin,

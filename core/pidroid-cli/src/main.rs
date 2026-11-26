@@ -81,7 +81,7 @@ use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
 use pidroid_core::gateway::ModelBudget;
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::secrets::{ApiPreset, FileKeyCipher, SecretStore};
+use pidroid_core::secrets::{ApiPreset, FileKeyCipher, PlainKey, SecretStore};
 use serde_json::{json, Value};
 
 const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] \
@@ -554,7 +554,7 @@ async fn offline_command(data: PathBuf, command: Command) -> Result<(), String> 
                 .map_err(|e| format!("grants revoke: {e}"))?;
         }
         Command::SecretsList | Command::SecretsSet { .. } | Command::SecretsRemove { .. } => {
-            let cipher = FileKeyCipher::open_or_create(&dir.keys_dir())
+            let cipher = FileKeyCipher::open_or_create(&dir.keys_dir(), &PlainKey)
                 .map_err(|e| format!("key file: {e}"))?;
             let store = SecretStore::open(dir.secrets_file(), Arc::new(cipher), policy);
             match command {
@@ -625,7 +625,7 @@ async fn run(args: Args) -> Result<bool, String> {
         Command::Turn { .. } | Command::Resume | Command::Usage => {}
         c => return offline_command(args.data, c).await.map(|()| false),
     }
-    let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"))
+    let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"), &PlainKey)
         .map_err(|e| format!("key file: {e}"))?;
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
     let key = std::env::var(&cfg.provider.api_key_env).unwrap_or_default();

@@ -12,7 +12,7 @@ use pidroid_core::broker::{
 };
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
-use pidroid_core::secrets::{FileKeyCipher, SecretCipher};
+use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
 use serde_json::{json, Value};
 
 /// The dummy provider key every agent test stores.
@@ -20,7 +20,7 @@ pub const TEST_KEY: &str = "test-key";
 
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
 pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
-    Arc::new(FileKeyCipher::open_or_create(&dir.join("keys")).unwrap())
+    Arc::new(FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).unwrap())
 }
 
 /// The config every integration test boots an [`pidroid_core::agent::Agent`] with: data under
