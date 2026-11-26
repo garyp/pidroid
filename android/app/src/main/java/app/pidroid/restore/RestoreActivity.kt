@@ -62,6 +62,7 @@ class RestoreActivity : Activity() {
     private lateinit var pass: EditText
     private lateinit var summary: TextView
     private lateinit var replace: Button
+    private lateinit var cancel: Button
 
     /** The passphrase the shown summary was inspected with; "Replace all data" uses it. */
     private var inspectedWith: String? = null
@@ -85,7 +86,7 @@ class RestoreActivity : Activity() {
             isEnabled = false
             setOnClickListener { inspectedWith?.let { restore(it) } }
         }
-        val cancel = Button(this).apply {
+        cancel = Button(this).apply {
             text = "Cancel"
             setOnClickListener { leave() }
         }
@@ -98,18 +99,22 @@ class RestoreActivity : Activity() {
             })
             listOf(pass, inspect, summary, replace, cancel).forEach { addView(it) }
         })
-        DebugHooks.restorePassphrase(intent)?.let { auto(it) }
+        // Only on the first create: a recreate must not start a second inspect and restore.
+        if (savedInstanceState == null) DebugHooks.restorePassphrase(intent)?.let { auto(it) }
     }
 
     /** `Native.inspectArchive` off the main thread; shows the result. */
     private fun inspect(passphrase: String) {
         if (passphrase.isEmpty()) return
         replace.isEnabled = false
+        cancel.isEnabled = false
         inspectedWith = null
         summary.text = "Checking…"
         thread(name = "restore-inspect") {
+            clearInspectLeftovers()
             val out = JSONObject(Native.inspectArchive(archive.path, passphrase))
             runOnUiThread {
+                cancel.isEnabled = true
                 if (out.has("error")) {
                     summary.text = "Cannot restore: ${out.getString("error")}"
                 } else {
@@ -124,11 +129,15 @@ class RestoreActivity : Activity() {
     /** `Native.restore` off the main thread; on success, back to the app. */
     private fun restore(passphrase: String) {
         replace.isEnabled = false
+        cancel.isEnabled = false
         summary.text = "Restoring…"
         thread(name = "restore") {
             val out = JSONObject(Native.restore(dataDir().path, archive.path, passphrase))
             if (out.has("error")) {
-                runOnUiThread { summary.text = "Restore failed: ${out.getString("error")}" }
+                runOnUiThread {
+                    summary.text = "Restore failed: ${out.getString("error")}"
+                    cancel.isEnabled = true
+                }
             } else {
                 runOnUiThread { leave() }
             }
@@ -138,6 +147,7 @@ class RestoreActivity : Activity() {
     /** Debug build only: inspect and replace at once with [passphrase], then back to the app. */
     private fun auto(passphrase: String) {
         thread(name = "restore-auto") {
+            clearInspectLeftovers()
             val inspected = JSONObject(Native.inspectArchive(archive.path, passphrase))
             val out = if (inspected.has("error")) inspected
             else JSONObject(Native.restore(dataDir().path, archive.path, passphrase))
@@ -153,8 +163,16 @@ class RestoreActivity : Activity() {
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        finishAndRemoveTask()
+        finish()
         Process.killProcess(Process.myPid())
+    }
+
+    /**
+     * Deletes `cacheDir/pidroid-inspect-*` dirs an earlier inspect left behind (say this process
+     * was killed mid-inspect); `inspectArchive` stages there (TMPDIR = cacheDir).
+     */
+    private fun clearInspectLeftovers() {
+        cacheDir.listFiles { f -> f.name.startsWith("pidroid-inspect-") }?.forEach { it.deleteRecursively() }
     }
 
     /** The data dir (this process never inits the core; `Core.dataDir` only names the path). */

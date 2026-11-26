@@ -164,7 +164,12 @@ class MainActivity : Activity() {
     private fun restore(uri: android.net.Uri) {
         offMain {
             val copy = File(cacheDir, "restore.age")
-            contentResolver.openInputStream(uri)!!.use { i -> copy.outputStream().use { i.copyTo(it) } }
+            try {
+                contentResolver.openInputStream(uri)!!.use { i -> copy.outputStream().use { i.copyTo(it) } }
+            } catch (e: Throwable) {
+                copy.delete() // no partial copy left behind
+                throw e
+            }
             Restore.begin(this, copy)
             "restoring"
         }
