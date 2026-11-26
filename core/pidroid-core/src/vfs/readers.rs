@@ -1,6 +1,7 @@
 //! The VFS handle table: binary readers and watches ([`super::watch`]), sharing one cap of
 //! [`MAX_VFS_HANDLES`]. A reader holds its open [`File`], so it keeps reading the file it opened
-//! even after its path is renamed or replaced.
+//! even after its path is renamed or replaced. A `/shared` reader holds the whole file, read at
+//! open (at most [`MAX_SHARED_READ`](super::shared::MAX_SHARED_READ) bytes).
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -11,7 +12,9 @@ use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
 use super::watch::Watch;
-use super::{bool_arg, call_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
+use super::{
+    bool_arg, call_arg, file_info, shared, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES,
+};
 use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
 use crate::runtime::MAX_CALL_BYTES;
@@ -22,8 +25,16 @@ const MAX_READ_CHUNK: u64 = MAX_CALL_BYTES as u64;
 
 /// An open regular file and the VFS path it was opened at.
 pub(crate) struct Reader {
-    file: Arc<File>,
+    content: Content,
     vfs: String,
+}
+
+/// What a reader reads.
+#[derive(Clone)]
+enum Content {
+    File(Arc<File>),
+    /// A `/shared` file's bytes and mtime.
+    Memory(Arc<Vec<u8>>, u64),
 }
 
 pub(crate) enum Handle {
@@ -52,10 +63,10 @@ impl Handles {
         Ok(self.next)
     }
 
-    /// The open file and VFS path of reader `id`; `invalid` once it is closed.
-    fn reader(&self, id: u64) -> Result<(Arc<File>, String), FsError> {
+    /// The content and VFS path of reader `id`; `invalid` once it is closed.
+    fn reader(&self, id: u64) -> Result<(Content, String), FsError> {
         match self.map.get(&id) {
-            Some(Handle::Reader(r)) => Ok((r.file.clone(), r.vfs.clone())),
+            Some(Handle::Reader(r)) => Ok((r.content.clone(), r.vfs.clone())),
             _ => Err(FsError::invalid(format!("reader {id} is closed"))),
         }
     }
@@ -65,7 +76,15 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Every symlink is refused, so `noFollow` (refuse a final symlink) always holds.
     let _no_follow = bool_arg(args, "noFollow");
     let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
-    let file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
+    if r.shared().is_some() {
+        let (bytes, mtime_ms) = shared::read(vfs, &r)?;
+        let id = vfs.handles().insert(Handle::Reader(Reader {
+            content: Content::Memory(Arc::new(bytes), mtime_ms),
+            vfs: r.vfs,
+        }))?;
+        return Ok(json!({ "id": id }));
+    }
+    let file = open_nofollow(OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
     let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
     if meta.is_dir() {
         return Err(FsError::new(
@@ -77,23 +96,41 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         return Err(FsError::invalid(format!("{}: not a regular file", r.vfs)));
     }
     let id = vfs.handles().insert(Handle::Reader(Reader {
-        file: Arc::new(file),
+        content: Content::File(Arc::new(file)),
         vfs: r.vfs,
     }))?;
     Ok(json!({ "id": id }))
 }
 
 pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let (file, path) = vfs.handles().reader(uint_arg(args, "id")?)?;
-    let meta = file.metadata().map_err(|e| FsError::io(&path, &e))?;
-    file_info(&path, &meta)
+    match vfs.handles().reader(uint_arg(args, "id")?)? {
+        (Content::File(file), path) => {
+            let meta = file.metadata().map_err(|e| FsError::io(&path, &e))?;
+            file_info(&path, &meta)
+        }
+        (Content::Memory(bytes, mtime_ms), path) => {
+            Ok(shared::reader_info(&path, bytes.len(), mtime_ms))
+        }
+    }
 }
 
 pub(super) fn read(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let id = uint_arg(args, "id")?;
     let (offset, length) = (uint_arg(args, "offset")?, uint_arg(args, "length")?);
     // Not holding the table lock while reading.
-    let (file, path) = vfs.handles().reader(id)?;
+    let (file, path) = match vfs.handles().reader(id)? {
+        (Content::File(file), path) => (file, path),
+        (Content::Memory(bytes, _), _) => {
+            let start = usize::try_from(offset)
+                .unwrap_or(usize::MAX)
+                .min(bytes.len());
+            let want = usize::try_from(length.min(MAX_READ_CHUNK)).unwrap_or(usize::MAX);
+            let end = start.saturating_add(want).min(bytes.len());
+            return bufs
+                .attach(bytes[start..end].to_vec())
+                .map_err(|e| FsError::invalid(e.to_string()));
+        }
+    };
     let size = file.metadata().map_err(|e| FsError::io(&path, &e))?.len();
     // A short read is fine: callers read again for the rest.
     let want = length.min(MAX_READ_CHUNK).min(size.saturating_sub(offset));

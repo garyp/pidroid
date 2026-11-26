@@ -58,7 +58,7 @@ use crate::runtime::{
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
-use crate::vfs::{Vfs, WatchBackend};
+use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 /// The agent bundle, embedded at build time from the checked copy `build.rs` writes to `OUT_DIR`.
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
@@ -191,6 +191,9 @@ pub struct AgentConfig {
     /// How long [`Agent::close`] waits for the harness to close before it stops the runtime
     /// anyway and returns [`AgentError::CloseTimeout`] (default 10 s).
     pub close_timeout: Duration,
+    /// The provider of `/shared` (the user's picked document trees); `None` (the default)
+    /// leaves `/shared` out of the VFS.
+    pub shared: Option<Arc<dyn SharedFs>>,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -215,6 +218,7 @@ impl AgentConfig {
             clock: Arc::new(SystemClock),
             storage_backoff: STORAGE_BACKOFF,
             close_timeout: CLOSE_TIMEOUT,
+            shared: None,
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -348,6 +352,7 @@ struct Settings {
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
+    shared: Option<Arc<dyn SharedFs>>,
 }
 
 /// One runtime and the host services it uses.
@@ -428,6 +433,7 @@ impl Agent {
             storage_backoff: cfg.storage_backoff,
             close_timeout: cfg.close_timeout,
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
+            shared: cfg.shared,
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -882,6 +888,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         settings.data_dir.clone(),
         settings.broker.clone(),
         settings.watch_backend,
+        settings.shared.clone(),
     );
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());

@@ -184,7 +184,8 @@
         "/files",
         "/inbox",
         "/workspace",
-        "/extensions"
+        "/extensions",
+        "/shared"
       ]
     },
     "FsOp": {

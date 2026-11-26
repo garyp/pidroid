@@ -38,7 +38,7 @@ export function declarationOf(tool: string): Declaration | undefined {
   return declarations.get(tool);
 }
 
-const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions"] as const;
+const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared"] as const;
 
 /** `fs:<mount>:<op>` for the call's `path` argument, resolved as the upstream tool resolves it. */
 function fsPath(op: "read" | "write"): Declare {

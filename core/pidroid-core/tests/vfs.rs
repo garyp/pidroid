@@ -3,13 +3,15 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::{end_task, lease, test_config};
-use pidroid_core::agent::Agent;
+use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
+use pidroid_core::vfs::DirSharedFs;
 use serde_json::{json, Value};
 
 /// No request reaches it; these agents never make a model call.
@@ -27,9 +29,14 @@ impl Fixture {
 
     /// A fixture whose watches poll (`debug_watch_polling`) instead of using OS events.
     async fn with_polling(polling: bool) -> Self {
+        Self::with_config(|cfg| cfg.debug_watch_polling = polling).await
+    }
+
+    /// A fixture whose config `edit` adjusts first.
+    async fn with_config(edit: impl FnOnce(&mut AgentConfig)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = test_config(dir.path(), NO_SERVER);
-        cfg.debug_watch_polling = polling;
+        edit(&mut cfg);
         let agent = Agent::start(cfg).await.unwrap();
         Self { dir, agent }
     }
@@ -1089,4 +1096,352 @@ async fn json_ops_refuse_buffers() {
             .unwrap_err();
         assert!(err.starts_with("BadHandle:"), "{name}: {err}");
     }
+}
+
+// ---- /shared (plan 1b Task 4) ----
+
+/// An agent whose `/shared` has one tree, `docs`, backed by a [`DirSharedFs`] over a directory.
+struct Shared {
+    f: Fixture,
+    fs: Arc<DirSharedFs>,
+    /// The on-disk directory of tree `docs`.
+    docs: PathBuf,
+    _tree_dir: tempfile::TempDir,
+}
+
+impl Shared {
+    async fn new() -> Self {
+        let tree_dir = tempfile::tempdir().unwrap();
+        let docs = tree_dir.path().join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let fs = Arc::new(DirSharedFs::new());
+        fs.add_tree("docs", docs.clone());
+        let provider = fs.clone();
+        let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
+        Self {
+            f,
+            fs,
+            docs,
+            _tree_dir: tree_dir,
+        }
+    }
+
+    /// An `Always` grant of `fs:/shared:<op>` with `mode` on `target`.
+    fn grant(&self, op: FsOp, target: Target, mode: Mode) {
+        self.f
+            .agent
+            .grants()
+            .set(GrantSpec {
+                capability: Capability::Fs {
+                    mount: Mount::Shared,
+                    op,
+                },
+                target,
+                mode,
+                scope: GrantScope::Always,
+            })
+            .unwrap();
+    }
+}
+
+/// `(name, kind)` of each entry of a `vfs_list` result.
+fn names_kinds(v: &Value) -> Vec<(String, String)> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().to_string(),
+                e["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn shared_lists_trees() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared"), Mode::Allow);
+    let trees =
+        s.f.call("vfs_list", json!({"path": "/shared"}))
+            .await
+            .unwrap();
+    assert_eq!(names_kinds(&trees), [("docs".into(), "directory".into())]);
+    assert_eq!(trees[0]["path"], "/shared/docs");
+    let root = s.f.call("vfs_list", json!({"path": "/"})).await.unwrap();
+    assert!(names_kinds(&root).contains(&("shared".into(), "directory".into())));
+    std::fs::write(s.docs.join("a.txt"), b"abc").unwrap();
+    let docs =
+        s.f.call("vfs_list", json!({"path": "/shared/docs"}))
+            .await
+            .unwrap();
+    assert_eq!(names_kinds(&docs), [("a.txt".into(), "file".into())]);
+    assert_eq!(docs[0]["size"], 3);
+    let info =
+        s.f.call("vfs_info", json!({"path": "/shared/docs/a.txt"}))
+            .await
+            .unwrap();
+    assert_eq!(info["path"], "/shared/docs/a.txt");
+    assert_eq!(info["kind"], "file");
+    assert_eq!(
+        s.f.call("vfs_exists", json!({"path": "/shared/docs/zz"}))
+            .await
+            .unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        s.f.call("vfs_canonical", json!({"path": "/shared/docs/./a.txt"}))
+            .await
+            .unwrap(),
+        json!("/shared/docs/a.txt")
+    );
+
+    // Without a provider, `/shared` does not exist.
+    let f = Fixture::new().await;
+    let root = f.call("vfs_list", json!({"path": "/"})).await.unwrap();
+    assert!(
+        !names_kinds(&root).iter().any(|(n, _)| n == "shared"),
+        "{root}"
+    );
+    assert_err(
+        f.call("vfs_list", json!({"path": "/shared"})).await,
+        "not_found",
+        "",
+    );
+    assert_eq!(
+        f.call("vfs_exists", json!({"path": "/shared/docs"}))
+            .await
+            .unwrap(),
+        json!(false)
+    );
+}
+
+#[tokio::test]
+async fn shared_read_needs_grant_or_prefix() {
+    let s = Shared::new().await;
+    std::fs::write(s.docs.join("a.txt"), b"hello").unwrap();
+    assert_err(
+        s.f.read("/shared/docs/a.txt").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/shared:read",
+    );
+    // What picking a tree mints.
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    assert_eq!(s.f.read("/shared/docs/a.txt").await.unwrap(), b"hello");
+    let id =
+        s.f.call(
+            "vfs_open_reader",
+            json!({"path": "/shared/docs/a.txt", "noFollow": false}),
+        )
+        .await
+        .unwrap()["id"]
+            .clone();
+    let info =
+        s.f.call("vfs_reader_info", json!({ "id": id }))
+            .await
+            .unwrap();
+    assert_eq!(info["size"], 5);
+    assert_eq!(
+        s.f.reader_read(&id, json!(1), json!(3)).await.unwrap(),
+        b"ell"
+    );
+    assert_err(
+        s.f.read("/shared/other/x").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/shared:read",
+    );
+    assert_err(s.f.read("/shared/docs").await, "is_directory", "");
+}
+
+#[tokio::test]
+async fn shared_write_mkdir_remove() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    for path in ["/shared/docs/d", "/shared/docs/d/b.txt"] {
+        lease(
+            &s.f.agent,
+            "t1",
+            json!({"kind": "fs", "mount": "/shared", "op": "write", "path": path}),
+        )
+        .await;
+    }
+    s.f.call("vfs_mkdir", json!({"path": "/shared/docs/d", "call": "t1"}))
+        .await
+        .unwrap();
+    let args = json!({"path": "/shared/docs/d/b.txt", "data": {"$buf": 0}, "call": "t1"});
+    s.f.call_bufs("vfs_write", args.clone(), vec![b"one".to_vec()])
+        .await
+        .unwrap();
+    // Create or replace.
+    s.f.call_bufs("vfs_write", args, vec![b"two".to_vec()])
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(s.docs.join("d/b.txt")).unwrap(), b"two");
+    assert_eq!(s.f.read("/shared/docs/d/b.txt").await.unwrap(), b"two");
+    // A write without `call` asks.
+    assert_err(
+        s.f.write("/shared/docs/d/b.txt", b"x").await,
+        "permission_denied",
+        "CapabilityRequired: fs:/shared:write",
+    );
+    assert_err(
+        s.f.call(
+            "vfs_remove",
+            json!({"path": "/shared/docs/d", "recursive": false, "call": "t1"}),
+        )
+        .await,
+        "is_directory",
+        "",
+    );
+    s.f.call(
+        "vfs_remove",
+        json!({"path": "/shared/docs/d", "recursive": true, "call": "t1"}),
+    )
+    .await
+    .unwrap();
+    assert!(!s.docs.join("d").exists());
+    // A missing parent is not created.
+    s.grant(FsOp::Write, prefix("/shared/docs"), Mode::Allow);
+    assert_err(
+        s.f.write("/shared/docs/d/b.txt", b"x").await,
+        "not_found",
+        "",
+    );
+    // Trees are the user's to add and forget.
+    s.grant(FsOp::Write, prefix("/shared"), Mode::Allow);
+    for path in ["/shared/docs", "/shared"] {
+        assert_err(
+            s.f.call("vfs_remove", json!({"path": path, "recursive": true}))
+                .await,
+            "permission_denied",
+            "",
+        );
+    }
+    assert_err(
+        s.f.call("vfs_mkdir", json!({"path": "/shared/new"})).await,
+        "permission_denied",
+        "",
+    );
+    assert_err(s.f.write("/shared/x", b"x").await, "permission_denied", "");
+    s.f.call(
+        "vfs_mkdir",
+        json!({"path": "/shared/docs", "recursive": true}),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn shared_unsupported_ops() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    s.grant(FsOp::Write, prefix("/shared/docs"), Mode::Allow);
+    std::fs::write(s.docs.join("a.txt"), b"a").unwrap();
+    let not_supported = |res: Result<Value, (String, String)>| assert_err(res, "not_supported", "");
+    not_supported(
+        s.f.call(
+            "vfs_rename",
+            json!({"from": "/shared/docs/a.txt", "to": "/shared/docs/b.txt"}),
+        )
+        .await,
+    );
+    not_supported(
+        s.f.call(
+            "vfs_rename",
+            json!({"from": "/workspace/a", "to": "/shared/docs/b.txt"}),
+        )
+        .await,
+    );
+    not_supported(
+        s.f.call(
+            "vfs_truncate",
+            json!({"path": "/shared/docs/a.txt", "size": 0}),
+        )
+        .await,
+    );
+    not_supported(
+        s.f.call("vfs_flush", json!({"path": "/shared/docs/a.txt"}))
+            .await,
+    );
+    not_supported(
+        s.f.call("vfs_list_files", json!({"path": "/shared/docs"}))
+            .await,
+    );
+    not_supported(
+        s.f.call("vfs_watch", json!({"targets": [{"path": "/shared/docs"}]}))
+            .await,
+    );
+    not_supported(s.f.write_with("/shared/docs/a.txt", b"b", true).await);
+    assert_eq!(std::fs::read(s.docs.join("a.txt")).unwrap(), b"a");
+}
+
+#[tokio::test]
+async fn shared_escape_refused() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    std::fs::write(s.f.vfs_dir().join("files/x"), b"files").unwrap();
+    // Lexically `/files/x`: decided as `/files`, which a deny covers, never by the tree's grant.
+    s.f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Files,
+            Target::Any,
+            Mode::Deny,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    assert_err(
+        s.f.read("/shared/docs/../../files/x").await,
+        "permission_denied",
+        "CapabilityDenied: fs:/files:read",
+    );
+    // Encoded dots are a literal name.
+    std::fs::write(s.docs.join("%2e%2e"), b"dots").unwrap();
+    assert_eq!(s.f.read("/shared/docs/%2e%2e").await.unwrap(), b"dots");
+    // A symlink inside the tree is refused, as on every mount.
+    std::os::unix::fs::symlink(s.f.vfs_dir().join("files"), s.docs.join("out")).unwrap();
+    assert_err(
+        s.f.read("/shared/docs/out/x").await,
+        "permission_denied",
+        "",
+    );
+    assert_err(
+        s.f.call("vfs_list", json!({"path": "/shared/docs/out"}))
+            .await,
+        "permission_denied",
+        "",
+    );
+}
+
+/// Review Focus 5: a duplicate display name is refused, never resolved to the first match, and
+/// a document deleted outside the app is `not_found`.
+#[tokio::test]
+async fn shared_ambiguous_and_missing() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    std::fs::write(s.docs.join("dup.txt"), b"one").unwrap();
+    std::fs::write(s.docs.join("gone.txt"), b"two").unwrap();
+    s.fs.debug_duplicate("docs", "", "dup.txt");
+    let listed =
+        s.f.call("vfs_list", json!({"path": "/shared/docs"}))
+            .await
+            .unwrap();
+    assert_eq!(
+        names_kinds(&listed)
+            .iter()
+            .filter(|(n, _)| n == "dup.txt")
+            .count(),
+        2
+    );
+    let (code, message) = s.f.read("/shared/docs/dup.txt").await.unwrap_err();
+    assert_eq!(code, "invalid");
+    assert!(message.contains("ambiguous"), "{message}");
+    assert_err(
+        s.f.call("vfs_info", json!({"path": "/shared/docs/dup.txt"}))
+            .await,
+        "invalid",
+        "",
+    );
+    std::fs::remove_file(s.docs.join("gone.txt")).unwrap();
+    assert_err(s.f.read("/shared/docs/gone.txt").await, "not_found", "");
 }

@@ -12,7 +12,9 @@ const MAX_PATH_BYTES: usize = 4096;
 /// Longest segment, in bytes.
 const MAX_SEGMENT_BYTES: usize = 255;
 
-pub(crate) const MOUNTS: [Mount; 4] = [
+/// The mounts with a directory under `<data>/vfs`. `/shared` is served by a
+/// [`SharedFs`](super::SharedFs) provider instead.
+pub(crate) const DISK_MOUNTS: [Mount; 4] = [
     Mount::Files,
     Mount::Inbox,
     Mount::Workspace,
@@ -50,12 +52,13 @@ pub(crate) fn normalize_lexical(vfs_path: &str) -> Result<String, FsError> {
 }
 
 /// The mount and normalized VFS path of `vfs_path`. The root itself and anything outside the
-/// four mounts are `invalid`.
+/// mounts are `invalid`.
 pub(crate) fn normalize(vfs_path: &str) -> Result<(Mount, String), FsError> {
     let path = normalize_lexical(vfs_path)?;
     let first = path[1..].split('/').next().unwrap_or_default();
-    MOUNTS
+    DISK_MOUNTS
         .into_iter()
+        .chain([Mount::Shared])
         .find(|m| &m.as_str()[1..] == first)
         .map(|m| (m, path.clone()))
         .ok_or_else(|| FsError::invalid(format!("not inside a mount: {vfs_path:?}")))
@@ -108,6 +111,11 @@ mod tests {
         assert_eq!(ok("/files//a/"), "/files/a");
         assert_eq!(ok("/workspace/./a/../b"), "/workspace/b");
         assert_eq!(normalize("/workspace").unwrap().0, Mount::Workspace);
+        assert_eq!(
+            normalize("/shared/t/../../files/x").unwrap(),
+            (Mount::Files, "/files/x".to_string())
+        );
+        assert_eq!(normalize("/shared/t/%2e%2e").unwrap().1, "/shared/t/%2e%2e");
         for bad in [
             "/files/../policy",
             "/../x",

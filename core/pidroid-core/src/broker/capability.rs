@@ -24,6 +24,9 @@ pub enum Mount {
     Inbox,
     Workspace,
     Extensions,
+    /// The user's picked document trees (spec §7.4), served by a
+    /// [`SharedFs`](crate::vfs::SharedFs) provider; nothing of it is on disk under `<data>`.
+    Shared,
 }
 
 impl Mount {
@@ -33,13 +36,20 @@ impl Mount {
             Self::Inbox => "/inbox",
             Self::Workspace => "/workspace",
             Self::Extensions => "/extensions",
+            Self::Shared => "/shared",
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
-        [Self::Files, Self::Inbox, Self::Workspace, Self::Extensions]
-            .into_iter()
-            .find(|m| m.as_str() == s)
+        [
+            Self::Files,
+            Self::Inbox,
+            Self::Workspace,
+            Self::Extensions,
+            Self::Shared,
+        ]
+        .into_iter()
+        .find(|m| m.as_str() == s)
     }
 }
 
@@ -388,6 +398,7 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                     wire::Mount::Inbox => Mount::Inbox,
                     wire::Mount::Workspace => Mount::Workspace,
                     wire::Mount::Extensions => Mount::Extensions,
+                    wire::Mount::Shared => Mount::Shared,
                 };
                 let op = match op {
                     wire::FsOp::Read => FsOp::Read,
@@ -487,7 +498,7 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
             (Mount::Workspace, _) | (Mount::Files, FsOp::Read) | (Mount::Inbox, FsOp::Read) => {
                 Allow
             }
-            (Mount::Files, FsOp::Write) => Ask,
+            (Mount::Files, FsOp::Write) | (Mount::Shared, _) => Ask,
             (Mount::Inbox, FsOp::Write) | (Mount::Extensions, _) => Deny,
         },
         Capability::Net { .. } => Ask,
