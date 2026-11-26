@@ -101,7 +101,7 @@ Add them exactly, the same way as Phase 0's pins.
 | `ignore` | 0.4.35 | `listFiles` gitignore semantics (Task 10) |
 | `typify` | 0.10.1 | default features (`import_types!` macro); Rust half of spec §14 "JSON-Schema code generators" (Task 7) |
 | `proptest` | 1.12.0 | dev only; the property tests of spec §10 |
-| `notify` | 9.0.0 (latest stable, 2026-11-21; MSRV 1.91) | `default-features = false`; inotify watching of the app-private mounts (Revision 1, R6) |
+| `notify` | 8.2.2 (latest stable 8.x; Ruling X2) | `default-features = false`; inotify watching of the app-private mounts (Revision 1, R6) |
 | `@earendil-works/pi-schema` | 1.6.0 | direct runtime-js dep for `defineSignal` schemas (already transitive) |
 | `json-schema-to-typescript` | 16.0.0 | runtime-js dev dep; TS half of the code generators (Task 7) |
 
