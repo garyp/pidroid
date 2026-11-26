@@ -1,1 +1,1 @@
-{ "kind": "fs", "mount": "/shared", "op": "read", "path": "/shared/a.md" }
+{ "kind": "fs", "mount": "/sdcard", "op": "read", "path": "/sdcard/a.md" }

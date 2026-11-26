@@ -238,7 +238,7 @@ fn display_parse_roundtrip() {
     for bad in [
         "",
         "core:",
-        "fs:/shared:read",
+        "fs:/sdcard:read",
         "fs:/files:delete",
         "net:ftp://a.example",
         "net:https://a.example/path",
@@ -367,4 +367,25 @@ fn conversion_refuses_trailing_dot_userinfo_and_control_chars() {
 fn surface_extra_fields_are_ignored() {
     let r = convert(r#"{"kind":"surface","extra":true}"#).unwrap();
     assert_eq!(*r.capability(), Capability::Surface);
+}
+
+/// `/shared` (plan 1b Task 4): both fs capabilities parse, round-trip and default to ask.
+#[test]
+fn shared_capabilities_parse_and_ask() {
+    for (name, op) in [
+        ("fs:/shared:read", FsOp::Read),
+        ("fs:/shared:write", FsOp::Write),
+    ] {
+        let cap = fs(Mount::Shared, op);
+        assert_eq!(
+            parse_capability(name).unwrap(),
+            ParsedCapability::Capability(cap.clone())
+        );
+        assert_eq!(cap.to_string(), name);
+        assert_eq!(default_mode(&cap, &defaults()), Mode::Ask);
+    }
+    let r =
+        convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/shared/docs/a"}"#).unwrap();
+    assert_eq!(*r.capability(), fs(Mount::Shared, FsOp::Read));
+    assert!(convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/files/a"}"#).is_err());
 }

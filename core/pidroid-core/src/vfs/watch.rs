@@ -786,7 +786,7 @@ fn recheck(vfs: &Vfs, t: &Target, call: Option<&str>) -> Result<(), FsError> {
     let r = Resolved {
         mount: t.mount,
         vfs: t.vfs.clone(),
-        disk: t.mount_root.join(&t.rel),
+        at: super::At::Disk(t.mount_root.join(&t.rel)),
     };
     vfs.authorize(&r, FsOp::Read, call)
 }
@@ -830,6 +830,7 @@ fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
             Some(_) => return Err(FsError::invalid("exclude.names must be an array of names")),
         };
         let r = vfs.resolve_unchecked(str_arg(t, "path")?)?;
+        r.disk()?;
         out.push(Target {
             mount: r.mount,
             mount_root: vfs.mount_root(r.mount),

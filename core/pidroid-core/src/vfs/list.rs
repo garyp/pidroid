@@ -240,7 +240,8 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         ));
     }
     let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
-    let meta = std::fs::symlink_metadata(&r.disk).map_err(|e| FsError::io(&r.vfs, &e))?;
+    let disk = r.disk()?;
+    let meta = std::fs::symlink_metadata(disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     if !meta.is_dir() {
         return Err(FsError::new(
             "not_directory",
@@ -271,6 +272,6 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         bytes: 0,
         truncated: false,
     };
-    walk.walk(&r.disk, "");
+    walk.walk(disk, "");
     Ok(json!({ "entries": walk.entries, "truncated": walk.truncated }))
 }

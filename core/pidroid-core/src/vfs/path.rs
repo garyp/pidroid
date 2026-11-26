@@ -12,7 +12,9 @@ const MAX_PATH_BYTES: usize = 4096;
 /// Longest segment, in bytes.
 const MAX_SEGMENT_BYTES: usize = 255;
 
-pub(crate) const MOUNTS: [Mount; 4] = [
+/// The mounts with a directory under `<data>/vfs`. `/shared` is served by a
+/// [`SharedFs`](super::SharedFs) provider instead.
+pub(crate) const DISK_MOUNTS: [Mount; 4] = [
     Mount::Files,
     Mount::Inbox,
     Mount::Workspace,
@@ -49,13 +51,25 @@ pub(crate) fn normalize_lexical(vfs_path: &str) -> Result<String, FsError> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+/// Whether `seg` can be one VFS path segment: not empty, `.` or `..`, at most 255 bytes,
+/// without `/`, NUL or a [card-unsafe](crate::broker::capability::card_unsafe) character
+/// (control, Unicode format (Cf), line or paragraph separator), which no fs capability
+/// request would accept.
+pub(crate) fn valid_segment(seg: &str) -> bool {
+    !matches!(seg, "" | "." | "..")
+        && seg.len() <= MAX_SEGMENT_BYTES
+        && !seg.contains(['/', '\0'])
+        && !seg.chars().any(crate::broker::capability::card_unsafe)
+}
+
 /// The mount and normalized VFS path of `vfs_path`. The root itself and anything outside the
-/// four mounts are `invalid`.
+/// mounts are `invalid`.
 pub(crate) fn normalize(vfs_path: &str) -> Result<(Mount, String), FsError> {
     let path = normalize_lexical(vfs_path)?;
     let first = path[1..].split('/').next().unwrap_or_default();
-    MOUNTS
+    DISK_MOUNTS
         .into_iter()
+        .chain([Mount::Shared])
         .find(|m| &m.as_str()[1..] == first)
         .map(|m| (m, path.clone()))
         .ok_or_else(|| FsError::invalid(format!("not inside a mount: {vfs_path:?}")))
@@ -108,6 +122,11 @@ mod tests {
         assert_eq!(ok("/files//a/"), "/files/a");
         assert_eq!(ok("/workspace/./a/../b"), "/workspace/b");
         assert_eq!(normalize("/workspace").unwrap().0, Mount::Workspace);
+        assert_eq!(
+            normalize("/shared/t/../../files/x").unwrap(),
+            (Mount::Files, "/files/x".to_string())
+        );
+        assert_eq!(normalize("/shared/t/%2e%2e").unwrap().1, "/shared/t/%2e%2e");
         for bad in [
             "/files/../policy",
             "/../x",
@@ -122,6 +141,26 @@ mod tests {
         assert_eq!(normalize_lexical("/").unwrap(), "/");
         assert!(normalize(&format!("/files/{}", "a".repeat(255))).is_ok());
         assert!(normalize(&format!("/files/{}", "a".repeat(256))).is_err());
+    }
+
+    #[test]
+    fn valid_segment_rules() {
+        for ok in ["a", "%2e%2e", "\u{e9}t\u{e9}", "...", &"a".repeat(255)] {
+            assert!(valid_segment(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\0b",
+            "a\u{202e}b",
+            "a\u{200b}",
+            "a\nb",
+            &"a".repeat(256),
+        ] {
+            assert!(!valid_segment(bad), "{bad:?}");
+        }
     }
 
     #[test]

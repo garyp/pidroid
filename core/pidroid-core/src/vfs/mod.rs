@@ -1,4 +1,5 @@
-//! The VFS (spec §7.4): four mounts under `<data>/vfs/`, canonical paths and fs grants.
+//! The VFS (spec §7.4): four mounts under `<data>/vfs/`, `/shared` over a [`SharedFs`]
+//! provider ([`shared`]), canonical paths and fs grants.
 //!
 //! Every host function takes absolute VFS paths (JS resolves `cwd` first) and returns Durable's
 //! `Result` shape: `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}`, with
@@ -15,12 +16,14 @@
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
 //!
 //! `vfs_mkdir` of an existing directory with `recursive` needs only read. At `/`, `vfs_list`
-//! lists the four mounts as synthetic directories; `vfs_list_files` there is `not_supported`.
+//! lists the mounts as synthetic directories (`/shared` only with a provider; without one it
+//! does not exist); `vfs_list_files` there is `not_supported`.
 
 mod list;
 mod ops;
 mod path;
 mod readers;
+mod shared;
 mod watch;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +40,11 @@ use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
+pub use readers::MAX_SHARED_READER_BYTES;
+#[cfg(feature = "test-hooks")]
+pub use shared::DirSharedFs;
+use shared::SharedAt;
+pub use shared::{SharedEntry, SharedFs, SharedKind, SharedStat};
 pub use watch::MAX_WATCH_ENTRIES;
 
 /// How `vfs_watch` finds changes: OS events (`notify`; inotify on Linux and Android), or
@@ -75,6 +83,14 @@ impl FsError {
         Self::new("permission_denied", message)
     }
 
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+        Self::new("not_found", message)
+    }
+
+    pub(crate) fn not_supported(message: impl Into<String>) -> Self {
+        Self::new("not_supported", message)
+    }
+
     /// Maps a host OS error on `what` (a VFS path) to `not_found`, `is_directory`,
     /// `not_directory` or `unknown`.
     pub(crate) fn io(what: &str, e: &std::io::Error) -> Self {
@@ -94,17 +110,45 @@ impl FsError {
     }
 }
 
-/// A resolved VFS path: its mount, normalized VFS path and on-disk path.
+/// Where a resolved path points.
+pub(crate) enum At {
+    /// On disk, under one of the four disk mounts.
+    Disk(PathBuf),
+    /// In `/shared`, served by the provider.
+    Shared(SharedAt),
+}
+
+/// A resolved VFS path: its mount, normalized VFS path and location.
 pub(crate) struct Resolved {
     pub mount: Mount,
     pub vfs: String,
-    pub disk: PathBuf,
+    pub at: At,
 }
 
 impl Resolved {
     /// Whether this is the mount's root directory.
     pub fn is_mount_root(&self) -> bool {
         self.vfs == self.mount.as_str()
+    }
+
+    /// The on-disk path; a `/shared` path is `not_supported` (the operations `/shared` serves
+    /// check [`Resolved::shared`] first).
+    pub fn disk(&self) -> Result<&Path, FsError> {
+        match &self.at {
+            At::Disk(p) => Ok(p),
+            At::Shared(_) => Err(FsError::not_supported(format!(
+                "{}: not supported on /shared",
+                self.vfs
+            ))),
+        }
+    }
+
+    /// The `/shared` location, if this is a `/shared` path.
+    pub fn shared(&self) -> Option<&SharedAt> {
+        match &self.at {
+            At::Shared(s) => Some(s),
+            At::Disk(_) => None,
+        }
     }
 }
 
@@ -114,6 +158,8 @@ pub struct Vfs {
     broker: Arc<Broker>,
     handles: Mutex<Handles>,
     watch_backend: WatchBackend,
+    /// The provider of `/shared`; without one `/shared` does not exist.
+    shared: Option<Arc<dyn SharedFs>>,
     /// The data directory's lock, held until the last owner of this VFS (an in-flight
     /// blocking closure included) is gone.
     _data_dir: Option<Arc<DataDir>>,
@@ -123,7 +169,7 @@ impl Vfs {
     /// A VFS over the mount directories under `root`, creating any that are missing, whose
     /// watches use `watch_backend`.
     pub fn new(root: PathBuf, broker: Arc<Broker>, watch_backend: WatchBackend) -> Arc<Self> {
-        for m in path::MOUNTS {
+        for m in path::DISK_MOUNTS {
             let dir = root.join(&m.as_str()[1..]);
             if let Err(e) = std::fs::create_dir_all(&dir) {
                 log::error!(target: "pidroid::vfs", "cannot create {}: {e}", dir.display());
@@ -134,20 +180,23 @@ impl Vfs {
             broker,
             handles: Mutex::new(Handles::default()),
             watch_backend,
+            shared: None,
             _data_dir: None,
         })
     }
 
-    /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) that keeps the data directory
-    /// (and its lock) open while it lives.
+    /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) and `/shared` over `shared`
+    /// (if any), that keeps the data directory (and its lock) open while it lives.
     pub fn in_data_dir(
         data_dir: Arc<DataDir>,
         broker: Arc<Broker>,
         watch_backend: WatchBackend,
+        shared: Option<Arc<dyn SharedFs>>,
     ) -> Arc<Self> {
         let vfs = Self::new(data_dir.vfs_root(), broker, watch_backend);
         let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
         vfs._data_dir = Some(data_dir);
+        vfs.shared = shared;
         Arc::new(vfs)
     }
 
@@ -238,12 +287,20 @@ impl Vfs {
         Ok(r)
     }
 
-    /// Resolves `vfs_path` without a capability check.
+    /// Resolves `vfs_path` without a capability check. Without a provider, `/shared` paths
+    /// are `not_found`.
     pub(crate) fn resolve_unchecked(&self, vfs_path: &str) -> Result<Resolved, FsError> {
         let (mount, vfs) = normalize(vfs_path)?;
         let rel = vfs[mount.as_str().len()..].trim_start_matches('/');
-        let disk = validated_path(&self.mount_root(mount), rel)?;
-        Ok(Resolved { mount, vfs, disk })
+        let at = if mount == Mount::Shared {
+            if self.shared.is_none() {
+                return Err(FsError::not_found(format!("{vfs}: no such directory")));
+            }
+            At::Shared(SharedAt::new(rel))
+        } else {
+            At::Disk(validated_path(&self.mount_root(mount), rel)?)
+        };
+        Ok(Resolved { mount, vfs, at })
     }
 
     /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`], for tool call
