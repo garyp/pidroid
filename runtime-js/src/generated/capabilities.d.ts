@@ -1,7 +1,7 @@
 /* Generated from core/schema/capabilities.schema.json by `npm run gen:types`. Do not edit. */
 
 /**
- * A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value.
+ * A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value; of alternatives separated by " | ", the first whose fields are all given is used.
  */
 export type CapabilityRequest =
   FsRequest | NetRequest | SecretRequest | DbRequest | SurfaceRequest | DeviceRequest | ModelRequest | McpRequest;
@@ -28,7 +28,7 @@ export interface FsRequest {
   path: string;
 }
 /**
- * Connect to {origin}
+ * Make a {method} request to {url} | Connect to {origin}
  */
 export interface NetRequest {
   kind: "net";

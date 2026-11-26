@@ -108,13 +108,24 @@ fn nanos(d: Duration) -> u64 {
 impl SliceClock {
     /// Call on the actor thread: the first slice starts now.
     fn new(limits: &RuntimeLimits, trip: Arc<Tripwire>) -> Self {
-        Self(Arc::new(SliceState {
-            start_ns: AtomicU64::new(nanos(ThreadCpuClock::now())),
+        let clock = Self(Arc::new(SliceState {
+            start_ns: AtomicU64::new(0),
             limit_ns: AtomicU64::new(nanos(limits.cpu_slice)),
             slice_ns: nanos(limits.cpu_slice),
             trusted_ns: nanos(limits.trusted_load_slice),
             trip,
-        }))
+        }));
+        clock.start();
+        clock
+    }
+
+    /// The thread's CPU time in ns; a clock that cannot be read trips (fails closed).
+    fn now_ns(&self) -> Option<u64> {
+        let now = ThreadCpuClock::now().map(nanos);
+        if now.is_none() {
+            self.trip();
+        }
+        now
     }
 
     fn trip(&self) {
@@ -126,9 +137,9 @@ impl SliceClock {
     }
 
     fn start_with_limit(&self, limit_ns: u64) -> bool {
-        self.0
-            .start_ns
-            .store(nanos(ThreadCpuClock::now()), Ordering::Relaxed);
+        if let Some(now) = self.now_ns() {
+            self.0.start_ns.store(now, Ordering::Relaxed);
+        }
         self.0.limit_ns.store(limit_ns, Ordering::Relaxed);
         self.is_poisoned()
     }
@@ -152,7 +163,9 @@ impl SliceClock {
 
     /// Trips (and returns `true`) when the slice's thread CPU exceeds its limit.
     fn check(&self) -> bool {
-        let now = nanos(ThreadCpuClock::now());
+        let Some(now) = self.now_ns() else {
+            return true;
+        };
         let used = now.saturating_sub(self.0.start_ns.load(Ordering::Relaxed));
         let tripped = used > self.0.limit_ns.load(Ordering::Relaxed);
         if tripped {
@@ -224,6 +237,7 @@ impl Engine {
         if slice.start() {
             return Err(RuntimeError::CpuBudgetExceeded);
         }
+        let init_trip = trip.clone();
         ctx.async_with(async move |ctx| -> Result<(), RuntimeError> {
             let res: rquickjs::Result<()> = async {
                 if ctx.store_userdata(resume).is_err() {
@@ -236,7 +250,7 @@ impl Engine {
                 install_shims(&ctx).await
             }
             .await;
-            res.map_err(|e| js_error(&ctx, e))
+            res.map_err(|e| js_error(&ctx, e, &init_trip))
         })
         .await?;
         let engine = Self {
@@ -285,9 +299,10 @@ impl Engine {
                 Ok(false) => break,
                 Err(exc) => {
                     // `AsyncJobException` is not exported; its context is the job's context.
+                    let trip = self.trip.clone();
                     let err = exc
                         .0
-                        .with(|ctx| js_error(&ctx, rquickjs::Error::Exception))
+                        .with(move |ctx| js_error(&ctx, rquickjs::Error::Exception, &trip))
                         .await;
                     match err {
                         RuntimeError::CpuBudgetExceeded | RuntimeError::HeapExhausted => {
@@ -362,6 +377,7 @@ impl Engine {
             return Err(RuntimeError::CpuBudgetExceeded);
         }
         let key = name.clone();
+        let trip = self.trip.clone();
         let ns = self
             .ctx
             .async_with(async move |ctx| -> Result<Namespace, RuntimeError> {
@@ -371,7 +387,7 @@ impl Engine {
                     Ok(Namespace(Persistent::save(&ctx, module.namespace()?)))
                 }
                 .await;
-                res.map_err(|e| js_error(&ctx, e))
+                res.map_err(|e| js_error(&ctx, e, &trip))
             })
             .await;
         if trust == Trust::Bundled {
@@ -397,6 +413,7 @@ impl Engine {
         if self.slice.start() {
             return Err(RuntimeError::CpuBudgetExceeded);
         }
+        let trip = self.trip.clone();
         self.ctx
             .async_with(async move |ctx| -> Result<Message, RuntimeError> {
                 // Capture the whole `Send` wrapper, not just its `!Send` field.
@@ -414,7 +431,7 @@ impl Engine {
                     encode_json(&ctx, ret)
                 }
                 .await;
-                res.map_err(|e| js_error(&ctx, e))
+                res.map_err(|e| js_error(&ctx, e, &trip))
             })
             .await
     }
@@ -694,15 +711,17 @@ fn interrupted(ctx: &Ctx<'_>) -> rquickjs::Error {
     ctx.throw(exc)
 }
 
-/// QuickJS's uncatchable exception raised when the interrupt handler returns `true`.
-const INTERRUPTED: &str = "InternalError: interrupted";
-/// QuickJS's exception for an allocation that would exceed the memory limit.
-const OUT_OF_MEMORY: &str = "InternalError: out of memory";
+/// The message of QuickJS's `InternalError` for an allocation over the memory limit.
+const OUT_OF_MEMORY: &str = "out of memory";
 
 /// Converts an rquickjs error into a [`RuntimeError`], taking the pending exception if any.
-/// QuickJS's "interrupted" and "out of memory" `InternalError`s map to `CpuBudgetExceeded`
-/// and `HeapExhausted`; everything else is `Js`.
-fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> RuntimeError {
+///
+/// Limits are classified by state, never by text JS controls: an uncatchable exception (only
+/// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`. An
+/// out-of-memory `InternalError` object is `HeapExhausted`; JS could construct a lookalike,
+/// but that only poisons its own runtime, as exhausting the heap itself would. Everything
+/// else is `Js`, with the exception's text.
+fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError {
     if matches!(e, rquickjs::Error::Allocation) {
         return RuntimeError::HeapExhausted;
     }
@@ -710,13 +729,21 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error) -> RuntimeError {
         return RuntimeError::Js(e.to_string());
     }
     let exc = ctx.catch();
+    // SAFETY: `exc` is a live value of this context; this only reads a flag on the object.
+    let uncatchable = unsafe { qjs::JS_IsUncatchableError(exc.as_raw()) };
+    if uncatchable || trip.cpu_cause() {
+        return RuntimeError::CpuBudgetExceeded;
+    }
+    let oom = exc
+        .as_object()
+        .and_then(|o| Exception::from_object(o.clone()))
+        .is_some_and(|x| x.message().as_deref() == Some(OUT_OF_MEMORY));
+    if oom {
+        return RuntimeError::HeapExhausted;
+    }
     let text = match Coerced::<String>::from_js(ctx, exc) {
         Ok(s) => s.0,
         Err(_) => "<unprintable exception>".to_string(),
     };
-    match text.as_str() {
-        INTERRUPTED => RuntimeError::CpuBudgetExceeded,
-        OUT_OF_MEMORY => RuntimeError::HeapExhausted,
-        _ => RuntimeError::Js(text),
-    }
+    RuntimeError::Js(text)
 }

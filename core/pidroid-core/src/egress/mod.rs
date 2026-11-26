@@ -58,6 +58,14 @@
 //! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
 //! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
 //!
+//! **Residual risk: response bodies are not scrubbed.** Secret values are removed from the
+//! URL, headers and error messages returned to JS, but response body chunks are passed through
+//! as sent. An origin a secret is bound to that echoes a request header back in its body (a
+//! debugging endpoint, say) would hand the key to JS. The same holds for the error text of a
+//! model response (Durable's `model_error`), which is the provider's body. Bind secrets only
+//! to origins trusted not to reflect them; scrubbing bodies would need a streaming matcher
+//! across chunk boundaries and is not done.
+//!
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
 

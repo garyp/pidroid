@@ -18,6 +18,8 @@ use crate::runtime::{json_host_fn, HostFn, HostTable};
 const MAX_PENDING: i64 = 100;
 /// `agent_says` is cut to this many characters.
 const MAX_AGENT_SAYS: usize = 500;
+/// The tool name on an approval card is cut to this many characters.
+const MAX_TOOL_NAME: usize = 64;
 
 /// `"apr_"` and the first 16 hex digits of `sha256(task_id ‖ request JSON ‖ attempt)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -486,8 +488,16 @@ impl Broker {
     /// `ask` (with the approval id), or `invalid` (with why) for a request that does not
     /// validate, which creates no approval.
     fn check_json(&self, json: &str) -> Result<Value, String> {
-        let args: CheckArgs = serde_json::from_str(json)
+        let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
+        // The tool name is shown on the approval card: no control characters, bounded length.
+        if args.tool.chars().any(char::is_control) {
+            return Ok(json!({
+                "verdict": "invalid",
+                "detail": "tool name contains control characters",
+            }));
+        }
+        args.tool = args.tool.chars().take(MAX_TOOL_NAME).collect();
         let mut reqs = Vec::with_capacity(args.requests.len());
         for r in args.requests {
             let parsed = serde_json::from_value::<wire::CapabilityRequest>(r)

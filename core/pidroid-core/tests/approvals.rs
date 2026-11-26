@@ -566,6 +566,25 @@ async fn broker_check_invalid_and_nested() {
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
+    // The card's tool name: no control characters, and cut to 64 characters.
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t1", "tool": "wri\nte", "requests": [write], "nested": false}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "invalid", "{v}");
+    let long = "w".repeat(1000);
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t9", "tool": long, "requests": [write], "nested": false}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending[0].tool, "w".repeat(64));
+    within("dismiss", agent.approvals().dismiss_all())
+        .await
+        .unwrap();
 
     let v = broker_check(
         &agent,

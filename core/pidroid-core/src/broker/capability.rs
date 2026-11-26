@@ -522,8 +522,9 @@ fn templates() -> &'static [(String, String)] {
     })
 }
 
-/// The approval-card text: the variant's schema template with each `{field}` filled in,
-/// first letter capitalized.
+/// The approval-card text: the variant's schema template (of its `" | "`-separated
+/// alternatives, the first whose fields are all given) with each `{field}` filled in, first
+/// letter capitalized.
 pub fn card_description(req: &CapabilityRequest) -> String {
     let (kind, fields): (&str, Vec<(&str, &str)>) = match (&req.capability, &req.params) {
         (Capability::Fs { mount, op }, params) => {
@@ -557,11 +558,22 @@ pub fn card_description(req: &CapabilityRequest) -> String {
             vec![("server", server.as_str()), ("tool", tool.as_str())],
         ),
     };
-    let template = templates()
+    let templates = templates()
         .iter()
         .find(|(k, _)| k == kind)
         .map(|(_, t)| t.as_str())
         .expect("every kind has a template");
+    // Alternatives, most specific first: the first whose fields are all given.
+    let given = |t: &str| {
+        t.split('{').skip(1).all(|p| {
+            p.split_once('}')
+                .is_some_and(|(name, _)| fields.iter().any(|(n, _)| *n == name))
+        })
+    };
+    let template = templates
+        .split(" | ")
+        .find(|t| given(t))
+        .unwrap_or(templates);
     // One pass, so a value is never itself searched for placeholders.
     let mut text = String::with_capacity(template.len());
     let mut rest = template;

@@ -309,6 +309,12 @@ fn net_without_url_is_origin_scope() {
             url: "https://a.example/".into()
         }
     );
+    // The card shows exactly what an allow grants: this method and URL.
+    assert_eq!(
+        card_description(&r),
+        "Make a GET request to https://a.example/"
+    );
+    let r = convert(r#"{"kind":"net","origin":"https://a.example"}"#).unwrap();
     assert_eq!(card_description(&r), "Connect to https://a.example");
     // A method needs a URL to apply to.
     assert!(convert(r#"{"kind":"net","origin":"https://a.example","method":"POST"}"#).is_err());

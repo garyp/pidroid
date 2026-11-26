@@ -87,6 +87,28 @@ async fn busy_loop_cannot_catch_interrupt() {
     assert_eq!(err, RuntimeError::CpuBudgetExceeded);
 }
 
+/// A thrown string that reads like QuickJS's interrupt is an ordinary JS error: limits are
+/// classified by the runtime's state, not by text JS controls.
+#[tokio::test]
+async fn forged_interrupt_text_is_a_js_error() {
+    let rt = RuntimeHandle::spawn(limits(256 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function forge(){ throw "InternalError: interrupted" }
+           export function forge2(){ throw new InternalError("interrupted") }
+           export function ok(){ return 1 }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    for f in ["forge", "forge2"] {
+        let err = within(rt.call("m", f, "[]".into())).await.unwrap_err();
+        assert!(matches!(err, RuntimeError::Js(_)), "{f}: {err:?}");
+    }
+    let ok = within(rt.call("m", "ok", "[]".into())).await.unwrap();
+    assert_eq!(ok.json, "1");
+}
+
 #[tokio::test]
 async fn heap_growth_capped() {
     let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();

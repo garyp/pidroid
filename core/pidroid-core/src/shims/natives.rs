@@ -53,7 +53,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
     ctx.globals().set(
         "__test_cpu_ms",
         Function::new(ctx.clone(), || {
-            crate::runtime::ThreadCpuClock::now().as_secs_f64() * 1000.0
+            crate::runtime::ThreadCpuClock::now().map_or(f64::NAN, |d| d.as_secs_f64() * 1000.0)
         })?,
     )?;
     ctx.globals().set("__native", n)
