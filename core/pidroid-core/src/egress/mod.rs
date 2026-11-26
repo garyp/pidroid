@@ -5,7 +5,7 @@
 //! redirects itself (re-checking both on every hop) and streams the body back. Secret values
 //! never enter JS: every string returned (URL, headers, error messages) is scrubbed of them.
 //!
-//! **Each hop**, in order: the placeholder rule (so a refusal spends no grant), then the
+//! **Each hop**, in order: the placeholder rule (refused before any grant is checked), then the
 //! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
 //!
 //! **The origin rule** (spec §7.3). A hop's origin is reachable when either:
@@ -22,10 +22,14 @@
 //! narrowed secret stops being substituted (and a removed provider key stops opening the model
 //! origin) from the next hop on. A fetch already past a hop may finish with the old value.
 //!
+//! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (a
+//! task id); every hop is then authorized for that call, so a lease of the call covers each hop
+//! it matches, of every fetch of the call. Plain `fetch()` names none.
+//!
 //! **Redirect hops.** The [`Authorized`] values of one `fetch_open` stay in that call, on the
-//! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a `once`
-//! grant covers every hop of the fetch it was spent on; any other hop (a new origin, or a
-//! use the grant does not cover) is authorized afresh. A grant whose target is
+//! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a grant
+//! covers every hop of the fetch it authorized even if it expires meanwhile; any other hop (a
+//! new origin, or a use the grant does not cover) is authorized afresh. A grant whose target is
 //! `Exact(Params::Net)` covers only that one URL, so it never covers a redirect hop to another
 //! URL: such a hop is authorized afresh and, without another grant, refused (fail closed, by
 //! design).
@@ -34,7 +38,7 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| null, requestId}` | `{id, status, statusText, url, headers: [[name, value]]}` |
+//! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| null, requestId, call?}` | `{id, status, statusText, url, headers: [[name, value]]}` |
 //! | `fetch_read` | `{id}` | `{done, chunk: {$buf} \| null}` |
 //! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
 //!
@@ -543,11 +547,13 @@ impl Inner {
     /// Readies the hop to `req.url` (see the module docs): strips substituted secrets not
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
-    /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops.
+    /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `call` is the tool
+    /// call it names, whose leases count.
     fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
+        call: Option<&str>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
             return Err(EgressError::OriginNotAllowed(format!(
@@ -575,7 +581,7 @@ impl Inner {
             .map(|(b, _)| b.name.as_str())
             .collect();
         check_and_substitute(req, &set.bindings).map_err(|e| self.audit_refusal(&origin, e))?;
-        let hop = self.authorize_hop(req, origin, &set, auths)?;
+        let hop = self.authorize_hop(req, origin, &set, auths, call)?;
         for name in used {
             let inject = CapabilityRequest::new(
                 Capability::Secret {
@@ -584,7 +590,7 @@ impl Inner {
                 Params::None,
             )
             .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
-            self.broker.authorize(&inject, None)?;
+            self.broker.authorize(&inject, None, call)?;
         }
         Ok(hop)
     }
@@ -596,6 +602,7 @@ impl Inner {
         origin: String,
         set: &SecretSet,
         auths: &mut Vec<Authorized>,
+        call: Option<&str>,
     ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
@@ -612,7 +619,7 @@ impl Inner {
                 Params::None,
             )
             .map_err(invalid)?;
-            self.broker.authorize(&model, None)?;
+            self.broker.authorize(&model, None, call)?;
             return Ok(HopOrigin(origin));
         }
         let net = CapabilityRequest::new(
@@ -626,7 +633,7 @@ impl Inner {
         )
         .map_err(invalid)?;
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
-            auths.push(self.broker.authorize(&net, None)?);
+            auths.push(self.broker.authorize(&net, None, call)?);
         }
         Ok(HopOrigin(origin))
     }
@@ -708,7 +715,8 @@ impl Inner {
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let mut origin = self.prepare_hop(&mut req, &mut auths)?;
+        let call = args.get("call").and_then(Value::as_str);
+        let mut origin = self.prepare_hop(&mut req, &mut auths, call)?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -742,7 +750,7 @@ impl Inner {
                 .url
                 .join(location)
                 .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
-            origin = self.redirect_hop(&mut req, status, next, &mut auths)?;
+            origin = self.redirect_hop(&mut req, status, next, &mut auths, call)?;
         };
 
         drop(cancel);
@@ -781,6 +789,7 @@ impl Inner {
         status: StatusCode,
         next: Url,
         auths: &mut Vec<Authorized>,
+        call: Option<&str>,
     ) -> Result<HopOrigin, EgressError> {
         let to_get = match status.as_u16() {
             303 => req.method != "HEAD",
@@ -794,7 +803,7 @@ impl Inner {
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
         req.url = next;
-        self.prepare_hop(req, auths)
+        self.prepare_hop(req, auths, call)
     }
 
     /// Sends one hop and waits for its response headers, at most `header_timeout` and until
@@ -1026,7 +1035,10 @@ mod tests {
             "http://10.0.0.1/x",
             "http://[::ffff:192.168.0.1]/",
         ] {
-            let err = inner.prepare_hop(&mut req(url), &mut auths).err().unwrap();
+            let err = inner
+                .prepare_hop(&mut req(url), &mut auths, None)
+                .err()
+                .unwrap();
             assert!(
                 matches!(err, EgressError::CapabilityRequired(_)),
                 "{url}: {err}"
@@ -1035,7 +1047,7 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths)
+            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, None)
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
             let err = inner.send(&req(url), &authorized, None).await.unwrap_err();
@@ -1047,7 +1059,7 @@ mod tests {
         // The authorized origin's own literal and its rewrite target pass the check (the
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
-            let origin = inner.prepare_hop(&mut req(url), &mut auths).unwrap();
+            let origin = inner.prepare_hop(&mut req(url), &mut auths, None).unwrap();
             let err = inner.send(&req(url), &origin, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }

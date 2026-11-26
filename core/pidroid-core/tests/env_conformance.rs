@@ -6,10 +6,8 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use common::test_config;
+use common::{end_task, lease, test_config};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use serde_json::Value;
 
 const BUNDLE: &str = concat!(
@@ -194,50 +192,62 @@ async fn whole_file_reads_are_capped_at_32_mib() {
     assert_eq!(read(0).await, "0");
 }
 
-/// `probeWriteFile(path, size)`: `"ok"` or `"<code>: <message>"`.
-async fn probe_write(agent: &Agent, path: &str, size: usize) -> String {
+/// `probeWriteFile(path, size, call)`: `"ok"` or `"<code>: <message>"`.
+async fn probe_write_call(agent: &Agent, path: &str, size: usize, call: Option<&str>) -> String {
     let out = agent
         .debug_call(
             "conformance",
             "probeWriteFile",
-            &serde_json::json!([path, size]).to_string(),
+            &serde_json::json!([path, size, call]).to_string(),
         )
         .await
         .unwrap();
     serde_json::from_str(&out).unwrap()
 }
 
-/// A write is one host call under one authorization, so a once grant covers all of it (Task 13a
-/// review, Important 2: chunked writes spent the grant on the first 1 MiB and truncated the file).
+/// `probeWriteFile(path, size)`, naming no tool call.
+async fn probe_write(agent: &Agent, path: &str, size: usize) -> String {
+    probe_write_call(agent, path, size, None).await
+}
+
+/// A write is one host call under one authorization, and a lease covers every host call of its
+/// tool call (ruling O9), so an 8 MiB write and a second write both land (Task 13a review,
+/// Important 2: chunked writes spent the grant on the first 1 MiB and truncated the file).
 #[tokio::test]
-async fn once_grant_covers_a_large_write() {
+async fn lease_covers_a_large_write() {
     let (dir, agent) = agent_with_bundle().await;
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: Capability::Fs {
-                mount: Mount::Files,
-                op: FsOp::Write,
-            },
-            target: Target::Exact(Params::Fs {
-                path: "/files/big.bin".into(),
-            }),
-            mode: Mode::Allow,
-            scope: GrantScope::Once,
-        })
-        .unwrap();
+    let path = "/files/big.bin";
+    lease(
+        &agent,
+        "t1",
+        serde_json::json!({"kind": "fs", "mount": "/files", "op": "write", "path": path}),
+    )
+    .await;
     let size = 8 << 20;
-    assert_eq!(probe_write(&agent, "/files/big.bin", size).await, "ok");
+    assert_eq!(probe_write_call(&agent, path, size, Some("t1")).await, "ok");
     let on_disk = std::fs::read(dir.path().join("vfs/files/big.bin")).unwrap();
     assert_eq!(on_disk.len(), size);
     assert!(on_disk
         .iter()
         .enumerate()
         .all(|(i, b)| *b == (i & 255) as u8));
-    let again = probe_write(&agent, "/files/big.bin", 1).await;
+    assert_eq!(probe_write_call(&agent, path, 1, Some("t1")).await, "ok");
+    assert_eq!(
+        std::fs::metadata(dir.path().join("vfs/files/big.bin"))
+            .unwrap()
+            .len(),
+        1
+    );
+    let none = probe_write(&agent, path, 1).await;
     assert!(
-        again.starts_with("permission_denied: CapabilityRequired"),
-        "{again}"
+        none.starts_with("permission_denied: CapabilityRequired"),
+        "{none}"
+    );
+    end_task(&agent, "t1").await;
+    let ended = probe_write_call(&agent, path, 1, Some("t1")).await;
+    assert!(
+        ended.starts_with("permission_denied: CapabilityRequired"),
+        "{ended}"
     );
 }
 

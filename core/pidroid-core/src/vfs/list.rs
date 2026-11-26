@@ -23,7 +23,7 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::{json, Value};
 
 use super::ops::{is_root, open_nofollow};
-use super::{str_arg, uint_arg, FsError, Vfs};
+use super::{call_arg, str_arg, uint_arg, FsError, Vfs};
 use crate::broker::capability::FsOp;
 
 /// `ListFilesOptions` defaults (pi-durable 1.6.0).
@@ -239,7 +239,7 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             "listFiles of / is not supported; list a mount",
         ));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     let meta = std::fs::symlink_metadata(&r.disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     if !meta.is_dir() {
         return Err(FsError::new(

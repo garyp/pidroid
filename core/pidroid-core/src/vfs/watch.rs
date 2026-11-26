@@ -48,9 +48,10 @@
 //! pass it reports `{kind: "failed", error: {code: "invalid"}}` and stops the watch.
 //!
 //! Each target is authorized for `fs:<m>:read` ([`Vfs::authorize`]); a grant on a folder covers
-//! its whole subtree (ruling O3). Before reporting any change, each target is checked again
-//! without consuming a grant ([`recheck`], ruling W2); a refused target stops the watch with a
-//! `failed` change whose error is `permission_denied`.
+//! its whole subtree (ruling O3), and a lease of the tool call `vfs_watch` names (`call`,
+//! ruling O9) covers it too. Before reporting any change, each target is checked again
+//! ([`recheck`], ruling W2); a refused target stops the watch with a `failed` change whose
+//! error is `permission_denied`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -67,10 +68,10 @@ use tokio::sync::Notify;
 
 use super::readers::Handle;
 use super::{
-    bool_arg, path::validated_path, str_arg, uint_arg, FsError, Resolved, Vfs, WatchBackend,
-    MAX_VFS_HANDLES,
+    bool_arg, call_arg, path::validated_path, str_arg, uint_arg, FsError, Resolved, Vfs,
+    WatchBackend, MAX_VFS_HANDLES,
 };
-use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mode, Mount, Params};
+use crate::broker::capability::{FsOp, Mount};
 use crate::runtime::{json_host_fn, HostFn};
 
 /// Most snapshot entries across all watches.
@@ -507,6 +508,8 @@ fn diff(old: &Snapshot, new: &Snapshot) -> Vec<Value> {
 /// A watch in the handle table.
 pub(crate) struct Watch {
     targets: Vec<Target>,
+    /// The tool call `vfs_watch` named: its leases count in every [`recheck`].
+    call: Option<String>,
     /// The last snapshot; held for a whole poll, so polls of one watch never overlap.
     snapshot: Mutex<Snapshot>,
     /// Entries this watch holds in `Handles::watch_entries`; changed under the table's lock.
@@ -530,9 +533,10 @@ enum Poll {
 }
 
 impl Watch {
-    fn new(targets: Vec<Target>, polling: bool) -> Arc<Self> {
+    fn new(targets: Vec<Target>, call: Option<String>, polling: bool) -> Arc<Self> {
         Arc::new(Self {
             targets,
+            call,
             snapshot: Mutex::new(Snapshot::new()),
             entries: AtomicUsize::new(0),
             stopped: AtomicBool::new(false),
@@ -723,7 +727,11 @@ impl Watch {
     /// names, and returns the changes since the last one (possibly none).
     fn poll(&self, vfs: &Vfs, id: u64, dirty: &Dirty) -> Poll {
         let mut last = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(e) = self.targets.iter().find_map(|t| recheck(vfs, t).err()) {
+        if let Some(e) = self
+            .targets
+            .iter()
+            .find_map(|t| recheck(vfs, t, self.call.as_deref()).err())
+        {
             let mut handles = vfs.handles();
             if self.stopped.load(Ordering::SeqCst) {
                 return Poll::Stopped;
@@ -767,34 +775,20 @@ fn failed(e: &FsError) -> Value {
     json!({ "kind": "failed", "error": { "code": e.code, "message": e.message } })
 }
 
-/// Whether target `t` may still be read (ruling W2), checked on every poll. Any mode but
-/// `Allow` from [`Broker::check`](crate::broker::Broker::check), which consumes nothing and
-/// records nothing, refuses it. Only once that check refuses is the target passed to
-/// [`Vfs::authorize`], which audits the refusal and adds its notice (one per capability per
-/// local day) as the watch stops; a refusing `authorize` consumes nothing either.
+/// Whether target `t` may still be read (ruling W2), checked on every poll, for the tool call
+/// `call` the watch named. [`Vfs::authorize`] consumes nothing; a refusal is audited and adds
+/// its notice (one per capability per local day) as the watch stops.
 ///
-/// A watch started under a `Once` grant therefore ends on its first poll: that grant allowed
-/// one read, the first snapshot. One started under a `1 h` grant ends when the grant expires.
-fn recheck(vfs: &Vfs, t: &Target) -> Result<(), FsError> {
-    let req = CapabilityRequest::new(
-        Capability::Fs {
-            mount: t.mount,
-            op: FsOp::Read,
-        },
-        Params::Fs {
-            path: t.vfs.clone(),
-        },
-    )
-    .map_err(|e| FsError::invalid(e.to_string()))?;
-    if vfs.broker.check(&req) == Mode::Allow {
-        return Ok(());
-    }
+/// A watch started under a lease (ruling O9) therefore ends at its first wake after the lease
+/// ends: with its tool call, or 10 minutes after the call's gate let it run. One started under a
+/// `1 h` grant ends when the grant expires.
+fn recheck(vfs: &Vfs, t: &Target, call: Option<&str>) -> Result<(), FsError> {
     let r = Resolved {
         mount: t.mount,
         vfs: t.vfs.clone(),
         disk: t.mount_root.join(&t.rel),
     };
-    vfs.authorize(&r, FsOp::Read)
+    vfs.authorize(&r, FsOp::Read, call)
 }
 
 /// Removes watch `id` from `handles`, giving back its entries. Not a watch: nothing.
@@ -850,7 +844,7 @@ fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
         resolved.push(r);
     }
     for r in &resolved {
-        vfs.authorize(r, FsOp::Read)?;
+        vfs.authorize(r, FsOp::Read, call_arg(args))?;
     }
     Ok(out)
 }
@@ -867,7 +861,8 @@ pub(super) fn watch(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         }
         MAX_WATCH_ENTRIES - handles.watch_entries
     };
-    let w = Watch::new(targets, vfs.watch_backend == WatchBackend::Polling);
+    let call = call_arg(args).map(str::to_owned);
+    let w = Watch::new(targets, call, vfs.watch_backend == WatchBackend::Polling);
     // OS watches first, then the snapshot later changes are compared with.
     if !w.polling.load(Ordering::SeqCst) {
         if let Err(e) = w.start_native() {
@@ -1183,7 +1178,7 @@ mod tests {
     }
 
     fn native_watch(targets: Vec<Target>) -> Arc<Watch> {
-        let w = Watch::new(targets, false);
+        let w = Watch::new(targets, None, false);
         w.start_native().unwrap();
         w
     }

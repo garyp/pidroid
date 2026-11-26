@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::test_config;
+use common::{end_task, lease, test_config};
 use pidroid_core::agent::Agent;
 use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
@@ -653,35 +653,31 @@ async fn folder_grant_covers_rename_and_remove() {
     assert!(!f.vfs_dir().join("files/proj/e").exists());
 }
 
+/// A lease covers the host calls that name its tool call, and only those (ruling O9).
 #[tokio::test]
-async fn refused_calls_do_not_spend_once_grants() {
+async fn lease_needs_its_call() {
     let f = Fixture::new().await;
-    f.agent
-        .grants()
-        .set(files_write_grant(
-            Target::Any,
-            Mode::Allow,
-            GrantScope::Once,
-        ))
-        .unwrap();
-    std::fs::write(f.vfs_dir().join("files/x"), b"x").unwrap();
-    // The mount root is refused before anything is authorized.
+    lease(
+        &f.agent,
+        "t1",
+        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/y"}),
+    )
+    .await;
+    for data in [b"1", b"2"] {
+        let args = json!({"path": "/files/y", "data": {"$buf": 0}, "append": true, "call": "t1"});
+        f.call_bufs("vfs_write", args, vec![data.to_vec()])
+            .await
+            .unwrap();
+    }
+    assert_eq!(std::fs::read(f.vfs_dir().join("files/y")).unwrap(), b"12");
     assert_err(
-        f.call("vfs_rename", json!({"from": "/files/x", "to": "/files"}))
-            .await,
+        f.write("/files/y", b"y").await,
         "permission_denied",
-        "",
+        "CapabilityRequired",
     );
-    // `to` is authorized first, so an unwritable destination spends nothing.
+    let args = json!({"path": "/files/y", "data": {"$buf": 0}, "call": "t2"});
     assert_err(
-        f.call("vfs_rename", json!({"from": "/files/x", "to": "/inbox/x"}))
-            .await,
-        "permission_denied",
-        "CapabilityDenied",
-    );
-    f.write("/files/y", b"y").await.unwrap();
-    assert_err(
-        f.write("/files/z", b"z").await,
+        f.call_bufs("vfs_write", args, vec![b"y".to_vec()]).await,
         "permission_denied",
         "CapabilityRequired",
     );
@@ -1033,30 +1029,44 @@ async fn watch_stops_after_a_later_deny() {
     );
 }
 
-/// A `Once` grant allows one read: the first snapshot. The watch ends when it first wakes.
+/// A watch started under a lease reports changes until its tool call ends (ruling O9).
 #[tokio::test]
-async fn watch_under_a_once_grant_ends_on_its_first_wake() {
+async fn watch_under_a_lease_ends_with_its_tool_call() {
     let f = Fixture::new().await;
-    for (target, mode, scope) in [
-        (Target::Any, Mode::Ask, GrantScope::Always),
-        (prefix("/files/w"), Mode::Allow, GrantScope::Once),
-    ] {
-        f.agent
-            .grants()
-            .set(read_grant(Mount::Files, target, mode, scope))
-            .unwrap();
-    }
-    let id = watch(&f, json!([{ "path": "/files/w" }])).await.unwrap();
-    std::fs::write(f.vfs_dir().join("files/w"), b"w").unwrap();
-    let (code, message) = failed_change(&watch_next(&f, &id).await);
-    assert_eq!(code, "permission_denied");
-    assert!(message.starts_with("CapabilityRequired"), "{message}");
-    // The grant is spent.
+    f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Files,
+            Target::Any,
+            Mode::Ask,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    lease(
+        &f.agent,
+        "t1",
+        json!({"kind": "fs", "mount": "/files", "op": "read", "path": "/files/w"}),
+    )
+    .await;
+    let targets = json!([{ "path": "/files/w" }]);
     assert_err(
-        watch(&f, json!([{ "path": "/files/w" }])).await,
+        watch(&f, targets.clone()).await,
         "permission_denied",
         "CapabilityRequired",
     );
+    let v = f
+        .call("vfs_watch", json!({ "targets": targets, "call": "t1" }))
+        .await
+        .unwrap();
+    let id = v["id"].clone();
+    std::fs::write(f.vfs_dir().join("files/w"), b"w").unwrap();
+    let next = watch_next(&f, &id).await;
+    assert_eq!(next["changes"][0]["kind"], "paths", "{next}");
+    end_task(&f.agent, "t1").await;
+    std::fs::write(f.vfs_dir().join("files/w"), b"ww").unwrap();
+    let (code, message) = failed_change(&watch_next(&f, &id).await);
+    assert_eq!(code, "permission_denied");
+    assert!(message.starts_with("CapabilityRequired"), "{message}");
 }
 
 /// Only `vfs_write` takes a buffer; the JSON-only ops refuse a request carrying one (fix round 1,

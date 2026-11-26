@@ -23,6 +23,7 @@ use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
+use grants::Leases;
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
@@ -57,6 +58,10 @@ pub enum BrokerError {
     Policy(#[from] PolicyError),
 }
 
+/// How long a lease (a `once` approval, ruling O9) lasts at most after its gate lets the tool
+/// call run: 10 minutes.
+pub const LEASE_MS: u64 = 600_000;
+
 pub struct Broker {
     policy: Arc<PolicyStore>,
     defaults: Defaults,
@@ -72,39 +77,32 @@ impl Broker {
         })
     }
 
-    /// The mode that applies to `req` now. Consumes nothing; a storage error is `Deny`.
-    pub fn check(&self, req: &CapabilityRequest) -> Mode {
+    /// The mode that applies to `req` now, for a host call of tool call `call` (a task id),
+    /// whose live leases count. Consumes nothing; a storage error is `Deny`.
+    pub fn check(&self, req: &CapabilityRequest, call: Option<&str>) -> Mode {
+        let leases = call.map_or(Leases::None, Leases::Opened);
         self.policy
-            .with_tx(|tx| Ok(self.evaluate(tx, req)?.0))
+            .with_tx(|tx| Ok(self.evaluate(tx, req, leases)?.0))
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "check failed closed: {e}");
                 Mode::Deny
             })
     }
 
-    /// Authorizes one host call. A `Once` grant that allows it is consumed atomically, so it
-    /// authorizes exactly one call. A refusal is audited and adds a `CapabilityRequired`
-    /// notice (one per capability per local day).
+    /// Authorizes one host call of tool call `call` (a task id; `None` when it names none).
+    /// Consumes nothing: a lease of `call` covers each of its matching host calls while it is
+    /// live (ruling O9). A refusal is audited and adds a `CapabilityRequired` notice (one per
+    /// capability per local day).
     pub fn authorize(
         &self,
         req: &CapabilityRequest,
         ext: Option<&str>,
+        call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
+        let leases = call.map_or(Leases::None, Leases::Opened);
         let decided = self.policy.with_tx(|tx| {
-            let (mode, grant) = self.evaluate(tx, req)?;
-            let Some(g) = grant.filter(|_| mode == Mode::Allow) else {
-                return Ok((mode, None));
-            };
-            if g.scope == GrantScope::Once {
-                let changed = tx.execute(
-                    "UPDATE grants SET consumed = 1 WHERE id = ?1 AND consumed = 0",
-                    [g.id],
-                )?;
-                if changed != 1 {
-                    return Ok((Mode::Ask, None));
-                }
-            }
-            Ok((Mode::Allow, Some(g.id)))
+            let (mode, grant) = self.evaluate(tx, req, leases)?;
+            Ok((mode, grant.map(|g| g.id)))
         });
         let mode = match decided {
             Ok((Mode::Allow, grant_id)) => return Ok(Authorized { grant_id }),
@@ -125,15 +123,15 @@ impl Broker {
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
-    /// grant that call used, even if that grant has since been consumed or expired. A deny
-    /// that applies to `req` still wins.
+    /// grant that call used, even if that grant has since expired or ended. A deny that
+    /// applies to `req` still wins.
     pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest) -> bool {
         let Some(id) = auth.grant_id else {
-            return self.check(req) == Mode::Allow;
+            return self.check(req, None) == Mode::Allow;
         };
         self.policy
             .with_tx(|tx| {
-                if self.evaluate(tx, req)?.0 == Mode::Deny {
+                if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
                     return Ok(false);
                 }
                 Ok(grants::grant_by_id(tx, id)?.is_some_and(|g| {
@@ -158,13 +156,15 @@ impl Broker {
         self.clock.clone()
     }
 
-    /// The mode for `req` and the grant that decided it. A default `Deny` (anything outside
-    /// the spec's table) is final: no grant opens it. A request that does not survive
-    /// re-validation unchanged is denied (defence in depth: construction already validates).
+    /// The mode for `req` and the grant that decided it, counting the lasting grants and the
+    /// leases `leases` selects. A default `Deny` (anything outside the spec's table) is final:
+    /// no grant opens it. A request that does not survive re-validation unchanged is denied
+    /// (defence in depth: construction already validates).
     fn evaluate(
         &self,
         c: &Connection,
         req: &CapabilityRequest,
+        leases: Leases<'_>,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
         let revalidated = CapabilityRequest::new(req.capability().clone(), req.params().clone());
         if revalidated.ok().as_ref() != Some(req) {
@@ -175,7 +175,7 @@ impl Broker {
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
-        let live = grants::live_grants(c, req.capability(), self.clock.now_ms())?;
+        let live = grants::live_grants(c, req.capability(), self.clock.now_ms(), leases)?;
         Ok(match grants::decide(&live, req) {
             Some(g) => (g.mode, Some(g.clone())),
             None => (default, None),

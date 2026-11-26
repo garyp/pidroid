@@ -6,7 +6,7 @@ import type { Harness, SignalResult, TaskId } from "@earendil-works/pi-durable";
 import type { JsonObject } from "@earendil-works/pi-ai";
 import { defineSignal } from "@earendil-works/pi-durable";
 import { lit, obj, union } from "@earendil-works/pi-schema";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { CapabilityRequest } from "./generated/capabilities";
 import { resolveToolPath } from "./tool-paths.ts";
 
@@ -48,6 +48,25 @@ function fsPath(op: "read" | "write"): Declare {
 declareCapabilities("read", fsPath("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsPath("write"));
+
+/**
+ * The tool call each `Context` belongs to (ruling O9). Durable passes the same `Context` to `beforeTool` and to
+ * `HarnessOptions.env` for that call's `execute`, so the gate binds the call's task id here and `vfsEnv` reads it: the
+ * environment names its call in every host call, and Rust lets that call's leases cover them. Parallel calls have
+ * their own contexts; nothing global is shared. A re-run that skips `beforeTool` has no binding, so its host calls get
+ * no lease and fail closed.
+ */
+const calls = new WeakMap<Context, string>();
+
+/** Binds `context` to tool call `taskId`; the gate calls it when it lets the call run. */
+export function bindCall(context: Context, taskId: string): void {
+  calls.set(context, taskId);
+}
+
+/** The tool call `context` is bound to, if any. */
+export function callOf(context: Context): string | undefined {
+  return calls.get(context);
+}
 
 let harness: Harness | undefined;
 

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use common::{grant, granted_broker, net, test_config};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{Broker, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
+use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, Target};
 use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
@@ -115,6 +115,42 @@ fn assert_refused(v: &Value, code: &str) {
     assert!(msg.starts_with(&format!("{code}:")), "{v}");
     assert!(!msg.contains(SECRET), "secret leaked into error: {msg}");
 }
+
+/// Mints and opens a lease on tool call `task` for `net:<origin>` (ruling O9): the gate asks,
+/// the user answers `Allow(Once)`, and the gate run again lets the call run.
+fn lease_net(broker: &Broker, task: &str, origin: &str) {
+    let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
+    let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None, false).unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    broker
+        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    assert_eq!(
+        broker.gate(task, "fetch", &req, None, false).unwrap(),
+        GateVerdict::Allow
+    );
+}
+
+/// JS `open(path, call, headers)`: one raw `fetch_open` of `origin + path` (GET, naming tool
+/// call `call` when given) and its whole body, as `{url, text}`. A refusal throws.
+const RAW_OPEN: &str = r#"async function open(path, call, headers = []) {
+    const arg = { method: "GET", url: origin + path, headers, body: null };
+    if (call !== undefined) arg.call = call;
+    const [json] = await __host.fetch_open(JSON.stringify(arg), []);
+    const res = JSON.parse(json);
+    let text = "";
+    for (;;) {
+      const [j, bufs] = await __host.fetch_read(JSON.stringify({ id: res.id }), []);
+      if (JSON.parse(j).done) break;
+      text += String.fromCharCode(...new Uint8Array(bufs[0]));
+    }
+    return { url: res.url, text };
+  }
+  async function refusal(p) {
+    try { await p; return "ok"; } catch (e) { return String(e.message); }
+  }"#;
 
 fn ok_route(path: &'static str) -> (&'static str, Vec<Vec<Step>>) {
     (path, vec![vec![Step::Chunk(b"ok".to_vec()), Step::End]])
@@ -920,38 +956,47 @@ async fn net_needs_grant() {
     assert_eq!(server.requests().len(), 1);
 }
 
+/// A lease covers every hop of every `fetch_open` that names its tool call (ruling O9).
 #[tokio::test]
-async fn once_grant_follows_redirects() {
+async fn lease_covers_redirects_and_repeats() {
     let server = ScriptedServer::start(vec![
-        ("/start", vec![vec![Step::Redirect(302, "/mid".into())]]),
-        ("/mid", vec![vec![Step::Redirect(302, "/land".into())]]),
+        (
+            "/r",
+            vec![
+                vec![Step::Redirect(302, "/r".into())],
+                vec![Step::Chunk(b"ok".to_vec()), Step::End],
+            ],
+        ),
         ok_route("/land"),
     ])
     .await;
     let o = server.origin();
     let broker = granted_broker(&[]);
-    grant(&broker, net(&o), Mode::Allow, GrantScope::Once);
+    lease_net(&broker, "t1", &o);
     let v = run(
         host_broker(broker, vec![], vec![]),
         &o,
-        r#"const res = await fetch(origin + "/start");
-           const first = { url: res.url, text: await res.text() };
-           try {
-             await fetch(origin + "/land");
-             return { first, second: "ok" };
-           } catch (e) {
-             return { first, second: String(e.message) };
-           }"#,
+        &format!(
+            r#"{RAW_OPEN}
+               const first = await open("/r", "t1");
+               const second = await open("/land", "t1");
+               return {{ first, second, none: await refusal(open("/land")), other: await refusal(open("/land", "t2")) }};"#
+        ),
     )
     .await;
+    assert_eq!(v["first"], json!({"url": format!("{o}/r"), "text": "ok"}));
     assert_eq!(
-        v["first"],
+        v["second"],
         json!({"url": format!("{o}/land"), "text": "ok"})
     );
-    let second = v["second"].as_str().unwrap();
-    assert!(second.starts_with("CapabilityRequired:"), "{v}");
+    for k in ["none", "other"] {
+        assert!(
+            v[k].as_str().unwrap().starts_with("CapabilityRequired:"),
+            "{v}"
+        );
+    }
     let paths: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
-    assert_eq!(paths, vec!["/start", "/mid", "/land"]);
+    assert_eq!(paths, vec!["/r", "/r", "/land"]);
 }
 
 #[tokio::test]
@@ -1041,7 +1086,7 @@ fn ok_routes(path: &'static str, n: usize) -> (&'static str, Vec<Vec<Step>>) {
 }
 
 #[tokio::test]
-async fn once_grant_does_not_cover_other_origin() {
+async fn lease_does_not_cover_other_origin() {
     let second = ScriptedServer::start(vec![ok_route("/b")]).await;
     let b = second.origin();
     let first = ScriptedServer::start(vec![(
@@ -1051,11 +1096,11 @@ async fn once_grant_does_not_cover_other_origin() {
     .await;
     let a = first.origin();
     let broker = granted_broker(&[]);
-    grant(&broker, net(&a), Mode::Allow, GrantScope::Once);
+    lease_net(&broker, "t1", &a);
     let v = run(
         host_broker(broker, vec![], vec![]),
         &a,
-        &catching(r#"await fetch(origin + "/start")"#),
+        &format!(r#"{RAW_OPEN} return {{ message: await refusal(open("/start", "t1")) }};"#),
     )
     .await;
     assert_refused(&v, "CapabilityRequired");
@@ -1127,21 +1172,20 @@ async fn scheme_change_authorized_afresh() {
 }
 
 #[tokio::test]
-async fn placeholder_refusal_spends_no_once_grant() {
+async fn placeholder_refusal_under_a_lease() {
     let server = ScriptedServer::start(vec![ok_route("/p")]).await;
     let o = server.origin();
     let broker = granted_broker(&[]);
-    grant(&broker, net(&o), Mode::Allow, GrantScope::Once);
+    lease_net(&broker, "t1", &o);
     let v = run(
         host_broker(broker, vec![binding(&[&o], "x-api-key", "")], vec![]),
         &o,
-        r#"let first;
-           try {
-             await fetch(origin + "/p", { method: "POST", body: "pidroid-secret:anthropic" });
-             first = "sent";
-           } catch (e) { first = String(e.message); }
-           const res = await fetch(origin + "/p");
-           return { first, second: await res.text() };"#,
+        &format!(
+            r#"{RAW_OPEN}
+               const first = await refusal(open("/p", "t1", [["x-other", "pidroid-secret:anthropic"]]));
+               const second = await open("/p", "t1");
+               return {{ first, second: second.text }};"#
+        ),
     )
     .await;
     assert!(

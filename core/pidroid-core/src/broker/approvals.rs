@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::capability::{card_description, CapabilityRequest, Mode, Params};
-use super::grants::{insert_grant, request_from_json, request_json};
-use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target};
+use super::grants::{insert_grant, request_from_json, request_json, Leases};
+use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target, LEASE_MS};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 
@@ -116,7 +116,8 @@ enum Outcome {
 impl Broker {
     /// The `beforeTool` gate for one tool call declaring `reqs`.
     ///
-    /// - `Allow` when every request is allowed now.
+    /// - `Allow` when every request is allowed now, counting this task's leases (ruling O9),
+    ///   whose [`LEASE_MS`] start then: the tool call runs.
     /// - `Deny` when one is denied, by a grant, a default or a deny answer to this task's
     ///   approval (nested or not), with the [`DenyReason`]. It is audited and noticed like an
     ///   `authorize` refusal.
@@ -145,7 +146,7 @@ impl Broker {
                     capability: capability.clone(),
                     denied: Some(reason),
                 };
-                match self.evaluate(tx, req)? {
+                match self.evaluate(tx, req, Leases::OfCall(task_id))? {
                     (Mode::Allow, _) => continue,
                     (Mode::Deny, None) => return Ok(denied(DenyReason::Default)),
                     (Mode::Deny, Some(_)) => return Ok(denied(DenyReason::Grant)),
@@ -179,6 +180,14 @@ impl Broker {
                 plans.push((rj, capability, plan));
             }
             let Some(first_cap) = plans.first().map(|p| p.1.clone()) else {
+                // The call runs: its leases' ten minutes start now (a later gate of the same
+                // call does not extend them).
+                tx.execute(
+                    "UPDATE grants SET expires_ms = ?2 WHERE scope = 'once' \
+                     AND expires_ms IS NULL AND consumed = 0 \
+                     AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
+                    params![task_id, (now + LEASE_MS) as i64],
+                )?;
                 return Ok(Outcome::Verdict(GateVerdict::Allow));
             };
             let new = plans.iter().filter(|p| p.2.is_err()).count() as i64;
@@ -241,7 +250,8 @@ impl Broker {
     }
 
     /// Records the user's answer. An allow mints a grant for exactly the card's parameters
-    /// (the whole capability when it has none). A deny scoped `1h` or `always` mints a
+    /// (the whole capability when it has none); scoped `once`, that grant is a lease on the
+    /// approval's task, unopened until its gate lets the call run (ruling O9). A deny scoped `1h` or `always` mints a
     /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
     /// that task and request from then on.
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
@@ -452,11 +462,17 @@ struct TaskEndedArgs {
 }
 
 impl Broker {
-    /// Cancels the pending approvals of `task_id`, whose task ended: they leave the pending
-    /// list (and its cap) and are never delivered. Returns how many it cancelled.
+    /// Ends task `task_id` (its tool call ended): its leases end (ruling O9), and its pending
+    /// approvals are cancelled, so they leave the pending list (and its cap) and are never
+    /// delivered. Returns how many approvals it cancelled.
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
         let now = self.clock.now_ms();
         self.policy.with_tx(|tx| {
+            tx.execute(
+                "UPDATE grants SET consumed = 1 WHERE scope = 'once' AND consumed = 0 \
+                 AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
+                [task_id],
+            )?;
             Ok(tx.execute(
                 "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
                  WHERE task_id = ?1 AND answer IS NULL",
@@ -511,7 +527,7 @@ impl Broker {
     }
 
     /// The approval host functions: `broker_check` (the `beforeTool` gate) and
-    /// `broker_task_ended` (a gated tool task wrote its result; see [`Broker::cancel_task`]).
+    /// `broker_task_ended` (a gated tool call ended; see [`Broker::cancel_task`]).
     pub(crate) fn host_fns(self: &Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
         let b = self.clone();

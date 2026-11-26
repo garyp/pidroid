@@ -288,10 +288,13 @@ export async function probeReadBinaryFile(path: string): Promise<number | string
   return bytes.ok ? bytes.value.length : bytes.error.code;
 }
 
-/** Writes `size` bytes (`i & 255`) to `path` with one `writeFile`; `"ok"` or `"<code>: <message>"`. */
-export async function probeWriteFile(path: string, size: number): Promise<string> {
+/**
+ * Writes `size` bytes (`i & 255`) to `path` with one `writeFile`, from an environment serving tool call `call` when
+ * given; `"ok"` or `"<code>: <message>"`.
+ */
+export async function probeWriteFile(path: string, size: number, call?: string | null): Promise<string> {
   const bytes = new Uint8Array(size);
   for (let i = 0; i < size; i++) bytes[i] = i & 255;
-  const done = await new VfsExecutionEnv("/workspace").writeFile(path, bytes, BACKGROUND_CONTEXT);
+  const done = await new VfsExecutionEnv("/workspace", call ?? undefined).writeFile(path, bytes, BACKGROUND_CONTEXT);
   return done.ok ? "ok" : `${done.error.code}: ${done.error.message}`;
 }

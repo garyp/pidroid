@@ -22,6 +22,7 @@ use test_support::{ScriptedServer, Step};
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 const TOOL_WRITE_REL: &str = include_str!("fixtures/anthropic_tool_write_rel.sse");
+const TOOL_WRITE_TWO: &str = include_str!("fixtures/anthropic_tool_write_two.sse");
 
 /// A fixture as one `Chunk` per SSE event, then `End`.
 fn script(fixture: &str) -> Vec<Step> {
@@ -142,7 +143,7 @@ async fn ask_parks_then_allow_once_runs() {
     assert_eq!(assistant_last(&transcript), "Hello there.");
     assert!(agent.approvals().pending().unwrap().is_empty());
 
-    // The once grant is spent.
+    // The lease belongs to the tool call: a host call that names none is refused.
     let out = agent
         .debug_host_call(
             "vfs_write",
@@ -158,6 +159,43 @@ async fn ask_parks_then_allow_once_runs() {
     let msg = v["error"]["message"].as_str().unwrap_or_default();
     assert!(msg.starts_with("CapabilityRequired"), "{v}");
     assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+}
+
+/// Two `write` calls in one round park on two cards. Allowing one runs that call only: the
+/// other call's host calls never ride its lease (ruling O9).
+#[tokio::test]
+async fn parallel_calls_do_not_share_a_lease() {
+    let server = server(TOOL_WRITE_TWO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+
+    let outcome = within("submit", agent.submit("write both", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    within("resume", agent.resume()).await.unwrap();
+    let pending = agent.approvals().pending().unwrap();
+    let card = |path: &str| {
+        pending
+            .iter()
+            .find(|p| p.description == format!("Write files at {path}"))
+            .unwrap_or_else(|| panic!("no card for {path}: {pending:?}"))
+            .clone()
+    };
+    let (a, b) = (card("/files/a.md"), card("/files/b.md"));
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    assert_ne!(a.task_id, b.task_id);
+
+    agent
+        .approvals()
+        .answer(&a.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let files = dir.path().join("vfs/files");
+    assert_eq!(std::fs::read_to_string(files.join("a.md")).unwrap(), "a");
+    assert!(!files.join("b.md").exists());
+    assert_eq!(agent.approvals().pending().unwrap(), vec![b]);
 }
 
 #[tokio::test]

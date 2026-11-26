@@ -6,9 +6,11 @@
 // - `ask` parks it on `ApprovalSignal` under the approval's id. Every wake runs the gate again and Rust answers again,
 //   so an answer never runs a call by itself.
 // Anything else (an unknown verdict or deny reason) blocks the call: the gate fails closed.
-// `afterTool` tells the broker the call's task has ended, which cancels approvals it left pending.
+// `afterTool` tells the broker the call's task has ended, which ends its leases (ruling O9) and cancels approvals it
+// left pending. On `allow`, the gate binds the call's `Context` to its task id (`bindCall`), so its environment names
+// the call in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
-import { ApprovalSignal, declarationOf } from "../../approvals.ts";
+import { ApprovalSignal, bindCall, declarationOf } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
@@ -38,14 +40,17 @@ export const Approvals = defineExtension({
         const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
         const requests = declare(call.arguments, cwd);
         if (requests.length === 0) return undefined;
+        const taskId = String(api.taskId);
         const v = await hostCall<Verdict>("broker_check", {
-          taskId: String(api.taskId),
+          taskId,
           tool: call.name,
           requests,
           nested: call.parent !== undefined,
         });
         switch (v.verdict) {
           case "allow":
+            // The call's host calls name it, so its leases cover them (ruling O9).
+            bindCall(context, taskId);
             return undefined;
           case "deny": {
             const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;

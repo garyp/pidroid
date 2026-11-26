@@ -5,11 +5,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use pidroid_core::agent::{store_provider_key, AgentConfig, AgentError, ProviderConfig};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
 use pidroid_core::broker::capability::{Capability, Defaults, Mode};
-use pidroid_core::broker::{Broker, GrantScope, GrantSpec, SystemClock, Target};
+use pidroid_core::broker::{
+    ApprovalAnswer, ApprovalId, Broker, GrantScope, GrantSpec, SystemClock, Target,
+};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::runtime::Message;
 use pidroid_core::secrets::{FileKeyCipher, SecretCipher};
+use serde_json::{json, Value};
 
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";
@@ -78,4 +82,45 @@ pub fn grant(broker: &Arc<Broker>, capability: Capability, mode: Mode, scope: Gr
             scope,
         })
         .unwrap()
+}
+
+/// `broker_check` for tool call `task` declaring `requests` (wire JSON): the gate's verdict.
+pub async fn gate(agent: &Agent, task: &str, requests: Value) -> Value {
+    let args = json!({"taskId": task, "tool": "write", "requests": requests});
+    let out = agent
+        .debug_host_call("broker_check", Message::json(args.to_string()))
+        .await
+        .unwrap();
+    serde_json::from_str(&out.json).unwrap()
+}
+
+/// Mints and opens a lease on tool call `task` for `request` (wire JSON), as the runtime
+/// does (ruling O9): the gate asks, the user answers `Allow(Once)`, and the gate run again
+/// lets the call run.
+pub async fn lease(agent: &Agent, task: &str, request: Value) {
+    let asked = gate(agent, task, json!([request])).await;
+    let id = asked["approvalId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected ask, got {asked}"));
+    agent
+        .approvals()
+        .answer(
+            &ApprovalId(id.to_string()),
+            ApprovalAnswer::Allow(GrantScope::Once),
+        )
+        .await
+        .unwrap();
+    let opened = gate(agent, task, json!([request])).await;
+    assert_eq!(opened, json!({"verdict": "allow"}));
+}
+
+/// `broker_task_ended` for tool call `task`: ends its leases.
+pub async fn end_task(agent: &Agent, task: &str) {
+    agent
+        .debug_host_call(
+            "broker_task_ended",
+            Message::json(json!({ "taskId": task }).to_string()),
+        )
+        .await
+        .unwrap();
 }

@@ -27,6 +27,7 @@ import {
   type TextLineReader,
   type WatchTarget,
 } from "@earendil-works/pi-durable/env";
+import { callOf } from "./approvals.ts";
 import { hostCall } from "./host.ts";
 
 /** Bytes per `vfs_reader_read` of the text, line and scan readers. */
@@ -137,8 +138,13 @@ class Handle {
   }
 }
 
-async function openHandle(path: string, noFollow: boolean, context: Context): Promise<Result<Handle, FileError>> {
-  const opened = await vfs<{ id: number }>("vfs_open_reader", { path, noFollow }, context, path);
+/** `args` naming tool call `call` (ruling O9), or `args` itself when `call` is unset. */
+function withCall(args: Record<string, unknown>, call: string | undefined): Record<string, unknown> {
+  return call === undefined ? args : { ...args, call };
+}
+
+async function openHandle(path: string, noFollow: boolean, call: string | undefined, context: Context): Promise<Result<Handle, FileError>> {
+  const opened = await vfs<{ id: number }>("vfs_open_reader", withCall({ path, noFollow }, call), context, path);
   if (!opened.ok) return opened;
   const handle = new Handle(opened.value.id, path);
   const stop = aborted(context, path);
@@ -245,7 +251,10 @@ class VfsDirReader implements DirReader {
   private entries: FileInfo[] | undefined;
   private closed = false;
 
-  constructor(private readonly path: string) {}
+  constructor(
+    private readonly path: string,
+    private readonly call: string | undefined,
+  ) {}
 
   async next(maxEntries: number, context: Context): Promise<Result<{ entries: FileInfo[]; done: boolean }, FileError>> {
     const stop = aborted(context, this.path);
@@ -255,7 +264,7 @@ class VfsDirReader implements DirReader {
       return err(new FileError("invalid", "maxEntries must be a positive safe integer", this.path));
     }
     if (this.entries === undefined) {
-      const listed = await vfs<FileInfo[]>("vfs_list", { path: this.path }, context, this.path);
+      const listed = await vfs<FileInfo[]>("vfs_list", withCall({ path: this.path }, this.call), context, this.path);
       if (!listed.ok) return listed;
       this.entries = listed.value;
     }
@@ -342,8 +351,20 @@ export class VfsExecutionEnv implements ExecutionEnv {
   /** Temporary files and directories this environment created, removed by `cleanup`. */
   private readonly temps = new Set<string>();
 
-  constructor(cwd: string) {
+  /**
+   * @param call The tool call (Durable task id) this environment serves, from `vfsEnv`: every path-taking `vfs_*`
+   * call names it, so that call's leases cover it in Rust (ruling O9). Unset, host calls name no call.
+   */
+  constructor(
+    cwd: string,
+    readonly call?: string,
+  ) {
     this.cwd = cwd;
+  }
+
+  /** Calls VFS host function `name` with `args`, naming this environment's tool call. */
+  private host<T>(name: string, args: Record<string, unknown>, context: Context, path?: string): Promise<Result<T, FileError>> {
+    return vfs<T>(name, withCall(args, this.call), context, path);
   }
 
   private resolve(path: string): string {
@@ -365,7 +386,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 
   async openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
-    const handle = await openHandle(this.resolve(path), false, context);
+    const handle = await openHandle(this.resolve(path), false, this.call, context);
     return handle.ok ? ok(new VfsTextLineReader(handle.value)) : handle;
   }
 
@@ -392,11 +413,11 @@ export class VfsExecutionEnv implements ExecutionEnv {
    * file is checked before any byte is read; a file that grows meanwhile is read up to that size.
    */
   async readBinaryFile(path: string, context: Context): Promise<Result<Uint8Array, FileError>> {
-    const opened = await openHandle(this.resolve(path), false, context);
+    const opened = await openHandle(this.resolve(path), false, this.call, context);
     if (!opened.ok) return opened;
     const handle = opened.value;
     try {
-      const info = await vfs<FileInfo>("vfs_reader_info", { id: handle.id }, context, handle.path);
+      const info = await this.host<FileInfo>("vfs_reader_info", { id: handle.id }, context, handle.path);
       if (!info.ok) return info;
       const size = info.value.size;
       if (size > MAX_WHOLE_READ) {
@@ -409,7 +430,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 
   async openBinaryReader(path: string, options: { noFollow?: boolean } | undefined, context: Context): Promise<Result<BinaryReader, FileError>> {
-    const handle = await openHandle(this.resolve(path), options?.noFollow === true, context);
+    const handle = await openHandle(this.resolve(path), options?.noFollow === true, this.call, context);
     return handle.ok ? ok(new VfsBinaryReader(handle.value)) : handle;
   }
 
@@ -420,7 +441,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
     if (data.length > MAX_CALL_BYTES) {
       return err(new FileError("invalid", `LimitExceeded: ${p}: ${data.length} bytes; one write carries at most ${MAX_CALL_BYTES}`, p));
     }
-    const done = await vfs<object>("vfs_write", { path: p, data, append }, context, p);
+    const done = await this.host<object>("vfs_write", { path: p, data, append }, context, p);
     return done.ok ? ok(undefined) : done;
   }
 
@@ -434,7 +455,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
 
   /** A host call whose value is `{}`, as `void`. */
   private async run(name: string, args: Record<string, unknown>, context: Context, path: string): Promise<Result<void, FileError>> {
-    const done = await vfs<object>(name, args, context, path);
+    const done = await this.host<object>(name, args, context, path);
     return done.ok ? ok(undefined) : done;
   }
 
@@ -458,17 +479,17 @@ export class VfsExecutionEnv implements ExecutionEnv {
 
   async fileInfo(path: string, context: Context): Promise<Result<FileInfo, FileError>> {
     const p = this.resolve(path);
-    return vfs<FileInfo>("vfs_info", { path: p }, context, p);
+    return this.host<FileInfo>("vfs_info", { path: p }, context, p);
   }
 
   async listDir(path: string, context: Context): Promise<Result<FileInfo[], FileError>> {
     const p = this.resolve(path);
-    return vfs<FileInfo[]>("vfs_list", { path: p }, context, p);
+    return this.host<FileInfo[]>("vfs_list", { path: p }, context, p);
   }
 
   async listFiles(path: string, options: ListFilesOptions | undefined, context: Context): Promise<Result<FileListing, FileError>> {
     const p = this.resolve(path);
-    return vfs<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
+    return this.host<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
   }
 
   async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
@@ -477,24 +498,24 @@ export class VfsExecutionEnv implements ExecutionEnv {
     if (info.value.kind !== "directory") {
       return err(new FileError("not_directory", `${info.value.path}: not a directory`, info.value.path));
     }
-    return ok(new VfsDirReader(info.value.path));
+    return ok(new VfsDirReader(info.value.path, this.call));
   }
 
   /** A watcher (`vfs_watch`): coverage starts with Rust's first snapshot, taken before this resolves. */
   async watch(targets: readonly WatchTarget[], onChange: (change: FileChange) => void, context: Context): Promise<Result<FileWatcher, FileError>> {
     const resolved = targets.map(t => ({ path: this.resolve(t.path), recursive: t.recursive === true, exclude: t.exclude }));
-    const started = await vfs<{ id: number; mode: "native" | "polling" }>("vfs_watch", { targets: resolved }, context);
+    const started = await this.host<{ id: number; mode: "native" | "polling" }>("vfs_watch", { targets: resolved }, context);
     return started.ok ? ok(new VfsWatcher(started.value.id, started.value.mode, onChange)) : started;
   }
 
   async canonicalPath(path: string, context: Context): Promise<Result<string, FileError>> {
     const p = this.resolve(path);
-    return vfs<string>("vfs_canonical", { path: p }, context, p);
+    return this.host<string>("vfs_canonical", { path: p }, context, p);
   }
 
   async exists(path: string, context: Context): Promise<Result<boolean, FileError>> {
     const p = this.resolve(path);
-    return vfs<boolean>("vfs_exists", { path: p }, context, p);
+    return this.host<boolean>("vfs_exists", { path: p }, context, p);
   }
 
   async createDir(path: string, options: { recursive?: boolean } | undefined, context: Context): Promise<Result<void, FileError>> {
@@ -508,7 +529,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
   }
 
   private async temp(args: Record<string, unknown>, context: Context): Promise<Result<string, FileError>> {
-    const made = await vfs<string>("vfs_temp", args, context);
+    const made = await this.host<string>("vfs_temp", args, context);
     if (made.ok) this.temps.add(made.value);
     return made;
   }
@@ -542,7 +563,10 @@ export class VfsExecutionEnv implements ExecutionEnv {
 /** A conversation's working directory when its agent sets none. */
 export const DEFAULT_CWD = "/workspace";
 
-/** `HarnessOptions.env`: an environment at the conversation's `cwd`, default `/workspace`. */
-export function vfsEnv(target: { cwd?: string | null }): VfsExecutionEnv {
-  return new VfsExecutionEnv(target.cwd ?? DEFAULT_CWD);
+/**
+ * `HarnessOptions.env`: an environment at the conversation's `cwd`, default `/workspace`, serving the tool call whose
+ * gate bound `context` (`bindCall`), if any. Durable passes the same `Context` to `beforeTool` and to this.
+ */
+export function vfsEnv(target: { cwd?: string | null }, context: Context): VfsExecutionEnv {
+  return new VfsExecutionEnv(target.cwd ?? DEFAULT_CWD, callOf(context));
 }

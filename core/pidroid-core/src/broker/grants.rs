@@ -62,7 +62,11 @@ impl Target {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantScope {
-    /// Consumed by the first host call it authorizes.
+    /// A lease on one tool call (ruling O9): it covers every matching host call that names the
+    /// call, from when its gate lets the call run until the call ends or [`LEASE_MS`] later,
+    /// whichever comes first. Only an approval mints one.
+    ///
+    /// [`LEASE_MS`]: super::LEASE_MS
     Once,
     /// Valid for an hour from creation.
     OneHour,
@@ -95,7 +99,9 @@ pub struct Grant {
     pub mode: Mode,
     pub scope: GrantScope,
     pub created_ms: u64,
+    /// For a lease: unset until its gate opens it, then when it expires.
     pub expires_ms: Option<u64>,
+    /// A lease whose tool call has ended. No other grant is ever consumed.
     pub consumed: bool,
     /// The approval whose answer minted it; `None` when set from Settings.
     pub approval: Option<ApprovalId>,
@@ -264,16 +270,37 @@ fn query_grants(
     rows.map(|r| grant_from_row(r?)).collect()
 }
 
-/// The unconsumed, unexpired grants for `cap`.
+/// Which `once` grants (leases, ruling O9) [`live_grants`] includes besides the lasting ones.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Leases<'a> {
+    /// None: the request names no tool call.
+    None,
+    /// The opened leases of this tool call (a task id): a host call that names it.
+    Opened(&'a str),
+    /// Every lease of this tool call, opened or not: its `beforeTool` gate, which opens them.
+    OfCall(&'a str),
+}
+
+/// The unconsumed, unexpired grants for `cap`: every lasting one, and the leases `leases`
+/// selects. A lease is a `once` grant minted by an approval; it belongs to that approval's
+/// task. A `once` grant without an approval belongs to no task and matches nothing.
 pub(crate) fn live_grants(
     c: &Connection,
     cap: &Capability,
     now_ms: u64,
+    leases: Leases<'_>,
 ) -> Result<Vec<Grant>, PolicyError> {
+    let (call, unopened) = match leases {
+        Leases::None => (None, false),
+        Leases::Opened(call) => (Some(call), false),
+        Leases::OfCall(call) => (Some(call), true),
+    };
     query_grants(
         c,
-        "WHERE capability = ?1 AND consumed = 0 AND (expires_ms IS NULL OR expires_ms > ?2)",
-        params![cap.to_string(), now_ms as i64],
+        "WHERE capability = ?1 AND consumed = 0 AND (expires_ms IS NULL OR expires_ms > ?2) \
+         AND (scope <> 'once' OR ((?4 OR expires_ms IS NOT NULL) \
+              AND approval IN (SELECT id FROM approvals WHERE task_id = ?3)))",
+        params![cap.to_string(), now_ms as i64, call, unopened],
     )
 }
 
@@ -282,7 +309,7 @@ pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, Poli
 }
 
 /// Precedence (Global Constraints): a live capability-wide deny wins; otherwise an allow
-/// covering the request, a lasting one before a `Once` one, newest first; otherwise a
+/// covering the request, a lasting one before a lease, newest first; otherwise a
 /// capability-wide ask; otherwise `None`, and the default decides. Deny and ask grants are
 /// always capability-wide ([`GrantAdmin::set`]).
 pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
@@ -310,18 +337,17 @@ impl GrantAdmin {
             .with_tx(|tx| query_grants(tx, "ORDER BY id", []))
     }
 
-    /// Adds a grant and returns its id. Refuses a non-canonical capability, an `Exact`
-    /// target whose parameters are not a valid normalized use of it, and a deny or ask grant
-    /// that is `Once` (only an allow is consumed) or not capability-wide (ruling O3).
+    /// Adds a grant and returns its id. Refuses a `Once` grant (only an approval mints a
+    /// lease, ruling O9), a non-canonical capability, an `Exact` target whose parameters are
+    /// not a valid normalized use of it, and a deny or ask grant that is not capability-wide
+    /// (ruling O3).
     pub fn set(&self, spec: GrantSpec) -> Result<i64, BrokerError> {
         let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
-        if spec.mode != Mode::Allow {
-            if spec.scope == GrantScope::Once {
-                return invalid(format!("a {} grant cannot be once", mode_str(spec.mode)));
-            }
-            if spec.target != Target::Any {
-                return invalid("a deny or ask grant must be capability-wide".into());
-            }
+        if spec.scope == GrantScope::Once {
+            return invalid("only an approval mints a once lease".into());
+        }
+        if spec.mode != Mode::Allow && spec.target != Target::Any {
+            return invalid("a deny or ask grant must be capability-wide".into());
         }
         let name = spec.capability.to_string();
         if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)

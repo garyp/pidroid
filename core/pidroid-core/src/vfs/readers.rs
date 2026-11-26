@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
 use super::watch::Watch;
-use super::{bool_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
+use super::{bool_arg, call_arg, file_info, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES};
 use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
 use crate::runtime::MAX_CALL_BYTES;
@@ -64,7 +64,7 @@ impl Handles {
 pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Every symlink is refused, so `noFollow` (refuse a final symlink) always holds.
     let _no_follow = bool_arg(args, "noFollow");
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     let file = open_nofollow(OpenOptions::new().read(true), &r.disk, &r.vfs)?;
     let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
     if meta.is_dir() {

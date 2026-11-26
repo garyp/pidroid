@@ -11,7 +11,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::path::{normalize_lexical, MOUNTS};
-use super::{bool_arg, file_info, is_dir, str_arg, uint_arg, FsError, Resolved, Vfs};
+use super::{bool_arg, call_arg, file_info, is_dir, str_arg, uint_arg, FsError, Resolved, Vfs};
 use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
 
@@ -42,7 +42,7 @@ pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     if is_root(args)? {
         return Ok(json!({"name": "", "path": "/", "kind": "directory", "size": 0, "mtimeMs": 0}));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     file_info(&r.vfs, &lstat(&r)?)
 }
 
@@ -57,7 +57,7 @@ pub(super) fn list(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
             .collect();
         return Ok(Value::Array(mounts));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     let dir = std::fs::read_dir(&r.disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     let mut out = Vec::new();
     for entry in dir {
@@ -86,7 +86,7 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
         .and_then(|v| bufs.take(v))
         .ok_or_else(|| FsError::invalid("data must be an attached buffer"))?;
     let append = bool_arg(args, "append");
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write, call_arg(args))?;
     if let Some(parent) = r.disk.parent() {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(&r.vfs, &e))?;
     }
@@ -104,14 +104,14 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
 
 pub(super) fn truncate(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let size = uint_arg(args, "size")?;
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write, call_arg(args))?;
     let file = open_nofollow(OpenOptions::new().write(true), &r.disk, &r.vfs)?;
     file.set_len(size).map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
 
 pub(super) fn flush(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Write, call_arg(args))?;
     // Opening a directory for writing fails with EISDIR.
     let file = open_nofollow(OpenOptions::new().read(true).write(true), &r.disk, &r.vfs)?;
     file.sync_all().map_err(|e| FsError::io(&r.vfs, &e))?;
@@ -130,14 +130,13 @@ fn refuse_mount_root(r: &Resolved) -> Result<(), FsError> {
 }
 
 pub(super) fn rename(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    // Every check that can refuse without spending a `Once` grant comes first, and `to`
-    // is authorized before `from`.
+    // Mount roots are refused before anything is authorized, and `to` before `from`.
     let from = vfs.resolve_unchecked(str_arg(args, "from")?)?;
     let to = vfs.resolve_unchecked(str_arg(args, "to")?)?;
     refuse_mount_root(&from)?;
     refuse_mount_root(&to)?;
-    vfs.authorize(&to, FsOp::Write)?;
-    vfs.authorize(&from, FsOp::Write)?;
+    vfs.authorize(&to, FsOp::Write, call_arg(args))?;
+    vfs.authorize(&from, FsOp::Write, call_arg(args))?;
     std::fs::rename(&from.disk, &to.disk).map_err(|e| FsError::io(&from.vfs, &e))?;
     Ok(json!({}))
 }
@@ -146,10 +145,10 @@ pub(super) fn mkdir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let recursive = bool_arg(args, "recursive");
     let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
     if recursive && is_dir(&r.disk) {
-        vfs.authorize(&r, FsOp::Read)?;
+        vfs.authorize(&r, FsOp::Read, call_arg(args))?;
         return Ok(json!({}));
     }
-    vfs.authorize(&r, FsOp::Write)?;
+    vfs.authorize(&r, FsOp::Write, call_arg(args))?;
     let res = if recursive {
         std::fs::create_dir_all(&r.disk)
     } else {
@@ -163,7 +162,7 @@ pub(super) fn remove(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let (recursive, force) = (bool_arg(args, "recursive"), bool_arg(args, "force"));
     let r = vfs.resolve_unchecked(str_arg(args, "path")?)?;
     refuse_mount_root(&r)?;
-    vfs.authorize(&r, FsOp::Write)?;
+    vfs.authorize(&r, FsOp::Write, call_arg(args))?;
     let meta = match lstat(&r) {
         Ok(meta) => meta,
         Err(e) if force && e.code == "not_found" => return Ok(json!({})),
@@ -191,7 +190,7 @@ pub(super) fn canonical(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         return Ok(json!("/"));
     }
     // Symlinks are refused, so the normalized path of an existing entry is canonical.
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     lstat(&r)?;
     Ok(json!(r.vfs))
 }
@@ -200,7 +199,7 @@ pub(super) fn exists(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     if is_root(args)? {
         return Ok(json!(true));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read)?;
+    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     match lstat(&r) {
         Ok(_) => Ok(json!(true)),
         Err(e) if e.code == "not_found" => Ok(json!(false)),
@@ -234,7 +233,11 @@ pub(super) fn temp(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let mut rand = [0u8; 8];
     getrandom::fill(&mut rand).map_err(|e| FsError::new("unknown", format!("random: {e}")))?;
     let rand: String = rand.iter().map(|b| format!("{b:02x}")).collect();
-    let r = vfs.resolve(&format!("{TEMP_DIR}/{prefix}{rand}{suffix}"), FsOp::Write)?;
+    let r = vfs.resolve(
+        &format!("{TEMP_DIR}/{prefix}{rand}{suffix}"),
+        FsOp::Write,
+        call_arg(args),
+    )?;
     if let Some(parent) = r.disk.parent() {
         std::fs::create_dir_all(parent).map_err(|e| FsError::io(TEMP_DIR, &e))?;
     }

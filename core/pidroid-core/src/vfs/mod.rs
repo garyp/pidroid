@@ -3,7 +3,9 @@
 //! Every host function takes absolute VFS paths (JS resolves `cwd` first) and returns Durable's
 //! `Result` shape: `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}`, with
 //! `code` a Durable `FileErrorCode`. Each call checks its capability with
-//! [`Broker::authorize`] and runs its blocking work on tokio's blocking pool.
+//! [`Broker::authorize`] and runs its blocking work on tokio's blocking pool. A call that
+//! takes a path, and `vfs_watch`, may name its tool call with `call` (a task id); that call's
+//! leases then cover it (ruling O9).
 //!
 //! | Function | Capability |
 //! |---|---|
@@ -223,10 +225,16 @@ impl Vfs {
         })
     }
 
-    /// Resolves `vfs_path` (normalized, symlinks refused) and authorizes `op` on it.
-    pub(crate) fn resolve(&self, vfs_path: &str, op: FsOp) -> Result<Resolved, FsError> {
+    /// Resolves `vfs_path` (normalized, symlinks refused) and authorizes `op` on it for tool
+    /// call `call` ([`call_arg`]).
+    pub(crate) fn resolve(
+        &self,
+        vfs_path: &str,
+        op: FsOp,
+        call: Option<&str>,
+    ) -> Result<Resolved, FsError> {
         let r = self.resolve_unchecked(vfs_path)?;
-        self.authorize(&r, op)?;
+        self.authorize(&r, op, call)?;
         Ok(r)
     }
 
@@ -238,8 +246,14 @@ impl Vfs {
         Ok(Resolved { mount, vfs, disk })
     }
 
-    /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`].
-    pub(crate) fn authorize(&self, r: &Resolved, op: FsOp) -> Result<(), FsError> {
+    /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`], for tool call
+    /// `call`, whose leases count.
+    pub(crate) fn authorize(
+        &self,
+        r: &Resolved,
+        op: FsOp,
+        call: Option<&str>,
+    ) -> Result<(), FsError> {
         let req = CapabilityRequest::new(
             Capability::Fs { mount: r.mount, op },
             Params::Fs {
@@ -248,7 +262,7 @@ impl Vfs {
         )
         .map_err(|e| FsError::invalid(e.to_string()))?;
         self.broker
-            .authorize(&req, None)
+            .authorize(&req, None, call)
             .map(|_| ())
             .map_err(|e| FsError::permission_denied(e.to_string()))
     }
@@ -267,6 +281,13 @@ pub(crate) fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, FsErro
     args.get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| FsError::invalid(format!("missing string argument {name:?}")))
+}
+
+/// The optional `call` argument: the tool call (Durable task id) this host call belongs to,
+/// whose leases cover it (ruling O9). `VfsExecutionEnv` sends it when its tool call's gate
+/// bound one; anything but a string names no call.
+pub(crate) fn call_arg(args: &Value) -> Option<&str> {
+    args.get("call").and_then(Value::as_str)
 }
 
 /// The optional boolean argument `name` (default false).
