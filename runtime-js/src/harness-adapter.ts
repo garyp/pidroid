@@ -137,10 +137,18 @@ export async function boot(cfg: BootConfig): Promise<void> {
 /**
  * Submits user input (idempotent per `requestId`): `answered` once it settles, `parked` at the first park reported
  * after it was admitted while it is still unsettled. An unanswered submission throws `Unanswered: …`.
+ * Input admitted behind a parked turn queues in Durable's inbox and changes no `Wake`, so `onWake` would never report
+ * that park: the current `wake()` is checked first. It is synchronous, and an idle Harness that admits input already
+ * reports `active`, so only input left behind a park is reported `parked` here. A resubmitted `requestId` that has
+ * already settled leaves an idle Harness idle, which is no park: its outcome is reported instead.
  */
 export async function submit(text: string, requestId: string): Promise<SubmitOutcome> {
-  const { root } = booted();
+  const { harness, root } = booted();
   const submission = await root.submit({ type: "input", content: text, requestId }, BACKGROUND_CONTEXT);
+  if (isParked(harness.wake())) {
+    const { status } = await submission.status(BACKGROUND_CONTEXT);
+    if (status !== "done" && status !== "unanswered") return { status: "parked" };
+  }
   // Admitted: only reports from now on count.
   const park = nextPark();
   // Cancelled once parked, so the wait does not linger.

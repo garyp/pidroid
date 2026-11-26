@@ -52,11 +52,34 @@ pub struct Answered {
     pub allow: bool,
 }
 
+/// What decided a gate's `Deny`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyReason {
+    /// The capability's default (or a request that does not validate), with no grant.
+    Default,
+    /// A deny grant.
+    Grant,
+    /// The user answered this task's newest approval for the request with deny.
+    Answer,
+}
+
+impl DenyReason {
+    /// `"default"`, `"grant"` or `"answer"`, as `broker_check` reports it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Grant => "grant",
+            Self::Answer => "answer",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateVerdict {
     Allow,
     Deny {
         capability: String,
+        reason: DenyReason,
     },
     /// Park on this approval.
     Ask {
@@ -80,9 +103,10 @@ fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
 /// (audit, notices) happen after it commits.
 enum Outcome {
     Verdict(GateVerdict),
+    /// `denied` is `Some(reason)` for a `Deny`, `None` for `Required`.
     Refused {
         capability: String,
-        denied: bool,
+        denied: Option<DenyReason>,
     },
     Asked {
         first: ApprovalId,
@@ -95,7 +119,8 @@ impl Broker {
     ///
     /// - `Allow` when every request is allowed now.
     /// - `Deny` when one is denied, by a grant, a default or a deny answer to this task's
-    ///   approval (nested or not). It is audited and noticed like an `authorize` refusal.
+    ///   approval (nested or not), with the [`DenyReason`]. It is audited and noticed like an
+    ///   `authorize` refusal.
     /// - With `nested`, the first request that asks gives `Required` and a notice; no
     ///   approval is created.
     /// - Otherwise each request that asks gets an approval (idempotent per task, request and
@@ -117,14 +142,15 @@ impl Broker {
             let mut plans: Vec<(String, String, Result<ApprovalId, i64>)> = Vec::new();
             for req in reqs {
                 let capability = req.capability().to_string();
-                let denied = Outcome::Refused {
+                let denied = |reason| Outcome::Refused {
                     capability: capability.clone(),
-                    denied: true,
+                    denied: Some(reason),
                 };
-                match self.evaluate(tx, req)?.0 {
-                    Mode::Allow => continue,
-                    Mode::Deny => return Ok(denied),
-                    Mode::Ask => {}
+                match self.evaluate(tx, req)? {
+                    (Mode::Allow, _) => continue,
+                    (Mode::Deny, None) => return Ok(denied(DenyReason::Default)),
+                    (Mode::Deny, Some(_)) => return Ok(denied(DenyReason::Grant)),
+                    (Mode::Ask, _) => {}
                 }
                 let rj = request_json(req);
                 let newest: Option<(String, i64, Option<String>)> = tx
@@ -138,12 +164,12 @@ impl Broker {
                     .optional()?;
                 // A deny answer to this task's approval holds for nested calls too.
                 if matches!(&newest, Some((_, _, Some(a))) if a == "deny") {
-                    return Ok(denied);
+                    return Ok(denied(DenyReason::Answer));
                 }
                 if nested {
                     return Ok(Outcome::Refused {
                         capability,
-                        denied: false,
+                        denied: None,
                     });
                 }
                 let plan = match newest {
@@ -165,7 +191,7 @@ impl Broker {
             if new > 0 && pending + new > MAX_PENDING {
                 return Ok(Outcome::Refused {
                     capability: first_cap,
-                    denied: false,
+                    denied: None,
                 });
             }
             let mut ids = Vec::new();
@@ -194,11 +220,10 @@ impl Broker {
         Ok(match outcome {
             Outcome::Verdict(v) => v,
             Outcome::Refused { capability, denied } => {
-                self.refused(&capability, denied, None);
-                if denied {
-                    GateVerdict::Deny { capability }
-                } else {
-                    GateVerdict::Required { capability }
+                self.refused(&capability, denied.is_some(), None);
+                match denied {
+                    Some(reason) => GateVerdict::Deny { capability, reason },
+                    None => GateVerdict::Required { capability },
                 }
             }
             Outcome::Asked { first, created } => {
@@ -439,7 +464,8 @@ impl Broker {
         })
     }
 
-    /// The `broker_check` verdict as JSON: `allow`, `deny` or `required` (with the capability),
+    /// The `broker_check` verdict as JSON: `allow`, `deny` (with the capability and the
+    /// [`DenyReason`]) or `required` (with the capability),
     /// `ask` (with the approval id), or `invalid` (with why) for a request that does not
     /// validate, which creates no approval.
     fn check_json(&self, json: &str) -> Result<Value, String> {
@@ -471,8 +497,8 @@ impl Broker {
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
             GateVerdict::Allow => json!({ "verdict": "allow" }),
-            GateVerdict::Deny { capability } => {
-                json!({ "verdict": "deny", "capability": capability })
+            GateVerdict::Deny { capability, reason } => {
+                json!({ "verdict": "deny", "capability": capability, "reason": reason.as_str() })
             }
             GateVerdict::Ask { approval_id } => {
                 json!({ "verdict": "ask", "approvalId": approval_id.0 })

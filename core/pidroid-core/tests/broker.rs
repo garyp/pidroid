@@ -7,8 +7,8 @@ use pidroid_core::broker::capability::{
     Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
 };
 use pidroid_core::broker::{
-    local_day, ApprovalAnswer, ApprovalChannel, Broker, CapabilityError, Clock, GateVerdict,
-    GrantScope, GrantSpec, ManualClock, Target,
+    local_day, ApprovalAnswer, ApprovalChannel, Broker, CapabilityError, Clock, DenyReason,
+    GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
@@ -383,7 +383,8 @@ fn deny_once_blocks_without_reask() {
     assert_eq!(
         b.gate("t1", "write", reqs, None, false).unwrap(),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into()
+            capability: "fs:/files:write".into(),
+            reason: DenyReason::Answer,
         }
     );
     assert!(b.pending().unwrap().is_empty());
@@ -716,7 +717,59 @@ fn nested_gate_honours_deny_once() {
         b.gate("t1", "write", std::slice::from_ref(&req), None, true)
             .unwrap(),
         GateVerdict::Deny {
-            capability: "fs:/files:write".into()
+            capability: "fs:/files:write".into(),
+            reason: DenyReason::Answer,
+        }
+    );
+}
+
+/// R4: a `Deny` verdict says what decided it: the default, a deny grant, or a deny answer to
+/// this task's approval.
+#[test]
+fn deny_reasons() {
+    let f = fixture();
+    let b = &f.broker;
+    let gate = |task: &str, req: CapabilityRequest| {
+        b.gate(task, "write", std::slice::from_ref(&req), None, false)
+            .unwrap()
+    };
+    assert_eq!(
+        gate("t1", fs(Mount::Extensions, FsOp::Write, "/extensions/a")),
+        GateVerdict::Deny {
+            capability: "fs:/extensions:write".into(),
+            reason: DenyReason::Default,
+        }
+    );
+    assert_eq!(DenyReason::Default.as_str(), "default");
+    assert_eq!(DenyReason::Grant.as_str(), "grant");
+    assert_eq!(DenyReason::Answer.as_str(), "answer");
+
+    let req = files_write("/files/b.md");
+    approve(b, "t2", &req, ApprovalAnswer::Deny(GrantScope::Once));
+    assert_eq!(
+        gate("t2", req),
+        GateVerdict::Deny {
+            capability: "fs:/files:write".into(),
+            reason: DenyReason::Answer,
+        }
+    );
+
+    b.admin()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_eq!(
+        gate("t1", files_write("/files/a")),
+        GateVerdict::Deny {
+            capability: "fs:/files:write".into(),
+            reason: DenyReason::Grant,
         }
     );
 }

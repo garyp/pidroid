@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::boundary::encode_bytes;
-use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mount, Params};
+use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{
-    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, PendingApproval, SystemClock,
+    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
+    Target,
 };
 use pidroid_core::policy::PolicyStore;
 use serde_json::{json, Value};
@@ -188,6 +189,83 @@ async fn deny_blocks() {
     assert_eq!(assistant_last(&transcript), "Hello there.");
 }
 
+/// R4: input submitted while another turn is parked queues behind it, and `submit` reports
+/// `Parked` instead of waiting for a park that already happened.
+#[tokio::test]
+async fn submit_while_parked_returns_parked() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_WRITE), script(HELLO), script(HELLO)],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+
+    let outcome = within("submit r1", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let outcome = tokio::time::timeout(Duration::from_secs(5), agent.submit("again", "r2"))
+        .await
+        .expect("submit r2 behind a parked turn did not return within 5 s")
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+
+    let card = the_card(&agent.approvals().pending().unwrap());
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
+    let transcript = agent.transcript().await.unwrap();
+    let users: Vec<&str> = transcript
+        .iter()
+        .filter(|(role, _)| role == "user")
+        .map(|(_, text)| text.as_str())
+        .collect();
+    assert_eq!(users, ["write it", "again"], "{transcript:?}");
+    assert_eq!(assistant_last(&transcript), "Hello there.");
+}
+
+/// R4: a call a deny grant refuses is blocked with text naming the permission setting, not
+/// the user, and asks nothing.
+#[tokio::test]
+async fn deny_grant_blocks_as_permission_setting() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+
+    let outcome = within("submit", agent.submit("write it", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(!notes(dir.path()).exists());
+    let results = tool_results(&agent).await;
+    assert!(
+        results
+            .iter()
+            .any(|t| t
+                .contains("CapabilityDenied: Blocked by a permission setting: fs:/files:write")),
+        "{results:?}"
+    );
+}
+
 /// Review Focus 1: an answer recorded while no agent runs reaches the parked task at the next
 /// boot, exactly once.
 #[tokio::test]
@@ -263,6 +341,22 @@ async fn retry_backoff_still_runs() {
     assert_eq!(server.requests().len(), 2);
     let transcript = agent.transcript().await.unwrap();
     assert_eq!(assistant_last(&transcript), "Hello there.");
+}
+
+/// R4: resubmitting a request that already settled, on an idle Harness, reports its outcome:
+/// idle is not parked.
+#[tokio::test]
+async fn resubmit_settled_request_is_answered() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let outcome = within("submit again", agent.submit("hello", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -401,7 +495,7 @@ async fn broker_check_invalid_and_nested() {
     .await;
     assert_eq!(
         v,
-        json!({"verdict": "deny", "capability": "fs:/inbox:write"})
+        json!({"verdict": "deny", "capability": "fs:/inbox:write", "reason": "default"})
     );
     assert!(agent.approvals().pending().unwrap().is_empty());
 

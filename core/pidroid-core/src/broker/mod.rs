@@ -17,7 +17,7 @@ use serde_json::json;
 
 pub(crate) use approvals::Deliver;
 pub use approvals::{
-    Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, GateVerdict, PendingApproval,
+    Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict, PendingApproval,
 };
 use capability::{default_mode, Capability, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
