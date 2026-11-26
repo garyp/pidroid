@@ -1580,3 +1580,91 @@ async fn shared_reader_memory_is_capped() {
             .unwrap();
     assert_eq!(info["size"], size);
 }
+
+/// A [`SharedFs`] that states a 1-byte file but reads back more than `max` (a misbehaving
+/// provider).
+struct Oversized(Arc<DirSharedFs>);
+
+impl SharedFs for Oversized {
+    fn trees(&self) -> Vec<String> {
+        self.0.trees()
+    }
+    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
+        let mut s = self.0.stat(tree, rel)?;
+        s.size = 1;
+        Ok(s)
+    }
+    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
+        self.0.list(tree, rel)
+    }
+    fn read(&self, _tree: &str, _rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+        Ok(vec![0u8; max as usize + 1])
+    }
+    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
+        self.0.write(tree, rel, bytes)
+    }
+    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
+        self.0.mkdir(tree, rel)
+    }
+    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
+        self.0.remove(tree, rel, recursive)
+    }
+}
+
+/// Task 9 (Task 4 review): the per-file cap holds even when the provider returns more than it
+/// was asked for.
+#[tokio::test]
+async fn shared_read_refuses_an_oversized_provider_result() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    let fs = Arc::new(DirSharedFs::new());
+    fs.add_tree("docs", tree_dir.path().to_path_buf());
+    std::fs::write(tree_dir.path().join("a.txt"), b"a").unwrap();
+    let provider = Arc::new(Oversized(fs));
+    let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
+    f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Shared,
+            prefix("/shared/docs"),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    assert_err(
+        f.read("/shared/docs/a.txt").await,
+        "invalid",
+        "LimitExceeded",
+    );
+}
+
+/// Task 9 (Task 4 review): a runtime restart closes the `/shared` readers of the old runtime and
+/// gives their bytes back, even while something still holds the old VFS.
+#[tokio::test]
+async fn shared_readers_closed_on_restart() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    let size = MAX_SHARED_READER_BYTES / 2 - 1;
+    for name in ["a", "b"] {
+        let file = std::fs::File::create(s.docs.join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    let open = |name: &str| {
+        s.f.call(
+            "vfs_open_reader",
+            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}),
+        )
+    };
+    let a = open("a").await.unwrap()["id"].clone();
+    // Holds the old runtime's VFS past the restart.
+    let old_info = s.f.agent.debug_host_fn("vfs_reader_info").await.unwrap();
+    s.f.agent.debug_poison_runtime().await.unwrap();
+    let out = old_info(Message::json(json!({ "id": a }).to_string()))
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v["ok"], json!(false), "{v}");
+    assert_eq!(v["error"]["code"], "invalid", "{v}");
+    // The new runtime has the whole budget.
+    open("a").await.unwrap();
+    open("b").await.unwrap();
+}

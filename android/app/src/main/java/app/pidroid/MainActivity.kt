@@ -1,6 +1,7 @@
 package app.pidroid
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,13 +13,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import app.pidroid.core.Native
 import app.pidroid.lifecycle.UserStop
+import app.pidroid.shared.SafTrees
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
  * The 1b screen, framework views only: the core's status (polled every second while visible),
- * the provider key field and a test turn. This is the owner's real-key path on the device
- * build: the key goes from the field straight to Rust, never through intents or logs.
+ * the provider key field, a test turn and the `/shared` trees (pick a folder with the system
+ * picker, list and forget them). This is the owner's real-key path on the device build: the key
+ * goes from the field straight to Rust, never through intents or logs.
  */
 class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
@@ -26,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var result: TextView
     private lateinit var key: EditText
+    private lateinit var trees: LinearLayout
 
     private val poll = object : Runnable {
         override fun run() {
@@ -53,12 +58,67 @@ class MainActivity : Activity() {
             text = "Send test turn"
             setOnClickListener { offMain { Native.submit("hello", UUID.randomUUID().toString()) } }
         }
+        val pick = Button(this).apply {
+            text = "Pick folder"
+            setOnClickListener { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_TREE) }
+        }
+        trees = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val pad = (16 * resources.displayMetrics.density).toInt()
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
-            listOf(status, key, save, send, result).forEach { addView(it) }
+            listOf(status, key, save, send, pick, trees, result).forEach { addView(it) }
         })
+        showTrees()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode != PICK_TREE || resultCode != RESULT_OK || uri == null) return
+        offMain {
+            // Registered first (Kotlin names it), then granted read in Rust; without a running
+            // agent the pick is undone.
+            val name = SafTrees.add(this, uri)
+            val out = Native.addSharedTree(name)
+            if (JSONObject(out).has("error")) SafTrees.forget(this, name)
+            treeReply("picked $name", out)
+        }
+    }
+
+    /** One row per `/shared` tree: its name and a Forget button. */
+    private fun showTrees() {
+        trees.removeAllViews()
+        for (name in SafTrees.all(this).keys) {
+            trees.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(TextView(context).apply { text = "/shared/$name" })
+                addView(Button(context).apply {
+                    text = "Forget"
+                    setOnClickListener { forgetTree(name) }
+                })
+            })
+        }
+    }
+
+    /** Revokes the tree's grants in Rust, then unregisters it (only if Rust could revoke). */
+    private fun forgetTree(name: String) {
+        offMain {
+            val out = Native.forgetSharedTree(name)
+            if (!JSONObject(out).has("error")) SafTrees.forget(this, name)
+            treeReply("forgot $name", out)
+        }
+    }
+
+    /** The result line of a tree change; refreshes the list on the main thread. */
+    private fun treeReply(done: String, out: String): String {
+        main.post { showTrees() }
+        val o = JSONObject(out)
+        return when {
+            o.optBoolean("notRunning") -> "open the app with a key first"
+            o.has("error") -> o.getString("error")
+            else -> done
+        }
     }
 
     override fun onResume() {
@@ -97,5 +157,6 @@ class MainActivity : Activity() {
 
     private companion object {
         const val POLL_MS = 1000L
+        const val PICK_TREE = 1
     }
 }

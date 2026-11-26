@@ -173,6 +173,20 @@ async fn unsettled_boot_applies_nothing() {
         "a plan was applied during the held boot"
     );
     assert_eq!(app.last_plan(), None);
+    // Task 9 (Task 8 review): meanwhile a backstop alarm ~HEARTBEAT_MS ahead stays armed, so a
+    // crash during the boot is still recovered.
+    let backstops = platform.backstops.lock().unwrap().clone();
+    let now = now_ms();
+    assert!(
+        !backstops.is_empty(),
+        "no backstop alarm during the held boot"
+    );
+    assert!(
+        backstops
+            .iter()
+            .all(|at| (now + HEARTBEAT_MS - 5_000..=now + HEARTBEAT_MS).contains(at)),
+        "{backstops:?} at {now}"
+    );
     gate.notify_one();
     assert_eq!(within("start", start).await.unwrap(), AppStatus::Running);
     // Nothing due: once the first resume settles, the plan turns everything off.
@@ -569,4 +583,87 @@ fn grace_is_two_minutes() {
     assert_eq!(GRACE_MS, 120_000);
     assert_eq!(HEARTBEAT_MS, 60_000);
     assert_eq!(WAKELOCK_CAP_MS, 600_000);
+}
+
+/// Task 9 (Task 8 review): a resume task that panics still clears `resuming` and `unsettled`,
+/// so the boot settles (the plan applies) and later wakes resume again.
+#[tokio::test]
+async fn panicking_resume_settles_and_frees_the_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    app.debug_panic_next_resume();
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // The first resume panicked; the boot settled anyway and the (off) plan applied.
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    assert_eq!(app.debug_resume_calls(), 1);
+    app.alarm();
+    within("second resume", async {
+        while app.debug_resume_calls() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Task 9: forgetting a tree revokes the capability's grants at or below its prefix (a folder
+/// grant inside it and an exact path in it too), never those of a sibling sharing its name's
+/// start.
+#[tokio::test]
+async fn revoke_prefix_covers_the_tree() {
+    use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
+    use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let read = Capability::Fs {
+        mount: Mount::Shared,
+        op: FsOp::Read,
+    };
+    let write = Capability::Fs {
+        mount: Mount::Shared,
+        op: FsOp::Write,
+    };
+    let grant = |capability: &Capability, target: Target| GrantSpec {
+        capability: capability.clone(),
+        target,
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    };
+    let prefix = |p: &str| Target::FsPrefix(p.into());
+    for spec in [
+        grant(&read, prefix("/shared/docs")),
+        grant(&read, prefix("/shared/docs/sub")),
+        grant(
+            &read,
+            Target::Exact(Params::Fs {
+                path: "/shared/docs/a.txt".into(),
+            }),
+        ),
+        grant(&read, prefix("/shared/docsx")),
+        grant(&write, prefix("/shared/docs")),
+    ] {
+        app.grant(spec).await.unwrap();
+    }
+    assert_eq!(app.revoke_prefix(&read, "/shared/docs").await.unwrap(), 3);
+    assert_eq!(app.revoke_prefix(&write, "/shared/docs").await.unwrap(), 1);
+    let left = app
+        .with_agent(async |a| a.grants().list().unwrap())
+        .await
+        .unwrap();
+    let left: Vec<_> = left
+        .iter()
+        .filter(|g| {
+            matches!(
+                g.capability,
+                Capability::Fs {
+                    mount: Mount::Shared,
+                    ..
+                }
+            )
+        })
+        .map(|g| g.target.clone())
+        .collect();
+    assert_eq!(left, vec![prefix("/shared/docsx")]);
+    within("shutdown", app.shutdown()).await.unwrap();
 }

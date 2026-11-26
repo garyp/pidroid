@@ -383,6 +383,8 @@ struct Parts {
     /// `None` once closed by a restart that then failed.
     sqlite: Option<Arc<SqliteHost>>,
     egress: Option<Arc<Egress>>,
+    /// The VFS whose readers [`close_parts`] closes.
+    vfs: Arc<Vfs>,
     /// Bumped by every restart, so concurrent failures restart only once.
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
@@ -950,7 +952,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     );
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
-    host.extend(vfs.host_fns());
+    host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
     host.insert(
@@ -977,6 +979,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         host,
         sqlite: Some(sqlite),
         egress: Some(egress),
+        vfs,
         generation,
         restart_took: None,
     };
@@ -1093,6 +1096,9 @@ async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
     // The runtime has exited, so its host functions are gone; this copy of them is the only
     // other owner of storage and egress.
     p.host.clear();
+    // Readers the old runtime left open must not keep their memory (or the `/shared` reader
+    // budget) past it, even if an in-flight call still holds the VFS.
+    p.vfs.close_readers();
     if let Some(sqlite) = p.sqlite.take() {
         match Arc::try_unwrap(sqlite) {
             // Dropping it closes every connection (SQLite rolls back an open transaction).

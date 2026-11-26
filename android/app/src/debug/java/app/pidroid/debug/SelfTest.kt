@@ -12,6 +12,7 @@ import app.pidroid.core.Native
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
+import app.pidroid.shared.SafTrees
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -62,6 +63,13 @@ object SelfTest {
             "storage_conformance" to ::storageConformance,
             "env_conformance" to ::envConformance,
             "turn_against_mock" to ::turnAgainstMock,
+        ),
+        // Before lifecycle: `all` runs suites in this order, and lifecycle ends its process.
+        "saf" to listOf(
+            "saf_roundtrip" to ::safRoundtrip,
+            "saf_read_grant_from_pick" to ::safReadGrantFromPick,
+            "saf_duplicate_names" to ::safDuplicateNames,
+            "saf_missing_document" to ::safMissingDocument,
         ),
         "lifecycle" to listOf(
             "active_turn_arms_heartbeat" to ::activeTurnArmsHeartbeat,
@@ -479,6 +487,137 @@ object SelfTest {
             "restart to answered ${answeredAt - startedAt} ms; kill to answered ${answeredAt - killedAt} ms",
         )
         check(answeredAt - killedAt < RECOVERY_MS) { "recovered ${answeredAt - killedAt} ms after the kill, not within $RECOVERY_MS" }
+    }
+
+    // --- suite saf (/shared over the Storage Access Framework, spec §7.4) ---
+
+    private const val TREE = "testdocs"
+
+    /** A `vfs_*` call that JS would see fail with [code]. */
+    private class VfsFailure(val code: String, message: String) : Exception("$code: $message")
+
+    /** Host function [fn] with [args] (and [data] as buffer 0): its value, or a [VfsFailure]. */
+    private fun vfsCall(fn: String, args: JSONObject, data: String? = null): Pair<Any?, JSONArray> {
+        val req = JSONObject().put("fn", fn).put("args", args)
+        data?.let { req.put("data", it) }
+        val out = call("vfs", req)
+        val reply = out.getJSONObject("ok")
+        if (!reply.getBoolean("ok")) {
+            val e = reply.getJSONObject("error")
+            throw VfsFailure(e.getString("code"), e.getString("message"))
+        }
+        return reply.opt("value") to out.getJSONArray("bufs")
+    }
+
+    private fun vfs(fn: String, args: JSONObject, data: String? = null): Any? = vfsCall(fn, args, data).first
+
+    private fun path(p: String) = JSONObject().put("path", p)
+
+    /** The whole (small) file at [p], through a binary reader. */
+    private fun vfsRead(p: String): String {
+        val id = (vfs("vfs_open_reader", path(p).put("noFollow", false)) as JSONObject).get("id")
+        try {
+            val bufs = vfsCall("vfs_reader_read", JSONObject().put("id", id).put("offset", 0).put("length", 1 shl 20)).second
+            return bufs.getString(0)
+        } finally {
+            vfs("vfs_reader_close", JSONObject().put("id", id))
+        }
+    }
+
+    /** Runs [f], which must fail with [code] and a message containing [contains]. */
+    private fun expectFailure(code: String, contains: String = "", f: () -> Unit) {
+        try {
+            f()
+        } catch (e: VfsFailure) {
+            check(e.code == code && e.message!!.contains(contains)) { "want $code ($contains), got ${e.message}" }
+            return
+        }
+        error("succeeded; want $code ($contains)")
+    }
+
+    /** A `Native` JSON reply that must not be an error. */
+    private fun native(what: String, out: String): JSONObject {
+        val o = JSONObject(out)
+        check(!o.has("error")) { "$what: ${o.getString("error")}" }
+        return o
+    }
+
+    /**
+     * A running agent and a fresh, empty test tree added as the user's pick would add it:
+     * [SafTrees.add] (no persisted grant for the app's own provider, Q12), then
+     * `Native.addSharedTree`. Any earlier `testdocs` tree and its grants are forgotten first.
+     */
+    private fun addTestTree(ctx: Ctx): File {
+        storeTestKey()
+        TestDocumentsProvider.duplicate = null
+        val base = TestDocumentsProvider.base(ctx.context).apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        SafTrees.forget(ctx.context, TREE)
+        native("forgetSharedTree", Native.forgetSharedTree(TREE))
+        val name = SafTrees.add(ctx.context, TestDocumentsProvider.treeUri(ctx.context))
+        check(name == TREE) { "the test tree is named $name, not $TREE" }
+        native("addSharedTree", Native.addSharedTree(name))
+        return base
+    }
+
+    /** Under an Always write grant (Q8): mkdir, write, read back, list, remove recursively. */
+    private fun safRoundtrip(ctx: Ctx) {
+        val base = addTestTree(ctx)
+        call("grantAlways", JSONObject().put("capability", "fs:/shared:write").put("path", "/shared/$TREE"))
+        vfs("vfs_mkdir", path("/shared/$TREE/d").put("recursive", false))
+        vfs("vfs_write", path("/shared/$TREE/d/a.txt").put("data", JSONObject().put("\$buf", 0)).put("append", false), "hi")
+        check(File(base, "d/a.txt").readText() == "hi") { "on disk: ${File(base, "d/a.txt").takeIf { it.exists() }?.readText()}" }
+        check(vfsRead("/shared/$TREE/d/a.txt") == "hi") { "read back something else" }
+        val list = vfs("vfs_list", path("/shared/$TREE/d")) as JSONArray
+        check(list.length() == 1) { "list: $list" }
+        val e = list.getJSONObject(0)
+        check(e.getString("name") == "a.txt" && e.getString("kind") == "file" && e.getLong("size") == 2L) { "entry: $e" }
+        vfs("vfs_remove", path("/shared/$TREE/d").put("recursive", true).put("force", false))
+        expectFailure("not_found") { vfs("vfs_info", path("/shared/$TREE/d")) }
+        check(!File(base, "d").exists()) { "d is still on disk" }
+    }
+
+    /**
+     * Picking grants read; `Native.forgetSharedTree` alone (the tree stays registered, Q12) makes
+     * the same read `CapabilityRequired`, refused before the provider is asked anything.
+     */
+    private fun safReadGrantFromPick(ctx: Ctx) {
+        val base = addTestTree(ctx)
+        File(base, "r.txt").writeText("picked")
+        check(vfsRead("/shared/$TREE/r.txt") == "picked") { "read something else" }
+        native("forgetSharedTree", Native.forgetSharedTree(TREE))
+        check(SafTrees.all(ctx.context).containsKey(TREE)) { "the tree is no longer registered" }
+        val before = TestDocumentsProvider.calls.get()
+        expectFailure("permission_denied", "CapabilityRequired") { vfsRead("/shared/$TREE/r.txt") }
+        val asked = TestDocumentsProvider.calls.get() - before
+        check(asked == 0) { "the provider was asked $asked times for a refused read" }
+    }
+
+    /** Review Focus 5: two children with one display name are refused, never the first match. */
+    private fun safDuplicateNames(ctx: Ctx) {
+        val base = addTestTree(ctx)
+        File(base, "dup.txt").writeText("one")
+        TestDocumentsProvider.duplicate = "${TestDocumentsProvider.ROOT_DOC}/dup.txt"
+        try {
+            val names = (vfs("vfs_list", path("/shared/$TREE")) as JSONArray).let { a ->
+                (0 until a.length()).map { a.getJSONObject(it).getString("name") }
+            }
+            check(names.count { it == "dup.txt" } == 2) { "listing: $names" }
+            expectFailure("invalid", "ambiguous") { vfsRead("/shared/$TREE/dup.txt") }
+        } finally {
+            TestDocumentsProvider.duplicate = null
+        }
+    }
+
+    /** Review Focus 5: a document deleted outside the app is `not_found`. */
+    private fun safMissingDocument(ctx: Ctx) {
+        val base = addTestTree(ctx)
+        val f = File(base, "gone.txt").apply { writeText("soon gone") }
+        check(vfsRead("/shared/$TREE/gone.txt") == "soon gone") { "read something else" }
+        check(f.delete()) { "could not delete ${f.path}" }
+        expectFailure("not_found") { vfsRead("/shared/$TREE/gone.txt") }
     }
 
     private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }

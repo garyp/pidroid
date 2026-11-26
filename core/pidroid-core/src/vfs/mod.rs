@@ -47,6 +47,13 @@ use shared::SharedAt;
 pub use shared::{SharedEntry, SharedFs, SharedKind, SharedStat};
 pub use watch::MAX_WATCH_ENTRIES;
 
+/// Whether `name` can name a `/shared` tree: one VFS path segment (no `/`, not `.` or `..`, no
+/// control or format character).
+#[cfg(target_os = "android")]
+pub(crate) fn valid_tree_name(name: &str) -> bool {
+    path::valid_segment(name)
+}
+
 /// How `vfs_watch` finds changes: OS events (`notify`; inotify on Linux and Android), or
 /// snapshots every 200 ms. A native watch falls back to polling where OS events are unavailable
 /// or a watch limit is hit.
@@ -326,6 +333,12 @@ impl Vfs {
 
     fn mount_root(&self, m: Mount) -> PathBuf {
         self.root.join(&m.as_str()[1..])
+    }
+
+    /// Closes every reader (its runtime is gone), freeing the `/shared` reader budget even
+    /// while something still holds this VFS.
+    pub(crate) fn close_readers(&self) {
+        self.handles().close_readers();
     }
 
     pub(crate) fn handles(&self) -> std::sync::MutexGuard<'_, Handles> {

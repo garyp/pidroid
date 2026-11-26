@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug build only: the self-test deep link, pidroid-debug://selftest/<suite>. -->
+<!-- Debug build only: the self-test deep link, pidroid-debug://selftest/<suite>, and the test
+     documents provider behind the `saf` self-tests. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <activity
@@ -14,5 +15,16 @@
                 <data android:scheme="pidroid-debug" android:host="selftest" />
             </intent-filter>
         </activity>
+        <!-- filesDir/testdocs as a documents provider (the picker lists it too). -->
+        <provider
+            android:name=".debug.TestDocumentsProvider"
+            android:authorities="${applicationId}.testdocs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
     </application>
 </manifest>

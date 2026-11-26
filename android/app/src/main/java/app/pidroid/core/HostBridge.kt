@@ -2,6 +2,10 @@ package app.pidroid.core
 
 import android.content.Context
 import app.pidroid.lifecycle.Waker
+import app.pidroid.shared.SafArgs
+import app.pidroid.shared.SafFs
+import app.pidroid.shared.SafTrees
+import org.json.JSONArray
 
 /**
  * What Rust calls in Kotlin. There is no catch-all here: an exception propagates to Rust,
@@ -24,4 +28,25 @@ class HostBridge(context: Context) {
     fun applyWake(service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
         Waker.apply(context, service, wakelockMs, alarmAtMs)
     }
+
+    /** While a boot is unsettled: keeps an alarm armed by [atMs] ([Waker.backstop]). */
+    fun backstopAlarm(atMs: Long) {
+        Waker.backstop(context, atMs)
+    }
+
+    /** The `/shared` trees' names, a JSON array ([SafTrees.all]). */
+    fun safTrees(): String = JSONArray(SafTrees.all(context).keys.toList()).toString()
+
+    /**
+     * One `/shared` operation, already authorized by Rust: [op] (`stat|list|read|write|mkdir|remove`)
+     * on [tree], [argsJson] `{"rel":[…],"max"?:n,"recursive"?:b}`, [data] the bytes of a write.
+     */
+    fun safCall(op: String, tree: String, argsJson: String, data: ByteArray?): SafResult =
+        SafFs.call(context, op, tree, SafArgs.parse(argsJson), data)
 }
+
+/**
+ * A [HostBridge.safCall] reply, read by Rust: [json] `{"ok":true,"value":…}` or
+ * `{"ok":false,"code":"<FileErrorCode>","message":…}`; [bytes] a read's content.
+ */
+class SafResult(@JvmField val json: String, @JvmField val bytes: ByteArray?)

@@ -39,4 +39,18 @@ object Native {
     /** Runs a turn. Blocks: call it off the main thread. `{"outcome":"answered|parked"}` or `{"error"}`. */
     @JvmStatic
     external fun submit(text: String, requestId: String): String
+
+    /**
+     * The user picked tree [name] (registered by `SafTrees.add`): an `always` read grant on
+     * `/shared/<name>`. `{"id"}` or `{"error","notRunning"?}`; needs a running agent. Blocks.
+     */
+    @JvmStatic
+    external fun addSharedTree(name: String): String
+
+    /**
+     * Revokes every `/shared` grant at or below `/shared/<name>`. `{"revoked"}` or
+     * `{"error","notRunning"?}`; needs a running agent. Blocks.
+     */
+    @JvmStatic
+    external fun forgetSharedTree(name: String): String
 }

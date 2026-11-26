@@ -103,6 +103,13 @@ impl Handles {
         Ok(id)
     }
 
+    /// Closes every reader and gives their `/shared` bytes back: the runtime that opened them
+    /// is gone. Watches are left alone.
+    pub(super) fn close_readers(&mut self) {
+        self.map.retain(|_, h| !matches!(h, Handle::Reader(_)));
+        self.shared_bytes = 0;
+    }
+
     /// The content and VFS path of reader `id`; `invalid` once it is closed.
     fn reader(&self, id: u64) -> Result<(Content, String), FsError> {
         match self.map.get(&id) {

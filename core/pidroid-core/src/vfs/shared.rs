@@ -229,7 +229,15 @@ pub(super) fn read(
         )));
     }
     room(s.size)?;
-    Ok((p.read(tree, &segs(rel), MAX_SHARED_READ)?, s.mtime_ms))
+    let bytes = p.read(tree, &segs(rel), MAX_SHARED_READ)?;
+    // The cap holds even for a provider that returns more than it was asked for.
+    if bytes.len() as u64 > MAX_SHARED_READ {
+        return Err(FsError::invalid(format!(
+            "LimitExceeded: {} is larger than {MAX_SHARED_READ} bytes",
+            r.vfs
+        )));
+    }
+    Ok((bytes, s.mtime_ms))
 }
 
 /// `vfs_write` (not yet authorized): create or replace; `append` is `not_supported`.

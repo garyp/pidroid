@@ -127,6 +127,10 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
   calls `Native.alarm()`; the plan stops the service again if nothing is due. `BOOT_COMPLETED`
   only re-arms the stored alarm. No time-zone broadcast: Rust asks bionic's `localtime_r` on
   every call.
+- **Boot backstop:** until a boot settles (its first resume has finished), Rust applies no plan
+  that would stop anything; it only calls `HostBridge.backstopAlarm(at)` (`Waker.backstop`),
+  which keeps an alarm armed ~60 s ahead (or a sooner one already armed), so a crash during the
+  boot is still recovered.
 - **User Stop:** at every process start `UserStop.checkAtStart` reads the newest
   `getHistoricalProcessExitReasons`; a new `REASON_USER_REQUESTED` (Task Manager "Stop", force
   stop) pauses the agent (plan off: nothing runs or is armed) until the app is opened
@@ -147,6 +151,22 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    emulator self-test only simulates), and that it fires.
 4. **Notification:** grant notifications and check the low-importance "agent is working" entry
    appears only while work runs.
+5. **Picked folder:** in the device build, "Pick folder" a real folder on device storage (say
+   Download/pidroid-test with a file in it). It is listed as `/shared/<name>`; check
+   `adb shell dumpsys activity permissions | grep -A3 app.pidroid.dev` shows the persisted
+   grant, and that it survives a reboot. "Forget" releases it (gone from that list).
+
+## `/shared` (spec §7.4)
+
+"Pick folder" (`ACTION_OPEN_DOCUMENT_TREE`) registers the tree in `shared/SafTrees` (prefs `saf`,
+name to tree URI; the name is the display name with characters outside `[A-Za-z0-9._ -]` made
+`_`, made unique with `-2`, …), persists the URI permission, and calls `Native.addSharedTree`,
+which mints the `always` read grant on `/shared/<name>` in Rust. "Forget" calls
+`Native.forgetSharedTree` (revokes every `/shared` grant at or below the tree) and then unregisters
+it. Both need a running agent; otherwise the screen says to open the app with a key first.
+Every `/shared` operation is authorized in Rust before `HostBridge.safCall` reaches
+`shared/SafFs`, which walks the tree by exact display names (two children with one name are
+`invalid: ambiguous name`; a vanished document is `not_found`).
 
 ## Self-tests (debug build)
 
@@ -191,3 +211,12 @@ alarm starts the next process (start reason `ALARM`, asserted), which resumes th
 stalls the resumed turn too, so the continuation checks the service, the wakelock and a future
 alarm while it runs (the start cancelled or stopped nothing), then that the transcript gained
 exactly the stalled message and `Hello there.` within 90 s of the kill.
+
+Suite `saf` runs against the debug-only `TestDocumentsProvider` (authority
+`app.pidroid.debug.testdocs`, over `filesDir/testdocs`; the app reaches its own tree without a
+persisted grant, Q12). Each test adds its tree as `testdocs` through `SafTrees.add` and
+`Native.addSharedTree`. `saf_roundtrip` (under an `Always` write grant: mkdir, write, read back,
+list, recursive remove), `saf_read_grant_from_pick` (the pick's grant alone reads; after
+`forgetSharedTree` the same read is `CapabilityRequired` and the provider is not called),
+`saf_duplicate_names` (a provider hook lists one child twice: `invalid` `ambiguous`) and
+`saf_missing_document` (a file deleted behind the provider's back is `not_found`).

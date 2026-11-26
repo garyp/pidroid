@@ -69,6 +69,12 @@ pub trait Platform: Send + Sync {
     /// plan: it must re-arm the alarm on every call all the same (the platform may have
     /// dropped it), and an `alarm_at_ms` already past fires at once.
     fn apply(&self, plan: &WakePlan);
+
+    /// Arms the alarm at `at_ms` unless one already armed is due sooner (and not yet past),
+    /// touching nothing else. While a boot is unsettled (see `crate::app`) it keeps one alarm
+    /// armed without stopping a service the alarm started, so a crash before the boot settles
+    /// is still recovered.
+    fn backstop(&self, at_ms: u64);
 }
 
 /// Test-only: a [`Platform`] that records every plan applied.
@@ -76,6 +82,8 @@ pub trait Platform: Send + Sync {
 #[derive(Default)]
 pub struct RecordingPlatform {
     pub plans: Mutex<Vec<WakePlan>>,
+    /// Every [`Platform::backstop`] time.
+    pub backstops: Mutex<Vec<u64>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -89,5 +97,9 @@ impl RecordingPlatform {
 impl Platform for RecordingPlatform {
     fn apply(&self, plan: &WakePlan) {
         self.plans.lock().unwrap().push(*plan);
+    }
+
+    fn backstop(&self, at_ms: u64) {
+        self.backstops.lock().unwrap().push(at_ms);
     }
 }

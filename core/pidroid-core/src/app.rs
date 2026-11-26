@@ -24,7 +24,10 @@
 //! process start (a kill recovered by the alarm, a boot) would cancel the backstop alarm and
 //! stop the service before the agent had looked at its work. A plan that runs the service (the
 //! resumed work reported itself active) is applied at once; a status other than `Starting` or
-//! `Running` settles the boot (`MissingKey` and `Failed` disarm).
+//! `Running` settles the boot (`MissingKey` and `Failed` disarm). Meanwhile each such pass arms a
+//! backstop alarm [`HEARTBEAT_MS`] ahead ([`Platform::backstop`]), so a crash before the boot
+//! settles (in [`Agent::start`], say) is still recovered (spec §7.1: always one exact alarm).
+//! A resume task that panics still settles the boot and ends its flight.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -35,11 +38,11 @@ use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
 use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
-use crate::broker::capability::Capability;
+use crate::broker::capability::{Capability, Params};
 use crate::broker::{BrokerError, GrantSpec, PendingApproval, Target};
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
-use crate::waker::{plan, Platform, WakePlan, WAKELOCK_CAP_MS};
+use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
 
 /// Default [`AppConfig::tick`] (proposal).
 pub const TICK: Duration = Duration::from_secs(30);
@@ -132,6 +135,9 @@ pub struct App {
     kick: watch::Sender<()>,
     /// The runtime `start` ran on; resumes are spawned there.
     rt: OnceLock<tokio::runtime::Handle>,
+    /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
+    #[cfg(feature = "test-hooks")]
+    panic_next_resume: AtomicBool,
 }
 
 impl App {
@@ -151,6 +157,8 @@ impl App {
             resume_calls: AtomicU32::new(0),
             kick: watch::Sender::new(()),
             rt: OnceLock::new(),
+            #[cfg(feature = "test-hooks")]
+            panic_next_resume: AtomicBool::new(false),
         })
     }
 
@@ -262,8 +270,9 @@ impl App {
         Ok(self.running(&slot)?.grants().set(spec)?)
     }
 
-    /// Revokes every grant of `capability` whose target is `FsPrefix(prefix)` exactly, and
-    /// returns how many there were.
+    /// Revokes every grant of `capability` whose target lies at or below `prefix` (segment-wise:
+    /// an `FsPrefix` or `Exact` fs path equal to `prefix` or under it), and returns how many there
+    /// were. Forgetting a `/shared` tree uses it, so no grant outlives its tree.
     pub async fn revoke_prefix(
         &self,
         capability: &Capability,
@@ -272,10 +281,17 @@ impl App {
         let slot = self.agent.read().await;
         let admin = self.running(&slot)?.grants();
         let mut n = 0;
+        let under = |p: &str| {
+            p == prefix
+                || p.strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
         for g in admin.list()? {
-            if g.capability == *capability
-                && matches!(&g.target, Target::FsPrefix(p) if p == prefix)
-            {
+            let inside = match &g.target {
+                Target::FsPrefix(p) | Target::Exact(Params::Fs { path: p }) => under(p),
+                _ => false,
+            };
+            if g.capability == *capability && inside {
                 admin.revoke(g.id)?;
                 n += 1;
             }
@@ -320,6 +336,12 @@ impl App {
     #[cfg(feature = "test-hooks")]
     pub fn debug_resume_calls(&self) -> u32 {
         self.resume_calls.load(Ordering::SeqCst)
+    }
+
+    /// Test-only: the next resume panics after counting itself.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_panic_next_resume(&self) {
+        self.panic_next_resume.store(true, Ordering::SeqCst);
     }
 
     /// Test-only: runs `f` on the running agent.
@@ -426,9 +448,10 @@ impl App {
         }
         let app = self.clone();
         rt.spawn(async move {
+            // Ends the flight and settles the boot even if the resume panics.
+            let flight = Flight(app.clone());
             app.resume().await;
-            app.resuming.store(false, Ordering::SeqCst);
-            app.unsettled.store(false, Ordering::SeqCst);
+            drop(flight);
             app.reapply().await;
         });
     }
@@ -445,6 +468,10 @@ impl App {
         let Some(agent) = slot.as_ref() else { return };
         for attempt in 0..=RESUME_RETRIES {
             self.resume_calls.fetch_add(1, Ordering::SeqCst);
+            #[cfg(feature = "test-hooks")]
+            if self.panic_next_resume.swap(false, Ordering::SeqCst) {
+                panic!("debug: resume panicked");
+            }
             match agent.resume().await {
                 Ok(_) => return,
                 Err(AgentError::RuntimeRestarted) if attempt < RESUME_RETRIES => {
@@ -483,6 +510,8 @@ impl App {
             _ => WakePlan::OFF,
         };
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
+            let now = self.cfg.agent.clock.now_ms();
+            self.cfg.platform.backstop(now.saturating_add(HEARTBEAT_MS));
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         self.cfg.platform.apply(&next);
@@ -523,6 +552,21 @@ impl App {
                 }
             }
         });
+    }
+}
+
+/// A resume in flight: dropping it (at the end, or while unwinding from a panic) ends the
+/// flight and settles the boot. After a panic it kicks the waker task, which applies the plan
+/// the panicked task no longer will.
+struct Flight(Arc<App>);
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.0.resuming.store(false, Ordering::SeqCst);
+        self.0.unsettled.store(false, Ordering::SeqCst);
+        if std::thread::panicking() {
+            self.0.kick.send_replace(());
+        }
     }
 }
 

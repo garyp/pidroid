@@ -47,6 +47,22 @@ object Waker {
         if (service) AgentService.start(app) else AgentService.stop(app)
     }
 
+    /**
+     * The backstop while a boot is unsettled: arms the alarm at [atMs] unless one armed is due
+     * sooner and still ahead. Leaves the wakelock and the service as they are.
+     */
+    @Synchronized
+    fun backstop(ctx: Context, atMs: Long) {
+        val app = ctx.applicationContext
+        val armed = armedAtMs(app)
+        if (armed != null && armed > System.currentTimeMillis() && armed <= atMs) return
+        try {
+            arm(app, atMs)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "backstop alarm $atMs not armed: $e")
+        }
+    }
+
     /** `BOOT_COMPLETED`: arms the stored alarm again (one already past fires at once). */
     @Synchronized
     fun rearmFromPrefs(ctx: Context) {

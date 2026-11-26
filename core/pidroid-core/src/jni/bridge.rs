@@ -1,5 +1,7 @@
 //! Upcalls into Kotlin's `app.pidroid.core.HostBridge`: the Keystore that wraps the data key
-//! ([`KeyWrapper`], kind 1) and the platform that carries out wake plans ([`Platform`]).
+//! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
+//! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`).
+//! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
 //! point). `HostBridge` has no catch-all: a Java exception is cleared and converted here, in
@@ -7,12 +9,15 @@
 
 use std::sync::Arc;
 
-use ::jni::objects::{JByteArray, JObject, JValue};
+use ::jni::objects::{JByteArray, JObject, JString, JValue};
 use ::jni::refs::Global;
 use ::jni::{jni_sig, jni_str, Env, JavaVM};
 use zeroize::Zeroizing;
 
+use serde_json::{json, Value};
+
 use crate::secrets::{KeyWrapper, SecretError};
+use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Platform, WakePlan};
 
 /// The wrapper kind stored in the key file for a key wrapped by the Android Keystore.
@@ -150,5 +155,205 @@ impl Platform for AndroidBridge {
         if let Err(e) = res {
             log::error!("applyWake {plan:?} failed: {e}");
         }
+    }
+
+    fn backstop(&self, at_ms: u64) {
+        if let Err(e) = self.backstop_call(at_ms) {
+            log::error!("backstopAlarm {at_ms} failed: {e}");
+        }
+    }
+}
+
+impl AndroidBridge {
+    /// `HostBridge.backstopAlarm(at)`.
+    fn backstop_call(&self, at_ms: u64) -> Result<(), String> {
+        upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("backstopAlarm"),
+                jni_sig!("(J)V"),
+                &[JValue::Long(i64::try_from(at_ms).unwrap_or(i64::MAX))],
+            )
+            .and_then(|v| v.v())
+            .map_err(|e| caught(env, e))
+        })
+    }
+
+    /// `HostBridge.safTrees()`: the JSON array of tree names.
+    fn saf_trees(&self) -> Result<Vec<String>, String> {
+        let json = upcall(&self.vm, |env| {
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("safTrees"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
+            out.try_to_string(env).map_err(|e| caught(env, e))
+        })?;
+        serde_json::from_str(&json).map_err(|e| format!("safTrees: {e}"))
+    }
+
+    /// `HostBridge.safCall(op, tree, args, data)`: the reply's `value` and bytes, or its error.
+    /// A JNI failure or an exception is `unknown`.
+    fn saf_call(
+        &self,
+        op: &str,
+        tree: &str,
+        args: Value,
+        data: Option<&[u8]>,
+    ) -> Result<(Value, Option<Vec<u8>>), FsError> {
+        let shown = format!("/shared/{tree}");
+        let reply = upcall(&self.vm, |env| {
+            let op = env.new_string(op).map_err(|e| caught(env, e))?;
+            let tree = env.new_string(tree).map_err(|e| caught(env, e))?;
+            let args = env
+                .new_string(args.to_string())
+                .map_err(|e| caught(env, e))?;
+            let data = match data {
+                Some(d) => JObject::from(env.byte_array_from_slice(d).map_err(|e| caught(env, e))?),
+                None => JObject::null(),
+            };
+            let res = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("safCall"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Lapp/pidroid/core/SafResult;"),
+                    &[
+                        JValue::Object(&op),
+                        JValue::Object(&tree),
+                        JValue::Object(&args),
+                        JValue::Object(&data),
+                    ],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if res.is_null() {
+                return Err("safCall returned null".to_string());
+            }
+            let json = env
+                .get_field(&res, jni_str!("json"), jni_sig!("Ljava/lang/String;"))
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            let json = env.cast_local::<JString>(json).map_err(|e| caught(env, e))?;
+            let json = json.try_to_string(env).map_err(|e| caught(env, e))?;
+            let bytes = env
+                .get_field(&res, jni_str!("bytes"), jni_sig!("[B"))
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            let bytes = if bytes.is_null() {
+                None
+            } else {
+                let arr = JByteArray::cast_local(env, bytes).map_err(|e| caught(env, e))?;
+                Some(env.convert_byte_array(&arr).map_err(|e| caught(env, e))?)
+            };
+            Ok((json, bytes))
+        })
+        .map_err(|e| FsError::new("unknown", format!("{shown}: SAF call failed: {e}")))?;
+        let (json, bytes) = reply;
+        let v: Value = serde_json::from_str(&json)
+            .map_err(|e| FsError::new("unknown", format!("{shown}: bad SAF reply: {e}")))?;
+        if v["ok"] == json!(true) {
+            return Ok((v["value"].clone(), bytes));
+        }
+        let message = v["message"]
+            .as_str()
+            .unwrap_or("SAF call failed")
+            .to_string();
+        Err(FsError::new(
+            saf_code(v["code"].as_str().unwrap_or("")),
+            message,
+        ))
+    }
+}
+
+/// A Durable `FileErrorCode` named by Kotlin; anything else is `unknown`.
+fn saf_code(code: &str) -> &'static str {
+    match code {
+        "not_found" => "not_found",
+        "permission_denied" => "permission_denied",
+        "not_directory" => "not_directory",
+        "is_directory" => "is_directory",
+        "invalid" => "invalid",
+        "not_supported" => "not_supported",
+        _ => "unknown",
+    }
+}
+
+/// `{"kind":"file"|"directory","size","mtimeMs"}` as a [`SharedStat`].
+fn saf_stat(v: &Value) -> Result<SharedStat, FsError> {
+    let kind = match v["kind"].as_str() {
+        Some("file") => SharedKind::File,
+        Some("directory") => SharedKind::Dir,
+        other => return Err(FsError::new("unknown", format!("bad SAF kind {other:?}"))),
+    };
+    Ok(SharedStat {
+        kind,
+        size: v["size"].as_u64().unwrap_or(0),
+        mtime_ms: v["mtimeMs"].as_u64().unwrap_or(0),
+    })
+}
+
+fn rel_json(rel: &[&str]) -> Value {
+    json!({ "rel": rel })
+}
+
+/// `/shared` over the trees the user picked (`SafTrees` and `SafFs` in Kotlin). Names are matched
+/// byte-exact there; a name two children share is `invalid` (`ambiguous name`).
+impl SharedFs for AndroidBridge {
+    fn trees(&self) -> Vec<String> {
+        self.saf_trees().unwrap_or_else(|e| {
+            log::error!("safTrees failed: {e}");
+            Vec::new()
+        })
+    }
+
+    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
+        let (v, _) = self.saf_call("stat", tree, rel_json(rel), None)?;
+        saf_stat(&v)
+    }
+
+    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
+        let (v, _) = self.saf_call("list", tree, rel_json(rel), None)?;
+        let entries = v
+            .as_array()
+            .ok_or_else(|| FsError::new("unknown", "bad SAF listing"))?;
+        entries
+            .iter()
+            .map(|e| {
+                Ok(SharedEntry {
+                    name: e["name"]
+                        .as_str()
+                        .ok_or_else(|| FsError::new("unknown", "bad SAF entry name"))?
+                        .to_string(),
+                    stat: saf_stat(e)?,
+                })
+            })
+            .collect()
+    }
+
+    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+        let args = json!({ "rel": rel, "max": max });
+        let (_, bytes) = self.saf_call("read", tree, args, None)?;
+        // The VFS checks the length against its cap again.
+        bytes.ok_or_else(|| FsError::new("unknown", "SAF read returned no bytes"))
+    }
+
+    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
+        self.saf_call("write", tree, rel_json(rel), Some(bytes))
+            .map(|_| ())
+    }
+
+    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
+        self.saf_call("mkdir", tree, rel_json(rel), None)
+            .map(|_| ())
+    }
+
+    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
+        let args = json!({ "rel": rel, "recursive": recursive });
+        self.saf_call("remove", tree, args, None).map(|_| ())
     }
 }

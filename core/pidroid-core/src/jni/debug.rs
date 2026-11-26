@@ -97,6 +97,8 @@ struct VfsArgs {
     #[serde(rename = "fn")]
     name: String,
     args: Value,
+    /// UTF-8 text attached as buffer 0 (`{"$buf": 0}` in `args`), for `vfs_write`.
+    data: Option<String>,
 }
 
 fn call(op: &str, args: Value) -> Result<Value, String> {
@@ -246,10 +248,14 @@ fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
     Ok(json!({ "id": id }))
 }
 
-/// Host function `fn` of the running agent, called with `args` as JS would:
-/// `{"ok": <result>}`, or `{"error": "<Code>: <detail>"}` for the error JS would see.
+/// Host function `fn` of the running agent, called with `args` (and `data` as buffer 0) as JS
+/// would: `{"ok": <result>, "bufs": [<text>]}` (each returned buffer as lossy UTF-8), or
+/// `{"error": "<Code>: <detail>"}` for the error JS would see.
 fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
-    let msg = Message::json(a.args.to_string());
+    let msg = Message {
+        json: a.args.to_string(),
+        bufs: a.data.map(String::into_bytes).into_iter().collect(),
+    };
     let name = a.name;
     let out = core
         .rt
@@ -260,7 +266,15 @@ fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
         .map_err(|e| e.to_string())?;
     Ok(match out {
         Ok(m) => {
-            json!({ "ok": serde_json::from_str::<Value>(&m.json).unwrap_or(Value::String(m.json)) })
+            let bufs: Vec<String> = m
+                .bufs
+                .iter()
+                .map(|b| String::from_utf8_lossy(b).into_owned())
+                .collect();
+            json!({
+                "ok": serde_json::from_str::<Value>(&m.json).unwrap_or(Value::String(m.json)),
+                "bufs": bufs,
+            })
         }
         Err(e) => json!({ "error": e }),
     })
