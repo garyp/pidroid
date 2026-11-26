@@ -43,7 +43,7 @@ use crate::runtime::{
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
-use crate::vfs::Vfs;
+use crate::vfs::{Vfs, WatchBackend};
 
 /// The agent bundle, embedded at build time (`build.rs` checks it exists).
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
@@ -164,6 +164,9 @@ pub struct AgentConfig {
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
     pub debug_cwd: Option<String>,
+    /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
+    #[cfg(feature = "test-hooks")]
+    pub debug_watch_polling: bool,
 }
 
 impl AgentConfig {
@@ -180,6 +183,8 @@ impl AgentConfig {
             runtime_factory: Arc::new(QuickJsFactory),
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
+            #[cfg(feature = "test-hooks")]
+            debug_watch_polling: false,
         }
     }
 }
@@ -275,6 +280,7 @@ struct Settings {
     runtime_factory: Arc<dyn RuntimeFactory>,
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
+    watch_backend: WatchBackend,
 }
 
 /// One runtime and the host services it uses.
@@ -345,6 +351,14 @@ impl Agent {
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
             cwd: None,
+            #[cfg(feature = "test-hooks")]
+            watch_backend: if cfg.debug_watch_polling {
+                WatchBackend::Polling
+            } else {
+                WatchBackend::Native
+            },
+            #[cfg(not(feature = "test-hooks"))]
+            watch_backend: WatchBackend::Native,
         };
         let parts = build_parts(&settings, 0).await?;
         Ok(Self {
@@ -656,7 +670,11 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         settings.data_dir.clone(),
         settings.policy.clone(),
     ));
-    let vfs = Vfs::in_data_dir(settings.data_dir.clone(), settings.broker.clone());
+    let vfs = Vfs::in_data_dir(
+        settings.data_dir.clone(),
+        settings.broker.clone(),
+        settings.watch_backend,
+    );
     let mut host = egress.clone().host_fns();
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.host_fns());

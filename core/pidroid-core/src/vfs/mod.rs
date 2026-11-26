@@ -36,6 +36,16 @@ pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
 pub use watch::MAX_WATCH_ENTRIES;
 
+/// How `vfs_watch` finds changes: OS events (`notify`; inotify on Linux and Android), or
+/// snapshots every 200 ms. A native watch falls back to polling where OS events are unavailable
+/// or a watch limit is hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WatchBackend {
+    #[default]
+    Native,
+    Polling,
+}
+
 /// The shared cap of VFS handles: binary readers and watches together.
 pub const MAX_VFS_HANDLES: usize = 256;
 
@@ -100,14 +110,16 @@ pub struct Vfs {
     root: PathBuf,
     broker: Arc<Broker>,
     handles: Mutex<Handles>,
+    watch_backend: WatchBackend,
     /// The data directory's lock, held until the last owner of this VFS (an in-flight
     /// blocking closure included) is gone.
     _data_dir: Option<Arc<DataDir>>,
 }
 
 impl Vfs {
-    /// A VFS over the mount directories under `root`, creating any that are missing.
-    pub fn new(root: PathBuf, broker: Arc<Broker>) -> Arc<Self> {
+    /// A VFS over the mount directories under `root`, creating any that are missing, whose
+    /// watches use `watch_backend`.
+    pub fn new(root: PathBuf, broker: Arc<Broker>, watch_backend: WatchBackend) -> Arc<Self> {
         for m in path::MOUNTS {
             let dir = root.join(&m.as_str()[1..]);
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -118,14 +130,19 @@ impl Vfs {
             root,
             broker,
             handles: Mutex::new(Handles::default()),
+            watch_backend,
             _data_dir: None,
         })
     }
 
     /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) that keeps the data directory
     /// (and its lock) open while it lives.
-    pub fn in_data_dir(data_dir: Arc<DataDir>, broker: Arc<Broker>) -> Arc<Self> {
-        let vfs = Self::new(data_dir.vfs_root(), broker);
+    pub fn in_data_dir(
+        data_dir: Arc<DataDir>,
+        broker: Arc<Broker>,
+        watch_backend: WatchBackend,
+    ) -> Arc<Self> {
+        let vfs = Self::new(data_dir.vfs_root(), broker, watch_backend);
         let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
         vfs._data_dir = Some(data_dir);
         Arc::new(vfs)
