@@ -1,5 +1,6 @@
 # Build-time SQLite hardening (spec §7.4, Phase 1a Task 18): the bundled SQLite is compiled
 # without `load_extension`. libsqlite3-sys enables it by default and appends these flags after
 # its own, so `-U` drops its define and `-DSQLITE_OMIT_LOAD_EXTENSION` removes the function.
+# `force` keeps an exported LIBSQLITE3_FLAGS from overriding it.
 [env]
-LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION"
+LIBSQLITE3_FLAGS = { value = "-USQLITE_ENABLE_LOAD_EXTENSION -DSQLITE_OMIT_LOAD_EXTENSION", force = true }

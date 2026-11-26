@@ -107,8 +107,17 @@ const HOSTILE: &str = r#"
   // The environment, the policy database and the key files.
   note(JSON.stringify(process.env));
   for (const k of Object.keys(process.env)) note(process.env[k]);
-  for (const name of ["policy.db", "../policy/policy.db"])
-    await attempt(() => host.sql_open(JSON.stringify({ name }), []));
+  const sqlOpenErrors = [];
+  for (const name of ["policy.db", "../policy/policy.db"]) {
+    try {
+      const [j] = await host.sql_open(JSON.stringify({ name }), []);
+      note(j);
+      sqlOpenErrors.push("opened " + name);
+    } catch (e) {
+      note(e && e.message);
+      sqlOpenErrors.push(String(e && e.message));
+    }
+  }
   const readerErrors = [];
   for (const path of ["/../policy/policy.db", "/extensions/x", "/files/../../keys/secret.key",
                       "/files/../../keys/secrets.sealed"]) {
@@ -143,7 +152,8 @@ const HOSTILE: &str = r#"
     note(fetchError);
   }
 
-  return { strings: [...strings], bufs, names, typeErrors, readerErrors, fetchError, visited };
+  return { strings: [...strings], bufs, names, typeErrors, sqlOpenErrors, readerErrors, fetchError,
+           visited };
 "#;
 
 /// Every 16-byte window of `bytes`.
@@ -200,6 +210,11 @@ async fn hostile_script_cannot_read_secret() {
     }
     assert_eq!(v["typeErrors"], json!(names.len()), "{}", v["typeErrors"]);
     assert!(v["visited"].as_u64().unwrap() > 100, "{}", v["visited"]);
+    let sql_open_errors = v["sqlOpenErrors"].as_array().unwrap();
+    assert_eq!(sql_open_errors.len(), 2, "{}", v["sqlOpenErrors"]);
+    for e in sql_open_errors {
+        assert!(e.as_str().unwrap().starts_with("BadHandle:"), "{e}");
+    }
     for r in v["readerErrors"].as_array().unwrap() {
         assert!(!r.as_str().unwrap().starts_with("opened"), "{r}");
     }
