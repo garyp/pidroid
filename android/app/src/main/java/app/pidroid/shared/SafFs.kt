@@ -162,6 +162,11 @@ object SafFs {
             return uri
         }
 
+        /**
+         * Create or replace. Not atomic: SAF has no rename-over, so a failure partway (provider
+         * error, storage full) can leave a newly created empty file, or the old file truncated
+         * (`"wt"`) and partly written. The caller sees the error; nothing is rolled back.
+         */
         fun write(rel: List<String>, data: ByteArray): Any {
             val (p, name) = parent(rel)
             val existing = child(p, name)

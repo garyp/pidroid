@@ -22,7 +22,15 @@ object Waker {
     private const val REQUEST = 1
     private const val WAKELOCK_TAG = "pidroid:agent"
 
+    private const val KEY_STREAK = "backstopStreak"
+
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /**
+     * Unsettled boots in a row before this process's, once its first [backstop] counted its own
+     * in [KEY_STREAK]; 0 after a plan was applied in this process.
+     */
+    private var earlierBoots: Int? = null
 
     /**
      * Carries out a plan; -1 is "none". [alarmAtMs] arms (or moves) the exact alarm, even
@@ -32,6 +40,10 @@ object Waker {
     @Synchronized
     fun apply(ctx: Context, service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
         val app = ctx.applicationContext
+        // Rust applies a plan only once the boot settled (or its resumed work runs): the boots
+        // in a row that never settled end here.
+        earlierBoots = 0
+        if (prefs(app).getInt(KEY_STREAK, 0) != 0) prefs(app).edit().putInt(KEY_STREAK, 0).commit()
         try {
             if (alarmAtMs >= 0) arm(app, alarmAtMs) else cancel(app)
         } catch (e: RuntimeException) {
@@ -48,18 +60,28 @@ object Waker {
     }
 
     /**
-     * The backstop while a boot is unsettled: arms the alarm at [atMs] unless one armed is due
-     * sooner and still ahead. Leaves the wakelock and the service as they are.
+     * The backstop while a boot is unsettled (Rust asks for [atMs], one heartbeat ahead): arms
+     * the alarm unless one armed is due sooner and still ahead. Leaves the wakelock and the
+     * service as they are. Boots that never settle back off: the first call of each process
+     * counts one more in prefs `backstopStreak` (reset by the first plan [apply]d), and the
+     * delay doubles per earlier unsettled boot in a row ([backstopDelayMs]), so a boot that
+     * crashes every time wakes the device at most hourly, while one alarm stays armed.
      */
     @Synchronized
     fun backstop(ctx: Context, atMs: Long) {
         val app = ctx.applicationContext
+        val now = System.currentTimeMillis()
+        val earlier = earlierBoots ?: prefs(app).getInt(KEY_STREAK, 0).also {
+            prefs(app).edit().putInt(KEY_STREAK, it + 1).commit()
+            earlierBoots = it
+        }
+        val at = now + backstopDelayMs(atMs - now, earlier)
         val armed = armedAtMs(app)
-        if (armed != null && armed > System.currentTimeMillis() && armed <= atMs) return
+        if (armed != null && armed > now && armed <= at) return
         try {
-            arm(app, atMs)
+            arm(app, at)
         } catch (e: RuntimeException) {
-            Log.e(TAG, "backstop alarm $atMs not armed: $e")
+            Log.e(TAG, "backstop alarm $at not armed: $e")
         }
     }
 
@@ -128,3 +150,13 @@ object Waker {
 
     private fun prefs(app: Context) = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
+
+/** The longest backstop delay: a boot that never settles wakes the device at most hourly. */
+const val BACKSTOP_MAX_MS = 3_600_000L
+
+/**
+ * The backstop delay after [streak] earlier boots in a row that never settled: [baseMs] (one
+ * heartbeat) doubled per boot, at most 6 times, capped at [BACKSTOP_MAX_MS].
+ */
+fun backstopDelayMs(baseMs: Long, streak: Int): Long =
+    minOf(maxOf(baseMs, 0L) shl streak.coerceIn(0, 6), BACKSTOP_MAX_MS)

@@ -19,23 +19,27 @@ object SafTrees {
     private const val PREFS = "saf"
     private const val FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
+    /** What [add] did: the tree's [name], and whether this registration is [fresh] (new). */
+    data class Added(val name: String, val fresh: Boolean)
+
     /**
      * Registers [treeUri] (from `ACTION_OPEN_DOCUMENT_TREE`) and returns its name; a tree already
-     * registered keeps its name. Persists the URI permission, except for a tree of this app's own
-     * provider (`<package>.testdocs`, debug only), which has no grant to persist (Q12).
+     * registered keeps its name (`fresh` false). Persists the URI permission every time (it is
+     * idempotent, and a re-pick renews it), except for a tree of this app's own provider
+     * (`<package>.testdocs`, debug only), which has no grant to persist (Q12).
      */
     @Synchronized
-    fun add(ctx: Context, treeUri: Uri): String {
+    fun add(ctx: Context, treeUri: Uri): Added {
         val app = ctx.applicationContext
-        all(app).entries.firstOrNull { it.value == treeUri }?.let { return it.key }
         if (!isOwn(app, treeUri)) app.contentResolver.takePersistableUriPermission(treeUri, FLAGS)
+        all(app).entries.firstOrNull { it.value == treeUri }?.let { return Added(it.key, false) }
         val base = sanitize(displayName(app, treeUri))
         val prefs = prefs(app)
         var name = base
         var n = 2
         while (prefs.contains(name)) name = "$base-${n++}"
         prefs.edit().putString(name, treeUri.toString()).commit()
-        return name
+        return Added(name, true)
     }
 
     /** Unregisters tree [name] and releases its URI permission (own provider excepted). */

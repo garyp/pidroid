@@ -667,3 +667,69 @@ async fn revoke_prefix_covers_the_tree() {
     assert_eq!(left, vec![prefix("/shared/docsx")]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Task 9 fix round 1: a newly registered tree name starts with only the pick's read grant, even
+/// if grants of a forgotten tree of that name were left behind; re-adding a registered tree keeps
+/// its grants. Forgetting revokes read and write at or below the tree.
+#[tokio::test]
+async fn shared_tree_grants_follow_registration() {
+    use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
+    use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let cap = |op| Capability::Fs {
+        mount: Mount::Shared,
+        op,
+    };
+    let shared_grants = || async {
+        let mut v: Vec<(Capability, Target)> = app
+            .with_agent(async |a| a.grants().list().unwrap())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|g| {
+                matches!(
+                    g.capability,
+                    Capability::Fs {
+                        mount: Mount::Shared,
+                        ..
+                    }
+                )
+            })
+            .map(|g| (g.capability, g.target))
+            .collect();
+        v.sort_by_key(|(c, t)| format!("{c} {t:?}"));
+        v
+    };
+    // Left over from an earlier tree named `docs`.
+    app.grant(GrantSpec {
+        capability: cap(FsOp::Write),
+        target: Target::FsPrefix("/shared/docs/sub".into()),
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    })
+    .await
+    .unwrap();
+    let read = (cap(FsOp::Read), Target::FsPrefix("/shared/docs".into()));
+    app.add_shared_tree("docs", true).await.unwrap();
+    assert_eq!(shared_grants().await, vec![read.clone()]);
+    // A re-pick of the registered tree keeps what the user granted since.
+    let write = (cap(FsOp::Write), Target::FsPrefix("/shared/docs".into()));
+    app.grant(GrantSpec {
+        capability: write.0.clone(),
+        target: write.1.clone(),
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    })
+    .await
+    .unwrap();
+    app.add_shared_tree("docs", false).await.unwrap();
+    assert!(shared_grants().await.contains(&write));
+    assert!(app.add_shared_tree("a/b", true).await.is_err());
+    assert!(app.add_shared_tree("..", true).await.is_err());
+    let held = shared_grants().await.len();
+    assert_eq!(app.forget_shared_tree("docs").await.unwrap(), held);
+    assert_eq!(shared_grants().await, vec![]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

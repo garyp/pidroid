@@ -79,10 +79,11 @@ class MainActivity : Activity() {
         offMain {
             // Registered first (Kotlin names it), then granted read in Rust; without a running
             // agent the pick is undone.
-            val name = SafTrees.add(this, uri)
-            val out = Native.addSharedTree(name)
-            if (JSONObject(out).has("error")) SafTrees.forget(this, name)
-            treeReply("picked $name", out)
+            val added = SafTrees.add(this, uri)
+            val out = Native.addSharedTree(added.name, added.fresh)
+            // Only a new registration is undone; a re-pick leaves the registered tree alone.
+            if (added.fresh && JSONObject(out).has("error")) SafTrees.forget(this, added.name)
+            treeReply("picked ${added.name}", out)
         }
     }
 
@@ -146,11 +147,17 @@ class MainActivity : Activity() {
         offMain { Native.setProviderKey(text) }
     }
 
-    /** Runs the blocking [call] off the main thread and shows its JSON. */
+    /** Runs the blocking [call] off the main thread and shows its JSON, or the error it threw. */
     private fun offMain(call: () -> String) {
         result.text = "…"
         worker.execute {
-            val out = call()
+            val out = try {
+                call()
+            } catch (e: Exception) {
+                // E.g. a SecurityException from the picker's URI: shown, never fatal.
+                main.post { showTrees() }
+                "error: $e"
+            }
             main.post { result.text = out }
         }
     }

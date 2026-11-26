@@ -38,8 +38,8 @@ use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
 use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
-use crate::broker::capability::{Capability, Params};
-use crate::broker::{BrokerError, GrantSpec, PendingApproval, Target};
+use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
+use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
 use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
@@ -111,6 +111,8 @@ pub enum AppError {
     Policy(#[from] PolicyError),
     #[error(transparent)]
     Export(#[from] ExportError),
+    #[error("bad /shared tree name {0:?}")]
+    BadTreeName(String),
 }
 
 pub struct App {
@@ -295,6 +297,37 @@ impl App {
                 admin.revoke(g.id)?;
                 n += 1;
             }
+        }
+        Ok(n)
+    }
+
+    /// The user picked `/shared` tree `name`: an `always` allow grant of `fs:/shared:read` on
+    /// `FsPrefix("/shared/<name>")`. For a `fresh` registration (a name not registered before)
+    /// every `/shared` grant at or below the tree is revoked first, so a name reused after a
+    /// forget never inherits an old tree's grants. Returns the read grant's id.
+    pub async fn add_shared_tree(&self, name: &str, fresh: bool) -> Result<i64, AppError> {
+        let prefix = tree_prefix(name)?;
+        if fresh {
+            for op in [FsOp::Read, FsOp::Write] {
+                self.revoke_prefix(&shared_cap(op), &prefix).await?;
+            }
+        }
+        self.grant(GrantSpec {
+            capability: shared_cap(FsOp::Read),
+            target: Target::FsPrefix(prefix),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .await
+    }
+
+    /// Forgetting `/shared` tree `name`: revokes every `fs:/shared` grant (read and write) at or
+    /// below it; returns how many there were.
+    pub async fn forget_shared_tree(&self, name: &str) -> Result<usize, AppError> {
+        let prefix = tree_prefix(name)?;
+        let mut n = 0;
+        for op in [FsOp::Read, FsOp::Write] {
+            n += self.revoke_prefix(&shared_cap(op), &prefix).await?;
         }
         Ok(n)
     }
@@ -552,6 +585,22 @@ impl App {
                 }
             }
         });
+    }
+}
+
+fn shared_cap(op: FsOp) -> Capability {
+    Capability::Fs {
+        mount: Mount::Shared,
+        op,
+    }
+}
+
+/// `/shared/<name>`, if `name` can be one VFS path segment.
+fn tree_prefix(name: &str) -> Result<String, AppError> {
+    if crate::vfs::valid_tree_name(name) {
+        Ok(format!("/shared/{name}"))
+    } else {
+        Err(AppError::BadTreeName(name.to_owned()))
     }
 }
 

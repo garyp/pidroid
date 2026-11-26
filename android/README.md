@@ -130,7 +130,9 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 - **Boot backstop:** until a boot settles (its first resume has finished), Rust applies no plan
   that would stop anything; it only calls `HostBridge.backstopAlarm(at)` (`Waker.backstop`),
   which keeps an alarm armed ~60 s ahead (or a sooner one already armed), so a crash during the
-  boot is still recovered.
+  boot is still recovered. Boots that never settle back off: prefs `waker` `backstopStreak`
+  counts them in a row (reset by the first applied plan), and the delay doubles per earlier one,
+  at most hourly.
 - **User Stop:** at every process start `UserStop.checkAtStart` reads the newest
   `getHistoricalProcessExitReasons`; a new `REASON_USER_REQUESTED` (Task Manager "Stop", force
   stop) pauses the agent (plan off: nothing runs or is armed) until the app is opened
@@ -160,7 +162,8 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 
 "Pick folder" (`ACTION_OPEN_DOCUMENT_TREE`) registers the tree in `shared/SafTrees` (prefs `saf`,
 name to tree URI; the name is the display name with characters outside `[A-Za-z0-9._ -]` made
-`_`, made unique with `-2`, …), persists the URI permission, and calls `Native.addSharedTree`,
+`_`, made unique with `-2`, …), persists the URI permission, and calls `Native.addSharedTree(name, fresh)` (a new registration
+first revokes any `/shared` grant left at or below that name),
 which mints the `always` read grant on `/shared/<name>` in Rust. "Forget" calls
 `Native.forgetSharedTree` (revokes every `/shared` grant at or below the tree) and then unregisters
 it. Both need a running agent; otherwise the screen says to open the app with a key first.

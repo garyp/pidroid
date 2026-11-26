@@ -556,9 +556,9 @@ object SelfTest {
         }
         SafTrees.forget(ctx.context, TREE)
         native("forgetSharedTree", Native.forgetSharedTree(TREE))
-        val name = SafTrees.add(ctx.context, TestDocumentsProvider.treeUri(ctx.context))
-        check(name == TREE) { "the test tree is named $name, not $TREE" }
-        native("addSharedTree", Native.addSharedTree(name))
+        val added = SafTrees.add(ctx.context, TestDocumentsProvider.treeUri(ctx.context))
+        check(added.name == TREE && added.fresh) { "the test tree was added as $added, not a fresh $TREE" }
+        native("addSharedTree", Native.addSharedTree(added.name, added.fresh))
         return base
     }
 

@@ -49,7 +49,6 @@ pub use watch::MAX_WATCH_ENTRIES;
 
 /// Whether `name` can name a `/shared` tree: one VFS path segment (no `/`, not `.` or `..`, no
 /// control or format character).
-#[cfg(target_os = "android")]
 pub(crate) fn valid_tree_name(name: &str) -> bool {
     path::valid_segment(name)
 }

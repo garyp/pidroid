@@ -21,8 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::app::{App, AppConfig, AppError, AppStatus};
-use crate::broker::capability::{Capability, FsOp, Mode, Mount};
-use crate::broker::{GrantScope, GrantSpec, SystemClock, Target};
+use crate::broker::SystemClock;
 use crate::secrets::FileKeyCipher;
 use bridge::AndroidBridge;
 
@@ -302,15 +301,6 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
     })
 }
 
-/// The `/shared` path of tree `name`, if `name` can be one VFS path segment.
-fn tree_path(name: &str) -> Result<String, String> {
-    if crate::vfs::valid_tree_name(name) {
-        Ok(format!("/shared/{name}"))
-    } else {
-        Err(format!("bad tree name {name:?}"))
-    }
-}
-
 /// `{"error","notRunning"?}`: `notRunning` when the agent is not running (the UI asks the user
 /// to open the app with a key first).
 fn app_error_json(e: &AppError) -> String {
@@ -321,36 +311,20 @@ fn app_error_json(e: &AppError) -> String {
     v.to_string()
 }
 
-fn shared_cap(op: FsOp) -> Capability {
-    Capability::Fs {
-        mount: Mount::Shared,
-        op,
-    }
-}
-
-/// `String addSharedTree(String name)`: the user picked tree `name` (already registered by
-/// `SafTrees.add`), so it gets an `always` allow grant of `fs:/shared:read` on
-/// `FsPrefix("/shared/<name>")`. `{"id"}` or `{"error","notRunning"?}`.
+/// `String addSharedTree(String name, boolean fresh)`: the user picked tree `name` (already
+/// registered by `SafTrees.add`; `fresh` when that registration is new): [`App::add_shared_tree`].
+/// `{"id"}` or `{"error","notRunning"?}`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_addSharedTree<'caller>(
     unowned_env: EnvUnowned<'caller>,
     _class: JObject<'caller>,
     name: JString<'caller>,
+    fresh: ::jni::sys::jboolean,
 ) -> JString<'caller> {
     entry(unowned_env, |env| {
         let name = name.try_to_string(env)?;
         Ok(with_core(|core| {
-            let path = match tree_path(&name) {
-                Ok(p) => p,
-                Err(e) => return error_json(e),
-            };
-            let spec = GrantSpec {
-                capability: shared_cap(FsOp::Read),
-                target: Target::FsPrefix(path),
-                mode: Mode::Allow,
-                scope: GrantScope::Always,
-            };
-            match core.rt.block_on(core.app.grant(spec)) {
+            match core.rt.block_on(core.app.add_shared_tree(&name, fresh)) {
                 Ok(id) => json!({ "id": id }).to_string(),
                 Err(e) => app_error_json(&e),
             }
@@ -358,8 +332,8 @@ pub extern "system" fn Java_app_pidroid_core_Native_addSharedTree<'caller>(
     })
 }
 
-/// `String forgetSharedTree(String name)`: revokes every `fs:/shared` grant (read and write) at
-/// or below `/shared/<name>`. `{"revoked"}` or `{"error","notRunning"?}`.
+/// `String forgetSharedTree(String name)`: [`App::forget_shared_tree`].
+/// `{"revoked"}` or `{"error","notRunning"?}`.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_forgetSharedTree<'caller>(
     unowned_env: EnvUnowned<'caller>,
@@ -369,18 +343,7 @@ pub extern "system" fn Java_app_pidroid_core_Native_forgetSharedTree<'caller>(
     entry(unowned_env, |env| {
         let name = name.try_to_string(env)?;
         Ok(with_core(|core| {
-            let path = match tree_path(&name) {
-                Ok(p) => p,
-                Err(e) => return error_json(e),
-            };
-            let revoked = core.rt.block_on(async {
-                let mut n = 0;
-                for op in [FsOp::Read, FsOp::Write] {
-                    n += core.app.revoke_prefix(&shared_cap(op), &path).await?;
-                }
-                Ok::<_, AppError>(n)
-            });
-            match revoked {
+            match core.rt.block_on(core.app.forget_shared_tree(&name)) {
                 Ok(n) => json!({ "revoked": n }).to_string(),
                 Err(e) => app_error_json(&e),
             }
