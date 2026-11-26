@@ -1,0 +1,491 @@
+//! The per-process core (spec §7.1): starts the [`Agent`] lazily, resumes it single-flight and
+//! applies the [`WakePlan`] through a [`Platform`]. Platform code (Kotlin) only calls in here
+//! and carries plans out.
+//!
+//! The agent lives in one slot; every method that uses it holds a read guard for its own call
+//! only, and no handle on it ([`crate::broker::ApprovalChannel`], [`crate::broker::GrantAdmin`],
+//! [`crate::gateway::ModelBudget`]) leaves a method, so every handle ends with the agent.
+//! [`App::shutdown`] takes the agent out of the slot, so it waits for calls in flight (a
+//! running `submit` or resume) to return first, for at most [`AgentConfig::close_timeout`].
+//! Past that it gives up without closing the agent (the restore path kills the process).
+//!
+//! A resume that finds storage unrecoverable ([`AgentError::Terminal`]) makes the status
+//! `Failed`; the next boot ([`App::app_opened`]) closes that agent and starts a fresh one.
+//!
+//! The waker task (spawned by the first [`App::start`]) applies a fresh plan on every change
+//! of the agent's [`Agent::wake_state`] and every [`AppConfig::tick`] while the plan runs the
+//! service. Every status change applies one too; without a running agent, or while paused, it
+//! is [`WakePlan::OFF`].
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use tokio::sync::{watch, RwLock};
+
+use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
+use crate::broker::capability::Capability;
+use crate::broker::{BrokerError, GrantSpec, PendingApproval, Target};
+use crate::export::{ExportError, ExportSummary};
+use crate::policy::PolicyError;
+use crate::waker::{plan, Platform, WakePlan, WAKELOCK_CAP_MS};
+
+/// Default [`AppConfig::tick`] (proposal).
+pub const TICK: Duration = Duration::from_secs(30);
+/// How often a resume is run again in a row while it returns [`AgentError::RuntimeRestarted`].
+const RESUME_RETRIES: u32 = 3;
+const LOG: &str = "pidroid::app";
+
+pub struct AppConfig {
+    pub agent: AgentConfig,
+    pub platform: Arc<dyn Platform>,
+    /// How often the plan is applied again while it runs the service (renewing the wakelock
+    /// and moving the heartbeat alarm).
+    pub tick: Duration,
+}
+
+impl AppConfig {
+    /// A config with the default [`TICK`].
+    pub fn new(agent: AgentConfig, platform: Arc<dyn Platform>) -> Self {
+        Self {
+            agent,
+            platform,
+            tick: TICK,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppStatus {
+    /// Not booted: paused (by the user), or shut down.
+    Paused,
+    Starting,
+    Running,
+    /// No provider key is stored; [`App::set_provider_key`] boots the agent.
+    MissingKey,
+    /// The agent failed to start; [`App::app_opened`] tries again.
+    Failed(String),
+}
+
+impl AppStatus {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Paused => "paused",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::MissingKey => "missing_key",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("the agent is not running ({0:?})")]
+    NotRunning(AppStatus),
+    #[error(transparent)]
+    Agent(#[from] AgentError),
+    #[error(transparent)]
+    Broker(#[from] BrokerError),
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+}
+
+pub struct App {
+    cfg: AppConfig,
+    agent: RwLock<Option<Agent>>,
+    /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
+    wake: Mutex<Option<watch::Receiver<WakeState>>>,
+    status: Mutex<AppStatus>,
+    paused: AtomicBool,
+    last_plan: Mutex<Option<WakePlan>>,
+    boot_ms: Mutex<Option<f64>>,
+    /// Serializes boots, key stores and shutdowns.
+    boot_lock: tokio::sync::Mutex<()>,
+    /// Serializes plan applications, so each report compares with the plan applied before.
+    apply_lock: tokio::sync::Mutex<()>,
+    /// Set while a resume runs (single flight).
+    resuming: AtomicBool,
+    resume_calls: AtomicU32,
+    /// Bumped on every status change, so the waker task applies a fresh plan.
+    kick: watch::Sender<()>,
+    /// The runtime `start` ran on; resumes are spawned there.
+    rt: OnceLock<tokio::runtime::Handle>,
+}
+
+impl App {
+    pub fn new(cfg: AppConfig) -> Arc<Self> {
+        Arc::new(Self {
+            cfg,
+            agent: RwLock::new(None),
+            wake: Mutex::new(None),
+            status: Mutex::new(AppStatus::Paused),
+            paused: AtomicBool::new(false),
+            last_plan: Mutex::new(None),
+            boot_ms: Mutex::new(None),
+            boot_lock: tokio::sync::Mutex::new(()),
+            apply_lock: tokio::sync::Mutex::new(()),
+            resuming: AtomicBool::new(false),
+            resume_calls: AtomicU32::new(0),
+            kick: watch::Sender::new(()),
+            rt: OnceLock::new(),
+        })
+    }
+
+    /// The process started. `paused` (the user stopped the agent): applies [`WakePlan::OFF`]
+    /// and does not boot. Otherwise boots the agent (if a key is stored) and wakes it.
+    pub async fn start(self: &Arc<Self>, paused: bool) -> AppStatus {
+        if self.rt.set(tokio::runtime::Handle::current()).is_ok() {
+            self.spawn_waker();
+        }
+        self.paused.store(paused, Ordering::SeqCst);
+        if paused {
+            if self.agent.read().await.is_none() {
+                self.set_status(AppStatus::Paused);
+            }
+            self.reapply().await;
+            let status = self.status();
+            log::info!(target: LOG, "core status={} (start)", status.name());
+            return status;
+        }
+        self.boot().await;
+        self.wake();
+        let status = self.status();
+        log::info!(target: LOG, "core status={} (start)", status.name());
+        status
+    }
+
+    /// The alarm fired: wakes the agent, unless paused. Before [`App::start`] it does nothing:
+    /// `start` wakes the agent itself once it has booted.
+    pub fn alarm(self: &Arc<Self>) {
+        self.wake();
+    }
+
+    /// The user opened the app: unpauses, boots the agent if it is not running (from
+    /// `Paused`, `MissingKey` or `Failed`) and wakes it.
+    pub async fn app_opened(self: &Arc<Self>) -> AppStatus {
+        self.paused.store(false, Ordering::SeqCst);
+        self.boot().await;
+        self.wake();
+        self.reapply().await;
+        self.status()
+    }
+
+    pub fn status(&self) -> AppStatus {
+        self.status.lock().unwrap().clone()
+    }
+
+    /// The plan applied last.
+    pub fn last_plan(&self) -> Option<WakePlan> {
+        *self.last_plan.lock().unwrap()
+    }
+
+    /// How long the last [`Agent::start`] took, in ms.
+    pub fn boot_ms(&self) -> Option<f64> {
+        *self.boot_ms.lock().unwrap()
+    }
+
+    /// Stores the provider key. With the agent running it replaces the secret (egress uses
+    /// it from its next hop); otherwise it stores it and boots the agent, even while paused
+    /// (the UI calls [`App::app_opened`] first, which unpauses). While `Failed` it first
+    /// recovers as [`App::app_opened`] does; if that cannot close the failed agent in time it
+    /// stores nothing and returns [`AgentError::CloseTimeout`].
+    pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
+        let cfg = &self.cfg.agent;
+        {
+            let _boot = self.boot_lock.lock().await;
+            if !self.clear_failed().await {
+                return Err(AgentError::CloseTimeout(
+                    "failed agent still busy; key not stored".into(),
+                )
+                .into());
+            }
+            if let Some(agent) = self.agent.read().await.as_ref() {
+                let binding = cfg.provider.binding()?;
+                agent
+                    .secrets()
+                    .set(binding, key)
+                    .map_err(AgentError::from)?;
+                return Ok(self.status());
+            }
+            store_provider_key(&cfg.data_dir, cfg.cipher.clone(), &cfg.provider, key)?;
+            self.boot_locked().await;
+        }
+        self.wake();
+        Ok(self.status())
+    }
+
+    pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.submit(text, request_id).await?)
+    }
+
+    pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.approvals().pending()?)
+    }
+
+    pub async fn grant(&self, spec: GrantSpec) -> Result<i64, AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.grants().set(spec)?)
+    }
+
+    /// Revokes every grant of `capability` whose target is `FsPrefix(prefix)` exactly, and
+    /// returns how many there were.
+    pub async fn revoke_prefix(
+        &self,
+        capability: &Capability,
+        prefix: &str,
+    ) -> Result<usize, AppError> {
+        let slot = self.agent.read().await;
+        let admin = self.running(&slot)?.grants();
+        let mut n = 0;
+        for g in admin.list()? {
+            if g.capability == *capability
+                && matches!(&g.target, Target::FsPrefix(p) if p == prefix)
+            {
+                admin.revoke(g.id)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.export(out, passphrase).await?)
+    }
+
+    /// Closes the agent ([`Agent::close`], bounded by [`AgentConfig::close_timeout`]) once the
+    /// calls in flight have returned, then applies [`WakePlan::OFF`]; later calls get
+    /// [`AppError::NotRunning`]. The slot is emptied even when the close fails.
+    ///
+    /// The wait for calls in flight is bounded by `close_timeout` too. Past it, the agent is
+    /// left in the slot unclosed, the status becomes `Failed`, [`WakePlan::OFF`] is applied and
+    /// the result is [`AgentError::CloseTimeout`]: the restore path kills the process next.
+    pub async fn shutdown(&self) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let bound = self.cfg.agent.close_timeout;
+        let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
+            *self.wake.lock().unwrap() = None;
+            self.set_status(AppStatus::Failed("shutdown timed out".into()));
+            self.reapply().await;
+            return Err(AgentError::CloseTimeout("calls in flight did not finish".into()).into());
+        };
+        let agent = slot.take();
+        drop(slot);
+        *self.wake.lock().unwrap() = None;
+        let closed = match agent {
+            Some(agent) => agent.close().await,
+            None => Ok(()),
+        };
+        self.set_status(AppStatus::Paused);
+        self.reapply().await;
+        Ok(closed?)
+    }
+
+    /// Test-only: how often [`Agent::resume`] was called, retries included.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_resume_calls(&self) -> u32 {
+        self.resume_calls.load(Ordering::SeqCst)
+    }
+
+    /// Test-only: runs `f` on the running agent.
+    #[cfg(feature = "test-hooks")]
+    pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
+        let slot = self.agent.read().await;
+        Ok(f(self.running(&slot)?).await)
+    }
+
+    fn running<'a>(&self, slot: &'a Option<Agent>) -> Result<&'a Agent, AppError> {
+        slot.as_ref()
+            .ok_or_else(|| AppError::NotRunning(self.status()))
+    }
+
+    fn set_status(&self, status: AppStatus) {
+        let mut cur = self.status.lock().unwrap();
+        if *cur != status {
+            log::info!(target: LOG, "core status={}", status.name());
+            *cur = status;
+            drop(cur);
+            self.kick.send_replace(());
+        }
+    }
+
+    async fn boot(&self) -> AppStatus {
+        let _boot = self.boot_lock.lock().await;
+        self.boot_locked().await
+    }
+
+    /// Starts the agent unless one runs; the caller holds `boot_lock`.
+    /// A `Failed` agent still in the slot is closed first ([`App::clear_failed`]); if that
+    /// cannot be done in time, the status stays `Failed` and nothing boots.
+    async fn boot_locked(&self) -> AppStatus {
+        if !self.clear_failed().await || self.agent.read().await.is_some() {
+            return self.status();
+        }
+        self.set_status(AppStatus::Starting);
+        let t0 = Instant::now();
+        let started = Agent::start(self.cfg.agent.clone()).await;
+        *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);
+        let status = match started {
+            Ok(agent) => {
+                *self.wake.lock().unwrap() = Some(agent.wake_state());
+                *self.agent.write().await = Some(agent);
+                AppStatus::Running
+            }
+            Err(AgentError::MissingSecret(_)) => AppStatus::MissingKey,
+            Err(e) => {
+                log::error!(target: LOG, "agent start failed: {e}");
+                AppStatus::Failed(e.to_string())
+            }
+        };
+        self.set_status(status.clone());
+        self.reapply().await;
+        status
+    }
+
+    /// While `Failed`, takes the agent left in the slot (by a terminal resume or a timed-out
+    /// shutdown) out and closes it. The wait for its calls in flight is bounded by
+    /// [`AgentConfig::close_timeout`]; returns `false` if they did not finish (the agent stays,
+    /// still `Failed`). The caller holds `boot_lock`.
+    async fn clear_failed(&self) -> bool {
+        if !matches!(self.status(), AppStatus::Failed(_)) {
+            return true;
+        }
+        let bound = self.cfg.agent.close_timeout;
+        let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
+            log::error!(target: LOG, "the failed agent's calls did not finish within {bound:?}");
+            return false;
+        };
+        let failed = slot.take();
+        drop(slot);
+        *self.wake.lock().unwrap() = None;
+        if let Some(agent) = failed {
+            if let Err(e) = agent.close().await {
+                log::error!(target: LOG, "closing the failed agent: {e}");
+            }
+        }
+        true
+    }
+
+    /// Resumes the agent in the background, unless paused, `Failed` (its agent is not closed
+    /// yet), not running or a resume already runs (that one finishes the work this one would
+    /// do).
+    fn wake(self: &Arc<Self>) {
+        if self.paused.load(Ordering::SeqCst) || matches!(self.status(), AppStatus::Failed(_)) {
+            return;
+        }
+        let Some(rt) = self.rt.get() else { return };
+        if self.resuming.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = self.clone();
+        rt.spawn(async move {
+            app.resume().await;
+            app.resuming.store(false, Ordering::SeqCst);
+            app.reapply().await;
+        });
+    }
+
+    /// [`Agent::resume`], again up to [`RESUME_RETRIES`] times in a row while the runtime was
+    /// restarted under it. Any other failure is logged and reported, never retried;
+    /// [`AgentError::Terminal`] also makes the status `Failed` (so the plan turns `OFF`).
+    ///
+    /// A resume that keeps failing (say with `BadResult`) leaves the last wake in place: if
+    /// that was active, the heartbeat alarm resumes again every [`crate::waker::HEARTBEAT_MS`].
+    /// Accepted in 1b.
+    async fn resume(&self) {
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref() else { return };
+        for attempt in 0..=RESUME_RETRIES {
+            self.resume_calls.fetch_add(1, Ordering::SeqCst);
+            match agent.resume().await {
+                Ok(_) => return,
+                Err(AgentError::RuntimeRestarted) if attempt < RESUME_RETRIES => {
+                    log::warn!(target: LOG, "resume: runtime restarted; resuming again");
+                }
+                Err(AgentError::Terminal(reason)) => {
+                    log::error!(target: LOG, "resume: storage is unrecoverable: {reason}");
+                    self.set_status(AppStatus::Failed(reason));
+                    return;
+                }
+                Err(e) => {
+                    log::error!(target: LOG, "resume failed: {e}");
+                    let report = json!({"error": e.to_string()});
+                    if let Err(e) = agent.report("resume_failed", &report) {
+                        log::error!(target: LOG, "reporting a failed resume: {e}");
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Computes the plan from the current state, applies it and, when the wakelock turns on
+    /// or off, writes a `wakelock` report (only logs it without an agent).
+    async fn reapply(&self) -> WakePlan {
+        let _apply = self.apply_lock.lock().await;
+        let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let next = match wake {
+            Some(wake) if self.status() == AppStatus::Running => plan(
+                wake,
+                self.cfg.agent.clock.now_ms(),
+                self.paused.load(Ordering::SeqCst),
+            ),
+            _ => WakePlan::OFF,
+        };
+        self.cfg.platform.apply(&next);
+        let prev = self.last_plan.lock().unwrap().replace(next);
+        let held = next.wakelock_ms.is_some();
+        if prev.is_some_and(|p| p.wakelock_ms.is_some()) != held {
+            log::info!(target: LOG, "wakelock held={held}");
+            if let Some(agent) = self.agent.read().await.as_ref() {
+                let report = json!({"held": held, "capMs": WAKELOCK_CAP_MS});
+                if let Err(e) = agent.report("wakelock", &report) {
+                    log::error!(target: LOG, "wakelock report: {e}");
+                }
+            }
+        }
+        next
+    }
+
+    /// The waker task: applies a plan on every status change, every change of the agent's
+    /// wake state and every tick while the service runs. Ends when the app is dropped.
+    fn spawn_waker(self: &Arc<Self>) {
+        let app: Weak<Self> = Arc::downgrade(self);
+        let mut kick = self.kick.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let Some(a) = app.upgrade() else { return };
+                kick.borrow_and_update();
+                let mut wake = a.wake.lock().unwrap().clone();
+                if let Some(rx) = wake.as_mut() {
+                    rx.borrow_and_update();
+                }
+                let plan = a.reapply().await;
+                let tick = a.cfg.tick;
+                drop(a);
+                tokio::select! {
+                    changed = kick.changed() => if changed.is_err() { return },
+                    () = wake_changed(&mut wake) => {}
+                    () = tokio::time::sleep(tick), if plan.service => {}
+                }
+            }
+        });
+    }
+}
+
+/// Resolves when `rx` sees a new value; never without one (or once its agent is gone).
+async fn wake_changed(rx: &mut Option<watch::Receiver<WakeState>>) {
+    if let Some(rx) = rx {
+        if rx.changed().await.is_ok() {
+            return;
+        }
+    }
+    std::future::pending().await
+}

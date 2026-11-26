@@ -1,0 +1,93 @@
+//! The wake plan: what keeps the process awake for the agent (spec §7.1). Rust decides it from
+//! the agent's [`WakeState`]; the platform (Kotlin on Android) only carries it out through
+//! [`Platform::apply`].
+
+#[cfg(feature = "test-hooks")]
+use std::sync::{Arc, Mutex};
+
+use crate::agent::WakeState;
+
+/// A sleep due this soon (ms) keeps the service running instead of parking on an alarm.
+pub const GRACE_MS: u64 = 120_000;
+/// While work runs, the alarm is re-armed this far ahead (ms): it fires only if the process died.
+pub const HEARTBEAT_MS: u64 = 60_000;
+/// The longest each wakelock acquire holds (ms); every applied plan renews it.
+pub const WAKELOCK_CAP_MS: u64 = 600_000;
+
+/// What the platform keeps armed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakePlan {
+    /// Run the foreground service.
+    pub service: bool,
+    /// Hold the wakelock, for at most this long (renewed by the next plan).
+    pub wakelock_ms: Option<u64>,
+    /// The one exact alarm, epoch ms; `None` cancels it.
+    pub alarm_at_ms: Option<u64>,
+}
+
+impl WakePlan {
+    /// Nothing armed.
+    pub const OFF: WakePlan = WakePlan {
+        service: false,
+        wakelock_ms: None,
+        alarm_at_ms: None,
+    };
+
+    /// The service and wakelock on, the alarm at `at`.
+    const fn awake(at: u64) -> Self {
+        Self {
+            service: true,
+            wakelock_ms: Some(WAKELOCK_CAP_MS),
+            alarm_at_ms: Some(at),
+        }
+    }
+}
+
+/// The plan for `wake` at `now_ms`. A sleep due at or before `now + GRACE_MS` (one already
+/// past included) keeps the process awake; a later one only arms the alarm.
+pub fn plan(wake: WakeState, now_ms: u64, paused: bool) -> WakePlan {
+    if paused {
+        return WakePlan::OFF;
+    }
+    if wake.active {
+        return WakePlan::awake(now_ms.saturating_add(HEARTBEAT_MS));
+    }
+    match wake.at_ms {
+        None => WakePlan::OFF,
+        Some(at) if at <= now_ms.saturating_add(GRACE_MS) => WakePlan::awake(at),
+        Some(at) => WakePlan {
+            service: false,
+            wakelock_ms: None,
+            alarm_at_ms: Some(at),
+        },
+    }
+}
+
+/// Carries out plans: the foreground service, the wakelock and the alarm.
+pub trait Platform: Send + Sync {
+    /// Carries out `plan`. Called on every change and every tick, often with an unchanged
+    /// plan: it must re-arm the alarm on every call all the same (the platform may have
+    /// dropped it), and an `alarm_at_ms` already past fires at once.
+    fn apply(&self, plan: &WakePlan);
+}
+
+/// Test-only: a [`Platform`] that records every plan applied.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub struct RecordingPlatform {
+    pub plans: Mutex<Vec<WakePlan>>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl RecordingPlatform {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Platform for RecordingPlatform {
+    fn apply(&self, plan: &WakePlan) {
+        self.plans.lock().unwrap().push(*plan);
+    }
+}

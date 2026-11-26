@@ -125,3 +125,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "export"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "app"
+required-features = ["test-hooks"]

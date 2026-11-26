@@ -1,6 +1,7 @@
 //! PiDroid core: embeds QuickJS and runs the Pi harness.
 
 pub mod agent;
+pub mod app;
 pub mod boundary;
 pub mod broker;
 pub mod datadir;
@@ -16,6 +17,7 @@ pub mod secrets;
 pub mod shims;
 pub mod storage;
 pub mod vfs;
+pub mod waker;
 
 /// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
 #[cfg(target_os = "android")]
