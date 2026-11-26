@@ -214,6 +214,32 @@ impl PolicyStore {
         Ok(())
     }
 
+    /// Appends report `json` of `kind` to the `reports` ring, dropping all but the newest
+    /// [`REPORT_RING`](crate::diag::REPORT_RING) rows.
+    pub fn add_report(&self, kind: &str, json: &Value) -> Result<(), PolicyError> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO reports(at_ms, kind, json) VALUES (?1, ?2, ?3)",
+                params![now_ms(), kind, json.to_string()],
+            )?;
+            tx.execute(
+                "DELETE FROM reports WHERE id <= ?1",
+                [tx.last_insert_rowid() - crate::diag::REPORT_RING],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The newest `limit` reports, newest first.
+    pub fn reports(&self, limit: usize) -> Result<Vec<Value>, PolicyError> {
+        let c = self.lock();
+        let mut stmt = c.prepare_cached("SELECT json FROM reports ORDER BY id DESC LIMIT ?1")?;
+        let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.map(|row| parse_json(&row?)).collect()
+    }
+
     /// Runs `f` in one transaction, committed only if `f` returns `Ok`.
     pub(crate) fn with_tx<T>(
         &self,

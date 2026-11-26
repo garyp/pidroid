@@ -4,6 +4,7 @@ pub mod agent;
 pub mod boundary;
 pub mod broker;
 pub mod datadir;
+pub mod diag;
 pub mod egress;
 pub mod gateway;
 #[cfg(target_os = "android")]

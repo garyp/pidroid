@@ -77,6 +77,14 @@ const SCHEMA: &str = r#"
         requests INTEGER NOT NULL DEFAULT 0,
         bytes INTEGER NOT NULL DEFAULT 0
     );
+
+    -- Durable's reports (onReport), a ring of the newest 10,000 rows (spec §7.11).
+    CREATE TABLE reports (
+        id INTEGER PRIMARY KEY,
+        at_ms INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        json TEXT NOT NULL
+    );
 "#;
 
 /// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at

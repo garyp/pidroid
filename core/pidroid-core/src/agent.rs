@@ -25,10 +25,15 @@
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
+//!
+//! Storage recovery (spec §7.4, see [`crate::diag`]): when Durable reports `storage_failed`, the
+//! agent is [`AgentState::Recovering`] and a background task rebuilds its parts as above after
+//! [`AgentConfig::storage_backoff`]`[attempt - 1]`. Calls made meanwhile wait for the outcome;
+//! once [`AgentState::Terminal`], every call fails with [`AgentError::Terminal`].
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -39,6 +44,8 @@ use futures::FutureExt;
 use crate::broker::capability::Defaults;
 use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
 use crate::datadir::{DataDir, DataDirError};
+pub use crate::diag::AgentState;
+use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::gateway::ModelBudget;
 use crate::policy::{Notice, PolicyError, PolicyStore};
@@ -61,6 +68,12 @@ const MODULE: &str = "agent";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default [`AgentConfig::storage_backoff`] (proposal).
+const STORAGE_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+    Duration::from_secs(16),
+];
 
 /// The model provider of the root conversation (OD-30).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +180,8 @@ pub struct AgentConfig {
     pub runtime_factory: Arc<dyn RuntimeFactory>,
     /// Wall time and the local day, shared by the broker and the model budget.
     pub clock: Arc<dyn Clock>,
+    /// How long storage recovery waits before each of its attempts (default 1 s, 4 s, 16 s).
+    pub storage_backoff: [Duration; 3],
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -189,6 +204,7 @@ impl AgentConfig {
             retry_base_delay_ms: None,
             runtime_factory: Arc::new(QuickJsFactory),
             clock: Arc::new(SystemClock),
+            storage_backoff: STORAGE_BACKOFF,
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -255,6 +271,9 @@ pub enum AgentError {
     /// [`Agent::close`]: the harness did not close in time.
     #[error("close timed out: {0}")]
     CloseTimeout(String),
+    /// Storage could not be recovered ([`AgentState::Terminal`]); start a new agent.
+    #[error("storage is unrecoverable: {0}")]
+    Terminal(String),
 }
 
 impl From<DataDirError> for AgentError {
@@ -273,6 +292,8 @@ struct Settings {
     /// The trusted policy store; the audit sink of every runtime's storage and egress.
     /// Declared before `data_dir`, so it closes before the lock can be released.
     policy: Arc<PolicyStore>,
+    /// The report ring and storage state; told each commit of every runtime's storage.
+    diag: Arc<Diag>,
     /// The capability broker over `policy`; shared by every runtime's host functions.
     broker: Arc<Broker>,
     /// The model budget over `policy`; shared by every runtime's egress.
@@ -288,6 +309,7 @@ struct Settings {
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
     runtime_factory: Arc<dyn RuntimeFactory>,
+    storage_backoff: [Duration; 3],
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -311,8 +333,16 @@ struct Parts {
 /// A booted harness with a root conversation on the provider's model.
 pub struct Agent {
     settings: Arc<Settings>,
-    /// In an `Arc` so a restart task can own the write guard (see [`Agent::restart`]).
+    /// In an `Arc` so a restart task can own the write guard (see [`restart`]).
     parts: Arc<RwLock<Parts>>,
+    /// The storage recovery task (see [`recover`]), aborted when the agent closes or drops.
+    recovery: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.recovery.abort();
+    }
 }
 
 impl Agent {
@@ -348,6 +378,7 @@ impl Agent {
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
         let budget = ModelBudget::new(policy.clone(), cfg.clock);
         let settings = Settings {
+            diag: Diag::new(policy.clone(), HARNESS_DB),
             policy,
             broker,
             budget,
@@ -359,6 +390,7 @@ impl Agent {
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
             runtime_factory: cfg.runtime_factory,
+            storage_backoff: cfg.storage_backoff,
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -373,10 +405,48 @@ impl Agent {
             watch_backend: WatchBackend::Native,
         };
         let parts = build_parts(&settings, 0).await?;
+        let settings = Arc::new(settings);
+        let parts = Arc::new(RwLock::new(parts));
+        let recovery = tokio::spawn(recover(
+            settings.diag.clone(),
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+        ));
         Ok(Self {
-            settings: Arc::new(settings),
-            parts: Arc::new(RwLock::new(parts)),
+            settings,
+            parts,
+            recovery,
         })
+    }
+
+    /// Where the agent's storage stands.
+    pub fn state(&self) -> AgentState {
+        self.settings.diag.state()
+    }
+
+    /// The newest `limit` Durable reports, newest first.
+    pub fn reports(&self, limit: usize) -> Result<Vec<Value>, PolicyError> {
+        self.settings.diag.reports(limit)
+    }
+
+    /// Test-only: the next `n` commits to Durable's database made while [`AgentState::Running`]
+    /// fail with `SqlError` (`u32::MAX`: all of them); a recovery boot's commits never do.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_storage_commits(&self, n: u32) {
+        self.settings.diag.fail_commits(n, false);
+    }
+
+    /// Test-only: the next `n` commits to Durable's database fail with `SqlError`
+    /// (`u32::MAX`: all of them), a recovery boot's commits included.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_storage_commits_always(&self, n: u32) {
+        self.settings.diag.fail_commits(n, true);
+    }
+
+    /// Test-only: storage recovery attempts since the count last reset.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_storage_attempts(&self) -> u8 {
+        self.settings.diag.attempts()
     }
 
     /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
@@ -486,6 +556,8 @@ impl Agent {
     /// an earlier one fails, and the first failure is returned; storage still in use then
     /// keeps the directory locked until its last owner is gone.
     pub async fn close(self) -> Result<(), AgentError> {
+        // No recovery may start after this; one under way finishes in its own task first.
+        self.recovery.abort();
         let mut p = self.parts.write().await;
         let closed = if p.sqlite.is_none() {
             Ok(())
@@ -606,6 +678,10 @@ impl Agent {
         F: FnOnce(Arc<dyn AgentRuntime>) -> Fut,
         Fut: Future<Output = Result<T, RuntimeError>>,
     {
+        // A recovery under way decides whether there is a runtime to call.
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
         // Not holding the lock while `op` runs: a restart must not wait for in-flight calls
         // (it is what ends them).
         let (rt, generation) = {
@@ -618,7 +694,7 @@ impl Agent {
                 | RuntimeError::CpuBudgetExceeded
                 | RuntimeError::HeapExhausted),
             ) => {
-                self.restart(generation).await?;
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
                 Err(match e {
                     RuntimeError::Poisoned => AgentError::RuntimeRestarted,
                     e => e.into(),
@@ -627,29 +703,56 @@ impl Agent {
             res => Ok(res?),
         }
     }
+}
 
-    /// Replaces the parts of `generation` (unless another caller already did): stops the old
-    /// runtime, closes its storage and egress, then builds and boots new ones.
-    ///
-    /// The work runs in its own task, which holds the write lock throughout, so it always
-    /// finishes (or cleans up) even if the caller is dropped midway; otherwise a half-built
-    /// runtime could be left running over the database while the next caller opens another.
-    async fn restart(&self, generation: u64) -> Result<(), AgentError> {
-        let mut p = self.parts.clone().write_owned().await;
-        if p.generation != generation {
-            return Ok(());
+/// Replaces the parts of `generation` (unless another caller already did): stops the old
+/// runtime, closes its storage and egress, then builds and boots new ones.
+///
+/// The work runs in its own task, which holds the write lock throughout, so it always
+/// finishes (or cleans up) even if the caller is dropped midway; otherwise a half-built
+/// runtime could be left running over the database while the next caller opens another.
+async fn restart(
+    parts: Arc<RwLock<Parts>>,
+    settings: Arc<Settings>,
+    generation: u64,
+) -> Result<(), AgentError> {
+    let mut p = parts.write_owned().await;
+    if p.generation != generation {
+        return Ok(());
+    }
+    let task = tokio::spawn(async move {
+        let res = rebuild(&mut p, &settings, generation).await;
+        // Settings first: once the write lock is released, `close` may find itself the
+        // last owner of the data directory.
+        drop(settings);
+        drop(p);
+        res
+    });
+    task.await
+        .map_err(|e| AgentError::RestartFailed(format!("restart task failed: {e}")))?
+}
+
+/// The storage recovery task: for each attempt [`Diag`] makes due, waits its backoff, then
+/// restarts the parts and reports the boot's outcome. Holds the agent only weakly between
+/// attempts, so it never keeps the data directory open; ends when the agent is gone.
+async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<Parts>>) {
+    loop {
+        let attempt = diag.attempt_due().await;
+        let Some(backoff) = settings.upgrade().map(|s| s.storage_backoff) else {
+            return;
+        };
+        let wait = backoff[usize::from(attempt.clamp(1, 3)) - 1];
+        tokio::time::sleep(wait).await;
+        let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+            return;
+        };
+        log::warn!(target: "pidroid::agent", "storage recovery attempt {attempt}");
+        let generation = parts.read().await.generation;
+        diag.boot_started();
+        match restart(parts, settings, generation).await {
+            Ok(()) => diag.booted(),
+            Err(e) => diag.boot_failed(&e.to_string()),
         }
-        let settings = self.settings.clone();
-        let task = tokio::spawn(async move {
-            let res = rebuild(&mut p, &settings, generation).await;
-            // Settings first: once the write lock is released, `close` may find itself the
-            // last owner of the data directory.
-            drop(settings);
-            drop(p);
-            res
-        });
-        task.await
-            .map_err(|e| AgentError::RestartFailed(format!("restart task failed: {e}")))?
     }
 }
 
@@ -687,10 +790,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         budget: Some(settings.budget.clone()),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
-    let sqlite = Arc::new(SqliteHost::in_data_dir(
-        settings.data_dir.clone(),
-        settings.policy.clone(),
-    ));
+    let sqlite = Arc::new(
+        SqliteHost::in_data_dir(settings.data_dir.clone(), settings.policy.clone())
+            .with_diag(settings.diag.clone()),
+    );
     let vfs = Vfs::in_data_dir(
         settings.data_dir.clone(),
         settings.broker.clone(),
@@ -700,6 +803,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.host_fns());
     host.extend(settings.broker.host_fns());
+    host.extend(settings.diag.clone().host_fns());
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;

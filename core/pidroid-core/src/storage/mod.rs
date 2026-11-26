@@ -25,6 +25,9 @@
 //! ±(2^53 - 1) as `{"$bigint"}`, blobs as attached buffers (`{"$buf": i}`), in parameters and in
 //! rows. Every call runs on tokio's blocking pool.
 //!
+//! Each commit's outcome is reported to the [`Diag`] given by [`SqliteHost::with_diag`], if any
+//! (storage recovery resets its attempt count on a successful commit).
+//!
 //! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
 //! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
 
@@ -44,6 +47,7 @@ use serde_json::{json, Map, Value};
 
 use crate::boundary::{self, Bufs};
 use crate::datadir::DataDir;
+use crate::diag::Diag;
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 
@@ -101,6 +105,8 @@ pub struct SqliteHost {
     next_handle: AtomicU64,
     /// Where denials are recorded.
     audit: Arc<dyn AuditSink>,
+    /// Told each commit's outcome.
+    diag: Option<Arc<Diag>>,
     /// The data directory's lock, held until the last owner of these connections is gone.
     /// Declared last so it is dropped after `conns`.
     _data_dir: Option<Arc<DataDir>>,
@@ -115,7 +121,16 @@ impl SqliteHost {
             conns: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
             audit,
+            diag: None,
             _data_dir: None,
+        }
+    }
+
+    /// This host, reporting commit outcomes to `diag`.
+    pub fn with_diag(self, diag: Arc<Diag>) -> Self {
+        Self {
+            diag: Some(diag),
+            ..self
         }
     }
 
@@ -180,9 +195,12 @@ impl SqliteHost {
                 })
             }),
         );
+        m.insert(
+            "sql_commit".into(),
+            refuse_bufs(self.host_fn(|h, a, _| h.commit(&a))),
+        );
         for (name, sql) in [
             ("sql_begin", "BEGIN IMMEDIATE"),
-            ("sql_commit", "COMMIT"),
             ("sql_rollback", "ROLLBACK"),
         ] {
             m.insert(
@@ -264,6 +282,25 @@ impl SqliteHost {
             .unwrap_or_else(|e| e.into_inner())
             .insert(handle, Arc::new(Mutex::new(conn)));
         Ok(json!({ "handle": handle }))
+    }
+
+    /// `COMMIT`, with its outcome reported to the diag if it watches this database. An injected
+    /// failure (test hook) commits nothing: the transaction stays open, as after a failed
+    /// `COMMIT`, and JS rolls it back.
+    fn commit(&self, args: &Value) -> Result<Value, StorageError> {
+        let name = lock(&self.conn(handle_arg(args)?)?).name.clone();
+        let diag = self.diag.as_ref().filter(|d| d.watches(&name));
+        #[cfg(feature = "test-hooks")]
+        if diag.is_some_and(|d| d.take_injected_failure()) {
+            return Err(StorageError::SqlError("injected commit failure".into()));
+        }
+        let res = self.with_conn(args, |c| {
+            Ok(c.execute_batch("COMMIT").map(|_| json!({}))?)
+        });
+        if let Some(d) = diag {
+            d.committed(res.is_ok());
+        }
+        res
     }
 
     fn close(&self, args: &Value) -> Result<Value, StorageError> {
