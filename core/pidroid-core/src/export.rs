@@ -17,7 +17,8 @@
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
 //! files and directories under the allowed roots, opens every database read-only in defensive
 //! mode and runs `integrity_check`, requires `policy.db` to have exactly this build's schema
-//! (version and every `sqlite_schema` row), keeps only `always` grants and drops pending or
+//! (version and every `sqlite_schema` row), keeps only `always` grants (but no `fs:/shared`
+//! grant: the trees are install state) and drops pending or
 //! undelivered approvals. Only then does it swap the directories in through `<root>/.replaced`;
 //! [`DataDir::open`] rolls back a swap that was interrupted before it committed. `keys/` is never
 //! touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
@@ -81,7 +82,8 @@ pub struct ExportSummary {
 pub struct RestoreSummary {
     pub databases: Vec<String>,
     pub files: u64,
-    /// The `always` grants the restore brings back; every other grant is dropped. Pin checks
+    /// The `always` grants the restore brings back, `fs:/shared` ones excluded; every other
+    /// grant is dropped. Pin checks
     /// arrive with pins (Phase 2).
     pub grants_restored: Vec<Grant>,
 }
@@ -565,6 +567,13 @@ fn stage(
     policy
         .with_tx(|tx| {
             tx.execute("DELETE FROM grants WHERE scope <> 'always'", [])?;
+            // `/shared` grants name trees whose map (Kotlin prefs) and URI permissions are
+            // install state, not in the archive: a restored grant would attach to whatever
+            // tree has that name on this device. The user picks trees again.
+            tx.execute(
+                "DELETE FROM grants WHERE capability IN ('fs:/shared:read', 'fs:/shared:write')",
+                [],
+            )?;
             tx.execute(
                 "DELETE FROM approvals WHERE answer IS NULL OR delivered = 0",
                 [],

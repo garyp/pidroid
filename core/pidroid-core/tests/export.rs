@@ -727,3 +727,47 @@ async fn live_export_consistent() {
         agent.close().await.unwrap();
     }
 }
+
+/// `/shared` grants are install state (the tree map and URI permissions stay on the device),
+/// so a restore drops them and inspect does not list them; other `always` grants come back.
+#[tokio::test]
+async fn shared_grants_not_restored() {
+    use pidroid_core::broker::capability::{FsOp, Mount};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(0).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    for op in [FsOp::Read, FsOp::Write] {
+        agent
+            .grants()
+            .set(GrantSpec {
+                capability: Capability::Fs {
+                    mount: Mount::Shared,
+                    op,
+                },
+                target: Target::FsPrefix("/shared/docs".into()),
+                mode: Mode::Allow,
+                scope: GrantScope::Always,
+            })
+            .unwrap();
+    }
+    agent
+        .grants()
+        .set(grant_spec(ALWAYS_ORIGIN, GrantScope::Always))
+        .unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+
+    always_only(&export::inspect_archive(&out, PASS).unwrap().grants_restored);
+    let dest = tmp.path().join("restored");
+    always_only(&restore(&dest, &out).unwrap().grants_restored);
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    always_only(&agent.grants().list().unwrap());
+    agent.close().await.unwrap();
+}
