@@ -6,7 +6,11 @@
 //! only, and no handle on it ([`crate::broker::ApprovalChannel`], [`crate::broker::GrantAdmin`],
 //! [`crate::gateway::ModelBudget`]) leaves a method, so every handle ends with the agent.
 //! [`App::shutdown`] takes the agent out of the slot, so it waits for calls in flight (a
-//! running `submit` or resume) to return first.
+//! running `submit` or resume) to return first, for at most [`AgentConfig::close_timeout`].
+//! Past that it gives up without closing the agent (the restore path kills the process).
+//!
+//! A resume that finds storage unrecoverable ([`AgentError::Terminal`]) makes the status
+//! `Failed`; the next boot ([`App::app_opened`]) closes that agent and starts a fresh one.
 //!
 //! The waker task (spawned by the first [`App::start`]) applies a fresh plan on every change
 //! of the agent's [`Agent::wake_state`] and every [`AppConfig::tick`] while the plan runs the
@@ -144,14 +148,19 @@ impl App {
                 self.set_status(AppStatus::Paused);
             }
             self.reapply().await;
-            return self.status();
+            let status = self.status();
+            log::info!(target: LOG, "core status={} (start)", status.name());
+            return status;
         }
         self.boot().await;
         self.wake();
-        self.status()
+        let status = self.status();
+        log::info!(target: LOG, "core status={} (start)", status.name());
+        status
     }
 
-    /// The alarm fired: wakes the agent, unless paused.
+    /// The alarm fired: wakes the agent, unless paused. Before [`App::start`] it does nothing:
+    /// `start` wakes the agent itself once it has booted.
     pub fn alarm(self: &Arc<Self>) {
         self.wake();
     }
@@ -181,7 +190,8 @@ impl App {
     }
 
     /// Stores the provider key. With the agent running it replaces the secret (egress uses
-    /// it from its next hop); otherwise it stores it and boots the agent.
+    /// it from its next hop); otherwise it stores it and boots the agent, even while paused
+    /// (the UI calls [`App::app_opened`] first, which unpauses).
     pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
         let cfg = &self.cfg.agent;
         {
@@ -245,9 +255,21 @@ impl App {
     /// Closes the agent ([`Agent::close`], bounded by [`AgentConfig::close_timeout`]) once the
     /// calls in flight have returned, then applies [`WakePlan::OFF`]; later calls get
     /// [`AppError::NotRunning`]. The slot is emptied even when the close fails.
+    ///
+    /// The wait for calls in flight is bounded by `close_timeout` too. Past it, the agent is
+    /// left in the slot unclosed, the status becomes `Failed`, [`WakePlan::OFF`] is applied and
+    /// the result is [`AgentError::CloseTimeout`]: the restore path kills the process next.
     pub async fn shutdown(&self) -> Result<(), AppError> {
         let _boot = self.boot_lock.lock().await;
-        let agent = self.agent.write().await.take();
+        let bound = self.cfg.agent.close_timeout;
+        let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
+            *self.wake.lock().unwrap() = None;
+            self.set_status(AppStatus::Failed("shutdown timed out".into()));
+            self.reapply().await;
+            return Err(AgentError::CloseTimeout("calls in flight did not finish".into()).into());
+        };
+        let agent = slot.take();
+        drop(slot);
         *self.wake.lock().unwrap() = None;
         let closed = match agent {
             Some(agent) => agent.close().await,
@@ -292,9 +314,19 @@ impl App {
     }
 
     /// Starts the agent unless one runs; the caller holds `boot_lock`.
+    /// A `Failed` agent still in the slot (storage terminal) is closed first.
     async fn boot_locked(&self) -> AppStatus {
         if self.agent.read().await.is_some() {
-            return self.status();
+            if !matches!(self.status(), AppStatus::Failed(_)) {
+                return self.status();
+            }
+            let failed = self.agent.write().await.take();
+            *self.wake.lock().unwrap() = None;
+            if let Some(agent) = failed {
+                if let Err(e) = agent.close().await {
+                    log::error!(target: LOG, "closing the failed agent: {e}");
+                }
+            }
         }
         self.set_status(AppStatus::Starting);
         let t0 = Instant::now();
@@ -336,7 +368,12 @@ impl App {
     }
 
     /// [`Agent::resume`], again up to [`RESUME_RETRIES`] times in a row while the runtime was
-    /// restarted under it. Any other failure is logged and reported, never retried.
+    /// restarted under it. Any other failure is logged and reported, never retried;
+    /// [`AgentError::Terminal`] also makes the status `Failed` (so the plan turns `OFF`).
+    ///
+    /// A resume that keeps failing (say with `BadResult`) leaves the last wake in place: if
+    /// that was active, the heartbeat alarm resumes again every [`crate::waker::HEARTBEAT_MS`].
+    /// Accepted in 1b.
     async fn resume(&self) {
         let slot = self.agent.read().await;
         let Some(agent) = slot.as_ref() else { return };
@@ -346,6 +383,11 @@ impl App {
                 Ok(_) => return,
                 Err(AgentError::RuntimeRestarted) if attempt < RESUME_RETRIES => {
                     log::warn!(target: LOG, "resume: runtime restarted; resuming again");
+                }
+                Err(AgentError::Terminal(reason)) => {
+                    log::error!(target: LOG, "resume: storage is unrecoverable: {reason}");
+                    self.set_status(AppStatus::Failed(reason));
+                    return;
                 }
                 Err(e) => {
                     log::error!(target: LOG, "resume failed: {e}");

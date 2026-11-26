@@ -65,6 +65,9 @@ pub fn plan(wake: WakeState, now_ms: u64, paused: bool) -> WakePlan {
 
 /// Carries out plans: the foreground service, the wakelock and the alarm.
 pub trait Platform: Send + Sync {
+    /// Carries out `plan`. Called on every change and every tick, often with an unchanged
+    /// plan: it must re-arm the alarm on every call all the same (the platform may have
+    /// dropped it), and an `alarm_at_ms` already past fires at once.
     fn apply(&self, plan: &WakePlan);
 }
 

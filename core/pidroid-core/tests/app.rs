@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{config_without_key, test_config, TEST_KEY};
-use pidroid_core::agent::{AgentConfig, AgentError, SubmitOutcome, WakeState};
+use pidroid_core::agent::{AgentConfig, AgentError, AgentState, SubmitOutcome, WakeState};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::{Clock, SystemClock};
 use pidroid_core::datadir::DataDir;
@@ -155,6 +155,8 @@ async fn paused_start_does_not_boot() {
     // An alarm while paused is ignored.
     app.alarm();
     assert_eq!(app.status(), AppStatus::Paused);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(app.debug_resume_calls(), 0);
     assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
     assert!(app.boot_ms().is_some());
     within("shutdown", app.shutdown()).await.unwrap();
@@ -286,8 +288,7 @@ async fn wake_is_single_flight() {
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     // `start`'s own resume settles.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let n = app.debug_resume_calls();
+    let n = resume_calls_settled(&app).await;
     let gate = Arc::new(tokio::sync::Notify::new());
     let g = gate.clone();
     app.with_agent(async move |a| a.debug_hold_resume(Some(g)))
@@ -306,6 +307,103 @@ async fn wake_is_single_flight() {
     // Nothing else was queued behind the held resume.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(app.debug_resume_calls(), n + 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The resume count once it has stayed the same for 300 ms.
+async fn resume_calls_settled(app: &App) -> u32 {
+    within("resumes settle", async {
+        let mut last = app.debug_resume_calls();
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let now = app.debug_resume_calls();
+            if now == last && now > 0 {
+                return now;
+            }
+            last = now;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn shutdown_bounded_by_calls_in_flight() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.close_timeout = Duration::from_secs(1);
+    let (app, _p) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let n = resume_calls_settled(&app).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let g = gate.clone();
+    app.with_agent(async move |a| a.debug_hold_resume(Some(g)))
+        .await
+        .unwrap();
+    app.alarm();
+    within("held resume", async {
+        while app.debug_resume_calls() < n + 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let res = tokio::time::timeout(Duration::from_secs(6), app.shutdown())
+        .await
+        .expect("shutdown returns within 6 s");
+    assert!(
+        matches!(res, Err(AppError::Agent(AgentError::CloseTimeout(_)))),
+        "{res:?}"
+    );
+    assert!(
+        matches!(app.status(), AppStatus::Failed(_)),
+        "{:?}",
+        app.status()
+    );
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    // Released, the resume finishes and a second shutdown closes the agent.
+    gate.notify_one();
+    within("shutdown", app.shutdown()).await.unwrap();
+    DataDir::open(dir.path().to_path_buf()).expect("released by shutdown");
+}
+
+#[tokio::test]
+async fn terminal_storage_fails_then_reopens() {
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![script(FIXTURE)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.storage_backoff = [
+        Duration::from_millis(10),
+        Duration::from_millis(20),
+        Duration::from_millis(40),
+    ];
+    let (app, _p) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    resume_calls_settled(&app).await;
+    app.with_agent(async |a| a.debug_fail_storage_commits_always(u32::MAX))
+        .await
+        .unwrap();
+    let res = within("submit", app.submit("hello", "r1")).await;
+    assert!(res.is_err(), "{res:?}");
+    within("terminal", async {
+        loop {
+            let state = app.with_agent(async |a| a.state()).await.unwrap();
+            if matches!(state, AgentState::Terminal(_)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    app.alarm();
+    within("failed", async {
+        while !matches!(app.status(), AppStatus::Failed(_)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    let state = app.with_agent(async |a| a.state()).await.unwrap();
+    assert_eq!(state, AgentState::Running);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
