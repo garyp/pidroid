@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 
 pub use actor::RuntimeHandle;
-pub use cpu::{CpuAccount, ThreadCpuClock};
+pub use cpu::ThreadCpuClock;
 
 /// Resource limits for one runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +22,6 @@ pub struct RuntimeLimits {
     pub cpu_slice: Duration,
     /// Thread-CPU budget of the slice that loads a [`Trust::Bundled`] module.
     pub trusted_load_slice: Duration,
-    /// Wall-time denominator of the cumulative budget's drain rate.
-    pub cpu_window: Duration,
-    /// Capacity of the cumulative budget ([`CpuAccount`]): it drains
-    /// `cpu_window_budget / cpu_window` per wall second and trips above this level.
-    pub cpu_window_budget: Duration,
 }
 
 impl Default for RuntimeLimits {
@@ -35,8 +30,6 @@ impl Default for RuntimeLimits {
             heap_bytes: 256 * 1024 * 1024,
             cpu_slice: Duration::from_secs(2),
             trusted_load_slice: Duration::from_secs(20),
-            cpu_window: Duration::from_secs(60),
-            cpu_window_budget: Duration::from_secs(30),
         }
     }
 }
@@ -97,13 +90,11 @@ pub trait AgentRuntime: Send + Sync {
 
 /// Makes runtimes; the agent spawns one at start and another after each discard.
 pub trait RuntimeFactory: Send + Sync {
-    /// Starts a runtime with `host` installed, blocking until it is ready. `cpu` is the
-    /// runtime's cumulative budget, shared with the blocking closures of `host`.
+    /// Starts a runtime with `host` installed, blocking until it is ready.
     fn spawn(
         &self,
         limits: RuntimeLimits,
         host: HostTable,
-        cpu: CpuAccount,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError>;
 }
 
@@ -116,8 +107,7 @@ impl RuntimeFactory for QuickJsFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
-        cpu: CpuAccount,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
-        Ok(Arc::new(RuntimeHandle::spawn_with_cpu(limits, host, cpu)?))
+        Ok(Arc::new(RuntimeHandle::spawn(limits, host)?))
     }
 }

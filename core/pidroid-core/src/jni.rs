@@ -317,11 +317,10 @@ async fn run_conformance(data_dir: &Path, source: String) -> Result<String, Stri
     let dir = data_dir.join("conformance");
     fresh_dir(&dir)?;
     let limits = RuntimeLimits::default();
-    let cpu = crate::runtime::CpuAccount::new(&limits);
     let audit = crate::policy::PolicyStore::open(&data_dir.join("conformance-policy.db"))
         .map_err(|e| format!("policy store: {e}"))?;
-    let host = Arc::new(SqliteHost::new(dir, cpu.clone(), audit)).host_fns();
-    let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn_with_cpu(limits, host, cpu))
+    let host = Arc::new(SqliteHost::new(dir, audit)).host_fns();
+    let rt = tokio::task::spawn_blocking(move || RuntimeHandle::spawn(limits, host))
         .await
         .map_err(|e| format!("runtime start: {e}"))?
         .map_err(|e| format!("runtime start: {e}"))?;

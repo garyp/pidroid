@@ -22,8 +22,7 @@
 //! | `sql_close` | `{handle}` | `{}` |
 //!
 //! Rows are objects keyed by column name. Values use the boundary encoding: integers outside
-//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool,
-//! and its thread CPU is charged to the runtime's [`CpuAccount`] (ruling R-c).
+//! ±(2^53 - 1) as `{"$bigint"}`, blobs as `{"$b64"}`. Every call runs on tokio's blocking pool.
 //!
 //! Every `SqlDenied` is recorded in the audit log. The name `policy.db` is reserved for the
 //! trusted [`PolicyStore`](crate::policy::PolicyStore) and refused with `BadHandle`.
@@ -45,7 +44,7 @@ use serde_json::{json, Map, Value};
 use crate::boundary;
 use crate::datadir::DataDir;
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
-use crate::runtime::{CpuAccount, HostFn};
+use crate::runtime::HostFn;
 
 /// Longest SQL statement text.
 const MAX_SQL_LENGTH: i32 = 1024 * 1024;
@@ -96,8 +95,6 @@ pub struct SqliteHost {
     dir: PathBuf,
     conns: Mutex<HashMap<u64, Conn>>,
     next_handle: AtomicU64,
-    /// The cumulative CPU budget of the runtime these host functions serve.
-    cpu: CpuAccount,
     /// Where denials are recorded.
     audit: Arc<dyn AuditSink>,
     /// The data directory's lock, held until the last owner of these connections is gone.
@@ -106,14 +103,13 @@ pub struct SqliteHost {
 }
 
 impl SqliteHost {
-    /// A host whose databases are files directly inside `dir` (created on first open). Every
-    /// call's blocking closure is charged to `cpu`; denials are recorded in `audit`.
-    pub fn new(dir: PathBuf, cpu: CpuAccount, audit: Arc<dyn AuditSink>) -> Self {
+    /// A host whose databases are files directly inside `dir` (created on first open).
+    /// Denials are recorded in `audit`.
+    pub fn new(dir: PathBuf, audit: Arc<dyn AuditSink>) -> Self {
         Self {
             dir,
             conns: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(1),
-            cpu,
             audit,
             _data_dir: None,
         }
@@ -122,10 +118,10 @@ impl SqliteHost {
     /// A host over `data_dir`'s database directory ([`DataDir::db_dir`]) that keeps the data
     /// directory (and its lock) open while it lives, so the lock cannot be released while any
     /// connection, or a host function that could open one, is still alive.
-    pub fn in_data_dir(data_dir: Arc<DataDir>, cpu: CpuAccount, audit: Arc<dyn AuditSink>) -> Self {
+    pub fn in_data_dir(data_dir: Arc<DataDir>, audit: Arc<dyn AuditSink>) -> Self {
         Self {
             _data_dir: Some(data_dir.clone()),
-            ..Self::new(data_dir.db_dir(), cpu, audit)
+            ..Self::new(data_dir.db_dir(), audit)
         }
     }
 
@@ -215,8 +211,7 @@ impl SqliteHost {
             let host = host.clone();
             let op = op.clone();
             async move {
-                let cpu = host.cpu.clone();
-                let task = cpu.spawn_blocking(move || {
+                let task = tokio::task::spawn_blocking(move || {
                     let args: Value = serde_json::from_str(&json).map_err(|e| {
                         StorageError::SqlError(format!("bad host-call arguments: {e}"))
                     })?;

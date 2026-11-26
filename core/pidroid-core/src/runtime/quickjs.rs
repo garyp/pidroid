@@ -16,7 +16,7 @@ use rquickjs::{
     Persistent, Promise, TypedArray, Value,
 };
 
-use super::cpu::{CpuAccount, ThreadCpuClock};
+use super::cpu::ThreadCpuClock;
 use super::{HostFn, RuntimeError, RuntimeLimits, Trust};
 use crate::boundary::{self, B64_TAG, BIGINT_TAG};
 use crate::shims::{install_shims, ResumeHook};
@@ -61,9 +61,8 @@ impl Tripwire {
     }
 }
 
-/// The actor's CPU watchdog: the current slice and the runtime's cumulative budget, both on
-/// the actor thread's CPU clock ([`ThreadCpuClock`]), so time the thread spends blocked or
-/// descheduled never counts.
+/// The actor's CPU watchdog: the current slice, measured on the actor thread's CPU clock
+/// ([`ThreadCpuClock`]), so time the thread spends blocked or descheduled never counts.
 ///
 /// A slice starts every time Rust hands control to JS, before any JS runs, so time spent
 /// awaiting the host never counts. Its limit is [`RuntimeLimits::cpu_slice`], or
@@ -78,10 +77,7 @@ impl Tripwire {
 ///   (`crate::egress::Egress::host_fns`), so the host-promise reset in [`host_function`]
 ///   starts the slice before each body chunk is handed to JS.
 ///
-/// Every check (each interrupt-handler call, each slice start and each host call) also
-/// charges the actor's CPU since the previous check to the [`CpuAccount`] the runtime's
-/// blocking closures charge. An overflow, whoever's charge caused it, trips at the next check.
-/// Any trip sets the actor's poison flag and records a CPU cause, so the first command to
+/// A trip sets the actor's poison flag and records a CPU cause, so the first command to
 /// observe it reports [`RuntimeError::CpuBudgetExceeded`]. No JS runs past a trip:
 /// - at an interrupt check, the handler raises QuickJS's uncatchable interrupt;
 /// - at [`Engine::load_module`] / [`Engine::call`], the command fails before any JS runs;
@@ -100,11 +96,8 @@ struct SliceState {
     start_ns: AtomicU64,
     /// The current slice's limit (ns).
     limit_ns: AtomicU64,
-    /// Thread CPU (ns) at the previous charge to `cpu`.
-    charged_ns: AtomicU64,
     slice_ns: u64,
     trusted_ns: u64,
-    cpu: CpuAccount,
     trip: Arc<Tripwire>,
 }
 
@@ -113,16 +106,13 @@ fn nanos(d: Duration) -> u64 {
 }
 
 impl SliceClock {
-    /// Call on the actor thread: actor CPU from here on is charged to `cpu`.
-    fn new(limits: &RuntimeLimits, cpu: CpuAccount, trip: Arc<Tripwire>) -> Self {
-        let now = nanos(ThreadCpuClock::now());
+    /// Call on the actor thread: the first slice starts now.
+    fn new(limits: &RuntimeLimits, trip: Arc<Tripwire>) -> Self {
         Self(Arc::new(SliceState {
-            start_ns: AtomicU64::new(now),
+            start_ns: AtomicU64::new(nanos(ThreadCpuClock::now())),
             limit_ns: AtomicU64::new(nanos(limits.cpu_slice)),
-            charged_ns: AtomicU64::new(now),
             slice_ns: nanos(limits.cpu_slice),
             trusted_ns: nanos(limits.trusted_load_slice),
-            cpu,
             trip,
         }))
     }
@@ -135,30 +125,16 @@ impl SliceClock {
         self.0.trip.is_set()
     }
 
-    /// Charges the actor's CPU since the previous charge; returns the thread CPU now (ns) and
-    /// whether the cumulative budget is exceeded.
-    fn charge(&self) -> (u64, bool) {
-        let now = nanos(ThreadCpuClock::now());
-        let prev = self.0.charged_ns.swap(now, Ordering::Relaxed);
-        let over = self
-            .0
-            .cpu
-            .charge(Duration::from_nanos(now.saturating_sub(prev)));
-        (now, over)
-    }
-
     fn start_with_limit(&self, limit_ns: u64) -> bool {
-        let (now, over) = self.charge();
-        self.0.start_ns.store(now, Ordering::Relaxed);
+        self.0
+            .start_ns
+            .store(nanos(ThreadCpuClock::now()), Ordering::Relaxed);
         self.0.limit_ns.store(limit_ns, Ordering::Relaxed);
-        if over {
-            self.trip();
-        }
         self.is_poisoned()
     }
 
     /// Starts a new slice now, limited to [`RuntimeLimits::cpu_slice`]. Returns `true` when
-    /// JS must not run: the budget has overflowed or the actor is poisoned.
+    /// JS must not run: the actor is poisoned.
     pub(super) fn start(&self) -> bool {
         self.start_with_limit(self.0.slice_ns)
     }
@@ -174,25 +150,20 @@ impl SliceClock {
         self.0.limit_ns.store(self.0.slice_ns, Ordering::Relaxed);
     }
 
-    /// Charges the actor's CPU; trips (and returns `true`) when the slice or the cumulative
-    /// budget is exceeded.
+    /// Trips (and returns `true`) when the slice's thread CPU exceeds its limit.
     fn check(&self) -> bool {
-        let (now, over) = self.charge();
+        let now = nanos(ThreadCpuClock::now());
         let used = now.saturating_sub(self.0.start_ns.load(Ordering::Relaxed));
-        let tripped = over || used > self.0.limit_ns.load(Ordering::Relaxed);
+        let tripped = used > self.0.limit_ns.load(Ordering::Relaxed);
         if tripped {
             self.trip();
         }
         tripped
     }
 
-    /// For a host call about to start: charges the actor's CPU and returns `true` when the
-    /// call must be refused (budget overflowed or actor poisoned).
+    /// For a host call about to start: returns `true` when the call must be refused (the
+    /// actor is poisoned).
     fn refuses_host_call(&self) -> bool {
-        let (_, over) = self.charge();
-        if over {
-            self.trip();
-        }
         self.is_poisoned()
     }
 }
@@ -221,19 +192,18 @@ pub(super) struct Engine {
 
 impl Engine {
     /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
-    /// that stops JS once the current slice exceeds its limit or `cpu` overflows (see
+    /// that stops JS once the current slice exceeds its limit (see
     /// [`SliceClock`]), poisoning `trip` itself (with a CPU cause), so a trip inside a job run
     /// by [`Engine::drive`] poisons too, and stops it as soon as JS runs again after `trip`
     /// is set. Must run on the actor thread.
     pub(super) async fn new(
         limits: RuntimeLimits,
         host: HashMap<String, HostFn>,
-        cpu: CpuAccount,
         trip: Arc<Tripwire>,
     ) -> Result<Self, RuntimeError> {
         let rt = AsyncRuntime::new().map_err(|e| RuntimeError::Js(e.to_string()))?;
         rt.set_memory_limit(limits.heap_bytes).await;
-        let slice = SliceClock::new(&limits, cpu, trip.clone());
+        let slice = SliceClock::new(&limits, trip.clone());
         let watchdog = slice.clone();
         let tripwire = trip.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
@@ -478,7 +448,7 @@ fn host_function<'js>(
     Function::new(
         ctx.clone(),
         move |ctx: Ctx<'js>, json: String| -> rquickjs::Result<Promise<'js>> {
-            // Nothing runs on the host's side once the runtime is over budget or poisoned.
+            // Nothing runs on the host's side once the runtime is poisoned.
             if slice.refuses_host_call() {
                 return Err(interrupted(&ctx));
             }

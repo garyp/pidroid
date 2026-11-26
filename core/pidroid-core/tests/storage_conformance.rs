@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::runtime::{CpuAccount, RuntimeHandle, RuntimeLimits};
+use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
 use pidroid_core::storage::SqliteHost;
 use serde_json::Value;
 
@@ -21,16 +21,10 @@ async fn durable_storage_conformance() {
     });
     let dir = tempfile::tempdir().unwrap();
     let limits = RuntimeLimits::default();
-    let cpu = CpuAccount::new(&limits);
     let policy = tempfile::tempdir().unwrap();
     let audit = PolicyStore::open(&policy.path().join("policy.db")).unwrap();
-    let host = Arc::new(SqliteHost::new(
-        dir.path().to_path_buf(),
-        cpu.clone(),
-        audit,
-    ))
-    .host_fns();
-    let rt = RuntimeHandle::spawn_with_cpu(limits, host, cpu).unwrap();
+    let host = Arc::new(SqliteHost::new(dir.path().to_path_buf(), audit)).host_fns();
+    let rt = RuntimeHandle::spawn(limits, host).unwrap();
     rt.load_module("conformance", source).await.unwrap();
     let out = tokio::time::timeout(
         Duration::from_secs(600),

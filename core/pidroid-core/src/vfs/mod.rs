@@ -3,8 +3,7 @@
 //! Every host function takes absolute VFS paths (JS resolves `cwd` first) and returns Durable's
 //! `Result` shape: `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}`, with
 //! `code` a Durable `FileErrorCode`. Each call checks its capability with
-//! [`Broker::authorize`] and runs its blocking work through [`CpuAccount::spawn_blocking`]
-//! (ruling R-c), so its thread CPU is charged to the runtime.
+//! [`Broker::authorize`] and runs its blocking work on tokio's blocking pool.
 //!
 //! | Function | Capability |
 //! |---|---|
@@ -31,7 +30,7 @@ use serde_json::{json, Value};
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mode, Mount, Params};
 use crate::broker::Broker;
 use crate::datadir::DataDir;
-use crate::runtime::{CpuAccount, HostFn, HostTable};
+use crate::runtime::{HostFn, HostTable};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
@@ -100,7 +99,6 @@ pub struct Vfs {
     /// `<data>/vfs`, parent of the mount directories.
     root: PathBuf,
     broker: Arc<Broker>,
-    cpu: CpuAccount,
     handles: Mutex<Handles>,
     /// The data directory's lock, held until the last owner of this VFS (an in-flight
     /// blocking closure included) is gone.
@@ -109,7 +107,7 @@ pub struct Vfs {
 
 impl Vfs {
     /// A VFS over the mount directories under `root`, creating any that are missing.
-    pub fn new(root: PathBuf, broker: Arc<Broker>, cpu: CpuAccount) -> Arc<Self> {
+    pub fn new(root: PathBuf, broker: Arc<Broker>) -> Arc<Self> {
         for m in path::MOUNTS {
             let dir = root.join(&m.as_str()[1..]);
             if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -119,7 +117,6 @@ impl Vfs {
         Arc::new(Self {
             root,
             broker,
-            cpu,
             handles: Mutex::new(Handles::default()),
             _data_dir: None,
         })
@@ -127,8 +124,8 @@ impl Vfs {
 
     /// A VFS over `data_dir`'s mounts ([`DataDir::vfs_root`]) that keeps the data directory
     /// (and its lock) open while it lives.
-    pub fn in_data_dir(data_dir: Arc<DataDir>, broker: Arc<Broker>, cpu: CpuAccount) -> Arc<Self> {
-        let vfs = Self::new(data_dir.vfs_root(), broker, cpu);
+    pub fn in_data_dir(data_dir: Arc<DataDir>, broker: Arc<Broker>) -> Arc<Self> {
+        let vfs = Self::new(data_dir.vfs_root(), broker);
         let mut vfs = Arc::into_inner(vfs).expect("a new Vfs has one owner");
         vfs._data_dir = Some(data_dir);
         Arc::new(vfs)
@@ -162,13 +159,13 @@ impl Vfs {
         t
     }
 
-    /// Wraps `op` as a host function run on the blocking pool, charging its thread CPU.
+    /// Wraps `op` as a host function run on the blocking pool.
     fn host_fn(self: &Arc<Self>, op: fn(&Vfs, &Value) -> Result<Value, FsError>) -> HostFn {
         let vfs = self.clone();
         Arc::new(move |json: String| {
             let vfs = vfs.clone();
             async move {
-                let task = vfs.cpu.clone().spawn_blocking(move || {
+                let task = tokio::task::spawn_blocking(move || {
                     let args: Value = serde_json::from_str(&json)
                         .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")))?;
                     op(&vfs, &args)
