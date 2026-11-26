@@ -41,6 +41,8 @@ unicode-general-category = { workspace = true }
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
 [build-dependencies]
+# Compiles the agent bundle to bytecode (build.rs); the same pinned version the target links.
+rquickjs = { workspace = true }
 typify = { workspace = true }
 schemars = { workspace = true }
 serde_json = { workspace = true }

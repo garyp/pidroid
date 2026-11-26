@@ -364,3 +364,25 @@ async fn restart_survives_cancelled_caller() {
     );
     assert_eq!(server.requests().len(), 2);
 }
+
+/// The same mocked turn, booted from the build-time bytecode and from the embedded source,
+/// gives the same transcript.
+#[tokio::test]
+async fn boot_from_source_and_bytecode_agree() {
+    let mut transcripts = Vec::new();
+    for from_source in [false, true] {
+        let server = hello_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path(), &server);
+        cfg.debug_boot_from_source = from_source;
+        let agent = within("start", Agent::start(cfg)).await.unwrap();
+        within("submit", agent.submit("hello", "r1")).await.unwrap();
+        transcripts.push(within("transcript", agent.transcript()).await.unwrap());
+        within("close", agent.close()).await.unwrap();
+    }
+    assert_eq!(
+        transcripts[0],
+        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
+    );
+    assert_eq!(transcripts[0], transcripts[1]);
+}

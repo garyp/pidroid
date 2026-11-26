@@ -134,6 +134,13 @@ pub enum Trust {
     Untrusted,
 }
 
+/// What a module is loaded from.
+pub(crate) enum ModuleCode {
+    Source(String),
+    /// QuickJS bytecode; QuickJS keeps pointing into it.
+    Bytecode(&'static [u8]),
+}
+
 /// A JS runtime as the agent sees it (spec §6.3): message-only. Nothing crosses but module
 /// source, export names and [`Message`]s (boundary-encoded JSON plus raw byte buffers).
 #[async_trait::async_trait]
@@ -143,6 +150,17 @@ pub trait AgentRuntime: Send + Sync {
         &self,
         name: &str,
         source: String,
+        trust: Trust,
+    ) -> Result<(), RuntimeError>;
+    /// Loads an ES module from QuickJS bytecode written by this core's `rquickjs` (the agent
+    /// bundle, compiled in `build.rs`) and evaluates it like [`AgentRuntime::load_module`].
+    /// QuickJS keeps pointing into `bytecode`, hence `'static`. QuickJS does not verify
+    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::agent::BUNDLE_BYTECODE`].
+    /// A load failure is an error; there is no fallback to source.
+    async fn load_bytecode(
+        &self,
+        name: &str,
+        bytecode: &'static [u8],
         trust: Trust,
     ) -> Result<(), RuntimeError>;
     /// Calls export `export` of module `module`. `args.json` is a boundary-encoded JSON array,
