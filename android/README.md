@@ -141,8 +141,10 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
 2. **Task Manager Stop:** while the agent works, stop PiDroid from the notification shade's
    active-apps list. The next process start (e.g. a reboot or another alarm) must log
    `user stop: the agent stays paused` and arm nothing; opening the app resumes the work.
-3. **Boot:** with a sleep due in more than 2 minutes, reboot: `adb shell dumpsys alarm | grep
-   app.pidroid.dev` shows the alarm again.
+3. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
+   `adb shell dumpsys alarm | grep -A3 app.pidroid.dev`, run `adb reboot`, unlock, and check
+   the same command lists the alarm again at the same time (a real `BOOT_COMPLETED`, which the
+   emulator self-test only simulates), and that it fires.
 4. **Notification:** grant notifications and check the low-importance "agent is working" entry
    appears only while work runs.
 
@@ -185,6 +187,7 @@ no wakelock, no alarm), `clock_matches_platform` (Rust's `localtime_r` offset eq
 alarm stored in prefs) and `kill_resume_via_alarm`: it starts a stalled turn, goes to the home
 screen (a process killed under a visible activity is relaunched at once, start reason
 `LAUNCHER`), kills its own process and writes `filesDir/selftest/pending.json`; the heartbeat
-alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn, and the
-continuation checks the transcript gained exactly the stalled message and `Hello there.` within
-90 s of the kill.
+alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn. The mock
+stalls the resumed turn too, so the continuation checks the service, the wakelock and a future
+alarm while it runs (the start cancelled or stopped nothing), then that the transcript gained
+exactly the stalled message and `Hello there.` within 90 s of the kill.

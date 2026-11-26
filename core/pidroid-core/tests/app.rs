@@ -48,9 +48,8 @@ async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
 fn app_with(agent: AgentConfig, tick: Duration) -> (Arc<App>, Arc<RecordingPlatform>) {
     let platform = RecordingPlatform::new();
     let app = App::new(AppConfig {
-        agent,
-        platform: platform.clone(),
         tick,
+        ..AppConfig::new(agent, platform.clone())
     });
     (app, platform)
 }
@@ -145,18 +144,68 @@ async fn start_without_key_disarms() {
     assert_eq!(app.debug_resume_calls(), 0);
 }
 
+/// A process start (say the alarm recovering a kill) must not cancel the stored alarm or stop
+/// the service before the boot settles: nothing is applied while the boot is held (the
+/// waker's first pass, the `Starting` change and an alarm included); once the first resume
+/// settles, its plan is applied.
+#[tokio::test]
+async fn unsettled_boot_applies_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = RecordingPlatform::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut cfg = AppConfig::new(test_config(dir.path(), NO_SERVER), platform.clone());
+    cfg.debug_boot_gate = Some(gate.clone());
+    let app = App::new(cfg);
+    let starting = app.clone();
+    let start = tokio::spawn(async move { starting.start(false).await });
+    within("starting", async {
+        while app.status() != AppStatus::Starting {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // The waker's first pass, the status change and an alarm all come and go meanwhile.
+    app.alarm();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        plans(&platform),
+        vec![],
+        "a plan was applied during the held boot"
+    );
+    assert_eq!(app.last_plan(), None);
+    gate.notify_one();
+    assert_eq!(within("start", start).await.unwrap(), AppStatus::Running);
+    // Nothing due: once the first resume settles, the plan turns everything off.
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    assert!(app.debug_resume_calls() >= 1);
+    assert!(
+        plans(&platform).iter().all(|p| *p == WakePlan::OFF),
+        "{:?}",
+        plans(&platform)
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn paused_start_does_not_boot() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, _p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
+    let (app, p) = app_with(test_config(dir.path(), NO_SERVER), Duration::from_secs(30));
     assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
     assert_eq!(app.last_plan(), Some(WakePlan::OFF));
     drop(DataDir::open(dir.path().to_path_buf()).expect("no agent holds the dir"));
-    // An alarm while paused is ignored.
+    // An alarm while paused resumes nothing, but applies the (off) plan again, so a service
+    // the platform started for the alarm is stopped.
+    tokio::time::sleep(Duration::from_millis(200)).await; // the waker's first pass
+    let applied = plans(&p).len();
     app.alarm();
     assert_eq!(app.status(), AppStatus::Paused);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(app.debug_resume_calls(), 0);
+    let after = plans(&p)[applied..].to_vec();
+    assert!(
+        !after.is_empty() && after.iter().all(|x| *x == WakePlan::OFF),
+        "{after:?}"
+    );
     assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
     assert!(app.boot_ms().is_some());
     within("shutdown", app.shutdown()).await.unwrap();

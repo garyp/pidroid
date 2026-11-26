@@ -31,7 +31,7 @@ class AgentService : Service() {
         private const val NOTIFICATION_ID = 1
         private val main = Handler(Looper.getMainLooper())
 
-        /** True from `startForeground` until `onDestroy`. */
+        /** True from `startForeground` until [stop] (or `onDestroy`). */
         @Volatile
         var running: Boolean = false
             private set
@@ -52,9 +52,15 @@ class AgentService : Service() {
             }
         }
 
+        /**
+         * Stops the service. It counts as stopped at once, so a [start] right after (before
+         * `onDestroy`) starts a new one instead of being dropped.
+         */
         fun stop(ctx: Context) = onMain {
             wanted = false
             instance?.stopSelf()
+            instance = null
+            running = false
         }
 
         private fun onMain(block: () -> Unit) {
@@ -72,16 +78,23 @@ class AgentService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (!wanted) {
+            // A stop came in while this start was on its way.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!running) Log.i(TAG, "agent service running")
         running = true
         instance = this
-        if (!wanted) stopSelf()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        running = false
-        if (instance === this) instance = null
+        // A newer instance (started after a stop) keeps its state.
+        if (instance === this) {
+            instance = null
+            running = false
+        }
         Log.i(TAG, "agent service stopped")
         super.onDestroy()
     }

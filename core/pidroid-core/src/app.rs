@@ -16,6 +16,15 @@
 //! of the agent's [`Agent::wake_state`] and every [`AppConfig::tick`] while the plan runs the
 //! service. Every status change applies one too; without a running agent, or while paused, it
 //! is [`WakePlan::OFF`].
+//!
+//! Until a boot has settled, nothing that would turn things off is applied: the platform keeps
+//! what it has (the stored alarm, a service the alarm started). That covers the time before
+//! [`App::start`] decides, the `Starting` status, and a `Running` agent whose first resume has
+//! not finished yet (its wake state is still the initial [`WakeState::IDLE`]). Otherwise every
+//! process start (a kill recovered by the alarm, a boot) would cancel the backstop alarm and
+//! stop the service before the agent had looked at its work. A plan that runs the service (the
+//! resumed work reported itself active) is applied at once; a status other than `Starting` or
+//! `Running` settles the boot (`MissingKey` and `Failed` disarm).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -44,6 +53,9 @@ pub struct AppConfig {
     /// How often the plan is applied again while it runs the service (renewing the wakelock
     /// and moving the heartbeat alarm).
     pub tick: Duration,
+    /// Test-only: each boot waits for this gate before [`Agent::start`].
+    #[cfg(feature = "test-hooks")]
+    pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl AppConfig {
@@ -53,6 +65,8 @@ impl AppConfig {
             agent,
             platform,
             tick: TICK,
+            #[cfg(feature = "test-hooks")]
+            debug_boot_gate: None,
         }
     }
 }
@@ -111,6 +125,8 @@ pub struct App {
     apply_lock: tokio::sync::Mutex<()>,
     /// Set while a resume runs (single flight).
     resuming: AtomicBool,
+    /// Set until the boot settles (module doc): only plans that run the service are applied.
+    unsettled: AtomicBool,
     resume_calls: AtomicU32,
     /// Bumped on every status change, so the waker task applies a fresh plan.
     kick: watch::Sender<()>,
@@ -131,6 +147,7 @@ impl App {
             boot_lock: tokio::sync::Mutex::new(()),
             apply_lock: tokio::sync::Mutex::new(()),
             resuming: AtomicBool::new(false),
+            unsettled: AtomicBool::new(true),
             resume_calls: AtomicU32::new(0),
             kick: watch::Sender::new(()),
             rt: OnceLock::new(),
@@ -145,6 +162,8 @@ impl App {
         }
         self.paused.store(paused, Ordering::SeqCst);
         if paused {
+            // Paused is decided: the plan (off) applies.
+            self.unsettled.store(false, Ordering::SeqCst);
             if self.agent.read().await.is_none() {
                 self.set_status(AppStatus::Paused);
             }
@@ -160,10 +179,18 @@ impl App {
         status
     }
 
-    /// The alarm fired: wakes the agent, unless paused. Before [`App::start`] it does nothing:
-    /// `start` wakes the agent itself once it has booted.
+    /// The alarm fired: wakes the agent, unless paused, and applies the plan again (the
+    /// platform started the service for the alarm; the plan stops it if nothing is due, also
+    /// while paused or `Failed`). Before [`App::start`] it does nothing: `start` wakes the
+    /// agent and applies a plan itself.
     pub fn alarm(self: &Arc<Self>) {
         self.wake();
+        if let Some(rt) = self.rt.get() {
+            let app = self.clone();
+            rt.spawn(async move {
+                app.reapply().await;
+            });
+        }
     }
 
     /// The user opened the app: unpauses, boots the agent if it is not running (from
@@ -308,6 +335,9 @@ impl App {
     }
 
     fn set_status(&self, status: AppStatus) {
+        if !matches!(status, AppStatus::Starting | AppStatus::Running) {
+            self.unsettled.store(false, Ordering::SeqCst);
+        }
         let mut cur = self.status.lock().unwrap();
         if *cur != status {
             log::info!(target: LOG, "core status={}", status.name());
@@ -329,7 +359,12 @@ impl App {
         if !self.clear_failed().await || self.agent.read().await.is_some() {
             return self.status();
         }
+        self.unsettled.store(true, Ordering::SeqCst);
         self.set_status(AppStatus::Starting);
+        #[cfg(feature = "test-hooks")]
+        if let Some(gate) = &self.cfg.debug_boot_gate {
+            gate.notified().await;
+        }
         let t0 = Instant::now();
         let started = Agent::start(self.cfg.agent.clone()).await;
         *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);
@@ -378,17 +413,22 @@ impl App {
     /// yet), not running or a resume already runs (that one finishes the work this one would
     /// do).
     fn wake(self: &Arc<Self>) {
+        let Some(rt) = self.rt.get() else { return };
         if self.paused.load(Ordering::SeqCst) || matches!(self.status(), AppStatus::Failed(_)) {
+            // No resume will settle the boot; the plan (off) applies as it is.
+            self.unsettled.store(false, Ordering::SeqCst);
             return;
         }
-        let Some(rt) = self.rt.get() else { return };
-        if self.resuming.swap(true, Ordering::SeqCst) {
+        // Nothing to resume yet (`Starting`: the boot wakes the agent itself once it runs), or
+        // nothing to resume at all.
+        if self.status() != AppStatus::Running || self.resuming.swap(true, Ordering::SeqCst) {
             return;
         }
         let app = self.clone();
         rt.spawn(async move {
             app.resume().await;
             app.resuming.store(false, Ordering::SeqCst);
+            app.unsettled.store(false, Ordering::SeqCst);
             app.reapply().await;
         });
     }
@@ -428,7 +468,9 @@ impl App {
     }
 
     /// Computes the plan from the current state, applies it and, when the wakelock turns on
-    /// or off, writes a `wakelock` report (only logs it without an agent).
+    /// or off, writes a `wakelock` report (only logs it without an agent). Until the boot
+    /// settles (module doc) only a plan that runs the service is applied; otherwise nothing
+    /// is, and the last plan applied is returned.
     async fn reapply(&self) -> WakePlan {
         let _apply = self.apply_lock.lock().await;
         let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
@@ -440,6 +482,9 @@ impl App {
             ),
             _ => WakePlan::OFF,
         };
+        if self.unsettled.load(Ordering::SeqCst) && !next.service {
+            return self.last_plan().unwrap_or(WakePlan::OFF);
+        }
         self.cfg.platform.apply(&next);
         let prev = self.last_plan.lock().unwrap().replace(next);
         let held = next.wakelock_ms.is_some();

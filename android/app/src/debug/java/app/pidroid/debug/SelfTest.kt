@@ -131,6 +131,18 @@ object SelfTest {
         }
     }
 
+    /**
+     * Whether a pending continuation wants the in-app mock to stall again in this process
+     * (`pending.json` `stallOnResume`), so it can look at the resumed turn while it runs.
+     * Called by `DebugHooks.beforeInit`, before the core resumes anything.
+     */
+    fun stallOnResume(context: Context): Boolean = try {
+        val pending = pendingFile(context)
+        pending.exists() && JSONObject(pending.readText()).optBoolean("stallOnResume")
+    } catch (e: Exception) {
+        false
+    }
+
     /** The second half of each test that kills its process, by test name. */
     private val continuations: Map<String, (Ctx, JSONObject) -> Unit> = mapOf(
         "kill_resume_via_alarm" to ::killResumeContinued,
@@ -391,6 +403,7 @@ object SelfTest {
             .put("passed", ctx.counts.passed)
             .put("failed", ctx.counts.failed)
             .put("before", before)
+            .put("stallOnResume", true)
         try {
             mock().stallArmed.set(true)
             thread(name = "selftest-killed-turn") {
@@ -424,8 +437,10 @@ object SelfTest {
 
     /**
      * After the kill: this process was started by the alarm; the core resumes the turn on its
-     * own. Waits for `running`, the answer and an idle wake, then checks the transcript gained
-     * exactly the stalled message and its answer, all within [RECOVERY_MS] of the kill.
+     * own (its model call stalls again, `stallOnResume`). Waits for `running`, checks the
+     * service, wakelock and a future alarm during the resumed turn, waits for the answer and an
+     * idle wake, then checks the transcript gained exactly the stalled message and its answer,
+     * all within [RECOVERY_MS] of the kill.
      */
     private fun killResumeContinued(ctx: Ctx, state: JSONObject) {
         val killedAt = state.getLong("killedAtMs")
@@ -438,6 +453,15 @@ object SelfTest {
             check(it.reason == ApplicationStartInfo.START_REASON_ALARM) { "process start reason ${it.reason}, not the alarm" }
         }
         waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
+        // The resumed turn stalls again (stallOnResume): during it the service runs, the
+        // wakelock is held and the heartbeat is armed. The start did not cancel or stop them.
+        waitFor(MockServer.STALL_MS - 2_000, "service, wakelock and alarm during the resumed turn") {
+            AgentService.running && Waker.wakelockHeld() &&
+                (Waker.armedAtMs(ctx.context) ?: 0) > System.currentTimeMillis()
+        }
+        check(transcript().drop(before).none { it.firstOrNull() == "assistant" }) {
+            "the turn was answered before the check; the stall did not hold it"
+        }
         val want = listOf(listOf("user", MockServer.STALL_MARKER), listOf("assistant", "Hello there."))
         var added: List<List<String>> = emptyList()
         waitFor(60_000, "answer to the interrupted turn") {

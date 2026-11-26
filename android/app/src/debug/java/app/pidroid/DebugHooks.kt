@@ -30,6 +30,7 @@ object DebugHooks {
             val sse = app.assets.open("anthropic_hello.sse").use { it.readBytes().decodeToString() }
             val server = MockServer(sse).start().also { mock = it }
             Log.i("Pidroid", "debug: mock provider at ${server.origin}")
+            if (SelfTest.stallOnResume(app)) server.stallArmed.set(true)
             server.origin
         } catch (e: IOException) {
             mockError = "mock provider did not start on 127.0.0.1:${MockServer.PORT}: $e"

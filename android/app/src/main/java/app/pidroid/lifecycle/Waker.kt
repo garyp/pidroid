@@ -32,7 +32,12 @@ object Waker {
     @Synchronized
     fun apply(ctx: Context, service: Boolean, wakelockMs: Long, alarmAtMs: Long) {
         val app = ctx.applicationContext
-        if (alarmAtMs >= 0) arm(app, alarmAtMs) else cancel(app)
+        try {
+            if (alarmAtMs >= 0) arm(app, alarmAtMs) else cancel(app)
+        } catch (e: RuntimeException) {
+            // E.g. a SecurityException: the wakelock and the service still follow the plan.
+            Log.e(TAG, "alarm $alarmAtMs not applied: $e")
+        }
         val lock = lock(app)
         if (wakelockMs >= 0) {
             lock.acquire(wakelockMs)
@@ -53,13 +58,21 @@ object Waker {
         }
     }
 
-    /** The armed alarm's time, or null when none is armed. */
+    /**
+     * The time (epoch ms) of the alarm this app armed last, or null when [isArmed] is false.
+     * An alarm that already fired still counts as armed until the next plan replaces or
+     * cancels it (its `PendingIntent` stays).
+     */
     fun armedAtMs(ctx: Context): Long? {
         if (!isArmed(ctx)) return null
         return prefs(ctx.applicationContext).getLong(KEY_ALARM, -1).takeIf { it >= 0 }
     }
 
-    /** Whether the alarm's `PendingIntent` exists (cancel also cancels the intent). */
+    /**
+     * Whether the alarm's `PendingIntent` exists: armed and not cancelled since (cancel also
+     * cancels the intent). It says nothing about whether AlarmManager still holds the alarm
+     * (a force stop drops alarms but not this answer).
+     */
     fun isArmed(ctx: Context): Boolean = pending(ctx.applicationContext, PendingIntent.FLAG_NO_CREATE) != null
 
     /** Whether the wakelock is held. */
