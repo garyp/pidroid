@@ -35,6 +35,8 @@ use zeroize::Zeroizing;
 use crate::egress::{origin_of, SecretBinding, PLACEHOLDER_MARKER};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 
+#[cfg(target_os = "android")]
+pub(crate) use cipher::key_file_head;
 pub use cipher::{FileKeyCipher, KeyWrapper, PlainKey, KEY_FILE, KEY_FILE_FORMAT};
 pub use presets::ApiPreset;
 

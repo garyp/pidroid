@@ -27,7 +27,16 @@
 //! `Running` settles the boot (`MissingKey` and `Failed` disarm). Meanwhile each such pass arms a
 //! backstop alarm [`HEARTBEAT_MS`] ahead ([`Platform::backstop`]), so a crash before the boot
 //! settles (in [`Agent::start`], say) is still recovered (spec §7.1: always one exact alarm).
-//! A resume task that panics still settles the boot and ends its flight.
+//! A resume task that panics still settles the boot and ends its flight. On Android the alarm
+//! receiver also holds the wakelock (capped at [`HEARTBEAT_MS`]) before it starts the service,
+//! so an alarm-started boot is not put to sleep while unsettled; the first plan applied renews
+//! or releases it (`Waker.holdForAlarm`).
+//!
+//! A start that fails for a transient reason (a boot timeout under load, the data dir `Locked`
+//! while the `:restore` process holds it) is `Failed` like any other: the plan turns
+//! [`WakePlan::OFF`], and [`App::alarm`] does not boot again from `Failed` ([`App::wake`]), so
+//! the work waits until the user opens the app ([`App::app_opened`] retries). Accepted: it is
+//! rare, and after a restore the main app is relaunched anyway.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

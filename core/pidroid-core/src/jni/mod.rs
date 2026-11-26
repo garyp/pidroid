@@ -4,6 +4,11 @@
 //! (`Core.init` in Kotlin calls it from `Application.onCreate`); every other call uses it.
 //! Calls return JSON strings; failures are reported in the JSON (`error`), never thrown, so
 //! the app can always show a result. Upcalls into Kotlin are in [`bridge`].
+//!
+//! Never call into `Native` from inside an upcall (a `HostBridge` method) or from a thread of
+//! the core's tokio runtime: the blocking entries `block_on` that runtime, which panics there
+//! (or deadlocks on a lock the caller holds), and no entry catches a panic (no
+//! `catch_unwind`), so it aborts the process. Kotlin calls in from its own threads only.
 
 mod bridge;
 #[cfg(feature = "test-hooks")]
@@ -47,7 +52,8 @@ static CORE: OnceLock<Core> = OnceLock::new();
 static INIT: Mutex<Option<String>> = Mutex::new(None);
 
 /// Runs `f` inside a JNI entry point and returns its string to Java. A JNI failure (not a
-/// core failure: those are in the JSON) becomes a `RuntimeException`.
+/// core failure: those are in the JSON) becomes a `RuntimeException`. A panic is not caught
+/// and aborts the process: never enter from an upcall or a tokio thread (module doc).
 fn entry<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     f: impl FnOnce(&mut ::jni::Env<'caller>) -> Result<String, ::jni::errors::Error>,
@@ -182,12 +188,11 @@ fn init(
     Ok(out)
 }
 
-/// Logs the key file's format and wrapper kind bytes (never the key).
+/// Logs the key file's format and wrapper kind bytes (never the key): only those two bytes
+/// are read, through the same `O_NOFOLLOW` private open as the key.
 fn log_key_file(keys: &std::path::Path) {
-    let head = std::fs::read(keys.join(crate::secrets::KEY_FILE))
-        .map(|b| b.iter().take(2).copied().collect::<Vec<u8>>());
-    match head.as_deref() {
-        Ok([format, kind]) => log::info!("keys/secret.key format={format} kind={kind}"),
+    match crate::secrets::key_file_head(keys) {
+        Ok(Some([format, kind])) => log::info!("keys/secret.key format={format} kind={kind}"),
         other => log::warn!("keys/secret.key: unexpected head {other:?}"),
     }
 }
@@ -243,7 +248,9 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
 }
 
 /// `void alarm()`: the heartbeat alarm fired. [`App::alarm`] spawns a resume (unless paused,
-/// or before `App::start`, which wakes the agent itself) and returns at once.
+/// or before `App::start`, which wakes the agent itself) and returns at once. Without a core
+/// nothing here could apply a plan, so `PlatformReceiver` never calls this then: it turns
+/// everything off itself (`Waker.apply`) and starts no service.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_alarm<'caller>(
     mut unowned_env: EnvUnowned<'caller>,

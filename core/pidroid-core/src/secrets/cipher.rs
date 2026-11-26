@@ -188,6 +188,22 @@ impl FileKeyCipher {
     }
 }
 
+/// The key file's first two bytes (format and wrapper kind; never the key), read through
+/// [`open_private`] like the key itself. `Ok(None)` when the file is missing or shorter.
+#[cfg(target_os = "android")]
+pub(crate) fn key_file_head(keys_dir: &Path) -> Result<Option<[u8; 2]>, SecretError> {
+    let path = keys_dir.join(KEY_FILE);
+    let Some(mut f) = open_private(&path)? else {
+        return Ok(None);
+    };
+    let mut head = [0u8; 2];
+    match f.read_exact(&mut head) {
+        Ok(()) => Ok(Some(head)),
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(io(&path, e)),
+    }
+}
+
 /// Fills the new, empty key file `f` with a fresh wrapped key and returns the key. On an
 /// error the file is removed, so the next open does not find a short one.
 fn create_key(
