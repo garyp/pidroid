@@ -8,6 +8,7 @@ import android.os.Process
 import android.text.InputType
 import android.util.Log
 import android.view.WindowManager
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -55,12 +56,14 @@ object Restore {
  * Asks for the archive's passphrase, shows what a restore would bring back
  * (`Native.inspectArchive`: the databases, the file count and the `always` grants; the 1c
  * trusted card's data), and on "Replace all data" runs `Native.restore`, deletes the archive
- * copy, relaunches [MainActivity] and exits. "Cancel" deletes the copy and goes back too.
+ * copy, relaunches [MainActivity] and exits. "Cancel" (and Back) deletes the copy and goes back
+ * too; while a check or a restore runs, every button is disabled and Back does nothing.
  */
 class RestoreActivity : Activity() {
     private lateinit var archive: File
     private lateinit var pass: EditText
     private lateinit var summary: TextView
+    private lateinit var check: Button
     private lateinit var replace: Button
     private lateinit var cancel: Button
 
@@ -77,7 +80,7 @@ class RestoreActivity : Activity() {
             isSaveEnabled = false
         }
         summary = TextView(this)
-        val inspect = Button(this).apply {
+        check = Button(this).apply {
             text = "Check backup"
             setOnClickListener { inspect(pass.text.toString()) }
         }
@@ -97,8 +100,12 @@ class RestoreActivity : Activity() {
             addView(TextView(context).apply {
                 text = "Restore replaces all of PiDroid's data with the backup's. The provider key and other secrets stay as they are."
             })
-            listOf(pass, inspect, summary, replace, cancel).forEach { addView(it) }
+            listOf(pass, check, summary, replace, cancel).forEach { addView(it) }
         })
+        // Back is Cancel, except while busy (Cancel disabled): then it is ignored.
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            if (cancel.isEnabled) leave()
+        }
         // Only on the first create: a recreate must not start a second inspect and restore.
         if (savedInstanceState == null) DebugHooks.restorePassphrase(intent)?.let { auto(it) }
     }
@@ -106,15 +113,14 @@ class RestoreActivity : Activity() {
     /** `Native.inspectArchive` off the main thread; shows the result. */
     private fun inspect(passphrase: String) {
         if (passphrase.isEmpty()) return
-        replace.isEnabled = false
-        cancel.isEnabled = false
+        busy()
         inspectedWith = null
         summary.text = "Checking…"
-        thread(name = "restore-inspect") {
+        worker("restore-inspect", "Cannot restore") {
             clearInspectLeftovers()
             val out = JSONObject(Native.inspectArchive(archive.path, passphrase))
             runOnUiThread {
-                cancel.isEnabled = true
+                idle()
                 if (out.has("error")) {
                     summary.text = "Cannot restore: ${out.getString("error")}"
                 } else {
@@ -128,18 +134,48 @@ class RestoreActivity : Activity() {
 
     /** `Native.restore` off the main thread; on success, back to the app. */
     private fun restore(passphrase: String) {
-        replace.isEnabled = false
-        cancel.isEnabled = false
+        busy()
         summary.text = "Restoring…"
-        thread(name = "restore") {
+        worker("restore", "Restore failed") {
             val out = JSONObject(Native.restore(dataDir().path, archive.path, passphrase))
             if (out.has("error")) {
                 runOnUiThread {
                     summary.text = "Restore failed: ${out.getString("error")}"
-                    cancel.isEnabled = true
+                    idle()
                 }
             } else {
                 runOnUiThread { leave() }
+            }
+        }
+    }
+
+    /** Disables every button while a check or a restore runs. */
+    private fun busy() {
+        check.isEnabled = false
+        replace.isEnabled = false
+        cancel.isEnabled = false
+    }
+
+    /** Enables "Check backup" and "Cancel" again ("Replace all data" needs a fresh check). */
+    private fun idle() {
+        check.isEnabled = true
+        cancel.isEnabled = true
+    }
+
+    /**
+     * Runs [body] on a new thread named [name]. Anything it throws is shown as
+     * "[failure]: <error>" and the buttons come back, so the screen never stays stuck.
+     */
+    private fun worker(name: String, failure: String, body: () -> Unit) {
+        thread(name = name) {
+            try {
+                body()
+            } catch (e: Throwable) {
+                Log.e(Restore.TAG, "$name: $e")
+                runOnUiThread {
+                    summary.text = "$failure: $e"
+                    idle()
+                }
             }
         }
     }
