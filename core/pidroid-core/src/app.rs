@@ -191,11 +191,15 @@ impl App {
 
     /// Stores the provider key. With the agent running it replaces the secret (egress uses
     /// it from its next hop); otherwise it stores it and boots the agent, even while paused
-    /// (the UI calls [`App::app_opened`] first, which unpauses).
+    /// (the UI calls [`App::app_opened`] first, which unpauses). While `Failed` it first
+    /// recovers as [`App::app_opened`] does, and stores nothing if that fails.
     pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
         let cfg = &self.cfg.agent;
         {
             let _boot = self.boot_lock.lock().await;
+            if !self.clear_failed().await {
+                return Ok(self.status());
+            }
             if let Some(agent) = self.agent.read().await.as_ref() {
                 let binding = cfg.provider.binding()?;
                 agent
@@ -314,19 +318,11 @@ impl App {
     }
 
     /// Starts the agent unless one runs; the caller holds `boot_lock`.
-    /// A `Failed` agent still in the slot (storage terminal) is closed first.
+    /// A `Failed` agent still in the slot is closed first ([`App::clear_failed`]); if that
+    /// cannot be done in time, the status stays `Failed` and nothing boots.
     async fn boot_locked(&self) -> AppStatus {
-        if self.agent.read().await.is_some() {
-            if !matches!(self.status(), AppStatus::Failed(_)) {
-                return self.status();
-            }
-            let failed = self.agent.write().await.take();
-            *self.wake.lock().unwrap() = None;
-            if let Some(agent) = failed {
-                if let Err(e) = agent.close().await {
-                    log::error!(target: LOG, "closing the failed agent: {e}");
-                }
-            }
+        if !self.clear_failed().await || self.agent.read().await.is_some() {
+            return self.status();
         }
         self.set_status(AppStatus::Starting);
         let t0 = Instant::now();
@@ -349,10 +345,35 @@ impl App {
         status
     }
 
-    /// Resumes the agent in the background, unless paused, not running or a resume already
-    /// runs (that one finishes the work this one would do).
+    /// While `Failed`, takes the agent left in the slot (by a terminal resume or a timed-out
+    /// shutdown) out and closes it. The wait for its calls in flight is bounded by
+    /// [`AgentConfig::close_timeout`]; returns `false` if they did not finish (the agent stays,
+    /// still `Failed`). The caller holds `boot_lock`.
+    async fn clear_failed(&self) -> bool {
+        if !matches!(self.status(), AppStatus::Failed(_)) {
+            return true;
+        }
+        let bound = self.cfg.agent.close_timeout;
+        let Ok(mut slot) = tokio::time::timeout(bound, self.agent.write()).await else {
+            log::error!(target: LOG, "the failed agent's calls did not finish within {bound:?}");
+            return false;
+        };
+        let failed = slot.take();
+        drop(slot);
+        *self.wake.lock().unwrap() = None;
+        if let Some(agent) = failed {
+            if let Err(e) = agent.close().await {
+                log::error!(target: LOG, "closing the failed agent: {e}");
+            }
+        }
+        true
+    }
+
+    /// Resumes the agent in the background, unless paused, `Failed` (its agent is not closed
+    /// yet), not running or a resume already runs (that one finishes the work this one would
+    /// do).
     fn wake(self: &Arc<Self>) {
-        if self.paused.load(Ordering::SeqCst) {
+        if self.paused.load(Ordering::SeqCst) || matches!(self.status(), AppStatus::Failed(_)) {
             return;
         }
         let Some(rt) = self.rt.get() else { return };
