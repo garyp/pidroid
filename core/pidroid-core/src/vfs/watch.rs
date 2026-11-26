@@ -28,7 +28,15 @@
 //! [`WatchBackend::Polling`], the watch takes a full snapshot every [`POLL_INTERVAL`] and
 //! reports `mode: "polling"`. A native watch that later hits a watch limit
 //! ([`is_limit_error`]) switches to polling, and its next `vfs_watch_next` answer says
-//! `mode: "polling"` (with the changes of a full snapshot, possibly none).
+//! `mode: "polling"` (with the changes of a full snapshot, possibly none). Each native watch
+//! uses one inotify instance, and Linux allows 128 per user by default
+//! (`fs.inotify.max_user_instances`), fewer than [`MAX_VFS_HANDLES`]: watches past that limit
+//! (less any instances other code in the process holds) fail to start natively and poll.
+//!
+//! **Lost events.** When the kernel queue overflows (`IN_Q_OVERFLOW`, an event that
+//! `need_rescan`), events were dropped, including the creation of directories inside a recursive
+//! target that notify would have watched. The next batch then removes and adds again every OS
+//! watch (rebuilding notify's sub-watches) and takes a full snapshot.
 //!
 //! A directory is compared by kind and inode only: its entries are in the snapshot themselves,
 //! so a new file reports the file, not its parent. A missing target is recorded as missing, so
@@ -52,7 +60,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::FutureExt;
-use notify::event::ModifyKind;
+use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
@@ -220,6 +228,9 @@ fn walk(
 struct Dirty {
     /// VFS directories inside a target whose entries changed.
     dirs: HashSet<String>,
+    /// VFS directories created or moved in (each also has its parent in `dirs`): read again
+    /// with everything below them, even if the same inode is back.
+    fresh: HashSet<String>,
     /// Re-read everything (and re-plan the OS watches).
     all: bool,
     /// Targets or ancestors that were removed or renamed (disk paths): their OS watches are
@@ -227,6 +238,9 @@ struct Dirty {
     gone: HashSet<PathBuf>,
     /// A watch limit was hit: switch to polling.
     limit: bool,
+    /// Events were lost (a queue overflow): every OS watch is added again, rebuilding notify's
+    /// watches inside recursive ones.
+    resync: bool,
 }
 
 impl Dirty {
@@ -238,7 +252,7 @@ impl Dirty {
     }
 
     fn is_empty(&self) -> bool {
-        self.dirs.is_empty() && !self.all && !self.limit
+        self.dirs.is_empty() && self.fresh.is_empty() && !self.all && !self.limit
     }
 }
 
@@ -349,9 +363,15 @@ fn rescan(
             }
             listed.insert(format!("{d}/{name}"), e.path());
         }
+        // Only names some covering target lists: an entry every one of them excludes is in the
+        // snapshot only as (or below) another target, which this listing says nothing about.
         let gone: Vec<String> = new
             .keys()
-            .filter(|k| k.rsplit_once('/').is_some_and(|(p, _)| p == d.as_str()))
+            .filter(|k| {
+                k.rsplit_once('/').is_some_and(|(p, name)| {
+                    p == d.as_str() && covering.iter().any(|t| !t.excluded(name))
+                })
+            })
             .filter(|k| !listed.contains_key(*k))
             .cloned()
             .collect();
@@ -371,10 +391,12 @@ fn rescan(
                 drop_tree(&mut new, &child, false);
                 continue;
             }
-            let replaced = was.is_none_or(|w| w.kind != st.kind || w.ino != st.ino);
+            let replaced = was.is_none_or(|w| w.kind != st.kind || w.ino != st.ino)
+                || dirty.fresh.contains(&child);
             if replaced && child.len() <= MAX_DESCEND_PATH_BYTES {
                 drop_tree(&mut new, &child, false);
-                for t in covering.iter().filter(|t| t.recursive) {
+                // As `snapshot` would: each target that enters `child` walks it.
+                for t in covering.iter().filter(|t| covers(t, &child)) {
                     walk(&mut new, limit, t, &path, &child)?;
                 }
             }
@@ -424,6 +446,21 @@ fn wanted(targets: &[Target]) -> BTreeMap<PathBuf, (bool, u64)> {
         .collect();
     want.retain(|p, _| !recursive.iter().any(|r| p != r && p.starts_with(r)));
     want
+}
+
+/// The OS watches to remove (and add again if still wanted): those no longer wanted as they
+/// are, those in `gone`, and with `resync` all of them.
+fn stale_watches(
+    watched: &HashMap<PathBuf, (bool, u64)>,
+    want: &BTreeMap<PathBuf, (bool, u64)>,
+    gone: &HashSet<PathBuf>,
+    resync: bool,
+) -> Vec<PathBuf> {
+    watched
+        .iter()
+        .filter(|(p, v)| resync || want.get(*p) != Some(*v) || gone.contains(*p))
+        .map(|(p, _)| p.clone())
+        .collect()
 }
 
 /// A native watch's `notify` watcher and what it watches (as [`wanted`] gives it).
@@ -493,6 +530,19 @@ enum Poll {
 }
 
 impl Watch {
+    fn new(targets: Vec<Target>, polling: bool) -> Arc<Self> {
+        Arc::new(Self {
+            targets,
+            snapshot: Mutex::new(Snapshot::new()),
+            entries: AtomicUsize::new(0),
+            stopped: AtomicBool::new(false),
+            wake: Notify::new(),
+            watcher: Mutex::new(None),
+            dirty: Mutex::new(Dirty::default()),
+            polling: AtomicBool::new(polling),
+        })
+    }
+
     /// Starts native watching: a `notify` watcher over the [`wanted`] directories.
     fn start_native(self: &Arc<Self>) -> Result<(), notify::Error> {
         let weak = Arc::downgrade(self);
@@ -508,7 +558,7 @@ impl Watch {
             watcher,
             watched: HashMap::new(),
         });
-        self.replan(&HashSet::new())
+        self.replan(&HashSet::new(), false)
     }
 
     /// The event handler, on notify's thread: marks what changed and wakes the watch. It never
@@ -530,13 +580,25 @@ impl Watch {
                     }
                     if ev.need_rescan() {
                         d.all = true;
+                        d.resync = true;
                         wake = true;
                     }
                     let moved = matches!(
                         ev.kind,
                         EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
                     );
-                    for p in &ev.paths {
+                    // Paths that may be a new directory, whose contents are read again whole.
+                    let arrived = |i: usize| match ev.kind {
+                        EventKind::Create(CreateKind::Folder | CreateKind::Any) => true,
+                        EventKind::Modify(ModifyKind::Name(m)) => match m {
+                            RenameMode::To => true,
+                            RenameMode::Both => i == 1,
+                            RenameMode::From => false,
+                            _ => true,
+                        },
+                        _ => false,
+                    };
+                    for (i, p) in ev.paths.iter().enumerate() {
                         let Some(v) = vfs_of(&self.targets, p) else {
                             continue;
                         };
@@ -549,15 +611,19 @@ impl Watch {
                                 wake = true;
                             }
                             Mark::Dir(dir) => {
+                                if arrived(i) && self.targets.iter().any(|t| covers(t, &v)) {
+                                    d.fresh.insert(v);
+                                }
                                 d.dirs.insert(dir);
                                 wake = true;
                             }
                             Mark::Ignore => {}
                         }
                     }
-                    if d.dirs.len() > MAX_DIRTY_DIRS {
+                    if d.dirs.len() + d.fresh.len() > MAX_DIRTY_DIRS {
                         d.all = true;
                         d.dirs.clear();
+                        d.fresh.clear();
                     }
                 }
             }
@@ -567,10 +633,16 @@ impl Watch {
         }
     }
 
-    /// Brings the OS watches in line with [`wanted`]; `gone` paths are watched again even if
-    /// unchanged. A path that vanished meanwhile is skipped and marks everything dirty, so the
-    /// next batch plans again; any other failure is returned.
-    fn replan(&self, gone: &HashSet<PathBuf>) -> Result<(), notify::Error> {
+    /// Brings the OS watches in line with [`wanted`]; `gone` paths (every path, with `resync`)
+    /// are watched again even if unchanged. A path that vanished meanwhile is skipped and marks
+    /// everything dirty, so the next batch plans again; any other failure is returned.
+    ///
+    /// `wanted` checks each path is a directory, not a symlink, but one can be swapped for a
+    /// symlink before it is watched, and inotify then watches where the link points. Harmless:
+    /// its events name paths under the mount, which [`rescan`] and [`snapshot`] read through
+    /// [`validated_path`] and so never follow, and the swap itself is an event on a target or
+    /// ancestor, so the next batch plans again and drops that watch.
+    fn replan(&self, gone: &HashSet<PathBuf>, resync: bool) -> Result<(), notify::Error> {
         let mut vanished = false;
         {
             let mut guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
@@ -578,12 +650,7 @@ impl Watch {
                 return Ok(());
             };
             let want = wanted(&self.targets);
-            let stale: Vec<PathBuf> = native
-                .watched
-                .iter()
-                .filter(|(p, v)| want.get(*p) != Some(*v) || gone.contains(*p))
-                .map(|(p, _)| p.clone())
-                .collect();
+            let stale = stale_watches(&native.watched, &want, gone, resync);
             // Removed first: a directory that becomes part of a recursive watch is added again
             // by it.
             for p in stale {
@@ -638,7 +705,7 @@ impl Watch {
         let replanned = if dirty.limit {
             Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch))
         } else if dirty.all {
-            self.replan(&dirty.gone)
+            self.replan(&dirty.gone, dirty.resync)
         } else {
             Ok(())
         };
@@ -800,16 +867,7 @@ pub(super) fn watch(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         }
         MAX_WATCH_ENTRIES - handles.watch_entries
     };
-    let w = Arc::new(Watch {
-        targets,
-        snapshot: Mutex::new(Snapshot::new()),
-        entries: AtomicUsize::new(0),
-        stopped: AtomicBool::new(false),
-        wake: Notify::new(),
-        watcher: Mutex::new(None),
-        dirty: Mutex::new(Dirty::default()),
-        polling: AtomicBool::new(vfs.watch_backend == WatchBackend::Polling),
-    });
+    let w = Watch::new(targets, vfs.watch_backend == WatchBackend::Polling);
     // OS watches first, then the snapshot later changes are compared with.
     if !w.polling.load(Ordering::SeqCst) {
         if let Err(e) = w.start_native() {
@@ -1057,6 +1115,164 @@ mod tests {
         assert!(is_limit_error(&io(libc::EMFILE)));
         assert!(!is_limit_error(&io(libc::EACCES)));
         assert!(!is_limit_error(&Error::new(ErrorKind::PathNotFound)));
+    }
+
+    fn target(root: &Path, rel: &str, recursive: bool, hidden: bool, names: &[&str]) -> Target {
+        Target {
+            recursive,
+            hidden,
+            names: names.iter().map(|n| n.to_string()).collect(),
+            ..tree_target(root, rel)
+        }
+    }
+
+    #[test]
+    fn rescan_matches_snapshot_with_overlapping_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        std::fs::write(root.join("t/x"), b"x").unwrap();
+        // `t/x` is in the snapshot only as its own target: a re-read of `t`, which excludes it,
+        // keeps it.
+        let targets = [
+            target(&root, "t", true, false, &["x"]),
+            target(&root, "t/x", false, false, &[]),
+        ];
+        let old = snapshot(&targets, 100).ok().unwrap();
+        assert!(old.contains_key("/workspace/t/x"));
+        std::fs::write(root.join("t/y"), b"y").unwrap();
+        let new = rescan(&old, &targets, &dirty(&["/workspace/t"]), 100)
+            .ok()
+            .unwrap();
+        assert_eq!(new, snapshot(&targets, 100).ok().unwrap());
+
+        // A new directory is walked only by the targets that enter it, each with its own
+        // exclusions: `deep/.h` is excluded by the one target that enters `deep`.
+        let targets = [
+            target(&root, "t", true, false, &["deep"]),
+            target(&root, "t", true, true, &[]),
+        ];
+        let old = snapshot(&targets, 100).ok().unwrap();
+        std::fs::create_dir(root.join("t/deep")).unwrap();
+        std::fs::write(root.join("t/deep/.h"), b"").unwrap();
+        std::fs::write(root.join("t/deep/f"), b"").unwrap();
+        let new = rescan(&old, &targets, &dirty(&["/workspace/t"]), 100)
+            .ok()
+            .unwrap();
+        assert!(!new.contains_key("/workspace/t/deep/.h"));
+        assert_eq!(new, snapshot(&targets, 100).ok().unwrap());
+    }
+
+    #[test]
+    fn rescan_rereads_fresh_dirs_with_the_same_inode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        std::fs::create_dir_all(root.join("t/a/old")).unwrap();
+        let targets = [tree_target(&root, "t")];
+        let old = snapshot(&targets, 100).ok().unwrap();
+        // As if `t/a` were removed and made again with the same inode: same `Stat`, new
+        // contents.
+        std::fs::remove_dir(root.join("t/a/old")).unwrap();
+        std::fs::write(root.join("t/a/new"), b"").unwrap();
+        let mut d = dirty(&["/workspace/t"]);
+        let stale = rescan(&old, &targets, &d, 100).ok().unwrap();
+        assert!(stale.contains_key("/workspace/t/a/old"));
+        d.fresh.insert("/workspace/t/a".into());
+        let new = rescan(&old, &targets, &d, 100).ok().unwrap();
+        assert_eq!(new, snapshot(&targets, 100).ok().unwrap());
+    }
+
+    fn native_watch(targets: Vec<Target>) -> Arc<Watch> {
+        let w = Watch::new(targets, false);
+        w.start_native().unwrap();
+        w
+    }
+
+    fn take_dirty(w: &Watch) -> Dirty {
+        std::mem::take(&mut *w.dirty.lock().unwrap())
+    }
+
+    #[test]
+    fn new_dirs_are_marked_fresh() {
+        use notify::event::{CreateKind, Event, ModifyKind, RenameMode};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        let w = native_watch(vec![tree_target(&root, "t")]);
+        take_dirty(&w);
+        w.on_event(Ok(
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(root.join("t/a"))
+        ));
+        w.on_event(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+            RenameMode::Both,
+        )))
+        .add_path(root.join("t/b"))
+        .add_path(root.join("t/c"))));
+        w.on_event(Ok(
+            Event::new(EventKind::Create(CreateKind::File)).add_path(root.join("t/f"))
+        ));
+        let d = take_dirty(&w);
+        assert_eq!(d.dirs, HashSet::from(["/workspace/t".to_string()]));
+        assert_eq!(
+            d.fresh,
+            HashSet::from(["/workspace/t/a".to_string(), "/workspace/t/c".to_string()])
+        );
+        assert!(!d.all);
+    }
+
+    #[test]
+    fn a_lost_event_rebuilds_every_os_watch() {
+        use notify::event::{Event, Flag};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        std::fs::create_dir_all(root.join("t/sub")).unwrap();
+        std::fs::create_dir_all(root.join("u")).unwrap();
+        let w = native_watch(vec![
+            tree_target(&root, "t"),
+            target(&root, "u/missing", false, false, &[]),
+        ]);
+        take_dirty(&w);
+        let watched = || w.watcher.lock().unwrap().as_ref().unwrap().watched.clone();
+        let before = watched();
+        let want = wanted(&w.targets);
+        assert_eq!(before.len(), 3, "{before:?}");
+        // Nothing changed on disk: no watch is stale, unless events were lost.
+        assert!(stale_watches(&before, &want, &HashSet::new(), false).is_empty());
+
+        w.on_event(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        let d = take_dirty(&w);
+        assert!(d.all && d.resync);
+        let mut stale = stale_watches(&before, &want, &d.gone, d.resync);
+        stale.sort();
+        let mut all: Vec<PathBuf> = before.keys().cloned().collect();
+        all.sort();
+        assert_eq!(stale, all);
+        w.replan(&d.gone, d.resync).unwrap();
+        assert_eq!(watched(), before);
+        assert!(take_dirty(&w).is_empty());
+    }
+
+    #[test]
+    fn a_later_limit_error_switches_to_polling() {
+        use crate::broker::capability::Defaults;
+        use crate::broker::{Broker, SystemClock};
+        let tmp = tempfile::tempdir().unwrap();
+        let policy = crate::policy::PolicyStore::open(&tmp.path().join("policy.db")).unwrap();
+        let broker = Broker::new(policy, Defaults::default(), Arc::new(SystemClock));
+        let vfs = Vfs::new(tmp.path().join("vfs"), broker, WatchBackend::Native);
+        let root = tmp.path().join("vfs/workspace");
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        let w = native_watch(vec![tree_target(&root, "t")]);
+        take_dirty(&w);
+        w.on_event(Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)));
+        // Not in the handle table and without a grant: the poll's answer is a refusal, but
+        // the switch is reported with it.
+        let (_, switched) = w.batch(&vfs, 1);
+        assert!(switched);
+        assert!(w.polling.load(Ordering::SeqCst));
+        assert!(w.watcher.lock().unwrap().is_none());
+        // Already polling: not reported again.
+        assert!(!w.batch(&vfs, 1).1);
     }
 
     #[test]
