@@ -21,7 +21,8 @@ use zeroize::Zeroizing;
 
 use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::app::{App, AppConfig, AppError, AppStatus};
-use crate::broker::SystemClock;
+use crate::broker::{SystemClock, Target};
+use crate::export::{self, RestoreConfirm, RestoreSummary};
 use crate::secrets::FileKeyCipher;
 use bridge::AndroidBridge;
 
@@ -347,5 +348,128 @@ pub extern "system" fn Java_app_pidroid_core_Native_forgetSharedTree<'caller>(
                 Err(e) => app_error_json(&e),
             }
         }))
+    })
+}
+
+/// `{"databases","files","bytes"}`.
+fn export_json(s: &crate::export::ExportSummary) -> String {
+    json!({ "databases": s.databases, "files": s.files, "bytes": s.bytes }).to_string()
+}
+
+/// `{"databases","files","grants":[{"capability","target","mode"}]}`: what a restore brings
+/// back (the 1c trusted card's data).
+fn restore_json(s: &RestoreSummary) -> String {
+    let grants: Vec<Value> = s
+        .grants_restored
+        .iter()
+        .map(|g| {
+            let target = match &g.target {
+                Target::Any => "any".to_string(),
+                Target::FsPrefix(p) => p.clone(),
+                Target::Exact(params) => format!("{params:?}"),
+            };
+            json!({
+                "capability": g.capability.to_string(),
+                "target": target,
+                "mode": format!("{:?}", g.mode).to_lowercase(),
+            })
+        })
+        .collect();
+    json!({ "databases": s.databases, "files": s.files, "grants": grants }).to_string()
+}
+
+/// `String exportTo(String path, String passphrase)`: [`App::export`] (the agent must run).
+/// `{"databases","files","bytes"}` or `{"error","notRunning"?}`. Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_exportTo<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    path: JString<'caller>,
+    passphrase: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let path = PathBuf::from(path.try_to_string(env)?);
+        let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
+        Ok(with_core(|core| {
+            match core.rt.block_on(core.app.export(&path, &passphrase)) {
+                Ok(s) => export_json(&s),
+                Err(e) => app_error_json(&e),
+            }
+        }))
+    })
+}
+
+/// `String shutdown()`: [`App::shutdown`], bounded by the close timeout (15 s), before the
+/// process exits for a restore. The status JSON, or `{"error"}` (the caller exits anyway).
+/// Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_shutdown<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |_| {
+        Ok(with_core(|core| {
+            match core.rt.block_on(core.app.shutdown()) {
+                Ok(()) => status_json(&core.app, &core.app.status()),
+                Err(e) => error_json(e),
+            }
+        }))
+    })
+}
+
+/// `String inspectArchive(String archive, String passphrase)`: [`export::inspect_archive`],
+/// staged in a private directory under `$TMPDIR` (the app's cache dir); no core needed.
+/// [`restore_json`] or `{"error"}`. Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_inspectArchive<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    archive: JString<'caller>,
+    passphrase: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let archive = PathBuf::from(archive.try_to_string(env)?);
+        let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
+        Ok(match export::inspect_archive(&archive, &passphrase) {
+            Ok(s) => restore_json(&s),
+            Err(e) => error_json(e),
+        })
+    })
+}
+
+/// `String restore(String dataDir, String archive, String passphrase)`: [`export::restore`]
+/// (the user confirmed "Replace all data"). Run only in the `:restore` process, after the main
+/// process exited; takes the data dir lock, so it fails `Locked` while an agent runs there.
+/// `keys/` is never touched. [`restore_json`] or `{"error"}`. Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_restore<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    data_dir: JString<'caller>,
+    archive: JString<'caller>,
+    passphrase: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let data_dir = PathBuf::from(data_dir.try_to_string(env)?);
+        let archive = PathBuf::from(archive.try_to_string(env)?);
+        let passphrase = Zeroizing::new(passphrase.try_to_string(env)?);
+        let confirmed = RestoreConfirm::Confirmed;
+        Ok(
+            match export::restore(&data_dir, &archive, &passphrase, confirmed) {
+                Ok(s) => {
+                    log::info!(
+                        "restore: {} databases, {} files, {} grants",
+                        s.databases.len(),
+                        s.files,
+                        s.grants_restored.len()
+                    );
+                    restore_json(&s)
+                }
+                Err(e) => {
+                    log::error!("restore failed: {e}");
+                    error_json(e)
+                }
+            },
+        )
     })
 }

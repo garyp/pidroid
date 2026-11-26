@@ -1,6 +1,7 @@
 package app.pidroid
 
 import android.app.Application
+import android.content.Intent
 
 /** The device build has no test hooks. */
 object DebugHooks {
@@ -9,4 +10,10 @@ object DebugHooks {
 
     /** No self-tests. */
     fun afterInit(app: Application) {}
+
+    /** No self-test passphrase: the user types it and confirms. */
+    fun restorePassphrase(intent: Intent): String? = null
+
+    /** Nothing to report. */
+    fun restoreFinished(result: String) {}
 }

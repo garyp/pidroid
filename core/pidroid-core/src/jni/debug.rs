@@ -127,6 +127,8 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         }
         "grantAlways" => grant_always(core()?, parse(op, args)?),
         "vfs" => vfs(core()?, parse(op, args)?),
+        // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
+        "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
     }
 }

@@ -27,6 +27,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Restore (O12): its own process, started only by Restore.begin after the main
+             process shut its core down; that process never inits the core (PidroidApp). -->
+        <activity
+            android:name=".restore.RestoreActivity"
+            android:exported="false"
+            android:process=":restore" />
         <!-- Started and stopped only by the wake plan Rust computes (Waker). -->
         <service
             android:name=".lifecycle.AgentService"

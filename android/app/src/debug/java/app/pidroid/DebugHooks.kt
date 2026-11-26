@@ -1,9 +1,11 @@
 package app.pidroid
 
 import android.app.Application
+import android.content.Intent
 import android.util.Log
 import app.pidroid.debug.MockServer
 import app.pidroid.debug.SelfTest
+import app.pidroid.restore.Restore
 import java.io.IOException
 
 /** Debug-build hooks around the core's init. */
@@ -42,5 +44,13 @@ object DebugHooks {
     /** After init: resumes a self-test that ended its process (`filesDir/selftest/pending.json`). */
     fun afterInit(app: Application) {
         SelfTest.resumePending(app)
+    }
+
+    /** `RestoreActivity`: the self-test's passphrase (extra `debugPassphrase`), confirmed at once. */
+    fun restorePassphrase(intent: Intent): String? = intent.getStringExtra(Restore.EXTRA_DEBUG_PASSPHRASE)
+
+    /** `RestoreActivity` (the `:restore` process): the self-test log gets the result. */
+    fun restoreFinished(result: String) {
+        Log.i("PidroidTest", "INFO restore: $result")
     }
 }

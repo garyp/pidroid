@@ -1,6 +1,7 @@
 package app.pidroid.debug
 
 import android.app.ActivityManager
+import android.app.Application
 import android.app.ApplicationStartInfo
 import android.content.Context
 import android.content.Intent
@@ -8,15 +9,18 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.pidroid.DebugHooks
+import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
+import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -43,7 +47,8 @@ object SelfTest {
     /** The results so far of the run in progress. */
     private class Counts(var passed: Int = 0, var failed: Int = 0)
 
-    private class Ctx(val context: Context, val counts: Counts = Counts()) {
+    /** [suite] is the run's suite (`all` or a name): a test that ends its process stores it. */
+    private class Ctx(val context: Context, val suite: String, val counts: Counts = Counts()) {
         val scratch = File(context.cacheDir, "selftest")
 
         /** A fresh, empty scratch directory `name`. */
@@ -64,12 +69,17 @@ object SelfTest {
             "env_conformance" to ::envConformance,
             "turn_against_mock" to ::turnAgainstMock,
         ),
-        // Before lifecycle: `all` runs suites in this order, and lifecycle ends its process.
+        // `all` runs suites in this order. A test that ends its process continues at the
+        // next start (resumePending), which then runs the tests after it.
         "saf" to listOf(
             "saf_roundtrip" to ::safRoundtrip,
             "saf_read_grant_from_pick" to ::safReadGrantFromPick,
             "saf_duplicate_names" to ::safDuplicateNames,
             "saf_missing_document" to ::safMissingDocument,
+        ),
+        "restore" to listOf(
+            // Ends the process: the restore runs in `:restore`, which relaunches the app.
+            "export_inspect_restore" to ::exportInspectRestore,
         ),
         "lifecycle" to listOf(
             "active_turn_arms_heartbeat" to ::activeTurnArmsHeartbeat,
@@ -93,7 +103,7 @@ object SelfTest {
             return "already running"
         }
         try {
-            return runSuite(Ctx(context.applicationContext), suite)
+            return runSuite(Ctx(context.applicationContext, suite), suite)
         } finally {
             running.set(false)
         }
@@ -104,8 +114,9 @@ object SelfTest {
     /**
      * Finishes a run that ended its own process: `filesDir/selftest/pending.json`
      * (`{"suite","test","passed","failed",...}`), written by [test] before it killed the
-     * process, is removed, the test's continuation runs in the background, and the run's
-     * `SELFTEST DONE` line follows (counting the results logged before the kill).
+     * process, is removed, the test's continuation runs in the background, then the run's tests
+     * after it (for `all`), and the run's `SELFTEST DONE` line follows (counting the results
+     * logged before the kill).
      */
     fun resumePending(context: Context) {
         val pending = pendingFile(context)
@@ -130,8 +141,13 @@ object SelfTest {
             if (!running.compareAndSet(false, true)) return@thread
             try {
                 logLastExit(context)
-                val ctx = Ctx(context.applicationContext, Counts(state.getInt("passed"), state.getInt("failed")))
+                val suite = state.getString("suite")
+                val ctx = Ctx(context.applicationContext, suite, Counts(state.getInt("passed"), state.getInt("failed")))
                 runTest(ctx, test!!) { continuation(ctx, state) }
+                // The rest of the run; a test among them may end the process again.
+                for ((name, next) in testsOf(suite).orEmpty().dropWhile { it.first != test }.drop(1)) {
+                    runTest(ctx, name) { next(ctx) }
+                }
                 Log.i(TAG, "SELFTEST DONE passed=${ctx.counts.passed} failed=${ctx.counts.failed}")
             } finally {
                 running.set(false)
@@ -154,10 +170,29 @@ object SelfTest {
     /** The second half of each test that kills its process, by test name. */
     private val continuations: Map<String, (Ctx, JSONObject) -> Unit> = mapOf(
         "kill_resume_via_alarm" to ::killResumeContinued,
+        "export_inspect_restore" to ::exportInspectRestoreContinued,
     )
 
+    private fun testsOf(suite: String) = if (suite == "all") suites.values.flatten() else suites[suite]
+
+    /**
+     * Stores the run's state in `pending.json` for [resumePending] (with [extra]'s fields), as
+     * the last step before a test ends its process.
+     */
+    private fun writePending(ctx: Ctx, test: String, extra: JSONObject.() -> Unit = {}) {
+        val pending = pendingFile(ctx.context)
+        pending.parentFile!!.mkdirs()
+        val state = JSONObject()
+            .put("suite", ctx.suite)
+            .put("test", test)
+            .put("passed", ctx.counts.passed)
+            .put("failed", ctx.counts.failed)
+            .apply(extra)
+        pending.writeText(state.toString())
+    }
+
     private fun runSuite(ctx: Ctx, suite: String): String {
-        val tests = if (suite == "all") suites.values.flatten() else suites[suite]
+        val tests = testsOf(suite)
         val counts = ctx.counts
         logLastExit(ctx.context)
         if (tests == null) {
@@ -406,7 +441,7 @@ object SelfTest {
         val pending = pendingFile(ctx.context)
         pending.parentFile!!.mkdirs()
         val state = JSONObject()
-            .put("suite", "lifecycle")
+            .put("suite", ctx.suite)
             .put("test", "kill_resume_via_alarm")
             .put("passed", ctx.counts.passed)
             .put("failed", ctx.counts.failed)
@@ -618,6 +653,84 @@ object SelfTest {
         check(vfsRead("/shared/$TREE/gone.txt") == "soon gone") { "read something else" }
         check(f.delete()) { "could not delete ${f.path}" }
         expectFailure("not_found") { vfsRead("/shared/$TREE/gone.txt") }
+    }
+
+    // --- suite restore (export, inspect and restore, spec §7.4) ---
+
+    private const val BACKUP_PASS = "pw-selftest"
+    private const val MARKER = "/files/marker.txt"
+
+    private fun writeMarker(text: String) {
+        vfs("vfs_write", path(MARKER).put("data", JSONObject().put("\$buf", 0)).put("append", false), text)
+    }
+
+    /** SHA-256 over `keys/secret.key` and `keys/secrets.sealed` (the restore never touches `keys/`). */
+    private fun keysDigest(ctx: Ctx): String {
+        val keys = File(Core.dataDir(ctx.context.applicationContext as Application), "keys")
+        val md = MessageDigest.getInstance("SHA-256")
+        for (name in listOf("secret.key", "secrets.sealed")) md.update(File(keys, name).readBytes())
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Export, change, inspect, restore. Under an Always write grant (Q8) the marker reads
+     * `before`; export it to `cacheDir/x.age`; overwrite it with `after`; `inspectArchive` lists
+     * the databases and brings back the grant (a wrong passphrase is refused), staging under
+     * TMPDIR = cacheDir and leaving nothing there. Then `pending.json` and `Restore.begin` with
+     * the debug passphrase on a copy at `cacheDir/restore.age`: this process ends, `:restore`
+     * restores and relaunches the app, and [exportInspectRestoreContinued] checks the result
+     * (`keys/` byte-identical too).
+     */
+    private fun exportInspectRestore(ctx: Ctx) {
+        storeTestKey()
+        val cache = ctx.context.cacheDir
+        call("grantAlways", JSONObject().put("capability", "fs:/files:write").put("path", MARKER))
+        writeMarker("before")
+        val archive = File(cache, "x.age").apply { delete() }
+        val exported = native("exportTo", Native.exportTo(archive.path, BACKUP_PASS))
+        info("export_inspect_restore", "exported $exported")
+        check(archive.length() == exported.getLong("bytes")) { "x.age is ${archive.length()} bytes: $exported" }
+        writeMarker("after")
+        check(vfsRead(MARKER) == "after") { "the marker was not overwritten" }
+
+        val tmpdir = call("tmpdir").getString("tmpdir")
+        check(tmpdir == cache.absolutePath) { "Rust's temp dir is $tmpdir, not ${cache.absolutePath}" }
+        val inspected = native("inspectArchive", Native.inspectArchive(archive.path, BACKUP_PASS))
+        info("export_inspect_restore", "inspected $inspected")
+        val dbs = inspected.getJSONArray("databases").strings()
+        check(dbs.containsAll(listOf("db/harness.db", "policy/policy.db"))) { "databases $dbs" }
+        val grants = inspected.getJSONArray("grants")
+        check((0 until grants.length()).map { grants.getJSONObject(it) }.any {
+            it.getString("capability") == "fs:/files:write" && it.getString("target") == MARKER
+        }) { "the marker's write grant is not restored: $grants" }
+        val wrong = JSONObject(Native.inspectArchive(archive.path, "not-the-passphrase"))
+        check(wrong.optString("error") == "wrong passphrase") { "a wrong passphrase gave $wrong" }
+        val left = cache.list()!!.filter { it.startsWith("pidroid-inspect-") }
+        check(left.isEmpty()) { "inspect left $left in the cache dir" }
+
+        val copy = File(cache, "restore.age")
+        archive.copyTo(copy, overwrite = true)
+        archive.delete()
+        try {
+            writePending(ctx, "export_inspect_restore") { put("keys", keysDigest(ctx)) }
+            info("export_inspect_restore", "Restore.begin: this process ends")
+            Restore.begin(ctx.context, copy, debugPassphrase = BACKUP_PASS)
+            Thread.sleep(10_000)
+            error("the process survived Restore.begin")
+        } catch (e: Throwable) {
+            pendingFile(ctx.context).delete()
+            throw e
+        }
+    }
+
+    /** After the restore relaunched the app: the core runs, the marker reads `before` again, the copy is gone. */
+    private fun exportInspectRestoreContinued(ctx: Ctx, state: JSONObject) {
+        waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
+        val marker = vfsRead(MARKER)
+        check(marker == "before") { "the marker reads \"$marker\" after the restore, not \"before\"" }
+        check(!File(ctx.context.cacheDir, "restore.age").exists()) { "restore.age was not deleted" }
+        check(keysDigest(ctx) == state.getString("keys")) { "keys/ changed across the restore" }
+        check(JSONObject(Native.status()).optString("status") == "running") { "status ${Native.status()}" }
     }
 
     private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }

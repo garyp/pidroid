@@ -55,4 +55,34 @@ object Native {
      */
     @JvmStatic
     external fun forgetSharedTree(name: String): String
+
+    /**
+     * Exports the running agent's data to [path], encrypted with [passphrase] (`keys/` is never
+     * exported). `{"databases","files","bytes"}` or `{"error","notRunning"?}`. Blocks.
+     */
+    @JvmStatic
+    external fun exportTo(path: String, passphrase: String): String
+
+    /**
+     * Closes the agent (bounded by the 15 s close timeout) and applies the all-off plan, before
+     * the process exits for a restore. Status JSON or `{"error"}`. Blocks.
+     */
+    @JvmStatic
+    external fun shutdown(): String
+
+    /**
+     * Checks [archive] as a restore would, changing nothing (staged under TMPDIR, the cache
+     * dir); needs no core. `{"databases","files","grants":[{"capability","target","mode"}]}`
+     * or `{"error"}`. Blocks.
+     */
+    @JvmStatic
+    external fun inspectArchive(archive: String, passphrase: String): String
+
+    /**
+     * Replaces the data in [dataDir] with [archive]'s (`keys/` is kept). Only the `:restore`
+     * process calls it, after the main process exited: it fails while the data dir is locked.
+     * Same JSON as [inspectArchive]. Blocks.
+     */
+    @JvmStatic
+    external fun restore(dataDir: String, archive: String, passphrase: String): String
 }

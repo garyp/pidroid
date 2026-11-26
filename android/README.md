@@ -157,6 +157,10 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    Download/pidroid-test with a file in it). It is listed as `/shared/<name>`; check
    `adb shell dumpsys activity permissions | grep -A3 app.pidroid.dev` shows the persisted
    grant, and that it survives a reboot. "Forget" releases it (gone from that list).
+6. **Export and restore:** in the device build, type a backup passphrase, "Export…" to a file in
+   Download, change something (say, send a turn), then "Restore…" that file: check the restore
+   screen lists the databases and grants, "Replace all data" brings the app back with the old
+   data and the provider key still set.
 
 ## `/shared` (spec §7.4)
 
@@ -170,6 +174,25 @@ it. Both need a running agent; otherwise the screen says to open the app with a 
 Every `/shared` operation is authorized in Rust before `HostBridge.safCall` reaches
 `shared/SafFs`, which walks the tree by exact display names (two children with one name are
 `invalid: ambiguous name`; a vanished document is `not_found`).
+
+## Export and restore (spec §7.4)
+
+"Export…" takes the passphrase from its field, asks where to save (`ACTION_CREATE_DOCUMENT`),
+exports with `Native.exportTo` (`App::export`; the agent must run) to `cacheDir/export.age`,
+copies that into the document and deletes it. `keys/` is never exported.
+
+"Restore…" (`ACTION_OPEN_DOCUMENT`) copies the picked archive to `cacheDir/restore.age` and calls
+`restore/Restore.begin`: `Native.shutdown()` (`App::shutdown`, bounded by the 15 s close
+timeout; it applies the all-off plan), start `RestoreActivity`, kill the process. Restore runs
+only there (O12): `RestoreActivity` is not exported and runs in the `:restore` process, whose
+`PidroidApp` never inits the core. It asks for the passphrase, shows `Native.inspectArchive`
+(the databases, the file count and the `always` grants a restore brings back; the 1c trusted
+card's data), and on "Replace all data" calls `Native.restore(filesDir/pidroid, archive, pass)`,
+deletes the copy, relaunches `MainActivity` and exits. `keys/` is never touched, so the provider
+key survives. Both are free functions (no `App`). `inspect_archive` stages in a private 0700
+directory under `TMPDIR`, which `PidroidApp` sets to `cacheDir` in both processes. The data dir
+lock is the only guard: an alarm that starts the main process meanwhile makes the restore fail
+`Locked`, and the main process reports `Failed` until the next `app_opened`.
 
 ## Self-tests (debug build)
 
@@ -199,6 +222,11 @@ to from pid <n>`. That is `REASON_USER_REQUESTED`, so the user-Stop check pauses
 script's `launch-app` opens `MainActivity`, which unpauses. A self-kill
 (`Process.killProcess`) records `reason=2` (`REASON_SIGNALED`) and does not pause.
 
+A test that ends its process (`kill_resume_via_alarm`, `export_inspect_restore`) writes
+`filesDir/selftest/pending.json` with the run's suite; the next process start runs its
+continuation and then the rest of the run, so `all` (core, saf, restore, lifecycle) passes
+through both.
+
 Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_extension`,
 `storage_conformance` (33 passed), `env_conformance` (Durable's `ExecutionEnv` suite, the exec
 cases the only expected failures) and `turn_against_mock`.
@@ -223,3 +251,13 @@ list, recursive remove), `saf_read_grant_from_pick` (the pick's grant alone read
 `forgetSharedTree` the same read is `CapabilityRequired` and the provider is not called),
 `saf_duplicate_names` (a provider hook lists one child twice: `invalid` `ambiguous`) and
 `saf_missing_document` (a file deleted behind the provider's back is `not_found`).
+
+Suite `restore`: `export_inspect_restore`. Under an `Always` write grant it writes
+`/files/marker.txt` = `before`, exports to `cacheDir/x.age` (`pw-selftest`), overwrites the
+marker with `after`, checks that the debug op `tmpdir` is `cacheDir`, that `inspectArchive` lists
+`db/harness.db` and `policy/policy.db` and brings back the marker's grant, that a wrong passphrase
+is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copies the archive to
+`cacheDir/restore.age`, writes `pending.json` and calls `Restore.begin` with the debug-only
+`debugPassphrase` extra (`RestoreActivity` inspects and replaces at once and logs
+`INFO restore: …`). After the relaunch the continuation checks status `running`, the marker reads
+`before`, the copy is gone and `keys/` is byte-identical.
