@@ -177,7 +177,7 @@ These are proposals:
 
 - **Anything not in the table is denied.** That includes `fs:/inbox:write`, all of `fs:/extensions:*` and `model:` for a provider that is not configured.
 - **Core-only names are never grantable.** They use the reserved prefix `core:` (`core:extensions`, `core:pins`, `core:grants`, `core:secrets`). The capability parser returns `CoreOnly` for them.
-- **Grant scopes** are `once` (consumed by the first matching host call), `1 h` (spec §3 "e.g. 1 h") and `always`.
+- **Grant scopes** are `once`, `1 h` (spec §3 "e.g. 1 h") and `always`. Since R7 (ruling O9), `once` is a **lease on one tool call**. It covers every matching host call that tool call makes, and ends when the call ends or 10 minutes after the gate lets it run, whichever comes first. Only an approval mints one.
 - **Grant targets** (Revision 1, ruling O3). An **allow** grant targets the whole capability (`Any`), a folder (`FsPrefix`, which covers the whole subtree) or one use (`Exact`: the unit an approval card mints, such as one file write). A **deny** or **ask** grant is always capability-wide (`Any`). There are no deny or ask grants below an allowed folder.
 - **Precedence** (one line): a live capability-wide deny wins; otherwise any live allow grant covering the request allows (a lasting one is used before a `once` one); otherwise a capability-wide ask asks; otherwise the default decides. A default of Deny is final.
 - **A "deny" answer:**
@@ -305,7 +305,7 @@ Test-only origin rewrites (loopback literals, Ruling 8) count as authorized for 
 These five inputs or conditions are implied by the spec but untested by any task. Each now has a test in the task that owns the code.
 
 1. **An approval is answered while no runtime is running** (CLI offline, or the process killed right after the answer). After the next boot it is delivered exactly once, and the tool runs once. *Test in Task 13a: `answer_while_stopped_delivered_on_boot`.*
-2. **Two tool calls in the same round ask for the same concrete capability** (Durable's `toolExecution: "parallel"`). Each `once` grant is consumed by exactly one host call. The loser gets `CapabilityRequired`, never a silent second use. *Test in Task 8: `once_grant_consumed_by_exactly_one_racer`.*
+2. **Two tool calls in the same round ask for the same concrete capability** (Durable's `toolExecution: "parallel"`). Each `once` lease serves only the tool call it was approved for. The other call gets `CapabilityRequired` or its own card, never a silent share. *Tests in R7: `lease_serves_only_its_tool_call`, `parallel_calls_do_not_share_a_lease`.*
 3. **Awkward paths:** `..`, `//`, trailing `/`, NUL, NFD versus NFC names, 256-byte segments, and a pre-existing symlink that points out of its mount. They are refused or handled byte-exact, and nothing escapes a mount. *Tests in Task 9: `awkward_paths` and `prop_resolve_stays_in_mount`.*
 4. **A restore that cannot work:** a wrong passphrase, a truncated archive, or `format: 2`. It is refused, and every existing file stays byte-identical. *Test in Task 17: `bad_restores_change_nothing`.*
 5. **A model stream still running when the daily byte cap is crossed.** The stream completes, the next request fails with `BudgetExceeded`, and exactly one cap notice exists. *Test in Task 15: `cap_crossed_mid_stream`.*
@@ -1481,7 +1481,7 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 1. **Env conformance and `exec`.** The six exec cases are a fixed, named list of expected failures (`EXEC_CASES`), and every other generated case must pass. Tasks 10 and 11 assert exact set equality, and that `passed` plus `expectedFailures` (plus `skipped` in Task 10) is the whole generated list.
 2. **Daily budgets reset at the device's local midnight, not UTC.** `Clock::local_offset_secs` provides the offset: `SystemClock` reads `localtime_r`'s `tm_gmtoff`, and `ManualClock` has `set_offset_secs`. See Tasks 8 and 15.
 
-**Owner decisions of 2026-11-25 (binding; implemented by [Revision 1](#revision-1-2026-11-25-owner-decisions-o2o7)):**
+**Owner decisions of 2026-11-25 (binding; implemented by [Revision 1](#revision-1-2026-11-25-owner-decisions-o2o10)):**
 
 - **O1.** *Superseded by O2.* Task 4 was deferred to Phase 2.
 - **O2.** Task 4 is dropped. The cumulative CPU budget (`CpuAccount`, the leaky bucket, `cpu_window`/`cpu_window_budget`) and the SQLite and VFS CPU charging (R-c) are removed. The per-slice thread-CPU watchdog, the trusted load slice, the heap cap and Task 3's trip fixes stay. Spec §7.1 "CPU budget" now means the per-slice budget only.
@@ -1490,6 +1490,10 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 - **O5.** Host calls carry raw bytes next to the JSON (`Message { json, bufs }`), with no base64. This extends spec §6.3's "serialized message protocol, no shared objects" to "JSON plus attached byte buffers", which V8 can also implement. The 1 MiB per-call chunking goes (V1 and V6 numbers superseded; caps in Global Constraints), so one `Allow(Once)` grant covers one whole write (13a review, Important 2).
 - **O6.** VFS watching uses OS events (`notify`; inotify on Linux and Android) for the app-private mounts, re-scanning only the directories events name. Polling (W1) remains only as the fallback.
 - **O7.** Secrets live in one sealed, atomically replaced file, `keys/secrets.sealed`, not in a `policy.db` table (spec §7.3 "secrets live in `policy.db`" is overridden). `secure_delete` and `checkpoint_truncate` go: nothing else needs them. `EgressSecrets` live refresh (E1), `AgentSecrets` and the presets stay.
+
+- **O8.** The capability-system redesign is not happening now (Option C). No grant roots and no `openat2` changes in Phase 1a.
+- **O9.** A `once` approval is a lease on one whole tool call: every matching host operation that call makes (all its writes and reads, every redirect hop of its fetches). It ends when the tool call ends (`afterTool`) or after 10 minutes, whichever comes first. Rust enforces it at each host call. The tool call is keyed by its Durable task id, which Rust learns from the gate when the approval is minted. JS attributes host calls through the gate's `Context` (R7).
+- **O10.** Grants and leases stay in `policy.db`.
 
 **Controller rulings:**
 
@@ -1523,16 +1527,16 @@ Any failure before step 4 leaves the data untouched. A failure during step 4 mov
 **Spec interpretations:**
 
 - **"Usage parsing."** Spec §7.5 rules out per-provider usage parsing in Rust for v1. Spend is read from Durable's `harness.usage()` (Task 15). Rust enforces only request and byte caps.
-- **Once-per-host-call.** A `once` grant is consumed by the first matching host call. Durable's `write` and `edit` each make exactly one `writeFile`, and since R5 one `writeFile` is one host call at any size up to 32 MiB, so one approval covers one tool call.
+- **Once-per-tool-call** (R7, O9). A `once` approval is a lease that covers every matching host call of one tool call, for at most 10 minutes. Since R5, one `writeFile` is also one host call at any size up to 32 MiB.
 - **Tool capability declarations** are a JS-side map (`declareCapabilities`) for the built-in and upstream tools in 1a. Declarations in `package.json`'s `pidroid` field arrive with the extension loader (Phase 2). Rust re-checks every host call, so a wrong declaration can only cause a refusal, never a grant.
 - **The `fs-tools` extension** (upstream `read`/`write`/`edit`, spec §7.7 "used from upstream as-is") is installed in 1a. The approval and env tests need real tool calls. The rest of the built-ins are plan 1d.
 - **Notices** are a Rust table and API only. The Inbox UI is plan 1c.
 
 ---
 
-## Revision 1 (2026-11-25): owner decisions O2–O7
+## Revision 1 (2026-11-25): owner decisions O2–O10
 
-Tasks 1–3 and 5–13a are built (HEAD `bab8462`). Task 4 is dropped. Tasks 13b and 14 are on hold (O4). These rework tasks apply owner decisions O2–O7 (see [Rulings](#rulings-and-spec-interpretations)) and the Task 13a review to the code as built. Run them in order, before Task 15. Each one ends with `scripts/test.sh` passing on its own. Removals come first.
+Tasks 1–3 and 5–13a are built (HEAD `bab8462`). Task 4 is dropped. Tasks 13b and 14 are on hold (O4). These rework tasks apply owner decisions O2–O10 (see [Rulings](#rulings-and-spec-interpretations)) and the Task 13a review to the code as built. Run them in order, before Task 15. Each one ends with `scripts/test.sh` passing on its own. Removals come first.
 
 | Task | Decision | What changes |
 |---|---|---|
@@ -1542,6 +1546,7 @@ Tasks 1–3 and 5–13a are built (HEAD `bab8462`). Task 4 is dropped. Tasks 13b
 | R4 | 13a review | `submit` while parked, a fail-closed gate, deny reasons |
 | R5 | O5 | the message protocol carries raw byte buffers; no base64, no 1 MiB chunking |
 | R6 | O6 | native VFS watching with `notify`; polling only as the fallback |
+| R7 | O9 | a once approval becomes a lease on one tool call (10 min at most) |
 
 Ruling P10 (mechanical edits outside a task's Files list) applies to every R task.
 
@@ -1868,6 +1873,85 @@ unchanged subdirectories keep their entries: their own inotify watches report th
 - [ ] **Step 3: Implement it.** Add `notify = { version = "=9.0.0", default-features = false }` to the workspace and to `pidroid-core`.
 - [ ] **Step 4: Verify.** Run `scripts/test.sh` with `ANDROID_NDK_HOME` set, so the NDK step checks `notify` for `aarch64-linux-android`. Expected: PASS. If no NDK is available, run `rustup target add aarch64-linux-android && cd core && cargo check -p notify --target aarch64-linux-android` instead. `notify` and `inotify` are pure Rust, so this needs no NDK. Expected: PASS. Record in the commit message which check ran. If 9.0.0 fails, use the nearest version that builds (8.2.2) and record it (Global Constraints rule).
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: native VFS watching via notify; re-scan only the directories events name (O6)"`.
+
+### Task R7: A "once" approval is a lease on one tool call (O9)
+
+**Files:**
+- Modify:
+  - `core/pidroid-core/src/broker/{mod.rs,grants.rs,approvals.rs}`;
+  - `vfs/{mod.rs,ops.rs,readers.rs,list.rs,watch.rs}`;
+  - `egress/mod.rs` (`fetch_open` takes `call`);
+  - `runtime-js/src/{approvals.ts,vfs-env.ts,harness-adapter.ts,conformance.ts}`;
+  - `runtime-js/src/builtins/approvals/index.ts`.
+- Test: `core/pidroid-core/tests/broker.rs`, `tests/vfs.rs`, `tests/egress.rs`, `tests/approvals.rs`, `tests/env_conformance.rs`
+
+**Interfaces:**
+- Consumes:
+  - `Broker::{check, authorize, gate, answer, cancel_task, covered_by}`, `GrantScope`, `GrantAdmin::set`, the `approvals` table (Task 8);
+  - the `broker_task_ended` call in `afterTool` (Task 13a);
+  - `Message`, `json_host_fn` (R5); `WatchBackend`, `recheck` (R2, R6).
+- Produces:
+
+```rust
+pub const LEASE_MS: u64 = 600_000;     // 10 minutes
+// GrantScope::Once now means "a lease on one tool call". No new table and no migration (O10):
+// a lease is a `grants` row with scope "once" and an `approval`; its tool call is that approval's task_id.
+pub fn check(&self, req: &CapabilityRequest, call: Option<&str>) -> Mode;
+pub fn authorize(&self, req: &CapabilityRequest, ext: Option<&str>, call: Option<&str>) -> Result<Authorized, CapabilityError>;
+pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError>;   // also ends the task's leases (consumed = 1)
+// GrantAdmin::set refuses scope Once: InvalidGrant("only an approval mints a once lease")
+// Vfs: ops take fn(&Vfs, &Value, Option<&str> /* call */); resolve(path, op, call); authorize(r, op, call)
+```
+
+```ts
+// approvals.ts
+export function bindCall(context: Context, taskId: string): void;   // WeakMap<Context, string>
+export function callOf(context: Context): string | undefined;
+// vfs-env.ts
+constructor(cwd: string, call?: string);                            // VfsExecutionEnv: every vfs_* call sends `call` when set
+export function vfsEnv(target: { cwd?: string | null }, context: Context): VfsExecutionEnv;  // new VfsExecutionEnv(cwd, callOf(context))
+```
+
+**What a lease is:**
+
+- **Minting.** An `Allow(Once)` answer mints the same row as before: `Exact(card params)`, or `Any` for `Params::None`, with `approval` set. The tool call is a Durable tool task, so the approval's `task_id` is the call's key. Rust learns it from the gate, which creates the approval.
+- **Opening.** When `gate` returns `Allow` for a task, it sets `expires_ms = now + LEASE_MS` on that task's leases that have none. A lease that was answered but never opened matches nothing.
+- **Matching.** A host call that carries `call = task_id` matches that task's live (opened, unexpired, unended) leases, alongside the ordinary grants. A lease is not consumed: it covers every host call of its tool call whose capability and target match. That covers several writes, a read and a write of the same capability, and every hop of each `fetch_open`. A host call without `call`, or with another task's, never matches it.
+- **Ending.** The lease ends at `broker_task_ended` (`afterTool`, via `cancel_task`: `consumed = 1`) or at `expires_ms`, whichever comes first.
+- **Precedence** is otherwise unchanged (Global Constraints). A capability-wide deny still beats a lease. A lasting allow is still used before a lease, which costs nothing now that leases are not consumed.
+- **Old rows.** A `once` row without an `approval` (from `GrantAdmin`, before R7) matches nothing.
+
+**Attribution: how a host call names its tool call.** Durable passes the same `Context` object to `beforeTool` and to `HarnessOptions.env(target, context)` when it builds the environment for that call's `execute` (pi-durable 1.6.0 `harness/tool.js`: the `call` handler calls the hook and then `run`, then `runtime.env(context)`, then `harness.buildEnv`).
+
+1. The gate, on an `allow` verdict for a declared tool, calls `bindCall(context, String(api.taskId))`.
+2. `vfsEnv` builds `VfsExecutionEnv(cwd, callOf(context))`.
+3. That env adds `call` to every `vfs_*` host call.
+4. `fetch_open` accepts the same optional `call`, ready for plan 1d's web-fetch through its env. Plain `fetch()` sends none.
+
+This needs no Durable change and no global "current call", so parallel tool calls stay apart. It is sound to the same degree as the gate itself: Rust checks that the lease belongs to the named task and is live, but takes the task id from JS. In 1a all JS is bundled. Accepted: it is revisited with per-extension attribution in Phase 2. A tool re-run that skips `beforeTool` (Durable's `execute` recovery or `parked` resume) has no binding. Its host calls get no lease and fail closed with `CapabilityRequired`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `broker.rs`. Each test answers `Allow(Once)` on task `t1`'s approval, then opens the lease with a second `gate` for `t1`.
+    - `lease_covers_every_host_call_of_its_tool_call`: three `authorize(…, Some("t1"))` calls for `/files/a.md` succeed.
+    - `lease_serves_only_its_tool_call` (replaces `once_grant_consumed_by_exactly_one_racer`; Review Focus 2): 8 threads authorizing with `Some("t1")` all succeed. `Some("t2")` and `None` give `Err(Required)`.
+    - `unopened_lease_unusable`: after the answer, but before the second `gate`, `authorize(…, Some("t1"))` is `Err(Required)`.
+    - `lease_ends_with_its_tool_call`: after `cancel_task("t1")`, it is `Err(Required)`, and the next `gate` for `t1` creates a new attempt.
+    - `lease_expires_after_ten_minutes`: with a `ManualClock`, valid at open + 9 min 59 s, and `Err(Required)` at open + 10 min 1 s.
+    - `capability_wide_deny_beats_lease`.
+    - `admin_once_refused`: `GrantAdmin::set` with `Once` gives `InvalidGrant`.
+    - Rewrite `once_consumed_by_first_host_call`, `once_covers_redirect_hops` and R2's `lasting_allow_used_before_once` to these semantics, or delete them where a test above covers them.
+  - `vfs.rs`:
+    - `refused_calls_do_not_spend_once_grants` becomes `lease_needs_its_call`: a `vfs_write` with `call:"t1"` succeeds twice; without `call` it is `permission_denied` `CapabilityRequired`.
+    - R6's `watch_under_a_once_grant_ends_on_its_first_wake` becomes `watch_under_a_lease_ends_with_its_tool_call`: a watch started with `call:"t1"` under a read lease reports changes, then fails `permission_denied` at the first wake after `broker_task_ended {taskId:"t1"}`.
+  - `egress.rs`: the three `GrantScope::Once` grants become leases on `t1`. `once_grant_follows_redirects` becomes `lease_covers_redirects_and_repeats`: two `fetch_open` calls with `call:"t1"`, one through a `302` to itself, both complete. One without `call` is refused `CapabilityRequired:`.
+  - `env_conformance.rs`: R5's `once_grant_covers_a_large_write` mints its grant as a lease on `t1` (through `broker_check` and `answer`), and `probeWriteFile(path, size, call?)` passes `call` to `VfsExecutionEnv`. An 8 MiB write and then a second write with `call:"t1"` both succeed. After `broker_task_ended`, a third is `permission_denied: CapabilityRequired`.
+  - `approvals.rs`:
+    - `ask_parks_then_allow_once_runs` keeps every assertion. Its write now succeeds only through the context binding, which pins the attribution path end to end. Its last assertion (a later `vfs_write` with no `call` gives `CapabilityRequired`) is unchanged.
+    - `parallel_calls_do_not_share_a_lease`. The fixture makes two `write` tool calls in one round, to `/files/a.md` and `/files/b.md`. After `Allow(Once)` on `a`'s card only, `a.md` exists, `b.md` does not, and `b`'s card is still pending.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm run build && npm run build:conformance && cd ../core && cargo test -p pidroid-core --features test-hooks --test broker --test vfs --test egress --test approvals --test env_conformance`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** The live-grant query gains the lease condition `scope <> 'once' OR (expires_ms IS NOT NULL AND approval IN (SELECT id FROM approvals WHERE task_id = ?call))`. `authorize` no longer consumes anything. Wire `call` through every `vfs_*` host function and `fetch_open`, and through `Watch` for `recheck`. Add the new fixture `tests/fixtures/anthropic_tool_write_two.sse`, modelled on `anthropic_tool_write.sse` with two `tool_use` blocks.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: a once approval is a lease on one tool call (O9)"`.
 
 ---
 
