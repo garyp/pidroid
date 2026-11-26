@@ -11,6 +11,7 @@ pub mod diag;
 pub mod egress;
 pub mod export;
 pub mod gateway;
+mod host_args;
 #[cfg(target_os = "android")]
 mod jni;
 pub mod policy;

@@ -78,6 +78,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use reqwest::header::{HeaderName, HeaderValue, LOCATION};
 use reqwest::{Method, StatusCode};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, watch};
 use url::Url;
@@ -91,6 +92,7 @@ use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError};
 use crate::gateway::ModelBudget;
+use crate::host_args::{self, lenient};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 
@@ -468,16 +470,44 @@ pub(crate) fn is_loopback_origin(origin: &str) -> bool {
         }
 }
 
-fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, EgressError> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| EgressError::Network(format!("bad host-call arguments: missing {key}")))
+/// `fetch_open`'s arguments; a mismatch is a `Network` error.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenArgs {
+    /// Default `GET`.
+    #[serde(default, deserialize_with = "lenient")]
+    method: Option<String>,
+    url: String,
+    /// `[name, value]` pairs, checked one by one.
+    #[serde(default, deserialize_with = "lenient")]
+    headers: Vec<Value>,
+    /// An attached buffer; absent or null: no body.
+    #[serde(default)]
+    body: Option<Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    request_id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
+}
+
+/// `{id}` of an open fetch body; a mismatch is `BadHandle`.
+#[derive(Deserialize)]
+struct IdArgs {
+    id: u64,
+}
+
+/// `{requestId?}` of `fetch_abort`, which otherwise names a body by `id`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AbortArgs {
+    #[serde(default, deserialize_with = "lenient")]
+    request_id: Option<String>,
 }
 
 fn id_arg(args: &Value) -> Result<u64, EgressError> {
-    args.get("id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| EgressError::BadHandle("missing fetch id".into()))
+    host_args::parse::<IdArgs>(args)
+        .map(|a| a.id)
+        .map_err(|e| EgressError::BadHandle(format!("bad fetch id: {e}")))
 }
 
 /// Latin-1 view of header bytes, as `fetch` exposes byte strings.
@@ -659,16 +689,12 @@ impl Inner {
         args: Value,
         mut bufs: Bufs,
     ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
-        let method = args.get("method").and_then(Value::as_str).unwrap_or("GET");
-        let url = Url::parse(str_arg(&args, "url")?)
-            .map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
+        let a: OpenArgs = host_args::parse(&args)
+            .map_err(|e| EgressError::Network(format!("bad host-call arguments: {e}")))?;
+        let url =
+            Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
         let mut headers = Vec::new();
-        for pair in args
-            .get("headers")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
+        for pair in &a.headers {
             match pair.as_array().map(Vec::as_slice) {
                 Some([Value::String(n), Value::String(v)]) => {
                     headers.push(PreparedHeader::new(n.clone(), v.clone()))
@@ -676,21 +702,21 @@ impl Inner {
                 _ => return Err(EgressError::Network("bad header pair".into())),
             }
         }
-        let body = match args.get("body") {
-            None | Some(Value::Null) => None,
+        let body = match &a.body {
+            None => None,
             Some(v) => Some(
                 bufs.take(v)
                     .ok_or_else(|| EgressError::Network("bad request body".into()))?,
             ),
         };
         let mut req = PreparedRequest {
-            method: method.to_string(),
+            method: a.method.unwrap_or_else(|| "GET".into()),
             url,
             headers,
             body,
         };
         // Registered before the first await, so a `fetch_abort` sent after this call finds it.
-        let cancel = match args.get("requestId").and_then(Value::as_str) {
+        let cancel = match a.request_id.as_deref() {
             Some(rid) => Some(PendingGuard::register(&self, rid)?),
             None => None,
         };
@@ -698,7 +724,7 @@ impl Inner {
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let call = args.get("call").and_then(Value::as_str);
+        let call = a.call.as_deref();
         let mut origin = self.prepare_hop(&mut req, &mut auths, call)?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
@@ -924,8 +950,10 @@ impl Inner {
         args: Value,
         _: Bufs,
     ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
-        if let Some(rid) = args.get("requestId").and_then(Value::as_str) {
-            if let Some(cancel) = self.pending.lock().unwrap().get(rid) {
+        // Arguments that are not an object name no request (and then no body either).
+        let abort = host_args::parse::<AbortArgs>(&args).ok();
+        if let Some(rid) = abort.and_then(|a| a.request_id) {
+            if let Some(cancel) = self.pending.lock().unwrap().get(&rid) {
                 cancel.send_replace(true);
             }
             return Ok((json!({}), Vec::new()));

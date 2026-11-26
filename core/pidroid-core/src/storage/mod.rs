@@ -50,11 +50,13 @@ use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::boundary::{self, Bufs};
 use crate::datadir::DataDir;
 use crate::diag::Diag;
+use crate::host_args::{self, lenient, present};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 
@@ -195,23 +197,23 @@ impl SqliteHost {
         m.insert(
             "sql_exec".into(),
             refuse_bufs(self.host_fn(|h, a, _| {
-                let sql = str_arg(&a, "sql")?;
-                h.with_conn(&a, |c| Ok(c.execute_batch(sql).map(|_| json!({}))?))
+                let ExecArgs { sql } = host_args::parse(&a).map_err(bad_args)?;
+                h.with_conn(&a, |c| Ok(c.execute_batch(&sql).map(|_| json!({}))?))
             })),
         );
         m.insert(
             "sql_run".into(),
             self.host_fn(|h, a, b| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
-                h.with_conn(&a, |c| Ok(run(c, sql, params).map(|_| json!({}))?))
+                let (sql, params) = stmt_args(&a, b)?;
+                h.with_conn(&a, |c| Ok(run(c, &sql, params).map(|_| json!({}))?))
             }),
         );
         m.insert(
             "sql_run_counted".into(),
             self.host_fn(|h, a, b| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
+                let (sql, params) = stmt_args(&a, b)?;
                 h.with_conn(&a, |c| {
-                    run(c, sql, params)?;
+                    run(c, &sql, params)?;
                     Ok(json!({ "changes": c.changes() }))
                 })
             }),
@@ -219,9 +221,9 @@ impl SqliteHost {
         m.insert(
             "sql_get".into(),
             self.host_fn(|h, a, b| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
+                let (sql, params) = stmt_args(&a, b)?;
                 h.with_conn(&a, |c| {
-                    let row = query(c, sql, params, Some(1), b)?.pop();
+                    let row = query(c, &sql, params, Some(1), b)?.pop();
                     Ok(json!({ "row": row.unwrap_or(Value::Null) }))
                 })
             }),
@@ -229,9 +231,9 @@ impl SqliteHost {
         m.insert(
             "sql_all".into(),
             self.host_fn(|h, a, b| {
-                let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
+                let (sql, params) = stmt_args(&a, b)?;
                 h.with_conn(&a, |c| {
-                    Ok(json!({ "rows": query(c, sql, params, None, b)? }))
+                    Ok(json!({ "rows": query(c, &sql, params, None, b)? }))
                 })
             }),
         );
@@ -341,7 +343,9 @@ impl SqliteHost {
     }
 
     fn open(&self, args: &Value) -> Result<Value, StorageError> {
-        let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+        // Not an object: no name, refused below like any invalid one.
+        let name = host_args::parse::<OpenArgs>(args).map_or_else(|_| String::new(), |a| a.name);
+        let name = name.as_str();
         if !valid_name(name) || name == RESERVED_NAME {
             return Err(StorageError::BadHandle(format!(
                 "invalid database name {name:?}"
@@ -518,28 +522,61 @@ fn unknown_handle(handle: u64) -> StorageError {
     StorageError::BadHandle(format!("no open database {handle}"))
 }
 
+/// `{handle}` of an open database; a mismatch is `BadHandle`. Parsed after the statement's
+/// own arguments ([`StmtArgs`]).
+#[derive(Deserialize)]
+struct HandleArgs {
+    handle: u64,
+}
+
+/// `{sql, params?}`; a mismatch is `SqlError`.
+#[derive(Deserialize)]
+struct StmtArgs {
+    sql: String,
+    /// Positional bindings, boundary-encoded; absent means none, but `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    params: Option<Value>,
+}
+
+/// `{sql}` of `sql_exec` (no bindings); a mismatch is `SqlError`.
+#[derive(Deserialize)]
+struct ExecArgs {
+    sql: String,
+}
+
+fn bad_args(e: serde_json::Error) -> StorageError {
+    StorageError::SqlError(format!("bad host-call arguments: {e}"))
+}
+
+/// `{name}` of `sql_open`; anything but a string is the (invalid) empty name.
+#[derive(Deserialize)]
+struct OpenArgs {
+    #[serde(default, deserialize_with = "lenient")]
+    name: String,
+}
+
 fn handle_arg(args: &Value) -> Result<u64, StorageError> {
-    args.get("handle")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| StorageError::BadHandle("missing database handle".into()))
+    host_args::parse::<HandleArgs>(args)
+        .map(|a| a.handle)
+        .map_err(|e| StorageError::BadHandle(format!("bad database handle: {e}")))
 }
 
-fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, StorageError> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| StorageError::SqlError(format!("bad host-call arguments: missing {key}")))
-}
-
-/// Positional bindings from boundary-encoded JSON, blobs taken from `bufs`. A missing `params`
-/// means none.
-fn params_arg(args: &Value, bufs: &mut Bufs) -> Result<Vec<SqlValue>, StorageError> {
-    let Some(params) = args.get("params") else {
-        return Ok(Vec::new());
+/// The statement and its bindings (blobs taken from `bufs`).
+fn stmt_args(args: &Value, bufs: &mut Bufs) -> Result<(String, Vec<SqlValue>), StorageError> {
+    let a: StmtArgs = host_args::parse(args).map_err(bad_args)?;
+    let params = match &a.params {
+        None => Vec::new(),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| to_sql(v, bufs))
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(StorageError::SqlError(
+                "bad host-call arguments: params is not an array".into(),
+            ))
+        }
     };
-    let list = params.as_array().ok_or_else(|| {
-        StorageError::SqlError("bad host-call arguments: params is not an array".into())
-    })?;
-    list.iter().map(|v| to_sql(v, bufs)).collect()
+    Ok((a.sql, params))
 }
 
 fn to_sql(v: &Value, bufs: &mut Bufs) -> Result<SqlValue, StorageError> {

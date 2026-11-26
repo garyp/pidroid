@@ -20,11 +20,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::ops::{is_root, open_nofollow};
-use super::{call_arg, str_arg, uint_arg, FsError, Vfs};
+use super::{parse_args, FsError, PathArgs, Vfs};
 use crate::broker::capability::FsOp;
+use crate::host_args::opt_safe_uint;
 
 /// `ListFilesOptions` defaults (pi-durable 1.6.0).
 const DEFAULT_MAX_ENTRIES: u64 = 50_000;
@@ -201,45 +203,43 @@ impl Walk<'_> {
     }
 }
 
-/// The optional bound `name`: absent or null gives `default`; otherwise a non-negative safe
-/// integer.
-fn bound(args: &Value, name: &str, default: u64) -> Result<u64, FsError> {
-    match args.get(name) {
-        None | Some(Value::Null) => Ok(default),
-        Some(_) => uint_arg(args, name),
-    }
-}
-
-fn flag(args: &Value, name: &str) -> Result<bool, FsError> {
-    match args.get(name) {
-        None | Some(Value::Null) => Ok(true),
-        Some(Value::Bool(b)) => Ok(*b),
-        Some(_) => Err(FsError::invalid(format!("{name} must be a boolean"))),
-    }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListFilesArgs {
+    #[serde(flatten)]
+    at: PathArgs,
+    /// The bounds: absent or null gives the default; otherwise a non-negative safe integer.
+    #[serde(default, deserialize_with = "opt_safe_uint")]
+    max_entries: Option<u64>,
+    #[serde(default, deserialize_with = "opt_safe_uint")]
+    max_bytes: Option<u64>,
+    #[serde(default, deserialize_with = "opt_safe_uint")]
+    timeout_ms: Option<u64>,
+    /// Absent or null: `true`.
+    hidden: Option<bool>,
+    gitignore: Option<bool>,
+    /// Names to leave out; absent or null: none.
+    exclude: Option<Vec<String>>,
 }
 
 pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let max_entries = bound(args, "maxEntries", DEFAULT_MAX_ENTRIES)?;
-    let max_bytes = bound(args, "maxBytes", DEFAULT_MAX_BYTES)?.min(MAX_BYTES_LIMIT);
-    let timeout_ms = bound(args, "timeoutMs", DEFAULT_TIMEOUT_MS)?;
-    let (hidden, gitignore) = (flag(args, "hidden")?, flag(args, "gitignore")?);
-    let exclude: Vec<String> = match args.get("exclude") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(names)) => names
-            .iter()
-            .map(|n| n.as_str().map(str::to_owned))
-            .collect::<Option<_>>()
-            .ok_or_else(|| FsError::invalid("exclude must be an array of names"))?,
-        Some(_) => return Err(FsError::invalid("exclude must be an array of names")),
-    };
-    if is_root(args)? {
+    let a: ListFilesArgs = parse_args(args)?;
+    let max_entries = a.max_entries.unwrap_or(DEFAULT_MAX_ENTRIES);
+    let max_bytes = a
+        .max_bytes
+        .unwrap_or(DEFAULT_MAX_BYTES)
+        .min(MAX_BYTES_LIMIT);
+    let timeout_ms = a.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let (hidden, gitignore) = (a.hidden.unwrap_or(true), a.gitignore.unwrap_or(true));
+    let exclude = a.exclude.unwrap_or_default();
+    if is_root(&a.at.path)? {
         // The four mounts carry separate grants; callers fall back to their own walk.
         return Err(FsError::new(
             "not_supported",
             "listFiles of / is not supported; list a mount",
         ));
     }
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
+    let r = vfs.resolve(&a.at.path, FsOp::Read, a.at.call.as_deref())?;
     let disk = r.disk()?;
     let meta = std::fs::symlink_metadata(disk).map_err(|e| FsError::io(&r.vfs, &e))?;
     if !meta.is_dir() {

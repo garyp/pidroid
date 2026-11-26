@@ -63,15 +63,16 @@ use std::time::Duration;
 use futures::FutureExt;
 use notify::event::{CreateKind, ModifyKind, RenameMode};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use super::readers::Handle;
 use super::{
-    bool_arg, call_arg, path::validated_path, str_arg, uint_arg, FsError, Resolved, Vfs,
-    WatchBackend, MAX_VFS_HANDLES,
+    parse_args, path::validated_path, FsError, IdArgs, Resolved, Vfs, WatchBackend, MAX_VFS_HANDLES,
 };
 use crate::broker::capability::{FsOp, Mount};
+use crate::host_args::lenient;
 use crate::runtime::{json_host_fn, HostFn};
 
 /// Most snapshot entries across all watches.
@@ -810,26 +811,48 @@ fn limit_exceeded_entries() -> FsError {
     ))
 }
 
-/// The targets of `args`, each resolved and then authorized for `fs:<m>:read`.
-fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
-    let list = args
-        .get("targets")
-        .and_then(Value::as_array)
-        .ok_or_else(|| FsError::invalid("targets must be an array"))?;
+#[derive(Deserialize)]
+struct WatchArgs {
+    targets: Vec<Value>,
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
+}
+
+/// One entry of `targets`, parsed in turn (so an earlier target's path is checked before a
+/// later target's arguments).
+#[derive(Deserialize)]
+struct TargetArgs {
+    path: String,
+    #[serde(default, deserialize_with = "lenient")]
+    recursive: bool,
+    /// Anything but an object excludes nothing.
+    #[serde(default, deserialize_with = "exclude_arg")]
+    exclude: ExcludeArgs,
+}
+
+#[derive(Deserialize, Default)]
+struct ExcludeArgs {
+    #[serde(default)]
+    names: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "lenient")]
+    hidden: bool,
+}
+
+fn exclude_arg<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ExcludeArgs, D::Error> {
+    match Value::deserialize(d)? {
+        v @ Value::Object(_) => ExcludeArgs::deserialize(v).map_err(serde::de::Error::custom),
+        _ => Ok(ExcludeArgs::default()),
+    }
+}
+
+/// The targets of `args`, each resolved and then authorized for `fs:<m>:read` for tool call
+/// `call`.
+fn targets(vfs: &Vfs, list: &[Value], call: Option<&str>) -> Result<Vec<Target>, FsError> {
     let mut out = Vec::with_capacity(list.len());
     let mut resolved = Vec::with_capacity(list.len());
     for t in list {
-        let exclude = t.get("exclude").unwrap_or(&Value::Null);
-        let names = match exclude.get("names") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(names)) => names
-                .iter()
-                .map(|n| n.as_str().map(str::to_owned))
-                .collect::<Option<_>>()
-                .ok_or_else(|| FsError::invalid("exclude.names must be an array of names"))?,
-            Some(_) => return Err(FsError::invalid("exclude.names must be an array of names")),
-        };
-        let r = vfs.resolve_unchecked(str_arg(t, "path")?)?;
+        let t: TargetArgs = parse_args(t)?;
+        let r = vfs.resolve_unchecked(&t.path)?;
         r.disk()?;
         out.push(Target {
             mount: r.mount,
@@ -838,20 +861,24 @@ fn targets(vfs: &Vfs, args: &Value) -> Result<Vec<Target>, FsError> {
                 .trim_start_matches('/')
                 .to_string(),
             vfs: r.vfs.clone(),
-            recursive: bool_arg(t, "recursive"),
-            hidden: bool_arg(exclude, "hidden"),
-            names,
+            recursive: t.recursive,
+            hidden: t.exclude.hidden,
+            names: t.exclude.names.unwrap_or_default(),
         });
         resolved.push(r);
     }
     for r in &resolved {
-        vfs.authorize(r, FsOp::Read, call_arg(args))?;
+        vfs.authorize(r, FsOp::Read, call)?;
     }
     Ok(out)
 }
 
 pub(super) fn watch(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    let targets = targets(vfs, args)?;
+    let WatchArgs {
+        targets: list,
+        call,
+    } = parse_args(args)?;
+    let targets = targets(vfs, &list, call.as_deref())?;
     let room = {
         let handles = vfs.handles();
         if handles.map.len() >= MAX_VFS_HANDLES {
@@ -862,7 +889,6 @@ pub(super) fn watch(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         }
         MAX_WATCH_ENTRIES - handles.watch_entries
     };
-    let call = call_arg(args).map(str::to_owned);
     let w = Watch::new(targets, call, vfs.watch_backend == WatchBackend::Polling);
     // OS watches first, then the snapshot later changes are compared with.
     if !w.polling.load(Ordering::SeqCst) {
@@ -889,7 +915,8 @@ pub(super) fn watch(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 }
 
 pub(super) fn stop(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    remove(&mut vfs.handles(), uint_arg(args, "id")?);
+    let IdArgs { id } = parse_args(args)?;
+    remove(&mut vfs.handles(), id);
     Ok(json!({}))
 }
 
@@ -907,7 +934,8 @@ pub(super) fn next_fn(vfs: Arc<Vfs>) -> HostFn {
             };
             let id = match serde_json::from_str::<Value>(&json)
                 .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")))
-                .and_then(|args| uint_arg(&args, "id"))
+                .and_then(|args| parse_args::<IdArgs>(&args))
+                .map(|a| a.id)
             {
                 Ok(id) => id,
                 Err(e) => return fail(e),

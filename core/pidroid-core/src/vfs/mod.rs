@@ -30,12 +30,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::FutureExt;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
 use crate::broker::Broker;
 use crate::datadir::DataDir;
+use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
@@ -281,7 +284,7 @@ impl Vfs {
     }
 
     /// Resolves `vfs_path` (normalized, symlinks refused) and authorizes `op` on it for tool
-    /// call `call` ([`call_arg`]).
+    /// call `call` ([`PathArgs::call`]).
     pub(crate) fn resolve(
         &self,
         vfs_path: &str,
@@ -345,32 +348,27 @@ impl Vfs {
     }
 }
 
-/// The string argument `name`.
-pub(crate) fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, FsError> {
-    args.get(name)
-        .and_then(Value::as_str)
-        .ok_or_else(|| FsError::invalid(format!("missing string argument {name:?}")))
+/// Parses a host call's arguments into `T`; any mismatch is `invalid`.
+pub(crate) fn parse_args<T: DeserializeOwned>(args: &Value) -> Result<T, FsError> {
+    host_args::parse(args).map_err(|e| FsError::invalid(format!("bad arguments: {e}")))
 }
 
-/// The optional `call` argument: the tool call (Durable task id) this host call belongs to,
-/// whose leases cover it (ruling O9). `VfsExecutionEnv` sends it when its tool call's gate
-/// bound one; anything but a string names no call.
-pub(crate) fn call_arg(args: &Value) -> Option<&str> {
-    args.get("call").and_then(Value::as_str)
+/// `{path, call?}`, the arguments of most path operations.
+#[derive(Deserialize)]
+pub(crate) struct PathArgs {
+    pub path: String,
+    /// The tool call (Durable task id) this host call belongs to, whose leases cover it
+    /// (ruling O9). `VfsExecutionEnv` sends it when its tool call's gate bound one; anything
+    /// but a string names no call.
+    #[serde(default, deserialize_with = "lenient")]
+    pub call: Option<String>,
 }
 
-/// The optional boolean argument `name` (default false).
-pub(crate) fn bool_arg(args: &Value, name: &str) -> bool {
-    args.get(name).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// The argument `name` as a non-negative safe integer.
-pub(crate) fn uint_arg(args: &Value, name: &str) -> Result<u64, FsError> {
-    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-    args.get(name)
-        .and_then(Value::as_u64)
-        .filter(|n| *n <= MAX_SAFE_INTEGER)
-        .ok_or_else(|| FsError::invalid(format!("{name} must be a non-negative safe integer")))
+/// `{id}`: a reader or watch handle.
+#[derive(Deserialize)]
+pub(crate) struct IdArgs {
+    #[serde(deserialize_with = "safe_uint")]
+    pub id: u64,
 }
 
 /// `FileInfo` (`name, path, kind, size, mtimeMs`) of `vfs` from `meta` (not followed).

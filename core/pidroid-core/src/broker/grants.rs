@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use rusqlite::{params, Connection};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::capability::{
@@ -143,28 +144,16 @@ fn str_field(v: &Value, name: &str) -> Result<String, PolicyError> {
 }
 
 fn params_json(p: &Params) -> Value {
-    match p {
-        Params::None => json!({"kind": "none"}),
-        Params::Fs { path } => json!({"kind": "fs", "path": path}),
-        Params::Net { method, url } => json!({"kind": "net", "method": method, "url": url}),
-        Params::Device { args } => json!({"kind": "device", "args": args}),
-    }
+    serde_json::to_value(p).expect("params serialize")
 }
 
 fn params_from_json(v: &Value) -> Result<Params, PolicyError> {
-    match v["kind"].as_str() {
-        Some("none") => Ok(Params::None),
-        Some("fs") => Ok(Params::Fs {
-            path: str_field(v, "path")?,
-        }),
-        Some("net") => Ok(Params::Net {
-            method: str_field(v, "method")?,
-            url: str_field(v, "url")?,
-        }),
-        Some("device") if v["args"].is_object() => Ok(Params::Device {
-            args: v["args"].clone(),
-        }),
-        _ => Err(corrupt(format!("bad params {v}"))),
+    match Params::deserialize(v) {
+        Ok(Params::Device { args }) if !args.is_object() => Err(corrupt(format!(
+            "bad params {v}: device args must be an object"
+        ))),
+        Ok(p) => Ok(p),
+        Err(e) => Err(corrupt(format!("bad params {v}: {e}"))),
     }
 }
 

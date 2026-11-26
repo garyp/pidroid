@@ -8,15 +8,15 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::ops::open_nofollow;
 use super::watch::Watch;
-use super::{
-    bool_arg, call_arg, file_info, shared, str_arg, uint_arg, FsError, Vfs, MAX_VFS_HANDLES,
-};
+use super::{file_info, parse_args, shared, FsError, IdArgs, PathArgs, Vfs, MAX_VFS_HANDLES};
 use crate::boundary::Bufs;
 use crate::broker::capability::FsOp;
+use crate::host_args::safe_uint;
 use crate::runtime::MAX_CALL_BYTES;
 
 /// Most bytes one `vfs_reader_read` returns (a longer request is clamped: a short read). Files
@@ -121,8 +121,8 @@ impl Handles {
 
 pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Every symlink is refused, so `noFollow` (refuse a final symlink) always holds.
-    let _no_follow = bool_arg(args, "noFollow");
-    let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
+    let a: PathArgs = parse_args(args)?;
+    let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
     if r.shared().is_some() {
         // Checked before the provider reads (by the stated size) and again with the real length.
         let (bytes, mtime_ms) = shared::read(vfs, &r, |size| vfs.handles().memory_room(size))?;
@@ -148,7 +148,8 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 }
 
 pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
-    match vfs.handles().reader(uint_arg(args, "id")?)? {
+    let IdArgs { id } = parse_args(args)?;
+    match vfs.handles().reader(id)? {
         (Content::File(file), path) => {
             let meta = file.metadata().map_err(|e| FsError::io(&path, &e))?;
             file_info(&path, &meta)
@@ -159,9 +160,18 @@ pub(super) fn info(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     }
 }
 
+#[derive(Deserialize)]
+struct ReadArgs {
+    #[serde(deserialize_with = "safe_uint")]
+    id: u64,
+    #[serde(deserialize_with = "safe_uint")]
+    offset: u64,
+    #[serde(deserialize_with = "safe_uint")]
+    length: u64,
+}
+
 pub(super) fn read(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
-    let id = uint_arg(args, "id")?;
-    let (offset, length) = (uint_arg(args, "offset")?, uint_arg(args, "length")?);
+    let ReadArgs { id, offset, length } = parse_args(args)?;
     // Not holding the table lock while reading.
     let (file, path) = match vfs.handles().reader(id)? {
         (Content::File(file), path) => (file, path),
@@ -196,7 +206,7 @@ pub(super) fn read(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, Fs
 
 pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Closing twice is fine; a watch id is left alone (`vfs_watch_stop` ends a watch).
-    let id = uint_arg(args, "id")?;
+    let IdArgs { id } = parse_args(args)?;
     let mut handles = vfs.handles();
     if let Some(Handle::Reader(r)) = handles.map.get(&id) {
         if let Content::Memory(bytes, _) = &r.content {

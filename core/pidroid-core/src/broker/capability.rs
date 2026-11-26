@@ -272,8 +272,10 @@ pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseErro
     Ok(ParsedCapability::Capability(cap))
 }
 
-/// The parameters of one use of a capability.
-#[derive(Debug, Clone, PartialEq)]
+/// The parameters of one use of a capability. Stored (grants, approvals) as JSON tagged by
+/// `kind`: `{"kind":"fs","path":…}`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Params {
     None,
     /// The normalized path, inside the capability's mount.
