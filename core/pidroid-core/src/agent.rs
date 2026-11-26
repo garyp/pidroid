@@ -47,6 +47,7 @@ use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
@@ -447,6 +448,19 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub fn debug_storage_attempts(&self) -> u8 {
         self.settings.diag.attempts()
+    }
+
+    /// Writes an encrypted export of the data directory to `out` while the agent runs:
+    /// databases are snapshotted with the SQLite backup API, so a turn may keep writing
+    /// meanwhile ([`crate::export`]). Recorded as an `Export` audit event.
+    pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, ExportError> {
+        let dir = self.settings.data_dir.clone();
+        let (out, pass) = (out.to_path_buf(), passphrase.to_owned());
+        let summary = tokio::task::spawn_blocking(move || export::export_locked(&dir, &out, &pass))
+            .await
+            .map_err(|e| ExportError::Io(format!("export task: {e}")))??;
+        export::record_export(&self.settings.policy);
+        Ok(summary)
     }
 
     /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).

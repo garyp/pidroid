@@ -19,6 +19,7 @@ use serde_json::Value;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use audit::RecordingSink;
 pub use audit::{AuditEvent, AuditKind, AuditSink};
+pub(crate) use migrations::check_schema;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);

@@ -5,6 +5,8 @@
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] resume
 //! pidroid-cli --data <dir> budget
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] usage
+//! pidroid-cli --data <dir> export <file>
+//! pidroid-cli --data <dir> restore <file> [--yes]
 //! ```
 //!
 //! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
@@ -19,6 +21,13 @@
 //! starting the agent; the caps are changed only from the trusted UI. `usage` boots the agent
 //! and prints Durable's spend, `{"day", "usage": {"models", "tools"}}`. Both name the local day
 //! (`YYYY-MM-DD`) the budget counts in.
+//!
+//! `export` writes an encrypted archive of the data directory (never `keys/`) and prints
+//! `{"databases", "files", "bytes"}`. `restore` checks an archive and prints what it would bring
+//! back, `{"databases", "files", "grants": [{"capability", "mode", "scope", "target"}]}`; only
+//! with `--yes` does it then replace all data in `<dir>` (keeping `keys/`), printing the same.
+//! Both run offline (no agent may hold `<dir>`) and take the passphrase from
+//! `PIDROID_PASSPHRASE`, or else from the first line of stdin.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,12 +37,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig};
 use pidroid_core::broker::{local_day, SystemClock};
 use pidroid_core::datadir::DataDir;
+use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
 use pidroid_core::gateway::ModelBudget;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::FileKeyCipher;
 use serde_json::json;
 
-const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume | budget | usage)";
+const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume | budget | usage | export <file> | restore <file> [--yes])";
+/// Where `export` and `restore` read the passphrase from, before stdin.
+const PASSPHRASE_ENV: &str = "PIDROID_PASSPHRASE";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -41,6 +53,8 @@ enum Command {
     Resume,
     Budget,
     Usage,
+    Export { file: PathBuf },
+    Restore { file: PathBuf, yes: bool },
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,6 +68,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut data = None;
     let mut origin_rewrite = None;
     let mut request_id = None;
+    let mut yes = false;
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
@@ -62,11 +77,15 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--data" => data = Some(PathBuf::from(value("--data")?)),
             "--origin-rewrite" => origin_rewrite = Some(value("--origin-rewrite")?),
             "--request-id" => request_id = Some(value("--request-id")?),
+            "--yes" => yes = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             _ => rest.push(a),
         }
     }
     let data = data.ok_or("--data is required")?;
+    if yes && rest.first().map(String::as_str) != Some("restore") {
+        return Err("--yes applies to restore only".into());
+    }
     let command = match rest.as_slice() {
         [c, text] if c == "turn" => Command::Turn {
             text: text.clone(),
@@ -82,7 +101,24 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 _ => Command::Usage,
             }
         }
-        _ => return Err("expected `turn <text>`, `resume`, `budget` or `usage`".into()),
+        [c, file] if c == "export" || c == "restore" => {
+            if request_id.is_some() {
+                return Err("--request-id applies to turn only".into());
+            }
+            let file = PathBuf::from(file);
+            if c == "export" {
+                Command::Export { file }
+            } else {
+                Command::Restore { file, yes }
+            }
+        }
+        _ => {
+            return Err(
+                "expected `turn <text>`, `resume`, `budget`, `usage`, `export <file>` or \
+                 `restore <file>`"
+                    .into(),
+            )
+        }
     };
     Ok(Args {
         data,
@@ -117,9 +153,81 @@ fn budget(data: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
+/// The passphrase from [`PASSPHRASE_ENV`], or else the first line of stdin.
+fn passphrase() -> Result<String, String> {
+    let pass = match std::env::var(PASSPHRASE_ENV) {
+        Ok(p) => p,
+        Err(_) => {
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| format!("reading the passphrase: {e}"))?;
+            line.trim_end_matches(['\n', '\r']).to_string()
+        }
+    };
+    if pass.is_empty() {
+        return Err(format!(
+            "empty passphrase (set {PASSPHRASE_ENV} or pass it on stdin)"
+        ));
+    }
+    Ok(pass)
+}
+
+fn restore_json(s: &RestoreSummary) -> serde_json::Value {
+    let grants: Vec<_> = s
+        .grants_restored
+        .iter()
+        .map(|g| {
+            json!({
+                "capability": g.capability.to_string(),
+                "mode": format!("{:?}", g.mode).to_lowercase(),
+                "scope": g.scope.as_str(),
+                "target": format!("{:?}", g.target),
+            })
+        })
+        .collect();
+    json!({ "databases": s.databases, "files": s.files, "grants": grants })
+}
+
+/// `export` and `restore`, offline under the data directory's lock.
+fn archive_command(data: PathBuf, command: Command) -> Result<(), String> {
+    match command {
+        Command::Export { file } => {
+            let s = export::export_dir(&data, &file, &passphrase()?)
+                .map_err(|e| format!("export: {e}"))?;
+            println!(
+                "{}",
+                json!({ "databases": s.databases, "files": s.files, "bytes": s.bytes })
+            );
+            Ok(())
+        }
+        Command::Restore { file, yes: false } => {
+            let s = export::inspect_archive(&file, &passphrase()?)
+                .map_err(|e| format!("restore: {e}"))?;
+            println!("{}", restore_json(&s));
+            Err(format!(
+                "restore replaces all data in {} (keeping keys/); run again with --yes to \
+                 confirm",
+                data.display()
+            ))
+        }
+        Command::Restore { file, yes: true } => {
+            let s = export::restore(&data, &file, &passphrase()?, RestoreConfirm::Confirmed)
+                .map_err(|e| format!("restore: {e}"))?;
+            println!("{}", restore_json(&s));
+            Ok(())
+        }
+        _ => unreachable!("not an archive command"),
+    }
+}
+
 async fn run(args: Args) -> Result<(), String> {
-    if args.command == Command::Budget {
-        return budget(args.data);
+    match args.command {
+        Command::Budget => return budget(args.data),
+        c @ (Command::Export { .. } | Command::Restore { .. }) => {
+            return archive_command(args.data, c)
+        }
+        _ => {}
     }
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"))
         .map_err(|e| format!("key file: {e}"))?;
@@ -155,7 +263,9 @@ async fn run(args: Args) -> Result<(), String> {
             println!("{}", json!({ "day": day, "usage": usage }));
             return Ok(());
         }
-        Command::Budget => unreachable!("handled without an agent"),
+        Command::Budget | Command::Export { .. } | Command::Restore { .. } => {
+            unreachable!("handled without an agent")
+        }
     }
     let transcript = agent
         .transcript()
@@ -249,5 +359,34 @@ mod tests {
         assert!(p(&["--data", "d", "--request-id", "r", "resume"]).is_err());
         assert!(p(&["--data", "d", "--request-id", "r", "budget"]).is_err());
         assert!(p(&["--data", "d", "budget", "x"]).is_err());
+        assert!(p(&["--data", "d", "--yes", "export", "f"]).is_err());
+        assert!(p(&["--data", "d", "export"]).is_err());
+        assert!(p(&["--data", "d", "--request-id", "r", "restore", "f"]).is_err());
+    }
+
+    #[test]
+    fn parses_export_and_restore() {
+        assert_eq!(
+            p(&["--data", "d", "export", "f.age"]).unwrap().command,
+            Command::Export {
+                file: "f.age".into()
+            }
+        );
+        assert_eq!(
+            p(&["--data", "d", "restore", "f.age"]).unwrap().command,
+            Command::Restore {
+                file: "f.age".into(),
+                yes: false
+            }
+        );
+        assert_eq!(
+            p(&["--data", "d", "restore", "f.age", "--yes"])
+                .unwrap()
+                .command,
+            Command::Restore {
+                file: "f.age".into(),
+                yes: true
+            }
+        );
     }
 }

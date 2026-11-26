@@ -8,8 +8,9 @@ use rusqlite::Connection;
 
 use super::PolicyError;
 
-/// The schema version this build writes and reads.
-pub(crate) const VERSION: i64 = 1;
+/// The schema version this build writes and reads. 2: `budget_usage` and `reports` (Tasks 15
+/// and 16).
+pub(crate) const VERSION: i64 = 2;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -105,4 +106,34 @@ pub(crate) fn migrate(c: &mut Connection) -> Result<(), PolicyError> {
              there is no migration before release, so delete the data directory and start again"
         ))),
     }
+}
+
+/// Checks an untrusted `policy.db` (an archive's): its version must be [`VERSION`] and its
+/// `sqlite_schema` rows exactly those of a fresh database, so it carries no extra table, index,
+/// view or trigger that the trusted [`PolicyStore`](super::PolicyStore) would then run.
+pub(crate) fn check_schema(c: &Connection) -> Result<(), PolicyError> {
+    let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != VERSION {
+        return Err(PolicyError::Corrupt(format!(
+            "policy.db has schema version {version}, but this build restores only version \
+             {VERSION}"
+        )));
+    }
+    let mut fresh = Connection::open_in_memory()?;
+    migrate(&mut fresh)?;
+    if schema_rows(c)? != schema_rows(&fresh)? {
+        return Err(PolicyError::Corrupt(
+            "policy.db schema differs from this build's".into(),
+        ));
+    }
+    Ok(())
+}
+
+type SchemaRow = (String, String, String, Option<String>);
+
+fn schema_rows(c: &Connection) -> Result<Vec<SchemaRow>, PolicyError> {
+    let mut stmt =
+        c.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

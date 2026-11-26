@@ -1,0 +1,677 @@
+//! Encrypted export and validated restore (Phase 1a Task 17).
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::{config_without_key, test_cipher, test_config, TEST_KEY};
+use pidroid_core::agent::{store_provider_key, Agent, AgentError, ProviderConfig};
+use pidroid_core::broker::capability::{Capability, Mode};
+use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::export::{self, ExportError, RestoreConfirm};
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::secrets::{ApiPreset, SecretStore, KEY_FILE, SECRETS_FILE};
+use test_support::{ScriptedServer, Step};
+
+const FIXTURE: &str = include_str!("fixtures/anthropic_hello.sse");
+/// Test passphrase only.
+const PASS: &str = "test-passphrase";
+/// A second secret's value; a test value, never a real key.
+const OTHER_VALUE: &str = "test-other-secret-value-5f3a9c";
+const FILE_TEXT: &str = "a distinctive note body 7c1e4b";
+const ALWAYS_ORIGIN: &str = "https://always.example.com";
+const HOUR_ORIGIN: &str = "https://hour.example.com";
+
+fn hello_script() -> Vec<Step> {
+    let mut steps: Vec<Step> = FIXTURE
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+async fn hello_server(turns: usize) -> ScriptedServer {
+    ScriptedServer::start(vec![(
+        "/v1/messages",
+        (0..turns).map(|_| hello_script()).collect(),
+    )])
+    .await
+}
+
+async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+/// Keeps scrypt cheap in tests (the default targets about a second per use).
+fn cheap_scrypt() {
+    export::debug_set_work_factor(Some(10));
+}
+
+fn net(origin: &str) -> Capability {
+    Capability::Net {
+        origin: origin.into(),
+    }
+}
+
+fn grant_spec(origin: &str, scope: GrantScope) -> GrantSpec {
+    GrantSpec {
+        capability: net(origin),
+        target: Target::Any,
+        mode: Mode::Allow,
+        scope,
+    }
+}
+
+/// A data directory with a finished turn, `/files/a.md`, an `Always` and a `OneHour` grant
+/// and two secrets, exported to `<tmp>/out.age` by the running agent. The agent is closed.
+struct Source {
+    tmp: tempfile::TempDir,
+    _server: ScriptedServer,
+}
+
+impl Source {
+    fn root(&self) -> PathBuf {
+        self.tmp.path().join("data")
+    }
+    fn archive(&self) -> PathBuf {
+        self.tmp.path().join("out.age")
+    }
+}
+
+async fn source() -> Source {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(1).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    std::fs::write(root.join("vfs/files/a.md"), FILE_TEXT).unwrap();
+    agent
+        .grants()
+        .set(grant_spec(ALWAYS_ORIGIN, GrantScope::Always))
+        .unwrap();
+    agent
+        .grants()
+        .set(grant_spec(HOUR_ORIGIN, GrantScope::OneHour))
+        .unwrap();
+    let other = ApiPreset::AnthropicMessages.binding(
+        "other",
+        vec!["https://other.example.com".into()],
+        None,
+    );
+    agent.secrets().set(other, OTHER_VALUE).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert!(summary.databases.contains(&"db/harness.db".to_string()));
+    assert!(summary.databases.contains(&"policy/policy.db".to_string()));
+    assert_eq!(summary.files, 1);
+    assert_eq!(summary.bytes, std::fs::metadata(&out).unwrap().len());
+    within("close", agent.close()).await.unwrap();
+    Source {
+        tmp,
+        _server: server,
+    }
+}
+
+/// Every file under `root` (relative path to contents).
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let t = e.file_type().unwrap();
+            if t.is_dir() {
+                walk(root, &e.path(), out);
+            } else {
+                let rel = e.path().strip_prefix(root).unwrap().to_path_buf();
+                let bytes = if t.is_symlink() {
+                    std::fs::read_link(e.path())
+                        .unwrap()
+                        .into_os_string()
+                        .into_encoded_bytes()
+                } else {
+                    std::fs::read(e.path()).unwrap()
+                };
+                out.insert(rel, bytes);
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+fn decrypt(archive: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(archive).unwrap();
+    let d = age::Decryptor::new(&bytes[..]).unwrap();
+    let id = age::scrypt::Identity::new(PASS.to_string().into());
+    let mut r = d
+        .decrypt(std::iter::once(&id as &dyn age::Identity))
+        .unwrap();
+    let mut out = vec![];
+    r.read_to_end(&mut out).unwrap();
+    out
+}
+
+fn encrypt(tar: &[u8], out: &Path) {
+    let mut r = age::scrypt::Recipient::new(PASS.to_string().into());
+    r.set_work_factor(10);
+    let e = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap();
+    let mut w = e.wrap_output(std::fs::File::create(out).unwrap()).unwrap();
+    std::io::Write::write_all(&mut w, tar).unwrap();
+    w.finish().unwrap();
+}
+
+/// The archive's entries: path, type and contents.
+fn entries(tar_bytes: &[u8]) -> Vec<(String, tar::EntryType, Vec<u8>)> {
+    let mut a = tar::Archive::new(tar_bytes);
+    a.entries()
+        .unwrap()
+        .map(|e| {
+            let mut e = e.unwrap();
+            let path = e.path().unwrap().to_string_lossy().into_owned();
+            let t = e.header().entry_type();
+            let mut data = vec![];
+            e.read_to_end(&mut data).unwrap();
+            (path, t, data)
+        })
+        .collect()
+}
+
+/// A raw header whose name is written byte for byte, unchecked.
+fn raw_header(name: &str, t: tar::EntryType, size: u64, link: Option<&str>) -> tar::Header {
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+    if let Some(l) = link {
+        h.as_old_mut().linkname[..l.len()].copy_from_slice(l.as_bytes());
+    }
+    h.set_entry_type(t);
+    h.set_size(size);
+    h.set_mode(0o644);
+    h.set_cksum();
+    h
+}
+
+/// Re-encrypts `src`'s archive to `out` with its entries passed through `edit` (which may
+/// change or drop each), then `extra` raw entries appended.
+fn rebuild(
+    src: &Path,
+    out: &Path,
+    mut edit: impl FnMut(&str, Vec<u8>) -> Option<Vec<u8>>,
+    extra: &[(tar::Header, Vec<u8>)],
+) {
+    let mut b = tar::Builder::new(Vec::new());
+    for (path, t, data) in entries(&decrypt(src)) {
+        let data = if t == tar::EntryType::Regular {
+            match edit(&path, data) {
+                Some(d) => d,
+                None => continue,
+            }
+        } else {
+            data
+        };
+        let mut h = raw_header(&path, t, data.len() as u64, None);
+        h.set_mode(if t.is_dir() { 0o755 } else { 0o644 });
+        h.set_cksum();
+        b.append(&h, &data[..]).unwrap();
+    }
+    for (h, data) in extra {
+        b.append(h, &data[..]).unwrap();
+    }
+    encrypt(&b.into_inner().unwrap(), out);
+}
+
+/// `policy.db` bytes changed by `sql`.
+fn edit_db(bytes: Vec<u8>, sql: &str) -> Vec<u8> {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("policy.db");
+    std::fs::write(&p, bytes).unwrap();
+    let c = rusqlite::Connection::open(&p).unwrap();
+    c.execute_batch(sql).unwrap();
+    drop(c);
+    std::fs::read(&p).unwrap()
+}
+
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn restore(root: &Path, archive: &Path) -> Result<export::RestoreSummary, ExportError> {
+    export::restore(root, archive, PASS, RestoreConfirm::Confirmed)
+}
+
+/// Asserts that `res` failed as `matches` and nothing under `root` changed.
+#[track_caller]
+fn assert_untouched(
+    what: &str,
+    root: &Path,
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    res: Result<export::RestoreSummary, ExportError>,
+    matches: impl Fn(&ExportError) -> bool,
+) {
+    match &res {
+        Err(e) if matches(e) => {}
+        other => panic!("{what}: unexpected {:?}", other.as_ref().map(|_| "Ok")),
+    }
+    assert!(&snapshot(root) == before, "{what}: files changed");
+    assert!(
+        !root.join(".restore-staging").exists(),
+        "{what}: staging left"
+    );
+    assert!(!root.join(".replaced").exists(), "{what}: .replaced left");
+}
+
+fn always_only(grants: &[pidroid_core::broker::Grant]) {
+    let caps: Vec<_> = grants.iter().map(|g| g.capability.clone()).collect();
+    assert_eq!(caps, vec![net(ALWAYS_ORIGIN)], "{grants:?}");
+    assert_eq!(grants[0].scope, GrantScope::Always);
+}
+
+#[tokio::test]
+async fn roundtrip() {
+    let src = source().await;
+    let dest = src.tmp.path().join("restored");
+    let summary = restore(&dest, &src.archive()).unwrap();
+    always_only(&summary.grants_restored);
+    assert_eq!(summary.files, 1);
+    assert!(summary.databases.contains(&"db/harness.db".to_string()));
+
+    assert!(!dest.join("keys").join(SECRETS_FILE).exists());
+    assert_eq!(
+        std::fs::read_to_string(dest.join("vfs/files/a.md")).unwrap(),
+        FILE_TEXT
+    );
+    {
+        let dir = DataDir::open(dest.clone()).unwrap();
+        let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+        let secrets = SecretStore::open(dir.secrets_file(), test_cipher(&dest), policy.clone());
+        assert!(secrets.list().unwrap().is_empty());
+        let kinds: Vec<_> = policy
+            .audit_tail(100)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.kind, r.detail))
+            .collect();
+        assert_eq!(
+            kinds[0],
+            (
+                "Restore".to_string(),
+                serde_json::json!({"grants_restored": 1})
+            )
+        );
+        assert!(kinds.iter().any(|(k, _)| k == "GrantSet"), "{kinds:?}");
+        assert!(kinds.iter().any(|(k, _)| k == "SecretChanged"), "{kinds:?}");
+    }
+
+    let server = hello_server(1).await;
+    let res = Agent::start(config_without_key(&dest, &server.origin())).await;
+    assert!(
+        matches!(&res, Err(AgentError::MissingSecret(n)) if n == "anthropic"),
+        "{:?}",
+        res.err()
+    );
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(
+        transcript,
+        vec![
+            ("user".to_string(), "hello".to_string()),
+            ("assistant".to_string(), "Hello there.".to_string())
+        ]
+    );
+    always_only(&agent.grants().list().unwrap());
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn export_is_encrypted() {
+    let src = source().await;
+    let bytes = std::fs::read(src.archive()).unwrap();
+    assert!(!contains(&bytes, b"SQLite format 3\0"));
+    assert!(!contains(&bytes, FILE_TEXT.as_bytes()));
+    // The plaintext does hold both.
+    let plain = decrypt(&src.archive());
+    assert!(contains(&plain, b"SQLite format 3\0"));
+    assert!(contains(&plain, FILE_TEXT.as_bytes()));
+}
+
+#[tokio::test]
+async fn bad_restores_change_nothing() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let dir = src.tmp.path();
+    let corrupt = |e: &ExportError| matches!(e, ExportError::Corrupt(_));
+    let unsafe_ = |e: &ExportError| matches!(e, ExportError::UnsafeArchive(_));
+
+    let res = export::restore(&root, &src.archive(), "wrong", RestoreConfirm::Confirmed);
+    assert_untouched("wrong passphrase", &root, &before, res, |e| {
+        matches!(e, ExportError::BadPassphrase)
+    });
+
+    let truncated = dir.join("truncated.age");
+    let bytes = std::fs::read(src.archive()).unwrap();
+    std::fs::write(&truncated, &bytes[..bytes.len() - 100]).unwrap();
+    assert_untouched(
+        "truncated",
+        &root,
+        &before,
+        restore(&root, &truncated),
+        corrupt,
+    );
+
+    let format2 = dir.join("format2.age");
+    rebuild(
+        &src.archive(),
+        &format2,
+        |p, d| {
+            Some(if p == "manifest.json" {
+                br#"{"format":2,"createdMs":1,"pidroidCore":"0.0.0"}"#.to_vec()
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched("format 2", &root, &before, restore(&root, &format2), |e| {
+        matches!(e, ExportError::UnsupportedFormat(2))
+    });
+
+    let unsafe_entries = [
+        (
+            "dotdot",
+            raw_header("../escape", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "dotdot inside",
+            raw_header("vfs/files/../../escape", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "absolute",
+            raw_header("/abs", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "symlink",
+            raw_header("vfs/files/l", tar::EntryType::Symlink, 0, Some("/etc")),
+        ),
+        (
+            "hard link",
+            raw_header(
+                "vfs/files/h",
+                tar::EntryType::Link,
+                0,
+                Some("db/harness.db"),
+            ),
+        ),
+        (
+            "outside roots",
+            raw_header("keys/secret.key", tar::EntryType::Regular, 1, None),
+        ),
+        (
+            "fifo",
+            raw_header("vfs/files/f", tar::EntryType::Fifo, 0, None),
+        ),
+    ];
+    for (what, h) in unsafe_entries {
+        let out = dir.join("unsafe.age");
+        let data = vec![b'x'; h.size().unwrap() as usize];
+        rebuild(&src.archive(), &out, |_, d| Some(d), &[(h, data)]);
+        assert_untouched(what, &root, &before, restore(&root, &out), unsafe_);
+    }
+
+    let crafted = [
+        (
+            "audit trigger",
+            "CREATE TRIGGER mint AFTER INSERT ON audit BEGIN \
+             INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
+             VALUES ('net:https://evil.example.com', '{\"kind\":\"any\"}', 'allow', 'always', 0); \
+             END;",
+        ),
+        ("extra view", "CREATE VIEW v AS SELECT 1;"),
+        ("version 99", "PRAGMA user_version = 99;"),
+    ];
+    for (what, sql) in crafted {
+        let out = dir.join("crafted.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(what, &root, &before, restore(&root, &out), corrupt);
+    }
+
+    let corrupt_db = dir.join("corrupt-db.age");
+    rebuild(
+        &src.archive(),
+        &corrupt_db,
+        |p, mut d| {
+            if p == "db/harness.db" {
+                let n = d.len();
+                d[n / 2..].fill(0xa5);
+            }
+            Some(d)
+        },
+        &[],
+    );
+    assert_untouched(
+        "corrupt harness.db",
+        &root,
+        &before,
+        restore(&root, &corrupt_db),
+        corrupt,
+    );
+}
+
+#[tokio::test]
+async fn other_version_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    for version in [1, 99] {
+        let out = src.tmp.path().join("version.age");
+        rebuild(
+            &src.archive(),
+            &out,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, &format!("PRAGMA user_version = {version};"))
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        let res = restore(&root, &out);
+        if let Err(ExportError::Corrupt(msg)) = &res {
+            assert!(msg.contains(&format!("version {version}")), "{msg}");
+        }
+        assert_untouched(&format!("version {version}"), &root, &before, res, |e| {
+            matches!(e, ExportError::Corrupt(_))
+        });
+    }
+}
+
+#[tokio::test]
+async fn interrupted_restore_rolled_back() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let res = export::debug_restore_interrupted(&root, &src.archive(), PASS, 1);
+    assert!(res.is_err());
+    assert!(!root.join("db").exists(), "db/ was moved away");
+    assert!(root.join(".replaced").exists());
+    assert!(root.join(".restore-staging").exists());
+
+    drop(DataDir::open(root.clone()).unwrap());
+    assert!(!root.join(".replaced").exists());
+    assert!(!root.join(".restore-staging").exists());
+    assert!(snapshot(&root) == before, "files changed");
+}
+
+#[tokio::test]
+async fn no_secrets_in_archive() {
+    let src = source().await;
+    let plain = decrypt(&src.archive());
+    let list = entries(&plain);
+    assert!(
+        list.iter().all(|(p, _, _)| !p.starts_with("keys")),
+        "{:?}",
+        list.iter().map(|e| &e.0).collect::<Vec<_>>()
+    );
+    assert!(!contains(&plain, OTHER_VALUE.as_bytes()));
+    assert!(!contains(&plain, TEST_KEY.as_bytes()));
+    for f in [SECRETS_FILE, KEY_FILE] {
+        let sealed = std::fs::read(src.root().join("keys").join(f)).unwrap();
+        assert!(sealed.len() >= 16, "{f}");
+        for w in sealed.windows(16) {
+            assert!(
+                !contains(&plain, w),
+                "a 16-byte window of {f} is in the archive"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn restore_keeps_device_secrets() {
+    let src = source().await;
+    let dest = src.tmp.path().join("device");
+    let cipher = test_cipher(&dest);
+    let provider = ProviderConfig::anthropic();
+    store_provider_key(&dest, cipher.clone(), &provider, "test-device-key").unwrap();
+    let sealed = std::fs::read(dest.join("keys").join(SECRETS_FILE)).unwrap();
+
+    restore(&dest, &src.archive()).unwrap();
+
+    assert_eq!(
+        std::fs::read(dest.join("keys").join(SECRETS_FILE)).unwrap(),
+        sealed
+    );
+    let dir = DataDir::open(dest.clone()).unwrap();
+    let policy = PolicyStore::open(&dir.policy_db()).unwrap();
+    let secrets = SecretStore::open(dir.secrets_file(), cipher, policy);
+    assert_eq!(secrets.list().unwrap(), vec![provider.binding().unwrap()]);
+}
+
+#[tokio::test]
+async fn export_skips_symlinks() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    drop(DataDir::open(root.clone()).unwrap());
+    std::fs::write(root.join("vfs/files/real.txt"), "real").unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", root.join("vfs/files/link")).unwrap();
+    std::os::unix::fs::symlink("/etc", root.join("vfs/extensions/dirlink")).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = export::export_dir(&root, &out, PASS).unwrap();
+    assert_eq!(summary.files, 1);
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(
+        names.contains(&"vfs/files/real.txt".to_string()),
+        "{names:?}"
+    );
+    assert!(names.iter().all(|n| !n.contains("link")), "{names:?}");
+}
+
+#[tokio::test]
+async fn inspect_shows_grants() {
+    let src = source().await;
+    let before_root = snapshot(&src.root());
+    let before_tmp = snapshot(src.tmp.path());
+    let summary = export::inspect_archive(&src.archive(), PASS).unwrap();
+    always_only(&summary.grants_restored);
+    assert_eq!(summary.files, 1);
+    assert!(snapshot(&src.root()) == before_root);
+    assert!(snapshot(src.tmp.path()) == before_tmp);
+}
+
+#[tokio::test]
+async fn restore_refused_while_running() {
+    let src = source().await;
+    let server = hello_server(1).await;
+    let agent = within(
+        "start",
+        Agent::start(test_config(&src.root(), &server.origin())),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        restore(&src.root(), &src.archive()),
+        Err(ExportError::Locked)
+    ));
+    assert!(matches!(
+        export::export_dir(&src.root(), &src.tmp.path().join("x.age"), PASS),
+        Err(ExportError::Locked)
+    ));
+    agent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_export_consistent() {
+    cheap_scrypt();
+    // The reply streams slowly, so exports run while Durable writes.
+    let mut slow: Vec<Step> = vec![];
+    for ev in FIXTURE.split_inclusive("\n\n") {
+        slow.push(Step::Chunk(ev.as_bytes().to_vec()));
+        slow.push(Step::Sleep(Duration::from_millis(150)));
+    }
+    slow.push(Step::End);
+    let server = ScriptedServer::start(vec![("/v1/messages", vec![slow])]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = std::sync::Arc::new(
+        within("start", Agent::start(test_config(&root, &server.origin())))
+            .await
+            .unwrap(),
+    );
+    let a = agent.clone();
+    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    let mut archives = vec![];
+    for i in 0..5 {
+        let out = tmp.path().join(format!("live{i}.age"));
+        within("export", agent.export(&out, PASS)).await.unwrap();
+        archives.push(out);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    within("turn", turn).await.unwrap().unwrap();
+    std::sync::Arc::try_unwrap(agent)
+        .ok()
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+
+    for (i, archive) in archives.iter().enumerate() {
+        let dest = tmp.path().join(format!("restored{i}"));
+        restore(&dest, archive).unwrap();
+        let c = rusqlite::Connection::open(dest.join("db/harness.db")).unwrap();
+        let ok: String = c
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ok, "ok");
+        drop(c);
+        let server = hello_server(1).await;
+        let agent = within("reopen", Agent::start(test_config(&dest, &server.origin())))
+            .await
+            .unwrap();
+        within("transcript", agent.transcript()).await.unwrap();
+        agent.close().await.unwrap();
+    }
+}

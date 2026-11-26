@@ -6,6 +6,7 @@ pub mod broker;
 pub mod datadir;
 pub mod diag;
 pub mod egress;
+pub mod export;
 pub mod gateway;
 #[cfg(target_os = "android")]
 mod jni;

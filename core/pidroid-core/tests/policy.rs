@@ -72,7 +72,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 1);
+    assert_eq!(v, 2);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -92,7 +92,7 @@ fn schema_reopens() {
 /// an error that says to delete the data directory. Nothing is changed.
 #[test]
 fn other_schema_versions_refused() {
-    for version in [2, 3, 4, 5, 99, -1] {
+    for version in [1, 3, 4, 5, 99, -1] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.db");
         let c = rusqlite::Connection::open(&path).unwrap();

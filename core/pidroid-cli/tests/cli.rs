@@ -144,3 +144,98 @@ async fn budget_and_usage() {
     );
     assert_eq!(server.requests().len(), 1, "usage sends no request");
 }
+
+/// Runs the CLI with `env` set and `stdin` piped in.
+async fn cli_with(env: Vec<(&'static str, String)>, stdin: &str, args: Vec<String>) -> Output {
+    let stdin = stdin.to_string();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+            .env_remove("PIDROID_PASSPHRASE")
+            .envs(env)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+/// `export`, then `restore` previewed (no `--yes`: nothing changes) and confirmed.
+#[tokio::test(flavor = "multi_thread")]
+async fn export_then_restore() {
+    let server = hello_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let dest = dir.path().join("dest");
+    let archive = dir.path().join("out.age").display().to_string();
+    let data = |d: &std::path::Path| vec!["--data".to_string(), d.display().to_string()];
+
+    let mut args = data(&src);
+    args.extend(["--origin-rewrite".into(), server.origin()]);
+    args.extend(["turn".into(), "hello".into()]);
+    assert!(cli("test-key", args).await.status.success());
+
+    let mut args = data(&src);
+    args.extend(["export".into(), archive.clone()]);
+    let pass = vec![("PIDROID_PASSPHRASE", "test-pass".to_string())];
+    let out = cli_with(pass, "", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(lines(&out)[0]["bytes"].as_u64().unwrap() > 0);
+
+    let mut args = data(&dest);
+    args.extend(["restore".into(), archive.clone()]);
+    let out = cli_with(vec![], "test-pass\n", args.clone()).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--yes"));
+    assert_eq!(lines(&out)[0]["grants"], json!([]));
+    assert!(!dest.exists(), "a preview changes nothing");
+
+    let out = cli_with(vec![], "wrong\n", {
+        let mut a = args.clone();
+        a.push("--yes".into());
+        a
+    })
+    .await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("wrong passphrase"));
+
+    args.push("--yes".into());
+    let out = cli_with(vec![], "test-pass\n", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(dest.join("db/harness.db").is_file());
+
+    let mut args = data(&dest);
+    args.extend(["--origin-rewrite".into(), server.origin(), "resume".into()]);
+    let out = cli("test-key", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        lines(&out),
+        vec![
+            json!({"role": "user", "text": "hello"}),
+            json!({"role": "assistant", "text": "Hello there."}),
+        ]
+    );
+}

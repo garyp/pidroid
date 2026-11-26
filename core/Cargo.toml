@@ -9,7 +9,7 @@ publish = false
 
 [workspace.dependencies]
 rquickjs = { version = "=0.14.0", features = ["parallel", "futures", "loader", "macro"] }
-rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits"] }
+rusqlite = { version = "=0.43.0", features = ["bundled", "hooks", "limits", "backup"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "http2"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "=1.0.12"
@@ -39,6 +39,8 @@ http-body-util = "=0.1.5"
 ignore = "=0.4.35"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
 notify = { version = "=8.2.2", default-features = false }
+age = "=0.12.1"
+tar = "=0.4.46"
 
 # QuickJS is C compiled by rquickjs-sys's build script, which follows the profile's opt-level.
 # Unoptimised, parsing and evaluating the 3.4 MB agent bundle takes ~1.8 s, close to the 2 s
