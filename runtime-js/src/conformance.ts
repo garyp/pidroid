@@ -294,7 +294,9 @@ export async function probeReadBinaryFile(path: string): Promise<number | string
  */
 export async function probeWriteFile(path: string, size: number, call?: string | null): Promise<string> {
   const bytes = new Uint8Array(size);
-  for (let i = 0; i < size; i++) bytes[i] = i & 255;
+  // One 256-byte period, then doubled in place: a 32 MiB fill stays well inside one CPU slice.
+  for (let i = 0; i < Math.min(size, 256); i++) bytes[i] = i;
+  for (let filled = 256; filled < size; filled *= 2) bytes.copyWithin(filled, 0, Math.min(filled, size - filled));
   const done = await new VfsExecutionEnv("/workspace", call ?? undefined).writeFile(path, bytes, BACKGROUND_CONTEXT);
   return done.ok ? "ok" : `${done.error.code}: ${done.error.message}`;
 }

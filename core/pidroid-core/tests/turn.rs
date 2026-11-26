@@ -2,11 +2,15 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{config_without_key, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
-use pidroid_core::runtime::RuntimeLimits;
+use pidroid_core::runtime::{
+    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits,
+};
 use pidroid_core::secrets::SecretError;
 use test_support::{ScriptedServer, Step};
 
@@ -277,6 +281,29 @@ async fn runtime_restart_counts() {
     assert_eq!(server.requests().len(), 2);
 }
 
+/// Lets the first runtime spawn through, then holds the next one until released: a restart
+/// is then deterministically under way (between closing the old runtime and booting the new).
+struct GatedFactory {
+    spawned: AtomicUsize,
+    /// Notified when the gated spawn starts waiting.
+    entered: tokio::sync::Notify,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl RuntimeFactory for GatedFactory {
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        if self.spawned.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.entered.notify_one();
+            let _ = self.release.lock().unwrap().recv();
+        }
+        QuickJsFactory.spawn(limits, host)
+    }
+}
+
 /// A caller dropped in the middle of a runtime restart must not leave a half-built runtime
 /// behind: the restart still finishes, the next call runs on the fresh runtime (it does not
 /// see the old one poisoned), and the interrupted turn then resumes once.
@@ -290,11 +317,15 @@ async fn restart_survives_cancelled_caller() {
     stalled.push(Step::Sleep(Duration::from_secs(600)));
     let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, hello_script()])]).await;
     let dir = tempfile::tempdir().unwrap();
-    let agent = std::sync::Arc::new(
-        within("start", Agent::start(config(dir.path(), &server)))
-            .await
-            .unwrap(),
-    );
+    let (release, gate) = mpsc::channel();
+    let factory = Arc::new(GatedFactory {
+        spawned: AtomicUsize::new(0),
+        entered: tokio::sync::Notify::new(),
+        release: Mutex::new(gate),
+    });
+    let mut cfg = config(dir.path(), &server);
+    cfg.runtime_factory = factory.clone();
+    let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
     let a = agent.clone();
     let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
     within("model request", async {
@@ -309,17 +340,22 @@ async fn restart_survives_cancelled_caller() {
     turn.abort();
     let _ = turn.await;
 
-    // The busy loop trips the 2 s CPU slice; the reboot then takes most of a second, so this
-    // drops the caller while the restart is under way.
-    let cancel_after = RuntimeLimits::default().cpu_slice + Duration::from_millis(300);
-    let res = tokio::time::timeout(cancel_after, agent.debug_poison_runtime()).await;
-    assert!(res.is_err(), "restart finished before the cancel: {res:?}");
+    // Drop the poisoning caller once its restart is blocked spawning the fresh runtime.
+    within("restart under way", async {
+        tokio::select! {
+            res = agent.debug_poison_runtime() => panic!("restart finished before the cancel: {res:?}"),
+            () = factory.entered.notified() => {}
+        }
+    })
+    .await;
+    release.send(()).unwrap();
 
     // Waits for the restart task, then runs on the fresh runtime.
     let restarts = within("restart_count", agent.restart_count())
         .await
         .expect("next call runs on the restarted runtime");
     assert!(restarts >= 1, "restart_count = {restarts}");
+    assert_eq!(factory.spawned.load(Ordering::SeqCst), 2, "one restart");
     within("resume", agent.resume()).await.unwrap();
     let transcript = within("transcript", agent.transcript()).await.unwrap();
     assert_eq!(
