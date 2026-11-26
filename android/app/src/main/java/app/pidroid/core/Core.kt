@@ -17,7 +17,8 @@ object Core {
 
     /**
      * Installs the core: [DebugHooks.beforeInit] (the debug build may start the in-app mock),
-     * then [Native.init] on the calling (main) thread. Cheap: one Keystore call, and the agent
+     * then [Native.init] on the calling (main) thread, then [DebugHooks.afterInit] (the debug
+     * build resumes a pending self-test). Cheap: one Keystore call, and the agent
      * boots in the background. Does nothing once the core is installed.
      */
     @Synchronized
@@ -31,6 +32,7 @@ object Core {
         val status = JSONObject(Native.init(config.toString(), HostBridge(app)))
         ready = status.optString("status") != "failed"
         Log.i(TAG, "core init: $status")
+        DebugHooks.afterInit(app)
     }
 
     fun dataDir(app: Application): File = File(app.filesDir, "pidroid")

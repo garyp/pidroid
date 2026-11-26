@@ -6,6 +6,8 @@
 //! the app can always show a result. Upcalls into Kotlin are in [`bridge`].
 
 mod bridge;
+#[cfg(feature = "test-hooks")]
+mod debug;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,6 +33,12 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(15);
 struct Core {
     rt: tokio::runtime::Runtime,
     app: Arc<App>,
+    /// The bridge the cipher and the app use; the self-tests probe the Keystore through it.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    bridge: Arc<AndroidBridge>,
+    /// The debug build's in-app mock provider, if init was given one.
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    mock_origin: Option<String>,
 }
 
 static CORE: OnceLock<Core> = OnceLock::new();
@@ -117,7 +125,15 @@ fn init(
         Ok(c) => c,
         Err(e) => return Ok(failed(&mut last_error, format!("init config: {e}"))),
     };
-    let bridge = Arc::new(AndroidBridge::new(env, host, WRAP_ALIAS)?);
+    let bridge = match AndroidBridge::new(env, host, WRAP_ALIAS) {
+        Ok(b) => Arc::new(b),
+        Err(e) => {
+            // Clear any pending exception, so the failure is reported in the JSON rather
+            // than thrown out of `Application.onCreate`.
+            env.exception_clear();
+            return Ok(failed(&mut last_error, format!("host bridge: {e}")));
+        }
+    };
     let keys = cfg.data_dir.join("keys");
     let cipher = match FileKeyCipher::open_or_create(&keys, bridge.as_ref()) {
         Ok(c) => c,
@@ -135,13 +151,13 @@ fn init(
     let mut agent = AgentConfig::new(cfg.data_dir, Arc::new(cipher));
     agent.close_timeout = CLOSE_TIMEOUT;
     agent.clock = Arc::new(SystemClock);
-    if let Some(to) = cfg.mock_origin {
+    if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start.
         agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];
         agent.retry_base_delay_ms = Some(100);
     }
     let paused = cfg.paused;
-    let app = App::new(AppConfig::new(agent, bridge));
+    let app = App::new(AppConfig::new(agent, bridge.clone()));
     let starting = app.clone();
     rt.spawn(async move { starting.start(paused).await });
     let status = if paused {
@@ -151,7 +167,13 @@ fn init(
     };
     let out = status_json(&app, &status);
     *last_error = None;
-    if CORE.set(Core { rt, app }).is_err() {
+    let core = Core {
+        rt,
+        app,
+        bridge,
+        mock_origin: cfg.mock_origin,
+    };
+    if CORE.set(core).is_err() {
         unreachable!("CORE is set only under INIT");
     }
     Ok(out)

@@ -105,3 +105,26 @@ Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust). A fresh install logs
 If the Keystore key is gone but the data stays (credentials cleared), init reports `failed` with
 an error naming the key file, and changes nothing. There is no migration before release: delete
 the app's data and start again.
+
+## Self-tests (debug build)
+
+The debug APK carries in-app self-tests (`src/debug/java/app/pidroid/debug/SelfTest.kt`), started
+by the deep link `pidroid-debug://selftest/<suite>` (`all` or a suite name) and reported to
+logcat under the tag `PidroidTest`: `PASS <name> (<ms> ms)`, `FAIL <name>: <reason>`,
+`SKIP <name>: <reason>`, `INFO <name>: <detail>`, and last
+`SELFTEST DONE passed=<n> failed=<m>`. They reach the core through
+`DebugNative.debugCall(op, json)` (`core/pidroid-core/src/jni/debug.rs`, `test-hooks` only), use
+the dummy key `test-key` against the in-app mock, and wrap with their own Keystore alias
+`pidroid-selftest-wrap`, never the app's.
+
+```sh
+scripts/emulator-selftest.sh core
+```
+
+builds the debug APK for x86_64, pushes it, creates a run.cloud emulator, launches the app, opens
+the deep link, prints the `PidroidTest` lines until `SELFTEST DONE` and deletes the emulator. It
+exits non-zero on any `FAIL` or after 25 minutes.
+
+Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_extension`,
+`storage_conformance` (33 passed), `env_conformance` (Durable's `ExecutionEnv` suite, the exec
+cases the only expected failures) and `turn_against_mock`.

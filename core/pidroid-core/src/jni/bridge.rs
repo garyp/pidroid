@@ -5,6 +5,8 @@
 //! point). `HostBridge` has no catch-all: a Java exception is cleared and converted here, in
 //! [`upcall`], and nowhere else (ruling Q14).
 
+use std::sync::Arc;
+
 use ::jni::objects::{JByteArray, JObject, JValue};
 use ::jni::refs::Global;
 use ::jni::{jni_sig, jni_str, Env, JavaVM};
@@ -18,7 +20,7 @@ pub const KEYSTORE_KIND: u8 = 1;
 
 pub struct AndroidBridge {
     vm: JavaVM,
-    bridge: Global<JObject<'static>>,
+    bridge: Arc<Global<JObject<'static>>>,
     /// The Keystore alias of the key that wraps the data key.
     alias: String,
 }
@@ -27,9 +29,20 @@ impl AndroidBridge {
     pub fn new(env: &mut Env, bridge: &JObject, alias: &str) -> ::jni::errors::Result<Self> {
         Ok(Self {
             vm: env.get_java_vm()?,
-            bridge: env.new_global_ref(bridge)?,
+            bridge: Arc::new(env.new_global_ref(bridge)?),
             alias: alias.to_string(),
         })
+    }
+
+    /// The same `HostBridge`, wrapping with Keystore key `alias` (the self-tests' probe
+    /// alias, ruling Q1).
+    #[cfg(feature = "test-hooks")]
+    pub fn with_alias(&self, alias: &str) -> Self {
+        Self {
+            vm: self.vm.clone(),
+            bridge: self.bridge.clone(),
+            alias: alias.to_string(),
+        }
     }
 
     /// Calls `byte[] method(String alias, byte[] input)` on the bridge and returns the result.
@@ -48,7 +61,7 @@ impl AndroidBridge {
             };
             let res = env
                 .call_method(
-                    &self.bridge,
+                    self.bridge.as_ref(),
                     name,
                     jni_sig!("(Ljava/lang/String;[B)[B"),
                     &[JValue::Object(&alias), JValue::Object(&arg)],
@@ -122,7 +135,7 @@ impl Platform for AndroidBridge {
         let ms = |v: Option<u64>| v.map_or(-1, |v| i64::try_from(v).unwrap_or(i64::MAX));
         let res = upcall(&self.vm, |env| {
             env.call_method(
-                &self.bridge,
+                self.bridge.as_ref(),
                 jni_str!("applyWake"),
                 jni_sig!("(ZJJ)V"),
                 &[

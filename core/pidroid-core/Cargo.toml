@@ -99,6 +99,10 @@ name = "env_conformance"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "storage_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "secrets"
 required-features = ["test-hooks"]
 

@@ -1,12 +1,9 @@
 //! Pi Durable's own storage conformance suite, run inside the embedded runtime against
-//! `SqliteStorage` over the locked-down host facade (Task 7).
+//! `SqliteStorage` over the locked-down host facade (Task 7). The runner is shared with the
+//! Android self-tests (`pidroid_core::conformance`).
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use pidroid_core::policy::PolicyStore;
-use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
-use pidroid_core::storage::SqliteHost;
+use pidroid_core::conformance::run_storage_conformance;
+use pidroid_core::datadir::DataDir;
 use serde_json::Value;
 
 const BUNDLE: &str = concat!(
@@ -14,26 +11,14 @@ const BUNDLE: &str = concat!(
     "/../../runtime-js/dist/conformance.mjs"
 );
 
-#[tokio::test]
-async fn durable_storage_conformance() {
-    let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
+fn bundle_source() -> String {
+    std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
         panic!("{BUNDLE}: {e}. Run `npm run build:conformance` in runtime-js first")
-    });
-    let dir = tempfile::tempdir().unwrap();
-    let limits = RuntimeLimits::default();
-    let policy = tempfile::tempdir().unwrap();
-    let audit = PolicyStore::open(&policy.path().join("policy.db")).unwrap();
-    let host = Arc::new(SqliteHost::new(dir.path().to_path_buf(), audit)).host_fns();
-    let rt = RuntimeHandle::spawn(limits, host).unwrap();
-    rt.load_module("conformance", source).await.unwrap();
-    let out = tokio::time::timeout(
-        Duration::from_secs(600),
-        rt.call("conformance", "runStorageConformance", "[]".into()),
-    )
-    .await
-    .expect("conformance did not finish within 600 s")
-    .unwrap();
-    let v: Value = serde_json::from_str(&out.json).unwrap();
+    })
+}
+
+/// Asserts a run passed: cases ran and none failed.
+fn assert_passed(v: &Value) {
     let passed = v["passed"].as_u64().expect("passed count");
     let failed = v["failed"].as_array().expect("failed list");
     for f in failed {
@@ -46,6 +31,37 @@ async fn durable_storage_conformance() {
         "{} conformance case(s) failed",
         failed.len()
     );
+}
+
+#[tokio::test]
+async fn durable_storage_conformance() {
+    let dir = tempfile::tempdir().unwrap();
+    let v = run_storage_conformance(dir.path(), bundle_source())
+        .await
+        .unwrap();
+    assert_passed(&v);
+    assert!(
+        dir.path().join("policy/policy.db").exists(),
+        "denials are audited to the directory's own policy.db"
+    );
+}
+
+/// The run holds the data directory's lock (1a carry-over, Q13): a directory another holder
+/// has open is refused, and once it is released a run succeeds and releases it again.
+#[tokio::test]
+async fn storage_policy_db_is_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = DataDir::open(dir.path().to_path_buf()).unwrap();
+    let err = run_storage_conformance(dir.path(), bundle_source())
+        .await
+        .unwrap_err();
+    assert!(err.contains("locked"), "{err}");
+    drop(guard);
+    let v = run_storage_conformance(dir.path(), bundle_source())
+        .await
+        .unwrap();
+    assert_passed(&v);
+    DataDir::open(dir.path().to_path_buf()).expect("the run released the lock");
 }
 
 /// The newest mtime of any file under `dir`.

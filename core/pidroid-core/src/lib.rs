@@ -4,6 +4,8 @@ pub mod agent;
 pub mod app;
 pub mod boundary;
 pub mod broker;
+#[cfg(feature = "test-hooks")]
+pub mod conformance;
 pub mod datadir;
 pub mod diag;
 pub mod egress;

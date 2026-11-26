@@ -1,0 +1,241 @@
+//! Debug build only (`test-hooks`): `app.pidroid.debug.DebugNative.debugCall(op, json)`, the
+//! self-tests' way into the core. JSON in, JSON out; a failure is `{"error"}`, never thrown.
+//! Later tasks add their ops to [`call`].
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ::jni::objects::{JObject, JString};
+use ::jni::EnvUnowned;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{entry, error_json, status_json, Core, CORE};
+use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
+use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
+use crate::broker::{GrantScope, GrantSpec, Target};
+use crate::conformance;
+use crate::runtime::Message;
+use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
+
+/// The Keystore alias the self-tests wrap with; never the app's `pidroid-secrets-wrap-v1` (Q1).
+const PROBE_ALIAS: &str = "pidroid-selftest-wrap";
+/// The provider key of every self-test: never a real key.
+const TEST_KEY: &str = "test-key";
+
+/// `String debugCall(String op, String json)`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_debug_DebugNative_debugCall<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    op: JString<'caller>,
+    args: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let op = op.try_to_string(env)?;
+        let args = args.try_to_string(env)?;
+        let out = serde_json::from_str::<Value>(&args)
+            .map_err(|e| format!("{op}: bad arguments: {e}"))
+            .and_then(|args| call(&op, args));
+        Ok(match out {
+            Ok(v) => v.to_string(),
+            Err(e) => error_json(e),
+        })
+    })
+}
+
+fn core() -> Result<&'static Core, String> {
+    CORE.get()
+        .ok_or_else(|| "the core is not initialized".to_string())
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(op: &str, args: Value) -> Result<T, String> {
+    serde_json::from_value(args).map_err(|e| format!("{op}: bad arguments: {e}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirArgs {
+    dir: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StorageArgs {
+    dir: PathBuf,
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceArgs {
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnArgs {
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantArgs {
+    capability: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VfsArgs {
+    #[serde(rename = "fn")]
+    name: String,
+    args: Value,
+}
+
+fn call(op: &str, args: Value) -> Result<Value, String> {
+    match op {
+        "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
+        "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),
+        "storageConformance" => {
+            let a: StorageArgs = parse(op, args)?;
+            core()?
+                .rt
+                .block_on(conformance::run_storage_conformance(&a.dir, a.source))
+        }
+        "envConformance" => env_conformance(core()?, &parse::<SourceArgs>(op, args)?.source),
+        "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
+        "status" => {
+            let core = core()?;
+            serde_json::from_str(&status_json(&core.app, &core.app.status()))
+                .map_err(|e| e.to_string())
+        }
+        "grantAlways" => grant_always(core()?, parse(op, args)?),
+        "vfs" => vfs(core()?, parse(op, args)?),
+        _ => Err(format!("unknown op {op:?}")),
+    }
+}
+
+/// Opens (or creates) a key file in `dir` wrapped by the probe alias, seals a value, opens
+/// the key file again with a new cipher and opens the value with it. Returns the key file's
+/// wrapper kind byte.
+fn keystore_probe(dir: &Path) -> Result<Value, String> {
+    let bridge = core()?.bridge.with_alias(PROBE_ALIAS);
+    let plain = b"pidroid self-test value";
+    let aad = b"selftest";
+    let sealed = FileKeyCipher::open_or_create(dir, &bridge)
+        .and_then(|c| c.seal(plain, aad))
+        .map_err(|e| e.to_string())?;
+    let opened = FileKeyCipher::open_or_create(dir, &bridge)
+        .and_then(|c| c.open(&sealed, aad))
+        .map_err(|e| e.to_string())?;
+    if opened.as_slice() != plain {
+        return Err("the reopened cipher opened a different value".into());
+    }
+    let path = dir.join(KEY_FILE);
+    let head = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let kind = head
+        .get(1)
+        .ok_or_else(|| format!("{}: too short", path.display()))?;
+    Ok(json!({ "kind": kind, "reopened": true }))
+}
+
+/// Durable's env suite in a fresh test-hooks agent in `$TMPDIR/selftest/env` (the app sets
+/// TMPDIR to its cache directory), checked with [`conformance::check_env_result`]. That agent
+/// has a plain (kind 0) key: it is scratch, and it never touches the app's data directory.
+fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
+    let dir = std::env::temp_dir().join("selftest/env");
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    let cipher: Arc<dyn SecretCipher> = Arc::new(
+        FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
+    );
+    let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+    if let Some(to) = &core.mock_origin {
+        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+    }
+    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+    core.rt.block_on(async {
+        let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+        let result = conformance::run_env_conformance(&agent, source).await;
+        if let Err(e) = agent.close().await {
+            log::warn!("selftest env agent close: {e}");
+        }
+        let v = result?;
+        let counts = json!({
+            "generated": v["generated"].as_array().map_or(0, Vec::len),
+            "passed": v["passed"].as_array().map_or(0, Vec::len),
+            "expectedFailures": v["expectedFailures"],
+            "skipped": v["skipped"],
+            "failed": v["failed"],
+        });
+        match conformance::check_env_result(&v) {
+            Ok(summary) => Ok(json!({ "summary": summary, "result": counts })),
+            Err(e) => Ok(json!({ "error": e, "result": counts })),
+        }
+    })
+}
+
+/// `App::submit(text)`, then the transcript: `{"outcome", "transcript": [[role, text]]}`.
+fn turn(core: &Core, text: &str) -> Result<Value, String> {
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+    let request_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    core.rt.block_on(async {
+        let outcome = match core.app.submit(text, &request_id).await {
+            Ok(SubmitOutcome::Answered) => "answered",
+            Ok(SubmitOutcome::Parked) => "parked",
+            Err(e) => return Err(e.to_string()),
+        };
+        let transcript = core
+            .app
+            .with_agent(async |agent: &Agent| agent.transcript().await)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(json!({ "outcome": outcome, "transcript": transcript }))
+    })
+}
+
+/// An allow grant of `capability` with scope `Always` and target `FsPrefix(path)` (Q8).
+fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
+    let capability = match parse_capability(&a.capability) {
+        Ok(ParsedCapability::Capability(c)) => c,
+        Ok(ParsedCapability::CoreOnly(c)) => return Err(format!("{c} is not grantable")),
+        Err(e) => return Err(e.to_string()),
+    };
+    let spec = GrantSpec {
+        capability,
+        target: Target::FsPrefix(a.path),
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    };
+    let id = core
+        .rt
+        .block_on(core.app.grant(spec))
+        .map_err(|e| e.to_string())?;
+    Ok(json!({ "id": id }))
+}
+
+/// Host function `fn` of the running agent, called with `args` as JS would:
+/// `{"ok": <result>}`, or `{"error": "<Code>: <detail>"}` for the error JS would see.
+fn vfs(core: &Core, a: VfsArgs) -> Result<Value, String> {
+    let msg = Message::json(a.args.to_string());
+    let name = a.name;
+    let out = core
+        .rt
+        .block_on(
+            core.app
+                .with_agent(async |agent: &Agent| agent.debug_host_call(&name, msg).await),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(match out {
+        Ok(m) => {
+            json!({ "ok": serde_json::from_str::<Value>(&m.json).unwrap_or(Value::String(m.json)) })
+        }
+        Err(e) => json!({ "error": e }),
+    })
+}

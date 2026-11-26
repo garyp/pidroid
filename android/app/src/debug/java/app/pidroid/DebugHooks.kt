@@ -3,21 +3,40 @@ package app.pidroid
 import android.app.Application
 import android.util.Log
 import app.pidroid.debug.MockServer
+import app.pidroid.debug.SelfTest
+import java.io.IOException
 
 /** Debug-build hooks around the core's init. */
 object DebugHooks {
     private var mock: MockServer? = null
 
+    /** Why the in-app mock is not running, or null when it is. */
+    @Volatile
+    var mockError: String? = null
+        private set
+
     /**
      * Starts the in-app mock provider and returns its origin, so the debug build never talks to
-     * the real API: its turns are answered with the `anthropic_hello.sse` fixture.
+     * the real API: its turns are answered with the `anthropic_hello.sse` fixture. If the mock
+     * cannot start (its port is taken), the origin is returned anyway, so the core still never
+     * reaches the real API; turns then fail, and [mockError] says why.
      */
     fun beforeInit(app: Application): String? {
-        val server = mock ?: run {
+        mock?.let { return it.origin }
+        return try {
             val sse = app.assets.open("anthropic_hello.sse").use { it.readBytes().decodeToString() }
-            MockServer(sse).start().also { mock = it }
+            val server = MockServer(sse).start().also { mock = it }
+            Log.i("Pidroid", "debug: mock provider at ${server.origin}")
+            server.origin
+        } catch (e: IOException) {
+            mockError = "mock provider did not start on 127.0.0.1:${MockServer.PORT}: $e"
+            Log.e("Pidroid", "debug: $mockError")
+            "http://127.0.0.1:${MockServer.PORT}"
         }
-        Log.i("Pidroid", "debug: mock provider at ${server.origin}")
-        return server.origin
+    }
+
+    /** After init: resumes a self-test that ended its process (`filesDir/selftest/pending.json`). */
+    fun afterInit(app: Application) {
+        SelfTest.resumePending(app)
     }
 }
