@@ -11,8 +11,8 @@ use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{
-    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
-    Target,
+    ApprovalAnswer, ApprovalChannel, Broker, BrokerError, GrantScope, GrantSpec, PendingApproval,
+    SystemClock, Target,
 };
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::policy::PolicyStore;
@@ -91,6 +91,7 @@ fn the_card(pending: &[PendingApproval]) -> PendingApproval {
     );
     assert_eq!(p.description, "Write files at /files/notes.md");
     assert_eq!(p.tool, "write");
+    assert!(p.once_allowed);
     p
 }
 
@@ -393,9 +394,9 @@ async fn channel_outliving_agent_releases_runtime() {
         Err(DataDirError::Locked)
     ));
     drop(channel);
-    // The runtime thread's host functions (which hold the broker too) may exit a moment after
-    // the SQLite host is released.
-    within("unlocked once the channel is gone", async {
+    // The lock's remaining holders, the egress I/O thread and the runtime actor's host
+    // table, are dropped when their threads exit, a moment after the SQLite host is released.
+    let unlocked = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             match DataDir::open(dir.path().to_path_buf()) {
                 Err(DataDirError::Locked) => tokio::time::sleep(Duration::from_millis(10)).await,
@@ -404,6 +405,10 @@ async fn channel_outliving_agent_releases_runtime() {
         }
     })
     .await;
+    assert!(
+        unlocked.is_ok(),
+        "still locked 5 s after the channel is gone"
+    );
 
     let agent = restart(dir.path(), || test_config(dir.path(), &origin)).await;
     let wake = within("resume", agent.resume()).await.unwrap();
@@ -564,12 +569,17 @@ async fn broker_check_invalid_and_nested() {
     let agent = start(dir.path(), &server).await;
     let write = json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"});
 
-    let v = broker_check(
-        &agent,
-        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "core"}], "nested": false}),
-    )
-    .await;
-    assert_eq!(v["verdict"], "invalid", "{v}");
+    for core in [
+        json!({"kind": "core"}),
+        json!({"kind": "core", "name": "grants"}),
+    ] {
+        let v = broker_check(
+            &agent,
+            json!({"taskId": "t1", "tool": "x", "requests": [core], "nested": false}),
+        )
+        .await;
+        assert_eq!(v["verdict"], "invalid", "{v}");
+    }
     let v = broker_check(
         &agent,
         json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "fs", "mount": "/files", "op": "write", "path": "../a"}], "nested": false}),
@@ -703,6 +713,18 @@ async fn request_grant_flow() {
         card.request.capability().to_string(),
         format!("net:{origin}")
     );
+    // A lease would end with this call, unused: the card takes no `Allow(Once)`.
+    assert!(!card.once_allowed);
+    let err = agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BrokerError::OnceNotAllowed(ref id) if *id == card.id.0),
+        "{err}"
+    );
+    assert_eq!(agent.approvals().pending().unwrap().len(), 1);
 
     agent
         .approvals()
@@ -782,27 +804,78 @@ async fn no_host_fn_answers_approvals() {
     }
 }
 
-/// The card's tool name and the agent's text refuse control and Unicode format (Cf, such as
-/// bidi overrides and zero-width) characters; nothing is created.
+/// The card's tool name refuses control, format (Cf: bidi overrides, zero-width) and line
+/// or paragraph separator characters, and so do capability fields shown on the card (a
+/// path). The agent's text has its line breaks and tabs turned into spaces and refuses the
+/// rest. A refusal creates nothing.
 #[tokio::test]
 async fn card_text_refuses_format_characters() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
     let write = json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"});
-    for (tool, says) in [
-        ("wri\u{202E}te", "ok"),
-        ("wri\u{200B}te", "ok"),
-        ("write", "fine\u{202E}txt.exe"),
-        ("write", "zero\u{200B}width"),
-        ("write", "line\nbreak"),
+    let bidi_path =
+        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a\u{202E}gpj.exe"});
+    for (tool, says, req) in [
+        ("wri\u{202E}te", "ok", &write),
+        ("wri\u{200B}te", "ok", &write),
+        ("wri\u{2028}te", "ok", &write),
+        ("write", "fine\u{202E}txt.exe", &write),
+        ("write", "zero\u{200B}width", &write),
+        ("write", "bell\u{7}", &write),
+        ("write", "ok", &bidi_path),
     ] {
         let v = broker_check(
             &agent,
-            json!({"taskId": "t1", "tool": tool, "requests": [write], "nested": false, "agentSays": says}),
+            json!({"taskId": "t1", "tool": tool, "requests": [req], "nested": false, "agentSays": says}),
         )
         .await;
         assert_eq!(v["verdict"], "invalid", "{tool:?} {says:?}: {v}");
     }
+    assert!(agent.approvals().pending().unwrap().is_empty());
+
+    let v = broker_check(
+        &agent,
+        json!({"taskId": "t2", "tool": "write", "requests": [write], "nested": false,
+               "agentSays": "line\nbreak\r\ttab\u{2028}ls\u{2029}ps"}),
+    )
+    .await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(
+        pending[0].agent_says.as_deref(),
+        Some("line break  tab ls ps")
+    );
+}
+
+/// `Deny(Once)` is an answer a `request_grant` card takes: the call is blocked.
+#[tokio::test]
+async fn request_grant_deny_once() {
+    let call = tool_use(
+        "request_grant",
+        json!({"capability": {"kind": "net", "origin": "https://docs.example"}, "reason": "docs"}),
+    );
+    let server = server(&call).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let outcome = within("submit", agent.submit("get the docs", "r1"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    agent
+        .approvals()
+        .answer(&pending[0].id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    let results = tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        results[0].contains("Denied by the user: net:https://docs.example"),
+        "{results:?}"
+    );
     assert!(agent.approvals().pending().unwrap().is_empty());
 }
