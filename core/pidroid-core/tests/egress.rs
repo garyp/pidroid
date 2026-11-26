@@ -1282,3 +1282,18 @@ async fn narrowed_binding_stops_at_dropped_origin() {
     assert_eq!(extra_key(&kept.requests()), vec!["extra-value"]);
     agent.close().await.unwrap();
 }
+
+/// `fetch_read` and `fetch_abort` take no buffers (fix round 1, Minor 4).
+#[tokio::test]
+async fn read_and_abort_refuse_buffers() {
+    let fns = host(&[], vec![], vec![]);
+    for name in ["fetch_read", "fetch_abort"] {
+        let err = fns[name](pidroid_core::runtime::Message {
+            json: json!({"id": 1}).to_string(),
+            bufs: vec![vec![1]],
+        })
+        .await
+        .unwrap_err();
+        assert!(err.starts_with("BadHandle:"), "{name}: {err}");
+    }
+}

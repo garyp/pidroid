@@ -17,7 +17,7 @@ use rquickjs::{
 };
 
 use super::cpu::ThreadCpuClock;
-use super::{HostFn, Message, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BYTES};
+use super::{HostFn, Message, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES};
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
 
@@ -497,18 +497,30 @@ fn limit_exceeded(ctx: &Ctx<'_>, bytes: usize) -> rquickjs::Error {
     Exception::throw_message(
         ctx,
         &format!(
-            "LimitExceeded: {bytes} bytes of buffers; one host call carries at most {MAX_CALL_BYTES}"
+            "LimitExceeded: {bytes} bytes of buffers; one message carries at most {MAX_CALL_BYTES}"
         ),
     )
 }
 
-/// Copies the bytes of each `Uint8Array` in `list` (any other element is a `TypeError`). Over
-/// [`MAX_CALL_BYTES`] in total, throws `LimitExceeded` before copying the rest.
+/// Copies the bytes of each `Uint8Array` in `list` (any other element is a `TypeError`). More
+/// than [`MAX_CALL_BUFS`] buffers, or over [`MAX_CALL_BYTES`] in total, throws `LimitExceeded`
+/// before copying (the rest).
 fn copy_bufs<'js>(ctx: &Ctx<'js>, list: &Array<'js>) -> rquickjs::Result<Vec<Vec<u8>>> {
-    let mut out = Vec::with_capacity(list.len());
+    // Not `Array::len`: JS sets `length` (up to 2^32 - 1), and that asserts an int. Nothing is
+    // allocated from it.
+    let count: f64 = list.as_object().get("length")?;
+    if !(0.0..=MAX_CALL_BUFS as f64).contains(&count) {
+        return Err(Exception::throw_message(
+            ctx,
+            &format!(
+                "LimitExceeded: {count} buffers; one host call carries at most {MAX_CALL_BUFS}"
+            ),
+        ));
+    }
+    let mut out = Vec::new();
     let mut total = 0usize;
-    for v in list.iter::<Value>() {
-        let v = v?;
+    for i in 0..count as usize {
+        let v: Value = list.get(i)?;
         let arr = v
             .as_object()
             .and_then(|o| TypedArray::<u8>::from_object(o.clone()).ok())
@@ -598,7 +610,7 @@ fn revive<'js>(
 /// `ArrayBuffer` into a `$buf` tag whose bytes it attaches. A top-level `undefined` encodes as
 /// `null`.
 fn encode_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Message> {
-    let bufs = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let bufs = Arc::new(Mutex::new(Attached::default()));
     let attached = bufs.clone();
     let replacer = Function::new(
         ctx.clone(),
@@ -619,15 +631,24 @@ fn encode_json<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Messa
         Some(s) => s.to_string()?,
         None => "null".to_string(),
     };
-    let bufs = std::mem::take(&mut *bufs.lock().unwrap_or_else(|e| e.into_inner()));
+    let bufs = std::mem::take(&mut bufs.lock().unwrap_or_else(|e| e.into_inner()).bufs);
     Ok(Message { json, bufs })
 }
 
+/// The buffers [`encode_json`] has attached, and their total size.
+#[derive(Default)]
+struct Attached {
+    bufs: Vec<Vec<u8>>,
+    bytes: usize,
+}
+
+/// Each reference to a buffer is attached (copied) on its own, so the running total of
+/// `attached` is checked before every copy: over [`MAX_CALL_BYTES`] throws `LimitExceeded`.
 fn replace<'js>(
     ctx: &Ctx<'js>,
     raw: Value<'js>,
     v: Value<'js>,
-    bufs: &Mutex<Vec<Vec<u8>>>,
+    attached: &Mutex<Attached>,
 ) -> rquickjs::Result<Value<'js>> {
     if raw.type_of() == rquickjs::Type::BigInt {
         let text = Coerced::<String>::from_js(ctx, raw)?.0;
@@ -638,18 +659,27 @@ fn replace<'js>(
     let Some(obj) = raw.as_object() else {
         return Ok(v);
     };
+    let mut attached = attached.lock().unwrap_or_else(|e| e.into_inner());
+    let mut attach = |bytes: &[u8]| -> rquickjs::Result<usize> {
+        let total = attached.bytes.saturating_add(bytes.len());
+        if total > MAX_CALL_BYTES {
+            return Err(limit_exceeded(ctx, total));
+        }
+        attached.bytes = total;
+        attached.bufs.push(bytes.to_vec());
+        Ok(attached.bufs.len() - 1)
+    };
     // SAFETY (both arms): the slice is copied before any JS runs again.
-    let bytes = if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
-        unsafe { arr.as_bytes() }.unwrap_or_default().to_vec()
+    let index = if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
+        attach(unsafe { arr.as_bytes() }.unwrap_or_default())?
     } else if let Some(buf) = rquickjs::ArrayBuffer::from_object(obj.clone()) {
-        unsafe { buf.as_bytes() }.unwrap_or_default().to_vec()
+        attach(unsafe { buf.as_bytes() }.unwrap_or_default())?
     } else {
         return Ok(v);
     };
-    let mut bufs = bufs.lock().unwrap_or_else(|e| e.into_inner());
-    bufs.push(bytes);
+    drop(attached);
     let o = Object::new(ctx.clone())?;
-    o.set(BUF_TAG, bufs.len() - 1)?;
+    o.set(BUF_TAG, index)?;
     Ok(o.into_value())
 }
 

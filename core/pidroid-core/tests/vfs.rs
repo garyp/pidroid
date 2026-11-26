@@ -1058,3 +1058,25 @@ async fn watch_under_a_once_grant_ends_on_its_first_wake() {
         "CapabilityRequired",
     );
 }
+
+/// Only `vfs_write` takes a buffer; the JSON-only ops refuse a request carrying one (fix round 1,
+/// Minor 4).
+#[tokio::test]
+async fn json_ops_refuse_buffers() {
+    let f = Fixture::new().await;
+    for name in ["vfs_info", "vfs_mkdir", "vfs_reader_read", "vfs_watch_next"] {
+        let err = f
+            .agent
+            .debug_host_call(
+                name,
+                Message {
+                    json: json!({"path": "/workspace/x", "id": 1, "offset": 0, "length": 1})
+                        .to_string(),
+                    bufs: vec![vec![1]],
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("BadHandle:"), "{name}: {err}");
+    }
+}

@@ -36,11 +36,11 @@
 //! |---|---|---|
 //! | `fetch_open` | `{method, url, headers: [[name, value]], body: {$buf} \| null, requestId}` | `{id, status, statusText, url, headers: [[name, value]]}` |
 //! | `fetch_read` | `{id}` | `{done, chunk: {$buf} \| null}` |
+//! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
 //!
 //! Bodies are attached buffers: the request body is one buffer of at most
 //! [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES) (the bridge refuses more), and each
-//! response chunk is one buffer.
-//! | `fetch_abort` | `{id}` or `{requestId}` | `{}` |
+//! response chunk is one buffer. `fetch_read` and `fetch_abort` refuse a request with buffers.
 //!
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
 //! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
@@ -77,7 +77,7 @@ use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
-use crate::runtime::{HostFn, Message};
+use crate::runtime::{refuse_bufs, HostFn, Message};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
@@ -380,8 +380,12 @@ impl Egress {
     pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
         let mut m: HashMap<String, HostFn> = HashMap::new();
         m.insert("fetch_open".into(), self.host_fn(Inner::open));
-        m.insert("fetch_read".into(), self.host_fn(Inner::read));
-        m.insert("fetch_abort".into(), self.host_fn(Inner::abort));
+        // Only `fetch_open` takes a buffer (the body); the others refuse any.
+        m.insert("fetch_read".into(), refuse_bufs(self.host_fn(Inner::read)));
+        m.insert(
+            "fetch_abort".into(),
+            refuse_bufs(self.host_fn(Inner::abort)),
+        );
         m
     }
 

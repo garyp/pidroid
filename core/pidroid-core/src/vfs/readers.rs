@@ -108,7 +108,8 @@ pub(super) fn read(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, Fs
         }
     }
     buf.truncate(filled);
-    Ok(bufs.attach(buf))
+    bufs.attach(buf)
+        .map_err(|e| FsError::invalid(e.to_string()))
 }
 
 pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {

@@ -11,6 +11,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::runtime::MAX_CALL_BYTES;
+
 pub const BUF_TAG: &str = "$buf";
 pub const BIGINT_TAG: &str = "$bigint";
 
@@ -28,7 +30,14 @@ pub fn buf_index(v: &Value) -> Option<usize> {
 pub struct Bufs {
     inbound: Vec<Option<Vec<u8>>>,
     outbound: Vec<Vec<u8>>,
+    /// Total bytes of `outbound`.
+    outbound_bytes: usize,
 }
+
+/// Attaching would put more than [`MAX_CALL_BYTES`] on one message.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("LimitExceeded: {0} bytes of buffers; one message carries at most {MAX_CALL_BYTES}")]
+pub struct LimitExceeded(pub usize);
 
 impl Bufs {
     /// The buffers a message carried in; nothing attached yet.
@@ -36,6 +45,7 @@ impl Bufs {
         Self {
             inbound: inbound.into_iter().map(Some).collect(),
             outbound: Vec::new(),
+            outbound_bytes: 0,
         }
     }
 
@@ -44,10 +54,19 @@ impl Bufs {
         self.inbound.get_mut(buf_index(v)?)?.take()
     }
 
-    /// Attaches `bytes` to the reply and returns its `{"$buf": i}` tag.
-    pub fn attach(&mut self, bytes: Vec<u8>) -> Value {
-        self.outbound.push(bytes);
-        tagged(BUF_TAG, Value::from(self.outbound.len() - 1))
+    /// Attaches `bytes` to the reply and returns its `{"$buf": i}` tag. Refuses (before copying
+    /// a borrowed slice) once the reply's buffers would exceed [`MAX_CALL_BYTES`] in total.
+    pub fn attach<B>(&mut self, bytes: B) -> Result<Value, LimitExceeded>
+    where
+        B: AsRef<[u8]> + Into<Vec<u8>>,
+    {
+        let total = self.outbound_bytes.saturating_add(bytes.as_ref().len());
+        if total > MAX_CALL_BYTES {
+            return Err(LimitExceeded(total));
+        }
+        self.outbound_bytes = total;
+        self.outbound.push(bytes.into());
+        Ok(tagged(BUF_TAG, Value::from(self.outbound.len() - 1)))
     }
 
     /// The buffers attached to the reply, in tag order.
@@ -93,8 +112,21 @@ mod tests {
         assert_eq!(b.take(&json!({"$buf": 1})), Some(vec![]));
         assert_eq!(b.take(&json!({"$buf": 1})), None);
         assert_eq!(b.take(&json!({"$buf": 0})), Some(vec![0, 255]));
-        assert_eq!(b.attach(vec![9]), json!({"$buf": 0}));
+        assert_eq!(b.attach(vec![9]), Ok(json!({"$buf": 0})));
         assert_eq!(b.into_outbound(), vec![vec![9]]);
+    }
+
+    #[test]
+    fn attach_is_capped() {
+        let mut b = Bufs::default();
+        assert_eq!(
+            b.attach(vec![0; MAX_CALL_BYTES - 1]),
+            Ok(json!({"$buf": 0}))
+        );
+        assert_eq!(b.attach(&[1u8][..]), Ok(json!({"$buf": 1})));
+        assert_eq!(b.attach(&[2u8][..]), Err(LimitExceeded(MAX_CALL_BYTES + 1)));
+        assert_eq!(b.attach(Vec::new()), Ok(json!({"$buf": 2})));
+        assert_eq!(b.into_outbound().len(), 3);
     }
 
     #[test]

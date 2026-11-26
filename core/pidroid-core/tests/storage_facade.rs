@@ -364,3 +364,53 @@ async fn blob_roundtrip() {
         "{err}"
     );
 }
+
+/// Blobs attached to one result are capped at `MAX_CALL_BYTES` while the result is built
+/// (fix round 1, Minor 3); host functions without blob parameters refuse buffers (Minor 4).
+#[tokio::test]
+async fn result_blobs_capped_and_json_ops_refuse_buffers() {
+    let db = Db::new();
+    let h = db.open("c.db").await;
+    db.call("sql_exec", json!({"handle": h, "sql": "CREATE TABLE t(b)"}))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        db.call_bufs(
+            "sql_run",
+            json!({"handle": h, "sql": "INSERT INTO t VALUES (?)", "params": [{"$buf": 0}]}),
+            vec![vec![7; 12 << 20]],
+        )
+        .await
+        .unwrap();
+    }
+    let err = db
+        .call_bufs(
+            "sql_all",
+            json!({"handle": h, "sql": "SELECT b FROM t"}),
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("LimitExceeded:"), "{err}");
+    let (rows, bufs) = db
+        .call_bufs(
+            "sql_all",
+            json!({"handle": h, "sql": "SELECT b FROM t LIMIT 2"}),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(bufs.len(), 2);
+    for name in ["sql_open", "sql_exec", "sql_begin", "sql_close"] {
+        let err = db
+            .call_bufs(
+                name,
+                json!({"handle": h, "name": "d.db", "sql": "SELECT 1"}),
+                vec![vec![1]],
+            )
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("BadHandle:"), "{name}: {err}");
+    }
+}

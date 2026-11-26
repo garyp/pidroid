@@ -46,7 +46,7 @@ use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::vfs::{Vfs, WatchBackend};
 
-/// The agent bundle, embedded at build time (`build.rs` checks it exists).
+/// The agent bundle, embedded at build time from the checked copy `build.rs` writes to `OUT_DIR`.
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 
 /// Durable's database, opened by the SQLite facade in [`DataDir::db_dir`].

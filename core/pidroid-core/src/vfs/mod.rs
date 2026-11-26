@@ -31,7 +31,7 @@ use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
 use crate::broker::Broker;
 use crate::datadir::DataDir;
-use crate::runtime::{HostFn, HostTable, Message};
+use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
@@ -152,13 +152,19 @@ impl Vfs {
     /// The `vfs_*` host functions.
     pub fn host_fns(self: Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
-        // The two byte paths take or attach buffers; every other op is JSON only.
+        // The two byte paths take or attach buffers; every other op is JSON only and refuses
+        // a request that carries any.
         t.insert("vfs_write".to_string(), self.host_fn(ops::write));
-        t.insert("vfs_reader_read".to_string(), self.host_fn(readers::read));
+        t.insert(
+            "vfs_reader_read".to_string(),
+            refuse_bufs(self.host_fn(readers::read)),
+        );
         let mut add = |name: &str, op: fn(&Vfs, &Value) -> Result<Value, FsError>| {
             t.insert(
                 name.to_string(),
-                self.host_fn(move |vfs: &Vfs, args: &Value, _: &mut Bufs| op(vfs, args)),
+                refuse_bufs(
+                    self.host_fn(move |vfs: &Vfs, args: &Value, _: &mut Bufs| op(vfs, args)),
+                ),
             );
         };
         add("vfs_info", ops::info);
@@ -177,6 +183,7 @@ impl Vfs {
         add("vfs_reader_close", readers::close);
         add("vfs_watch", watch::watch);
         add("vfs_watch_stop", watch::stop);
+        // `json_host_fn`: refuses buffers too.
         t.insert("vfs_watch_next".to_string(), watch::next_fn(self.clone()));
         t
     }

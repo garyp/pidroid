@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use pidroid_core::boundary::Bufs;
 use pidroid_core::runtime::{
-    json_host_fn, HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits, MAX_CALL_BYTES,
+    json_host_fn, HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits, MAX_CALL_BUFS,
+    MAX_CALL_BYTES,
 };
 use serde_json::json;
 
@@ -268,8 +269,8 @@ fn buffer_tag_edge_cases_rust() {
     assert_eq!(b.take(&json!({"$buf": 0.5})), None);
     assert_eq!(b.take(&json!({"$buf": 0})), Some(vec![7]));
     assert_eq!(b.take(&json!({"$buf": 0})), None);
-    assert_eq!(b.attach(vec![1]), json!({"$buf": 0}));
-    assert_eq!(b.attach(vec![2]), json!({"$buf": 1}));
+    assert_eq!(b.attach(vec![1]), Ok(json!({"$buf": 0})));
+    assert_eq!(b.attach(vec![2]), Ok(json!({"$buf": 1})));
     assert_eq!(b.into_outbound(), vec![vec![1], vec![2]]);
 }
 
@@ -415,4 +416,68 @@ async fn json_host_fn_refuses_buffers() {
     )
     .await;
     assert!(v.as_str().unwrap().starts_with("BadHandle:"), "{v}");
+}
+
+/// JS picks the buffer list's `length`; it never sizes an allocation, and more than
+/// `MAX_CALL_BUFS` buffers are refused before any is read (fix round 1, Important 1).
+#[tokio::test]
+async fn huge_buffer_list_refused() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let count: HostFn = Arc::new(move |m: Message| {
+        c.fetch_add(1, Ordering::SeqCst);
+        let n = m.bufs.len();
+        async move { Ok(Message::json(n.to_string())) }.boxed()
+    });
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host(vec![("count", count)])).unwrap();
+    let v = run_json(
+        &rt,
+        &format!(
+            r#"const msg = async (f) => {{ try {{ await f(); return "ok" }} catch (e) {{ return e.message }} }};
+               const sparse = (n) => {{ const a = []; a.length = n; return a }};
+               const many = (n) => Array.from({{ length: n }}, () => new Uint8Array(1));
+               return {{
+                 int: await msg(() => __host.count("null", sparse(2147483647))),
+                 big: await msg(() => __host.count("null", sparse(4294967295))),
+                 over: await msg(() => __host.count("null", many({max} + 1))),
+                 at: (await __host.count("null", many({max})))[0],
+               }};"#,
+            max = MAX_CALL_BUFS
+        ),
+    )
+    .await;
+    for k in ["int", "big", "over"] {
+        assert!(
+            v[k].as_str().unwrap().starts_with("LimitExceeded:"),
+            "{k}: {v}"
+        );
+    }
+    assert_eq!(v["at"], json!(MAX_CALL_BUFS.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// Each reference to a buffer in a call result is a copy, so the total is capped as it is
+/// built (fix round 1, Important 2).
+#[tokio::test]
+async fn call_result_buffers_capped() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        r#"const b = new Uint8Array(16 << 20);
+           export const two = () => [b, b];
+           export const three = () => [b, b, new Uint8Array(1)];
+           export const many = () => Array(10000).fill(new Uint8Array(32 << 20));"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    let out = rt.call("m", "two", "[]".into()).await.unwrap();
+    assert_eq!(out.buf_bytes(), MAX_CALL_BYTES);
+    for export in ["three", "many"] {
+        let err = rt.call("m", export, "[]".into()).await.unwrap_err();
+        assert!(
+            matches!(&err, RuntimeError::Js(m) if m.contains("LimitExceeded:")),
+            "{export}: {err:?}"
+        );
+    }
 }

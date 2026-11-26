@@ -87,6 +87,10 @@ impl From<&str> for Message {
 /// host call rejects `LimitExceeded` (without running the host function, for a request).
 pub const MAX_CALL_BYTES: usize = 32 << 20;
 
+/// Most buffers JS may attach to one host call. Over it, the call rejects `LimitExceeded`
+/// before any buffer is read.
+pub const MAX_CALL_BUFS: usize = 1024;
+
 /// A host function exposed to JS as
 /// `globalThis.__host.<name>(json: string, bufs?: Uint8Array[]): Promise<[string, Uint8Array[]]>`.
 /// It takes and returns one [`Message`]; `Err(msg)` rejects with `new Error(msg)`.
@@ -99,6 +103,14 @@ where
     F: Fn(String) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<String, String>> + Send + 'static,
 {
+    refuse_bufs(Arc::new(move |m: Message| {
+        f(m.json).map(|r| r.map(Message::json)).boxed()
+    }))
+}
+
+/// `f`, refusing a request that carries buffers with `BadHandle` (its reply may still carry
+/// some). For host functions whose arguments hold no bytes.
+pub fn refuse_bufs(f: HostFn) -> HostFn {
     Arc::new(move |m: Message| {
         if !m.bufs.is_empty() {
             return futures::future::ready(Err(
@@ -106,7 +118,7 @@ where
             ))
             .boxed();
         }
-        f(m.json).map(|r| r.map(Message::json)).boxed()
+        f(m)
     })
 }
 

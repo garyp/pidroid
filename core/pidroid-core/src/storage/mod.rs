@@ -45,7 +45,7 @@ use serde_json::{json, Map, Value};
 use crate::boundary::{self, Bufs};
 use crate::datadir::DataDir;
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
-use crate::runtime::{HostFn, Message};
+use crate::runtime::{refuse_bufs, HostFn, Message};
 
 /// Longest SQL statement text.
 const MAX_SQL_LENGTH: i32 = 1024 * 1024;
@@ -68,6 +68,9 @@ pub enum StorageError {
     SqlError(String),
     #[error("BadHandle: {0}")]
     BadHandle(String),
+    /// A result's blobs would exceed [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES).
+    #[error("{0}")]
+    LimitExceeded(#[from] boundary::LimitExceeded),
 }
 
 impl From<rusqlite::Error> for StorageError {
@@ -129,19 +132,23 @@ impl SqliteHost {
     /// The `sql_*` host functions.
     pub fn host_fns(self: Arc<Self>) -> HashMap<String, HostFn> {
         let mut m: HashMap<String, HostFn> = HashMap::new();
-        m.insert("sql_open".into(), self.host_fn(|h, a, _| h.open(&a)));
+        // Only the statements with parameters or rows carry buffers; the rest refuse them.
+        m.insert(
+            "sql_open".into(),
+            refuse_bufs(self.host_fn(|h, a, _| h.open(&a))),
+        );
         m.insert(
             "sql_exec".into(),
-            self.host_fn(|h, a, _| {
+            refuse_bufs(self.host_fn(|h, a, _| {
                 let sql = str_arg(&a, "sql")?;
-                h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
-            }),
+                h.with_conn(&a, |c| Ok(c.execute_batch(sql).map(|_| json!({}))?))
+            })),
         );
         m.insert(
             "sql_run".into(),
             self.host_fn(|h, a, b| {
                 let (sql, params) = (str_arg(&a, "sql")?, params_arg(&a, b)?);
-                h.with_conn(&a, |c| run(c, sql, params).map(|_| json!({})))
+                h.with_conn(&a, |c| Ok(run(c, sql, params).map(|_| json!({}))?))
             }),
         );
         m.insert(
@@ -180,12 +187,15 @@ impl SqliteHost {
         ] {
             m.insert(
                 name.into(),
-                self.host_fn(move |h, a, _| {
-                    h.with_conn(&a, |c| c.execute_batch(sql).map(|_| json!({})))
-                }),
+                refuse_bufs(self.host_fn(move |h, a, _| {
+                    h.with_conn(&a, |c| Ok(c.execute_batch(sql).map(|_| json!({}))?))
+                })),
             );
         }
-        m.insert("sql_close".into(), self.host_fn(|h, a, _| h.close(&a)));
+        m.insert(
+            "sql_close".into(),
+            refuse_bufs(self.host_fn(|h, a, _| h.close(&a))),
+        );
         m
     }
 
@@ -281,18 +291,17 @@ impl SqliteHost {
     fn with_conn(
         &self,
         args: &Value,
-        op: impl FnOnce(&Connection) -> Result<Value, rusqlite::Error>,
+        op: impl FnOnce(&Connection) -> Result<Value, StorageError>,
     ) -> Result<Value, StorageError> {
         let conn = self.conn(handle_arg(args)?)?;
         let db = lock(&conn);
         db.denied.store(false, Ordering::Relaxed);
-        let res = op(&db.conn).map_err(|e| {
+        let res = op(&db.conn).map_err(|e| match e {
             // A denied function reports SQLITE_ERROR, not SQLITE_AUTH; the flag catches it.
-            if db.denied.load(Ordering::Relaxed) {
-                StorageError::SqlDenied(e.to_string())
-            } else {
-                e.into()
+            StorageError::SqlError(m) if db.denied.load(Ordering::Relaxed) => {
+                StorageError::SqlDenied(m)
             }
+            e => e,
         });
         if let Err(StorageError::SqlDenied(detail)) = &res {
             self.audit.record(AuditEvent {
@@ -404,16 +413,16 @@ fn to_sql(v: &Value, bufs: &mut Bufs) -> Result<SqlValue, StorageError> {
     })
 }
 
-fn to_json(v: ValueRef<'_>, bufs: &mut Bufs) -> Value {
-    match v {
+fn to_json(v: ValueRef<'_>, bufs: &mut Bufs) -> Result<Value, boundary::LimitExceeded> {
+    Ok(match v {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) if (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&i) => json!(i),
         ValueRef::Integer(i) => boundary::encode_bigint(i.to_string()),
         // SQLite stores no NaN; infinities have no JSON form and become null.
         ValueRef::Real(f) => json!(f),
         ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
-        ValueRef::Blob(b) => bufs.attach(b.to_vec()),
-    }
+        ValueRef::Blob(b) => bufs.attach(b)?,
+    })
 }
 
 /// Runs one statement to completion, discarding any rows (as `node:sqlite`'s `run` does).
@@ -432,7 +441,7 @@ fn query(
     params: Vec<SqlValue>,
     limit: Option<usize>,
     bufs: &mut Bufs,
-) -> Result<Vec<Value>, rusqlite::Error> {
+) -> Result<Vec<Value>, StorageError> {
     let mut stmt = c.prepare_cached(sql)?;
     let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
@@ -441,7 +450,7 @@ fn query(
         let Some(row) = rows.next()? else { break };
         let mut obj = Map::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
-            obj.insert(name.clone(), to_json(row.get_ref(i)?, bufs));
+            obj.insert(name.clone(), to_json(row.get_ref(i)?, bufs)?);
         }
         out.push(Value::Object(obj));
     }
