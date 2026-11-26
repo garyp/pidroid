@@ -39,7 +39,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 use futures::FutureExt;
 
@@ -53,8 +53,8 @@ use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
-    AgentRuntime, HostTable, Message, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits,
-    Trust,
+    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
+    RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
@@ -69,6 +69,8 @@ pub const HARNESS_DB: &str = "harness.db";
 const MODULE: &str = "agent";
 /// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default [`AgentConfig::close_timeout`].
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -164,6 +166,7 @@ impl AgentSecrets<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct AgentConfig {
     /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
     pub data_dir: PathBuf,
@@ -185,6 +188,9 @@ pub struct AgentConfig {
     pub clock: Arc<dyn Clock>,
     /// How long storage recovery waits before each of its attempts (default 1 s, 4 s, 16 s).
     pub storage_backoff: [Duration; 3],
+    /// How long [`Agent::close`] waits for the harness to close before it stops the runtime
+    /// anyway and returns [`AgentError::CloseTimeout`] (default 10 s).
+    pub close_timeout: Duration,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -208,6 +214,7 @@ impl AgentConfig {
             runtime_factory: Arc::new(QuickJsFactory),
             clock: Arc::new(SystemClock),
             storage_backoff: STORAGE_BACKOFF,
+            close_timeout: CLOSE_TIMEOUT,
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -232,6 +239,26 @@ pub enum SubmitOutcome {
 pub struct WakeState {
     pub active: bool,
     pub at_ms: Option<u64>,
+}
+
+impl WakeState {
+    /// Nothing runs and no sleep is due: the value before any report.
+    pub const IDLE: Self = Self {
+        active: false,
+        at_ms: None,
+    };
+
+    /// From the runtime's `{active, at}` (`at`: epoch ms, or `null` or absent).
+    fn from_js(v: &Value) -> Option<Self> {
+        let at_ms = match &v["at"] {
+            Value::Null => None,
+            at => Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64),
+        };
+        Some(Self {
+            active: v["active"].as_bool()?,
+            at_ms,
+        })
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -314,6 +341,10 @@ struct Settings {
     retry_base_delay_ms: Option<u32>,
     runtime_factory: Arc<dyn RuntimeFactory>,
     storage_backoff: [Duration; 3],
+    close_timeout: Duration,
+    /// The latest wake the runtime reported (`wake_changed`) or [`Agent::resume`] returned.
+    /// A hint from the untrusted runtime: it only steers scheduling.
+    wake: Arc<watch::Sender<WakeState>>,
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -395,6 +426,8 @@ impl Agent {
             retry_base_delay_ms: cfg.retry_base_delay_ms,
             runtime_factory: cfg.runtime_factory,
             storage_backoff: cfg.storage_backoff,
+            close_timeout: cfg.close_timeout,
+            wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -426,6 +459,13 @@ impl Agent {
     /// Where the agent's storage stands.
     pub fn state(&self) -> AgentState {
         self.settings.diag.state()
+    }
+
+    /// What the harness needs next, as the runtime last reported it (each Durable `onWake`)
+    /// or [`Agent::resume`] last returned; starts at [`WakeState::IDLE`]. A hint from the
+    /// untrusted runtime: use it only to schedule wakes.
+    pub fn wake_state(&self) -> watch::Receiver<WakeState> {
+        self.settings.wake.subscribe()
     }
 
     /// The newest `limit` Durable reports, newest first.
@@ -538,13 +578,10 @@ impl Agent {
     /// task left waits for a signal or a sleep more than 2 minutes away.
     pub async fn resume(&self) -> Result<WakeState, AgentError> {
         let v = self.call("resume", json!([])).await?;
-        let active = v["active"]
-            .as_bool()
-            .ok_or_else(|| AgentError::BadResult(format!("resume: {v}")))?;
-        Ok(WakeState {
-            active,
-            at_ms: v["at"].as_f64().map(|at| at.max(0.0) as u64),
-        })
+        let wake =
+            WakeState::from_js(&v).ok_or_else(|| AgentError::BadResult(format!("resume: {v}")))?;
+        self.settings.wake.send_replace(wake);
+        Ok(wake)
     }
 
     /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry.
@@ -577,6 +614,9 @@ impl Agent {
     /// the host services (rolling back any open transaction, aborting in-flight requests),
     /// then releases the data directory. On `Ok` another agent can open it at once.
     ///
+    /// The harness gets [`AgentConfig::close_timeout`] to close; past it the runtime is stopped
+    /// anyway (Durable is crash-safe) and the result is [`AgentError::CloseTimeout`].
+    ///
     /// Waits for a runtime restart in progress first. A runtime already discarded (poisoned,
     /// or closed by a failed restart) has no harness left to close. Every step runs even when
     /// an earlier one fails, and the first failure is returned; storage still in use then
@@ -588,16 +628,15 @@ impl Agent {
         self.recovery.abort();
         let _ = (&mut self.recovery).await;
         let mut p = self.parts.write().await;
+        let bound = self.settings.close_timeout;
         let closed = if p.sqlite.is_none() {
             Ok(())
         } else {
-            match tokio::time::timeout(SHUTDOWN_TIMEOUT, p.rt.call(MODULE, "close", "[]".into()))
-                .await
-            {
+            match tokio::time::timeout(bound, p.rt.call(MODULE, "close", "[]".into())).await {
                 Ok(Ok(_) | Err(RuntimeError::Poisoned)) => Ok(()),
                 Ok(Err(e)) => Err(e.into()),
                 Err(_) => Err(AgentError::CloseTimeout(format!(
-                    "harness did not close within {SHUTDOWN_TIMEOUT:?}"
+                    "harness did not close within {bound:?}"
                 ))),
             }
         };
@@ -849,6 +888,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(vfs.host_fns());
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
+    host.insert(
+        "wake_changed".into(),
+        wake_changed_fn(settings.wake.clone()),
+    );
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
@@ -911,6 +954,22 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
     Ok(parts)
+}
+
+/// Host function `wake_changed` `{active, at}` -> `{}`: the runtime's report of each Durable
+/// `onWake`, published to [`Agent::wake_state`].
+fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let wake = wake.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad wake_changed arguments: {e}"))?;
+            let state = WakeState::from_js(&v)
+                .ok_or("BadHandle: wake_changed needs {active: bool, at: number | null}")?;
+            wake.send_replace(state);
+            Ok("{}".to_string())
+        }
+    })
 }
 
 /// The JSON of a call result the agent expects no bytes in.

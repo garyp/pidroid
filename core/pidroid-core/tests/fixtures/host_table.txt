@@ -33,3 +33,4 @@ vfs_watch
 vfs_watch_next
 vfs_watch_stop
 vfs_write
+wake_changed

@@ -82,8 +82,10 @@ function armWakeTimer(at: number | undefined): void {
   }, Math.max(0, at - Date.now()));
 }
 
+/** Also reported to Rust (`wake_changed`), which schedules the process's wakes from it. */
 function onWake(wake: Wake): void {
   armWakeTimer(wake.at);
+  void hostCall("wake_changed", { active: wake.active, at: wake.at ?? null }).catch(() => {});
   for (const listener of [...wakeListeners]) listener(wake);
 }
 
@@ -310,8 +312,20 @@ export async function usage(): Promise<UsageState> {
   return harness.usage(BACKGROUND_CONTEXT);
 }
 
+/** Set by `debugHangClose`: the next `close()` never settles. */
+let hangClose = false;
+
+/** Test-only: makes the next `close()` await a promise that never settles (Rust's close timeout). */
+export function debugHangClose(): void {
+  hangClose = true;
+}
+
 /** Closes the harness and with it its storage. Later calls fail with "not booted"; a no-op when not booted. */
 export async function close(): Promise<void> {
+  if (hangClose) {
+    hangClose = false;
+    await new Promise<never>(() => {});
+  }
   const h = harness;
   harness = undefined;
   root = undefined;
