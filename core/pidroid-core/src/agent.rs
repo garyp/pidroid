@@ -22,6 +22,9 @@
 //!
 //! The agent opens the trusted [`PolicyStore`] (`policy/policy.db`) once at start; storage and
 //! egress of every runtime record their audit events there.
+//!
+//! Every request to an origin of the provider's binding is counted and capped per local day by
+//! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -34,9 +37,10 @@ use tokio::sync::RwLock;
 use futures::FutureExt;
 
 use crate::broker::capability::Defaults;
-use crate::broker::{Answered, ApprovalChannel, Broker, Deliver, GrantAdmin, SystemClock};
+use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmin, SystemClock};
 use crate::datadir::{DataDir, DataDirError};
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use crate::gateway::ModelBudget;
 use crate::policy::{Notice, PolicyError, PolicyStore};
 use crate::runtime::{
     AgentRuntime, HostTable, Message, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits,
@@ -161,6 +165,8 @@ pub struct AgentConfig {
     pub retry_base_delay_ms: Option<u32>,
     /// Makes the agent's runtimes (one at start, one after each discard).
     pub runtime_factory: Arc<dyn RuntimeFactory>,
+    /// Wall time and the local day, shared by the broker and the model budget.
+    pub clock: Arc<dyn Clock>,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -182,6 +188,7 @@ impl AgentConfig {
             limits: RuntimeLimits::default(),
             retry_base_delay_ms: None,
             runtime_factory: Arc::new(QuickJsFactory),
+            clock: Arc::new(SystemClock),
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -268,6 +275,8 @@ struct Settings {
     policy: Arc<PolicyStore>,
     /// The capability broker over `policy`; shared by every runtime's host functions.
     broker: Arc<Broker>,
+    /// The model budget over `policy`; shared by every runtime's egress.
+    budget: Arc<ModelBudget>,
     /// The sealed secrets in `policy`.
     secrets: SecretStore,
     /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
@@ -336,10 +345,12 @@ impl Agent {
             model_providers: vec![name.clone()],
             ..Defaults::default()
         };
-        let broker = Broker::new(policy.clone(), defaults, Arc::new(SystemClock));
+        let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
+        let budget = ModelBudget::new(policy.clone(), cfg.clock);
         let settings = Settings {
             policy,
             broker,
+            budget,
             secrets,
             egress_secrets: EgressSecrets::new(bindings),
             data_dir,
@@ -389,6 +400,17 @@ impl Agent {
             .boxed()
         });
         ApprovalChannel::with_delivery(self.settings.broker.clone(), deliver)
+    }
+
+    /// The model budget: today's counts and the caps. Changing the caps is for the trusted UI.
+    pub fn budget(&self) -> Arc<ModelBudget> {
+        self.settings.budget.clone()
+    }
+
+    /// Durable's `harness.usage()`: the session's spend, `{models: {"<provider>/<model>":
+    /// usage}, tools: {"<tool>": usage}}`.
+    pub async fn usage(&self) -> Result<Value, AgentError> {
+        self.call("usage", json!([])).await
     }
 
     /// The Inbox notices (refusals, budgets), oldest first.
@@ -662,6 +684,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         secrets: settings.egress_secrets.clone(),
         model_origin: Some(settings.provider.origin.clone()),
         origin_rewrites: settings.origin_rewrites.clone(),
+        budget: Some(settings.budget.clone()),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     let sqlite = Arc::new(SqliteHost::in_data_dir(

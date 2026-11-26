@@ -49,6 +49,12 @@
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
 //! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
 //!
+//! **The model budget** ([`ModelBudget`]). Every hop to an origin of a current binding marked
+//! as a provider's, whatever its method and path, is admitted by the budget just before it is
+//! sent (after every policy check), with its request body bytes; a refusal is
+//! `BudgetExceeded` and nothing is sent. The response bytes of such a hop are counted as
+//! `fetch_read` returns them.
+//!
 //! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
 //! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
 //!
@@ -80,6 +86,7 @@ pub use ssrf::{is_blocked, SsrfBlockedError};
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError};
+use crate::gateway::ModelBudget;
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 
@@ -132,6 +139,9 @@ pub enum EgressError {
     CapabilityRequired(String),
     #[error("CapabilityDenied: {0}")]
     CapabilityDenied(String),
+    /// The model budget refused a request to a provider origin.
+    #[error("BudgetExceeded: {0}")]
+    BudgetExceeded(String),
 }
 
 impl From<CapabilityError> for EgressError {
@@ -162,6 +172,8 @@ pub struct EgressConfig {
     pub header_timeout: Duration,
     /// Where egress, placeholder refusals and SSRF blocks are recorded.
     pub audit: Arc<dyn AuditSink>,
+    /// Counts and caps requests to provider origins. `None`: nothing is counted.
+    pub budget: Option<Arc<ModelBudget>>,
 }
 
 impl EgressConfig {
@@ -176,6 +188,7 @@ impl EgressConfig {
             dns_overrides: Vec::new(),
             header_timeout: Duration::from_secs(60),
             audit,
+            budget: None,
         }
     }
 }
@@ -260,8 +273,9 @@ impl EgressSecrets {
 }
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
-/// `send` is reached for authorized origins only.
-struct HopOrigin(String);
+/// `send` is reached for authorized origins only. `.1`: a provider's origin, metered by the
+/// model budget.
+struct HopOrigin(String, bool);
 
 /// The checked, immutable policy plus the client and open bodies.
 struct Inner {
@@ -273,6 +287,7 @@ struct Inner {
     client: reqwest::Client,
     header_timeout: Duration,
     audit: Arc<dyn AuditSink>,
+    budget: Option<Arc<ModelBudget>>,
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
@@ -285,6 +300,8 @@ struct OpenBody {
     resp: tokio::sync::Mutex<Option<reqwest::Response>>,
     /// Set to `true` by `fetch_abort`; cancels a read in progress.
     cancel: watch::Sender<bool>,
+    /// Counts the bytes read, for a response from a provider origin.
+    budget: Option<Arc<ModelBudget>>,
 }
 
 pub struct Egress {
@@ -360,6 +377,7 @@ impl Egress {
                 client,
                 header_timeout: cfg.header_timeout,
                 audit: cfg.audit,
+                budget: cfg.budget,
                 pending: Mutex::new(HashMap::new()),
                 bodies: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
@@ -608,6 +626,8 @@ impl Inner {
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
             EgressError::CapabilityDenied(format!("{origin}: {}", e.0))
         };
+        // Every origin of a provider's binding is metered, however it is authorized.
+        let metered = set.provider_of(&origin).is_some();
         let provider = (self.model_origin.as_deref() == Some(origin.as_str()))
             .then(|| set.provider_of(&origin))
             .flatten();
@@ -620,7 +640,7 @@ impl Inner {
             )
             .map_err(invalid)?;
             self.broker.authorize(&model, None, call)?;
-            return Ok(HopOrigin(origin));
+            return Ok(HopOrigin(origin, metered));
         }
         let net = CapabilityRequest::new(
             Capability::Net {
@@ -635,7 +655,7 @@ impl Inner {
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
             auths.push(self.broker.authorize(&net, None, call)?);
         }
-        Ok(HopOrigin(origin))
+        Ok(HopOrigin(origin, metered))
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -725,6 +745,7 @@ impl Inner {
 
         let mut redirects = 0;
         let resp = loop {
+            self.admit(&req, &origin)?;
             let resp = self.send(&req, &origin, cancelled.as_mut()).await?;
             let status = resp.status();
             let location = resp.headers().get(LOCATION).cloned();
@@ -776,6 +797,7 @@ impl Inner {
             Arc::new(OpenBody {
                 resp: tokio::sync::Mutex::new(Some(resp)),
                 cancel,
+                budget: self.budget.clone().filter(|_| origin.1),
             }),
         );
         Ok((result, Vec::new()))
@@ -804,6 +826,16 @@ impl Inner {
         }
         req.url = next;
         self.prepare_hop(req, auths, call)
+    }
+
+    /// Admits the hop to a metered origin with the model budget, counting its body.
+    fn admit(&self, req: &PreparedRequest, origin: &HopOrigin) -> Result<(), EgressError> {
+        match &self.budget {
+            Some(budget) if origin.1 => budget
+                .admit(req.body.as_ref().map_or(0, |b| b.len() as u64))
+                .map_err(|e| EgressError::BudgetExceeded(e.0)),
+            _ => Ok(()),
+        }
     }
 
     /// Sends one hop and waits for its response headers, at most `header_timeout` and until
@@ -900,10 +932,15 @@ impl Inner {
             _ = cancelled.wait_for(|c| *c) => Got::Cancelled,
         };
         match got {
-            Got::Chunk(Ok(Some(chunk))) => Ok((
-                json!({"done": false, "chunk": {"$buf": 0}}),
-                vec![chunk.to_vec()],
-            )),
+            Got::Chunk(Ok(Some(chunk))) => {
+                if let Some(budget) = &body.budget {
+                    budget.add_bytes(chunk.len() as u64);
+                }
+                Ok((
+                    json!({"done": false, "chunk": {"$buf": 0}}),
+                    vec![chunk.to_vec()],
+                ))
+            }
             Got::Chunk(Ok(None)) => {
                 *resp = None;
                 self.bodies.lock().unwrap().remove(&id);

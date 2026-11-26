@@ -5,6 +5,7 @@ pub mod boundary;
 pub mod broker;
 pub mod datadir;
 pub mod egress;
+pub mod gateway;
 #[cfg(target_os = "android")]
 mod jni;
 pub mod policy;

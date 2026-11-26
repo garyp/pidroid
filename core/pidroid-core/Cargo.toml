@@ -96,3 +96,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "approvals"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "gateway"
+required-features = ["test-hooks"]

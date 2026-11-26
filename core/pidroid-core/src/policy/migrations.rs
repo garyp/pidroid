@@ -70,6 +70,13 @@ const SCHEMA: &str = r#"
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;
+
+    -- The model gateway's counts per local calendar day ("YYYY-MM-DD"; spec §7.5).
+    CREATE TABLE budget_usage (
+        day TEXT PRIMARY KEY,
+        requests INTEGER NOT NULL DEFAULT 0,
+        bytes INTEGER NOT NULL DEFAULT 0
+    );
 "#;
 
 /// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at

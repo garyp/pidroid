@@ -3,6 +3,8 @@
 //! ```text
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] turn <text>
 //! pidroid-cli --data <dir> [--origin-rewrite <url>] resume
+//! pidroid-cli --data <dir> budget
+//! pidroid-cli --data <dir> [--origin-rewrite <url>] usage
 //! ```
 //!
 //! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
@@ -11,6 +13,12 @@
 //! (`{"role": ..., "text": ...}`). `--origin-rewrite` sends requests for
 //! `https://api.anthropic.com` to another origin (a loopback mock); it needs a build with the
 //! `test-hooks` feature and is refused otherwise.
+//!
+//! The read-only `budget` command prints the model budget of the current local day as one JSON
+//! line, `{"day", "requests", "bytes", "limits": {"daily_requests", "daily_bytes"}}`, without
+//! starting the agent; the caps are changed only from the trusted UI. `usage` boots the agent
+//! and prints Durable's spend, `{"day", "usage": {"models", "tools"}}`. Both name the local day
+//! (`YYYY-MM-DD`) the budget counts in.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,14 +26,21 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig};
+use pidroid_core::broker::{local_day, SystemClock};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::gateway::ModelBudget;
+use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::FileKeyCipher;
+use serde_json::json;
 
-const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume)";
+const USAGE: &str = "usage: pidroid-cli --data <dir> [--origin-rewrite <url>] [--request-id <id>] (turn <text> | resume | budget | usage)";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Turn { text: String, request_id: String },
     Resume,
+    Budget,
+    Usage,
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,13 +72,17 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             text: text.clone(),
             request_id: request_id.unwrap_or_else(default_request_id),
         },
-        [c] if c == "resume" => {
+        [c] if matches!(c.as_str(), "resume" | "budget" | "usage") => {
             if request_id.is_some() {
                 return Err("--request-id applies to turn only".into());
             }
-            Command::Resume
+            match c.as_str() {
+                "resume" => Command::Resume,
+                "budget" => Command::Budget,
+                _ => Command::Usage,
+            }
         }
-        _ => return Err("expected `turn <text>` or `resume`".into()),
+        _ => return Err("expected `turn <text>`, `resume`, `budget` or `usage`".into()),
     };
     Ok(Args {
         data,
@@ -81,7 +100,27 @@ fn default_request_id() -> String {
     format!("cli-{nanos}")
 }
 
+/// Prints today's model budget, read from `policy.db` under the data directory's lock.
+fn budget(data: PathBuf) -> Result<(), String> {
+    let dir = DataDir::open(data).map_err(|e| format!("data directory: {e}"))?;
+    let policy = PolicyStore::open(&dir.policy_db()).map_err(|e| format!("policy: {e}"))?;
+    let s = ModelBudget::new(policy, Arc::new(SystemClock)).status();
+    println!(
+        "{}",
+        json!({
+            "day": s.day,
+            "requests": s.requests,
+            "bytes": s.bytes,
+            "limits": s.limits,
+        })
+    );
+    Ok(())
+}
+
 async fn run(args: Args) -> Result<(), String> {
+    if args.command == Command::Budget {
+        return budget(args.data);
+    }
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"))
         .map_err(|e| format!("key file: {e}"))?;
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
@@ -107,6 +146,16 @@ async fn run(args: Args) -> Result<(), String> {
             .await
             .map(|_| ())
             .map_err(|e| format!("resume: {e}"))?,
+        Command::Usage => {
+            let usage = agent.usage().await;
+            let closed = agent.close().await.map_err(|e| format!("close: {e}"));
+            let usage = usage.map_err(|e| format!("usage: {e}"))?;
+            closed?;
+            let day = local_day(&SystemClock);
+            println!("{}", json!({ "day": day, "usage": usage }));
+            return Ok(());
+        }
+        Command::Budget => unreachable!("handled without an agent"),
     }
     let transcript = agent
         .transcript()
@@ -180,6 +229,14 @@ mod tests {
         let a = p(&["resume", "--data", "d"]).unwrap();
         assert_eq!(a.command, Command::Resume);
         assert_eq!(a.origin_rewrite, None);
+        assert_eq!(
+            p(&["--data", "d", "budget"]).unwrap().command,
+            Command::Budget
+        );
+        assert_eq!(
+            p(&["--data", "d", "usage"]).unwrap().command,
+            Command::Usage
+        );
     }
 
     #[test]
@@ -190,5 +247,7 @@ mod tests {
         assert!(p(&["--data", "d", "--bogus", "turn", "x"]).is_err());
         assert!(p(&["--data"]).is_err());
         assert!(p(&["--data", "d", "--request-id", "r", "resume"]).is_err());
+        assert!(p(&["--data", "d", "--request-id", "r", "budget"]).is_err());
+        assert!(p(&["--data", "d", "budget", "x"]).is_err());
     }
 }

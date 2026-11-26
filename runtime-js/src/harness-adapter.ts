@@ -6,7 +6,7 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing can run until a signal (an approval answer) arrives: the turn is parked.
 import { AssistantEntry, Harness, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
-import type { Conversation, Cursor, EntryRecord, Report, Wake } from "@earendil-works/pi-durable";
+import type { Conversation, Cursor, EntryRecord, Report, UsageState, Wake } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -135,6 +135,20 @@ export async function boot(cfg: BootConfig): Promise<void> {
 }
 
 /**
+ * The error message of the newest assistant entry, when it ended in an error (a failed request, such as one Rust egress
+ * refused with `BudgetExceeded: …`).
+ */
+async function lastModelError(conversation: Conversation): Promise<string | undefined> {
+  const page = await conversation.entries({ order: "descending" }, 20, undefined, BACKGROUND_CONTEXT);
+  for (const e of page.items) {
+    if (!AssistantEntry.is(e)) continue;
+    const m = e.model?.[0];
+    return m && m.role === "assistant" && m.stopReason === "error" ? m.errorMessage : undefined;
+  }
+  return undefined;
+}
+
+/**
  * Submits user input (idempotent per `requestId`): `answered` once it settles, `parked` at the first park reported
  * after it was admitted while it is still unsettled. An unanswered submission throws `Unanswered: …`.
  * Input admitted behind a parked turn queues in Durable's inbox and changes no `Wake`, so `onWake` would never report
@@ -159,7 +173,10 @@ export async function submit(text: string, requestId: string): Promise<SubmitOut
       park.promise.then(() => ({ parked: true as const })),
     ]);
     if ("parked" in outcome) return { status: "parked" };
-    if (outcome.settled.status === "unanswered") throw new Error(`Unanswered: ${outcome.settled.reason}`);
+    if (outcome.settled.status === "unanswered") {
+      const cause = outcome.settled.reason === "model_error" ? await lastModelError(root) : undefined;
+      throw new Error(`Unanswered: ${outcome.settled.reason}${cause ? `: ${cause}` : ""}`);
+    }
     return { status: "answered" };
   } finally {
     park.cancel();
@@ -243,6 +260,15 @@ export async function restartCount(): Promise<number> {
   let n = Math.max(bootRestarts, await liveRestarts(harness));
   for (const r of reports) if (r.kind === "task_interrupted") n = Math.max(n, r.restarts);
   return n;
+}
+
+/**
+ * The session's spend from Durable (`harness.usage()`): `models` keyed `provider/modelId`, `tools` keyed by tool name.
+ * Rust parses no provider's usage itself (spec §7.5).
+ */
+export async function usage(): Promise<UsageState> {
+  const { harness } = booted();
+  return harness.usage(BACKGROUND_CONTEXT);
 }
 
 /** Closes the harness and with it its storage. Later calls fail with "not booted"; a no-op when not booted. */

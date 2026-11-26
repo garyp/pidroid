@@ -1,0 +1,284 @@
+//! The model gateway's daily budget (spec §7.5).
+//!
+//! Egress counts every request to an origin of a secret binding marked as a model provider's
+//! (any method, any path; every redirect hop), with its request body bytes, and the response
+//! bytes as JS reads them. Counts land in `policy.db`'s `budget_usage` row for the current
+//! local day ([`local_day`]), so the day rolls over at the device's local midnight.
+//!
+//! A cap is checked when a request starts ([`ModelBudget::admit`]): a response already streaming
+//! finishes even if it crosses the cap. Crossing 80% of a cap adds one `BudgetWarning` notice
+//! per metric per local day; a refusal adds one `BudgetCap` notice and one `Budget{level:"cap"}`
+//! audit row per local day (ruling S5), so Durable's retries of a refused request add neither.
+//!
+//! Spend (tokens, cost) is not parsed here: it comes from Durable's `harness.usage()`
+//! ([`Agent::usage`](crate::agent::Agent::usage)).
+
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::broker::{local_day, Clock};
+use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
+
+/// The `settings` key holding the limits.
+const LIMITS_KEY: &str = "budget.limits";
+
+/// Daily caps; `None` is unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetLimits {
+    pub daily_requests: Option<u64>,
+    /// Request plus response bytes.
+    pub daily_bytes: Option<u64>,
+}
+
+impl Default for BudgetLimits {
+    /// 1,000 requests and 1 GiB a day.
+    fn default() -> Self {
+        Self {
+            daily_requests: Some(1_000),
+            daily_bytes: Some(1 << 30),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BudgetStatus {
+    /// The local date, `"YYYY-MM-DD"`.
+    pub day: String,
+    pub requests: u64,
+    pub bytes: u64,
+    pub limits: BudgetLimits,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("BudgetExceeded: {0}")]
+pub struct BudgetError(pub String);
+
+pub struct ModelBudget {
+    policy: Arc<PolicyStore>,
+    clock: Arc<dyn Clock>,
+    limits: Mutex<BudgetLimits>,
+}
+
+/// Which counter.
+#[derive(Clone, Copy)]
+enum Metric {
+    Requests,
+    Bytes,
+}
+
+impl Metric {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Requests => "requests",
+            Self::Bytes => "bytes",
+        }
+    }
+
+    fn cap(self, l: &BudgetLimits) -> Option<u64> {
+        match self {
+            Self::Requests => l.daily_requests,
+            Self::Bytes => l.daily_bytes,
+        }
+    }
+}
+
+impl ModelBudget {
+    /// The budget stored in `policy`, with its limits read from its settings (the defaults if
+    /// none are stored or they cannot be read).
+    pub fn new(policy: Arc<PolicyStore>, clock: Arc<dyn Clock>) -> Arc<Self> {
+        let limits = read_limits(&policy).unwrap_or_else(|e| {
+            log::error!(target: "pidroid::gateway", "budget limits unreadable, using defaults: {e}");
+            None
+        });
+        Arc::new(Self {
+            policy,
+            clock,
+            limits: Mutex::new(limits.unwrap_or_default()),
+        })
+    }
+
+    /// Admits one request that sends `bytes_out` body bytes: refused when today's count is at
+    /// or over either cap, else counted.
+    pub fn admit(&self, bytes_out: u64) -> Result<(), BudgetError> {
+        let limits = self.limits();
+        let day = local_day(&*self.clock);
+        let res = self.policy.with_tx(|tx| {
+            let (requests, bytes) = read_row(tx, &day)?;
+            for (m, n) in [(Metric::Requests, requests), (Metric::Bytes, bytes)] {
+                if m.cap(&limits).is_some_and(|cap| n >= cap) {
+                    return Ok(Err(m));
+                }
+            }
+            add(tx, &day, 1, bytes_out)?;
+            Ok(Ok((requests, bytes)))
+        });
+        match res {
+            Ok(Ok((requests, bytes))) => {
+                self.warn(&day, &limits, Metric::Requests, requests, requests + 1);
+                let after = bytes.saturating_add(bytes_out);
+                self.warn(&day, &limits, Metric::Bytes, bytes, after);
+                Ok(())
+            }
+            Ok(Err(m)) => {
+                self.cap_reached(&day, m);
+                Err(BudgetError(format!(
+                    "the daily model {} cap is reached; it resets at local midnight",
+                    m.name()
+                )))
+            }
+            // Fail closed: a request that cannot be counted is not sent.
+            Err(e) => Err(BudgetError(format!("budget storage: {e}"))),
+        }
+    }
+
+    /// Counts `n` response bytes; never refuses (a cap is checked when a request starts).
+    pub fn add_bytes(&self, n: u64) {
+        if n == 0 {
+            return;
+        }
+        let limits = self.limits();
+        let day = local_day(&*self.clock);
+        let res = self.policy.with_tx(|tx| {
+            let (_, bytes) = read_row(tx, &day)?;
+            add(tx, &day, 0, n)?;
+            Ok(bytes)
+        });
+        match res {
+            Ok(before) => self.warn(
+                &day,
+                &limits,
+                Metric::Bytes,
+                before,
+                before.saturating_add(n),
+            ),
+            Err(e) => log::error!(target: "pidroid::gateway", "response bytes not counted: {e}"),
+        }
+    }
+
+    /// Today's counts and the limits.
+    pub fn status(&self) -> BudgetStatus {
+        let day = local_day(&*self.clock);
+        let (requests, bytes) = self
+            .policy
+            .with_tx(|tx| read_row(tx, &day))
+            .unwrap_or_else(|e| {
+                log::error!(target: "pidroid::gateway", "budget unreadable: {e}");
+                (0, 0)
+            });
+        BudgetStatus {
+            day,
+            requests,
+            bytes,
+            limits: self.limits(),
+        }
+    }
+
+    /// Stores new limits; they apply from the next request. For the trusted UI only.
+    pub fn set_limits(&self, l: BudgetLimits) -> Result<(), PolicyError> {
+        let value = serde_json::to_string(&l).expect("limits serialize");
+        self.policy.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO settings(key, value_json) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+                params![LIMITS_KEY, value],
+            )?;
+            Ok(())
+        })?;
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = l;
+        Ok(())
+    }
+
+    fn limits(&self) -> BudgetLimits {
+        *self.limits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One warning notice per metric per day when a count crosses 80% of its cap.
+    fn warn(&self, day: &str, limits: &BudgetLimits, m: Metric, before: u64, after: u64) {
+        let Some(cap) = m.cap(limits) else { return };
+        let mark = u128::from(cap) * 4;
+        if u128::from(before) * 5 >= mark || u128::from(after) * 5 < mark {
+            return;
+        }
+        let detail = json!({ "metric": m.name(), "cap": cap, "day": day });
+        match self
+            .policy
+            .add_notice_once_per_day(NoticeKind::BudgetWarning, m.name(), day, detail)
+        {
+            Ok(Some(_)) => self.audit(m, "80%"),
+            Ok(None) => {}
+            Err(e) => log::error!(target: "pidroid::gateway", "budget warning lost: {e}"),
+        }
+    }
+
+    /// One cap notice and one cap audit row per day (ruling S5).
+    fn cap_reached(&self, day: &str, m: Metric) {
+        let detail = json!({ "metric": m.name(), "day": day });
+        match self
+            .policy
+            .add_notice_once_per_day(NoticeKind::BudgetCap, "cap", day, detail)
+        {
+            Ok(Some(_)) => self.audit(m, "cap"),
+            Ok(None) => {}
+            Err(e) => log::error!(target: "pidroid::gateway", "budget cap notice lost: {e}"),
+        }
+    }
+
+    fn audit(&self, m: Metric, level: &str) {
+        self.policy.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::Budget {
+                metric: m.name().into(),
+                level: level.into(),
+            },
+        });
+    }
+}
+
+fn read_limits(policy: &PolicyStore) -> Result<Option<BudgetLimits>, PolicyError> {
+    let stored: Option<String> = policy.with_tx(|tx| {
+        Ok(tx
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = ?1",
+                [LIMITS_KEY],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    stored
+        .map(|s| {
+            serde_json::from_str(&s)
+                .map_err(|e| PolicyError::Corrupt(format!("bad budget limits: {e}")))
+        })
+        .transpose()
+}
+
+fn read_row(tx: &rusqlite::Transaction<'_>, day: &str) -> Result<(u64, u64), PolicyError> {
+    let row: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT requests, bytes FROM budget_usage WHERE day = ?1",
+            [day],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let (r, b) = row.unwrap_or_default();
+    Ok((r.max(0) as u64, b.max(0) as u64))
+}
+
+fn add(
+    tx: &rusqlite::Transaction<'_>,
+    day: &str,
+    requests: u64,
+    bytes: u64,
+) -> Result<(), PolicyError> {
+    let as_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    tx.execute(
+        "INSERT INTO budget_usage(day, requests, bytes) VALUES (?1, ?2, ?3) \
+         ON CONFLICT(day) DO UPDATE SET requests = requests + excluded.requests, \
+         bytes = bytes + excluded.bytes",
+        params![day, as_i64(requests), as_i64(bytes)],
+    )?;
+    Ok(())
+}

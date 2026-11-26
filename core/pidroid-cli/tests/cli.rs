@@ -92,3 +92,55 @@ async fn missing_key_fails() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// `budget` and `usage` are read-only and print the local day the budget counts in.
+#[tokio::test(flavor = "multi_thread")]
+async fn budget_and_usage() {
+    let server = hello_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec!["--data".to_string(), dir.path().display().to_string()];
+    let mut base = data.clone();
+    base.extend(["--origin-rewrite".into(), server.origin()]);
+
+    let mut args = base.clone();
+    args.extend(["turn".into(), "hello".into()]);
+    let out = cli("test-key", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let mut args = data;
+    args.push("budget".into());
+    let out = cli("", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let b = &lines(&out)[0];
+    assert_eq!(b["requests"], 1, "{b}");
+    assert!(b["bytes"].as_u64().unwrap() > 0, "{b}");
+    assert_eq!(b["day"].as_str().unwrap().len(), 10, "{b}");
+    assert_eq!(
+        b["limits"],
+        json!({"daily_requests": 1000, "daily_bytes": 1u64 << 30})
+    );
+
+    let mut args = base;
+    args.push("usage".into());
+    let out = cli("test-key", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let u = &lines(&out)[0];
+    assert_eq!(u["day"], b["day"]);
+    assert!(
+        u["usage"]["models"]["anthropic/claude-haiku-5-5"].is_object(),
+        "{u}"
+    );
+    assert_eq!(server.requests().len(), 1, "usage sends no request");
+}
