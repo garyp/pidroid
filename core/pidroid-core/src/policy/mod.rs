@@ -11,11 +11,12 @@ mod schema;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+use crate::broker::{Clock, SystemClock};
 use crate::datadir::DataDir;
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -311,9 +312,7 @@ impl AuditSink for PolicyStore {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
 }
 
 fn parse_json(s: &str) -> Result<Value, PolicyError> {

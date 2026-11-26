@@ -28,7 +28,6 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.11.1"
 getrandom = "=0.4.3"
-uuid = { version = "=1.29.3", features = ["v4"] }
 url = "=2.5.9"
 base64 = "=0.23.1"
 bytes = "=1.12.2"
@@ -43,6 +42,13 @@ notify = { version = "=8.2.2", default-features = false }
 age = "=0.12.1"
 tar = "=0.4.46"
 unicode-general-category = "=1.1.0"
+rustix = { version = "=1.1.6", features = ["fs", "process", "time"] }
+ipnet = "=2.12.2"
+walkdir = "=2.5.1"
+form_urlencoded = "=1.2.3"
+time = { version = "=0.3.55", default-features = false }
+clap = { version = "=4.6.10", features = ["derive"] }
+rpassword = "=7.5.5"
 
 # QuickJS is C compiled by rquickjs-sys's build script, which follows the profile's opt-level.
 # Unoptimised, parsing and evaluating the 3.4 MB agent bundle takes ~1.8 s, close to the 2 s

@@ -21,7 +21,7 @@
 
 mod list;
 mod ops;
-mod path;
+pub(crate) mod path;
 mod readers;
 mod shared;
 mod watch;

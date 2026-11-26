@@ -3,6 +3,8 @@
 use std::sync::Once;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use time::{Date, OffsetDateTime};
+
 pub trait Clock: Send + Sync {
     /// Milliseconds since the Unix epoch.
     fn now_ms(&self) -> u64;
@@ -82,23 +84,40 @@ impl Clock for ManualClock {
 }
 
 /// The local calendar date (`"YYYY-MM-DD"`) of `now_ms + 1000 × local_offset_secs(now_ms)`.
+/// Instants past `time`'s range (beyond year 9999) give its last day.
 pub fn local_day(clock: &dyn Clock) -> String {
     let now = clock.now_ms();
-    let local_ms =
-        i64::try_from(now).unwrap_or(i64::MAX) + 1000 * i64::from(clock.local_offset_secs(now));
-    let (y, m, d) = civil_from_days(local_ms.div_euclid(86_400_000));
-    format!("{y:04}-{m:02}-{d:02}")
+    let local_secs =
+        i64::try_from(now / 1000).unwrap_or(i64::MAX) + i64::from(clock.local_offset_secs(now));
+    let date = OffsetDateTime::from_unix_timestamp(local_secs).map_or(Date::MAX, |t| t.date());
+    let (y, m, d) = date.to_calendar_date();
+    format!("{y:04}-{:02}-{d:02}", u8::from(m))
 }
 
-/// Howard Hinnant's `civil_from_days`: days since 1970-01-01 to a proleptic Gregorian date.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + i64::from(m <= 2), m, d)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct At(u64, i32);
+
+    impl Clock for At {
+        fn now_ms(&self) -> u64 {
+            self.0
+        }
+
+        fn local_offset_secs(&self, _at_ms: u64) -> i32 {
+            self.1
+        }
+    }
+
+    #[test]
+    fn local_day_calendar_edges() {
+        assert_eq!(local_day(&At(0, 0)), "1970-01-01");
+        assert_eq!(local_day(&At(0, -1)), "1969-12-31");
+        assert_eq!(local_day(&At(999, -1)), "1969-12-31");
+        assert_eq!(local_day(&At(951_782_400_000, 0)), "2000-02-29");
+        assert_eq!(local_day(&At(4_107_542_399_999, 0)), "2100-02-28");
+        assert_eq!(local_day(&At(4_107_542_400_000, 0)), "2100-03-01");
+        assert_eq!(local_day(&At(u64::MAX, 50_400)), "9999-12-31");
+    }
 }

@@ -369,19 +369,11 @@ fn normalize_path(path: &str) -> Result<String, CapabilityParseError> {
     if !path.starts_with('/') {
         return Err(err(format!("path {path:?} must be absolute")));
     }
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts
-                    .pop()
-                    .ok_or_else(|| err(format!("path {path:?} climbs above /")))?;
-            }
-            seg => parts.push(seg),
-        }
-    }
-    Ok(format!("/{}", parts.join("/")))
+    crate::vfs::path::resolve_dots(
+        path,
+        |_| Ok(()),
+        || err(format!("path {path:?} climbs above /")),
+    )
 }
 
 impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {

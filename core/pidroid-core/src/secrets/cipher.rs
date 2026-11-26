@@ -75,8 +75,7 @@ fn delete_data_dir(path: &Path, what: &str) -> SecretError {
 
 /// Refuses `meta` unless it is owned by the effective uid with no group or other bits.
 fn check_private(path: &Path, meta: &Metadata) -> Result<(), SecretError> {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     if meta.uid() != euid || meta.mode() & 0o077 != 0 {
         return Err(SecretError::Cipher(format!(
             "{}: refused: must be owned by uid {euid} with no group or other access (uid {}, \

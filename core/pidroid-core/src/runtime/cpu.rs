@@ -3,8 +3,9 @@
 //! [`ThreadCpuClock`] reads `CLOCK_THREAD_CPUTIME_ID`, so time a thread spends blocked or
 //! descheduled never counts.
 
-use std::mem::MaybeUninit;
 use std::time::Duration;
+
+use rustix::time::{clock_gettime_dynamic, ClockId, DynamicClockId};
 
 /// The calling thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -15,19 +16,14 @@ impl ThreadCpuClock {
     /// read. `clock_gettime` cannot fail for this clock on Linux or Android; should it fail
     /// anyway, callers fail closed (the runtime's watchdog trips at once).
     pub fn now() -> Option<Duration> {
-        let mut ts = MaybeUninit::<libc::timespec>::uninit();
-        // SAFETY: `ts` points to writable timespec storage; the clock id is a constant.
-        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, ts.as_mut_ptr()) };
-        if rc != 0 {
-            log::error!(
-                target: "pidroid::runtime",
-                "thread CPU clock read failed: {}",
-                std::io::Error::last_os_error()
-            );
-            return None;
-        }
-        // SAFETY: `clock_gettime` returned 0, so it initialised `ts`.
-        let ts = unsafe { ts.assume_init() };
+        // The fallible variant: rustix's `clock_gettime` panics on failure instead.
+        let ts = match clock_gettime_dynamic(DynamicClockId::Known(ClockId::ThreadCPUTime)) {
+            Ok(ts) => ts,
+            Err(e) => {
+                log::error!(target: "pidroid::runtime", "thread CPU clock read failed: {e}");
+                return None;
+            }
+        };
         Some(Duration::new(
             u64::try_from(ts.tv_sec).unwrap_or(0),
             u32::try_from(ts.tv_nsec).unwrap_or(0),

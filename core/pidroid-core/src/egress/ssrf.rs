@@ -8,64 +8,69 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use ipnet::{Ipv4Net, Ipv6Net};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-/// Blocked IPv4 ranges as (network, prefix length).
-const BLOCKED_V4: &[([u8; 4], u32)] = &[
-    ([0, 0, 0, 0], 8),
-    ([10, 0, 0, 0], 8),
-    ([100, 64, 0, 0], 10),
-    ([127, 0, 0, 0], 8),
-    ([169, 254, 0, 0], 16),
-    ([172, 16, 0, 0], 12),
-    ([192, 0, 0, 0], 24),
-    ([192, 0, 2, 0], 24),
-    ([192, 168, 0, 0], 16),
-    ([198, 18, 0, 0], 15),
-    ([198, 51, 100, 0], 24),
-    ([203, 0, 113, 0], 24),
-    ([224, 0, 0, 0], 4),
-    ([240, 0, 0, 0], 4),
-];
-
-/// Blocked IPv6 ranges as (network, prefix length). `::` and `::1` are covered by the
-/// IPv4-compatible check (`0.0.0.0/8`).
-const BLOCKED_V6: &[(u128, u32)] = &[
-    (0x0100_0000_0000_0000_0000_0000_0000_0000, 64), // 100::/64 discard
-    (0x2001_0000_0000_0000_0000_0000_0000_0000, 23), // 2001::/23 (Teredo included)
-    (0x2001_0db8_0000_0000_0000_0000_0000_0000, 32), // documentation
-    (0x0064_ff9b_0001_0000_0000_0000_0000_0000, 48), // local-use NAT64
-    (0xfc00_0000_0000_0000_0000_0000_0000_0000, 7),  // unique local
-    (0xfe80_0000_0000_0000_0000_0000_0000_0000, 10), // link-local
-    (0xfec0_0000_0000_0000_0000_0000_0000_0000, 10), // site-local
-    (0xff00_0000_0000_0000_0000_0000_0000_0000, 8),  // multicast
-];
-
-fn in_prefix(addr: u128, net: u128, len: u32, bits: u32) -> bool {
-    let shift = bits - len;
-    (addr >> shift) == (net >> shift)
+const fn v4(a: u8, b: u8, c: u8, d: u8, len: u8) -> Ipv4Net {
+    Ipv4Net::new_assert(Ipv4Addr::new(a, b, c, d), len)
 }
 
+const fn v6(a: u16, b: u16, c: u16, len: u8) -> Ipv6Net {
+    Ipv6Net::new_assert(Ipv6Addr::new(a, b, c, 0, 0, 0, 0, 0), len)
+}
+
+/// Blocked IPv4 ranges.
+const BLOCKED_V4: &[Ipv4Net] = &[
+    v4(0, 0, 0, 0, 8),
+    v4(10, 0, 0, 0, 8),
+    v4(100, 64, 0, 0, 10),
+    v4(127, 0, 0, 0, 8),
+    v4(169, 254, 0, 0, 16),
+    v4(172, 16, 0, 0, 12),
+    v4(192, 0, 0, 0, 24),
+    v4(192, 0, 2, 0, 24),
+    v4(192, 168, 0, 0, 16),
+    v4(198, 18, 0, 0, 15),
+    v4(198, 51, 100, 0, 24),
+    v4(203, 0, 113, 0, 24),
+    v4(224, 0, 0, 0, 4),
+    v4(240, 0, 0, 0, 4),
+];
+
+/// Blocked IPv6 ranges. `::` and `::1` are covered by the IPv4-compatible check
+/// (`0.0.0.0/8`).
+const BLOCKED_V6: &[Ipv6Net] = &[
+    v6(0x0100, 0, 0, 64),      // 100::/64 discard
+    v6(0x2001, 0, 0, 23),      // 2001::/23 (Teredo included)
+    v6(0x2001, 0x0db8, 0, 32), // documentation
+    v6(0x0064, 0xff9b, 1, 48), // local-use NAT64
+    v6(0xfc00, 0, 0, 7),       // unique local
+    v6(0xfe80, 0, 0, 10),      // link-local
+    v6(0xfec0, 0, 0, 10),      // site-local
+    v6(0xff00, 0, 0, 8),       // multicast
+];
+
+/// `::ffff:0:0/96`: IPv4-mapped.
+const MAPPED: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96);
+/// `::/96`: IPv4-compatible.
+const COMPATIBLE: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::UNSPECIFIED, 96);
+/// `64:ff9b::/96`: NAT64.
+const NAT64: Ipv6Net = Ipv6Net::new_assert(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96);
+/// `2002::/16`: 6to4.
+const SIX_TO_FOUR: Ipv6Net = v6(0x2002, 0, 0, 16);
+
 fn v4_blocked(v4: Ipv4Addr) -> bool {
-    let a = u128::from(u32::from(v4));
-    BLOCKED_V4
-        .iter()
-        .any(|(net, len)| in_prefix(a, u128::from(u32::from_be_bytes(*net)), *len, 32))
+    BLOCKED_V4.iter().any(|net| net.contains(&v4))
 }
 
 /// The IPv4 address embedded in a mapped, IPv4-compatible, NAT64 or 6to4 address.
 fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let a = u128::from(v6);
-    let low = |a: u128| Ipv4Addr::from(a as u32);
-    if in_prefix(a, 0xffff_0000_0000, 96, 128) // ::ffff:0:0/96 mapped
-        || in_prefix(a, 0, 96, 128) // ::/96 IPv4-compatible
-        || in_prefix(a, 0x0064_ff9b << 96, 96, 128)
-    // 64:ff9b::/96 NAT64
-    {
-        return Some(low(a));
+    if MAPPED.contains(&v6) || COMPATIBLE.contains(&v6) || NAT64.contains(&v6) {
+        return Some(Ipv4Addr::from(a as u32));
     }
-    if in_prefix(a, 0x2002 << 112, 16, 128) {
-        // 2002::/16 6to4: the IPv4 address is the next 32 bits.
+    if SIX_TO_FOUR.contains(&v6) {
+        // 6to4: the IPv4 address is the 32 bits after the prefix.
         return Some(Ipv4Addr::from((a >> 80) as u32));
     }
     None
@@ -77,9 +82,7 @@ pub fn is_blocked(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => v4_blocked(v4),
         IpAddr::V6(v6) => {
             embedded_v4(v6).is_some_and(v4_blocked)
-                || BLOCKED_V6
-                    .iter()
-                    .any(|(net, len)| in_prefix(u128::from(v6), *net, *len, 128))
+                || BLOCKED_V6.iter().any(|net| net.contains(&v6))
         }
     }
 }

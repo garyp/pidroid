@@ -33,19 +33,42 @@ pub(crate) fn normalize_lexical(vfs_path: &str) -> Result<String, FsError> {
     if vfs_path.len() > MAX_PATH_BYTES {
         return invalid("path is longer than 4096 bytes");
     }
+    resolve_dots(
+        vfs_path,
+        |seg| {
+            if seg.len() > MAX_SEGMENT_BYTES {
+                return Err(FsError::invalid(format!(
+                    "path segment is longer than 255 bytes: {vfs_path:?}"
+                )));
+            }
+            Ok(())
+        },
+        || FsError::invalid(format!("path climbs above /: {vfs_path:?}")),
+    )
+}
+
+/// The lexical core of the path rules, shared with fs capability requests
+/// ([`crate::broker::capability`]): drops empty and `.` segments, resolves `..`, and joins the
+/// rest under `/`. Each kept segment must pass `check`, in order; a `..` with nothing left to
+/// remove fails with `climb()`.
+pub(crate) fn resolve_dots<E>(
+    path: &str,
+    mut check: impl FnMut(&str) -> Result<(), E>,
+    climb: impl FnOnce() -> E,
+) -> Result<String, E> {
     let mut parts: Vec<&str> = Vec::new();
-    for seg in vfs_path.split('/') {
+    for seg in path.split('/') {
         match seg {
             "" | "." => {}
             ".." => {
                 if parts.pop().is_none() {
-                    return invalid("path climbs above /");
+                    return Err(climb());
                 }
             }
-            seg if seg.len() > MAX_SEGMENT_BYTES => {
-                return invalid("path segment is longer than 255 bytes")
+            seg => {
+                check(seg)?;
+                parts.push(seg);
             }
-            seg => parts.push(seg),
         }
     }
     Ok(format!("/{}", parts.join("/")))

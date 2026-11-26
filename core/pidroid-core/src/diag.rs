@@ -120,17 +120,17 @@ impl Diag {
     pub fn report(&self, report: &Value) -> Result<(), PolicyError> {
         let mut report = report.clone();
         if let Some(Value::String(error)) = report.get_mut("error") {
-            truncate_utf8(error, REPORT_ERROR_MAX);
+            error.truncate(error.floor_char_boundary(REPORT_ERROR_MAX));
         }
         let mut kind = report["kind"].as_str().unwrap_or("unknown").to_string();
-        truncate_utf8(&mut kind, REPORT_KIND_MAX);
+        kind.truncate(kind.floor_char_boundary(REPORT_KIND_MAX));
         if let Some(o) = report.as_object_mut() {
             o.insert("kind".into(), json!(kind));
         }
         if report.to_string().len() > REPORT_MAX {
             // Escaping can grow a string up to 6 times, so 1 KiB of error always fits.
             let mut error = report["error"].as_str().unwrap_or_default().to_string();
-            truncate_utf8(&mut error, REPORT_MAX / 8);
+            error.truncate(error.floor_char_boundary(REPORT_MAX / 8));
             report = json!({"kind": kind, "error": error, "truncated": true});
         }
         let kind = kind.as_str();
@@ -289,17 +289,6 @@ impl Diag {
     pub fn fail_commits(&self, n: u32, in_recovery: bool) {
         self.fail_in_recovery.store(in_recovery, Ordering::Relaxed);
         self.fail_commits.store(n, Ordering::Relaxed);
-    }
-}
-
-/// Cuts `s` to at most `max` bytes, at a char boundary.
-fn truncate_utf8(s: &mut String, max: usize) {
-    if s.len() > max {
-        let mut end = max;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
     }
 }
 

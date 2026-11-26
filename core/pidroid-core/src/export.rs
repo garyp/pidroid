@@ -29,16 +29,17 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use age::secrecy::SecretString;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use walkdir::WalkDir;
 
 use crate::broker::capability::Defaults;
-use crate::broker::{validate_spec, Broker, Grant, GrantScope, GrantSpec, SystemClock};
+use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, EXPORT_STAGING_PREFIX, REPLACED,
     REPLACED_DONE, RESTORE_STAGING, SWAPPED,
@@ -147,7 +148,8 @@ fn age_err(e: age::DecryptError) -> ExportError {
     }
 }
 
-/// Removes a directory when dropped (unless disarmed).
+/// Removes a directory when dropped (unless disarmed). For restore's fixed-name staging
+/// directory, which must survive a test-hook stop; random-named ones use `tempfile`.
 struct RemoveOnDrop(Option<PathBuf>);
 
 impl Drop for RemoveOnDrop {
@@ -191,12 +193,11 @@ pub(crate) fn export_locked(
     out: &Path,
     passphrase: &str,
 ) -> Result<ExportSummary, ExportError> {
-    let mut suffix = [0u8; 8];
-    getrandom::fill(&mut suffix).map_err(|e| ExportError::Io(e.to_string()))?;
-    let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
-    let snapshots = dir.root().join(format!("{EXPORT_STAGING_PREFIX}{hex}"));
-    let _cleanup = RemoveOnDrop(Some(snapshots.clone()));
-    let res = write_archive(dir, &snapshots, out, passphrase);
+    // `.export-<random>`, created 0700; removed when `snapshots` drops.
+    let snapshots = private_dir(EXPORT_STAGING_PREFIX)
+        .tempdir_in(dir.root())
+        .map_err(|e| ExportError::Io(format!("creating the export staging directory: {e}")))?;
+    let res = write_archive(dir, snapshots.path(), out, passphrase);
     if res.is_err() {
         let _ = std::fs::remove_file(out);
     }
@@ -244,9 +245,7 @@ fn write_archive(
     tar.follow_symlinks(false);
     let tar_err = io_err(out);
 
-    let created_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+    let created_ms = SystemClock.now_ms();
     let manifest = json!({
         "format": FORMAT,
         "createdMs": created_ms,
@@ -318,35 +317,57 @@ fn append<W: Write, R: Read>(
 }
 
 /// Calls `f(path, rel, is_dir)` for every directory and regular file below `dir` (whose
-/// archive path is `rel`), parents first, in name order. Symlinks and other file types are
-/// skipped; a missing `dir` holds nothing.
+/// archive path is `rel`), parents first, in name order. Symlinks below `dir` are never
+/// followed (entry types come from `lstat`) and, like other file types, are skipped; a missing
+/// `dir` holds nothing.
 fn walk(
     dir: &Path,
     rel: &str,
     f: &mut dyn FnMut(&Path, &str, bool) -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
-    let mut entries = match std::fs::read_dir(dir) {
-        Ok(rd) => rd.collect::<io::Result<Vec<_>>>().map_err(io_err(dir))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(dir)(e)),
-    };
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
+    let mut entries = WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(false)
+        .sort_by_file_name()
+        .into_iter();
+    while let Some(e) = entries.next() {
+        let e = match e {
+            Ok(e) => e,
+            Err(e)
+                if e.depth() == 0
+                    && e.io_error().map(io::Error::kind) == Some(io::ErrorKind::NotFound) =>
+            {
+                return Ok(())
+            }
+            Err(e) => return Err(walk_err(dir, e)),
+        };
         let path = e.path();
-        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+        let t = e.file_type();
+        // Names below `dir` were each checked on the way down, so only the last can fail.
+        let Some(sub) = path.strip_prefix(dir).ok().and_then(Path::to_str) else {
             log::warn!(target: "pidroid::export", "skipping non-UTF-8 name {path:?}");
+            if t.is_dir() {
+                entries.skip_current_dir();
+            }
             continue;
         };
-        let child = format!("{rel}/{name}");
-        let t = e.file_type().map_err(io_err(&path))?;
+        let child = format!("{rel}/{sub}");
         if t.is_dir() {
-            f(&path, &child, true)?;
-            walk(&path, &child, f)?;
+            f(path, &child, true)?;
         } else if t.is_file() {
-            f(&path, &child, false)?;
+            f(path, &child, false)?;
         }
     }
     Ok(())
+}
+
+/// A walk error as [`ExportError::Io`], naming the path it concerns.
+fn walk_err(dir: &Path, e: walkdir::Error) -> ExportError {
+    let path = e.path().unwrap_or(dir).to_path_buf();
+    let e = e
+        .into_io_error()
+        .unwrap_or_else(|| io::Error::other("filesystem loop"));
+    ExportError::Io(format!("{}: {e}", path.display()))
 }
 
 /// Copies the database at `src` to a new file `dst` in one backup step (a consistent snapshot,
@@ -392,17 +413,22 @@ pub fn inspect_archive(archive: &Path, passphrase: &str) -> Result<RestoreSummar
 /// A fresh directory only its owner can enter (0700), so every file staged in it is private
 /// whatever mode the archive gives it. Removed when dropped.
 fn private_staging() -> Result<tempfile::TempDir, ExportError> {
-    let dir = tempfile::Builder::new()
-        .prefix("pidroid-inspect-")
+    private_dir("pidroid-inspect-")
         .tempdir()
-        .map_err(|e| ExportError::Io(format!("creating a private staging directory: {e}")))?;
+        .map_err(|e| ExportError::Io(format!("creating a private staging directory: {e}")))
+}
+
+/// A builder for a directory named `<prefix><random>` that is created with mode 0700 in the
+/// `mkdir` call itself, so there is no moment when others could open it.
+fn private_dir(prefix: &str) -> tempfile::Builder<'_, 'static> {
+    let mut b = tempfile::Builder::new();
+    b.prefix(prefix);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
-            .map_err(io_err(dir.path()))?;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    Ok(dir)
+    b
 }
 
 /// Replaces the data in `root` with `archive`'s, after checking it (see the module docs).
@@ -648,17 +674,18 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
     Ok((rel, is_dir))
 }
 
-/// fsyncs every file and directory under `dir`, `dir` included.
+/// fsyncs every file and directory under `dir`, `dir` included, children before their
+/// directory.
 fn sync_tree(dir: &Path) -> io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
+    for e in WalkDir::new(dir).follow_links(false).contents_first(true) {
         let e = e?;
-        if e.file_type()?.is_dir() {
-            sync_tree(&e.path())?;
+        if e.file_type().is_dir() {
+            sync_dir(e.path())?;
         } else {
             File::open(e.path())?.sync_all()?;
         }
     }
-    sync_dir(dir)
+    Ok(())
 }
 
 /// Opens an archive's database for checking: read-only, defensive, untrusted schema.

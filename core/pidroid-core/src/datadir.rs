@@ -18,8 +18,10 @@
 //! committed (see [`roll_back_restore`]).
 
 use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{flock, FlockOperation};
+use rustix::io::Errno;
 
 /// Lock file inside the root.
 const LOCK: &str = "LOCK";
@@ -73,14 +75,11 @@ impl DataDir {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| io(&lock_path, e))?;
-        // flock(2) directly: std's `File::try_lock` is "not supported" on Android.
-        // SAFETY: `lock` is an open file for the whole call.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let e = std::io::Error::last_os_error();
-            return Err(match e.raw_os_error() {
-                Some(libc::EWOULDBLOCK) => DataDirError::Locked,
-                _ => io(&lock_path, e),
-            });
+        // flock(2) (LOCK_EX | LOCK_NB): std's `File::try_lock` is "not supported" on Android.
+        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(Errno::WOULDBLOCK) => return Err(DataDirError::Locked),
+            Err(e) => return Err(io(&lock_path, e.into())),
         }
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };
