@@ -3,6 +3,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::{end_task, lease, test_config};
@@ -11,7 +12,9 @@ use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
-use pidroid_core::vfs::DirSharedFs;
+use pidroid_core::vfs::{
+    DirSharedFs, FsError, SharedEntry, SharedFs, SharedStat, MAX_SHARED_READER_BYTES,
+};
 use serde_json::{json, Value};
 
 /// No request reaches it; these agents never make a model call.
@@ -1104,6 +1107,8 @@ async fn json_ops_refuse_buffers() {
 struct Shared {
     f: Fixture,
     fs: Arc<DirSharedFs>,
+    /// The provider the agent has: `fs`, counting its calls.
+    counting: Arc<Counting>,
     /// The on-disk directory of tree `docs`.
     docs: PathBuf,
     _tree_dir: tempfile::TempDir,
@@ -1116,11 +1121,16 @@ impl Shared {
         std::fs::create_dir(&docs).unwrap();
         let fs = Arc::new(DirSharedFs::new());
         fs.add_tree("docs", docs.clone());
-        let provider = fs.clone();
+        let counting = Arc::new(Counting {
+            inner: fs.clone(),
+            calls: AtomicUsize::new(0),
+        });
+        let provider = counting.clone();
         let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
         Self {
             f,
             fs,
+            counting,
             docs,
             _tree_dir: tree_dir,
         }
@@ -1444,4 +1454,129 @@ async fn shared_ambiguous_and_missing() {
     );
     std::fs::remove_file(s.docs.join("gone.txt")).unwrap();
     assert_err(s.f.read("/shared/docs/gone.txt").await, "not_found", "");
+}
+
+/// A [`SharedFs`] that counts the calls it passes to `inner`.
+struct Counting {
+    inner: Arc<DirSharedFs>,
+    calls: AtomicUsize,
+}
+
+impl Counting {
+    fn count(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl SharedFs for Counting {
+    fn trees(&self) -> Vec<String> {
+        self.count();
+        self.inner.trees()
+    }
+    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
+        self.count();
+        self.inner.stat(tree, rel)
+    }
+    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
+        self.count();
+        self.inner.list(tree, rel)
+    }
+    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+        self.count();
+        self.inner.read(tree, rel, max)
+    }
+    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
+        self.count();
+        self.inner.write(tree, rel, bytes)
+    }
+    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
+        self.count();
+        self.inner.mkdir(tree, rel)
+    }
+    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
+        self.count();
+        self.inner.remove(tree, rel, recursive)
+    }
+}
+
+/// Fix round 1: a refused call never reaches the provider, so it learns nothing of the path
+/// (no existence oracle).
+#[tokio::test]
+async fn shared_denied_ops_never_reach_the_provider() {
+    let s = Shared::new().await;
+    std::fs::create_dir(s.docs.join("d")).unwrap();
+    std::fs::write(s.docs.join("a.txt"), b"a").unwrap();
+    let denied = |res: Result<Value, (String, String)>| {
+        assert_err(res, "permission_denied", "CapabilityRequired")
+    };
+    denied(
+        s.f.call("vfs_info", json!({"path": "/shared/docs/a.txt"}))
+            .await,
+    );
+    denied(s.f.call("vfs_list", json!({"path": "/shared/docs"})).await);
+    denied(s.f.call("vfs_list", json!({"path": "/shared"})).await);
+    denied(
+        s.f.call("vfs_exists", json!({"path": "/shared/docs/a.txt"}))
+            .await,
+    );
+    denied(
+        s.f.call(
+            "vfs_open_reader",
+            json!({"path": "/shared/docs/a.txt", "noFollow": false}),
+        )
+        .await,
+    );
+    denied(s.f.write("/shared/docs/a.txt", b"b").await);
+    denied(
+        s.f.call(
+            "vfs_remove",
+            json!({"path": "/shared/docs/a.txt", "recursive": true}),
+        )
+        .await,
+    );
+    for path in ["/shared/docs/d", "/shared/docs/e"] {
+        denied(
+            s.f.call("vfs_mkdir", json!({"path": path, "recursive": true}))
+                .await,
+        );
+    }
+    assert_eq!(s.counting.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read(s.docs.join("a.txt")).unwrap(), b"a");
+}
+
+/// Fix round 1: in-memory readers hold at most `MAX_SHARED_READER_BYTES` together, checked
+/// before the provider reads; closing one gives its bytes back.
+#[tokio::test]
+async fn shared_reader_memory_is_capped() {
+    let s = Shared::new().await;
+    s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    let size = MAX_SHARED_READER_BYTES / 2 - 1;
+    for name in ["a", "b", "c"] {
+        let file = std::fs::File::create(s.docs.join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    let big = std::fs::File::create(s.docs.join("big")).unwrap();
+    big.set_len((32 << 20) + 1).unwrap();
+    let open = |name: &str| {
+        s.f.call(
+            "vfs_open_reader",
+            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}),
+        )
+    };
+    assert_err(open("big").await, "invalid", "LimitExceeded");
+    let a = open("a").await.unwrap()["id"].clone();
+    open("b").await.unwrap();
+    let before = s.counting.calls.load(Ordering::SeqCst);
+    assert_err(open("c").await, "invalid", "LimitExceeded");
+    // Only the stat: the provider never read the file that did not fit.
+    assert_eq!(s.counting.calls.load(Ordering::SeqCst), before + 1);
+    s.f.call("vfs_reader_close", json!({ "id": a }))
+        .await
+        .unwrap();
+    let c = open("c").await.unwrap()["id"].clone();
+    let info =
+        s.f.call("vfs_reader_info", json!({ "id": c }))
+            .await
+            .unwrap();
+    assert_eq!(info["size"], size);
 }

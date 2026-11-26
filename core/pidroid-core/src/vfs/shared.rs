@@ -81,10 +81,7 @@ impl SharedAt {
     }
 }
 
-/// Whether `name` (from a provider) can be one VFS path segment.
-fn valid_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..") && name.len() <= 255 && !name.contains(['/', '\0'])
-}
+use super::path::valid_segment as valid_name;
 
 fn stat_json(vfs: &str, s: &SharedStat) -> Value {
     json!({
@@ -204,8 +201,13 @@ pub(super) fn list(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
 }
 
-/// `vfs_open_reader` (already authorized): the whole file and its mtime.
-pub(super) fn read(vfs: &Vfs, r: &Resolved) -> Result<(Vec<u8>, u64), FsError> {
+/// `vfs_open_reader` (already authorized): the whole file and its mtime. `room` is asked
+/// whether a file of its stated size fits before the provider reads it.
+pub(super) fn read(
+    vfs: &Vfs,
+    r: &Resolved,
+    room: impl Fn(u64) -> Result<(), FsError>,
+) -> Result<(Vec<u8>, u64), FsError> {
     let (p, at) = parts(vfs, r)?;
     let SharedAt::In { tree, rel } = at else {
         return Err(FsError::new(
@@ -220,6 +222,13 @@ pub(super) fn read(vfs: &Vfs, r: &Resolved) -> Result<(Vec<u8>, u64), FsError> {
             format!("{}: is a directory", r.vfs),
         ));
     }
+    if s.size > MAX_SHARED_READ {
+        return Err(FsError::invalid(format!(
+            "LimitExceeded: {} is larger than {MAX_SHARED_READ} bytes",
+            r.vfs
+        )));
+    }
+    room(s.size)?;
     Ok((p.read(tree, &segs(rel), MAX_SHARED_READ)?, s.mtime_ms))
 }
 
@@ -256,10 +265,12 @@ pub(super) fn mkdir(
     call: Option<&str>,
 ) -> Result<Value, FsError> {
     let (p, at) = parts(vfs, r)?;
-    // As on the disk mounts: which capability is needed depends on whether the directory exists.
-    if recursive && stat(p, at).is_ok_and(|s| s.kind == SharedKind::Dir) {
+    // An existing directory needs only read, checked before the provider is asked about it.
+    if recursive {
         vfs.authorize(r, FsOp::Read, call)?;
-        return Ok(json!({}));
+        if stat(p, at).is_ok_and(|s| s.kind == SharedKind::Dir) {
+            return Ok(json!({}));
+        }
     }
     refuse_tree_root(r, at)?;
     vfs.authorize(r, FsOp::Write, call)?;

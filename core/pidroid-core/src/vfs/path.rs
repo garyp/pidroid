@@ -51,6 +51,17 @@ pub(crate) fn normalize_lexical(vfs_path: &str) -> Result<String, FsError> {
     Ok(format!("/{}", parts.join("/")))
 }
 
+/// Whether `seg` can be one VFS path segment: not empty, `.` or `..`, at most 255 bytes,
+/// without `/`, NUL or a [card-unsafe](crate::broker::capability::card_unsafe) character
+/// (control, Unicode format (Cf), line or paragraph separator), which no fs capability
+/// request would accept.
+pub(crate) fn valid_segment(seg: &str) -> bool {
+    !matches!(seg, "" | "." | "..")
+        && seg.len() <= MAX_SEGMENT_BYTES
+        && !seg.contains(['/', '\0'])
+        && !seg.chars().any(crate::broker::capability::card_unsafe)
+}
+
 /// The mount and normalized VFS path of `vfs_path`. The root itself and anything outside the
 /// mounts are `invalid`.
 pub(crate) fn normalize(vfs_path: &str) -> Result<(Mount, String), FsError> {
@@ -130,6 +141,26 @@ mod tests {
         assert_eq!(normalize_lexical("/").unwrap(), "/");
         assert!(normalize(&format!("/files/{}", "a".repeat(255))).is_ok());
         assert!(normalize(&format!("/files/{}", "a".repeat(256))).is_err());
+    }
+
+    #[test]
+    fn valid_segment_rules() {
+        for ok in ["a", "%2e%2e", "\u{e9}t\u{e9}", "...", &"a".repeat(255)] {
+            assert!(valid_segment(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\0b",
+            "a\u{202e}b",
+            "a\u{200b}",
+            "a\nb",
+            &"a".repeat(256),
+        ] {
+            assert!(!valid_segment(bad), "{bad:?}");
+        }
     }
 
     #[test]

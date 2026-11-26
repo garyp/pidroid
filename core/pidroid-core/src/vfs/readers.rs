@@ -48,7 +48,13 @@ pub(crate) struct Handles {
     pub(super) map: HashMap<u64, Handle>,
     /// Snapshot entries held by all watches together (at most `MAX_WATCH_ENTRIES`).
     pub(super) watch_entries: usize,
+    /// Bytes held by all in-memory (`/shared`) readers together (at most
+    /// [`MAX_SHARED_READER_BYTES`]).
+    shared_bytes: u64,
 }
+
+/// The most bytes all `/shared` readers together may hold.
+pub const MAX_SHARED_READER_BYTES: u64 = 64 << 20;
 
 impl Handles {
     /// Adds `h` and returns its id; at the cap, `invalid` with `LimitExceeded`.
@@ -61,6 +67,40 @@ impl Handles {
         self.next += 1;
         self.map.insert(self.next, h);
         Ok(self.next)
+    }
+
+    /// Whether one more in-memory reader of `bytes` fits: `invalid` with `LimitExceeded` at the
+    /// handle cap or past [`MAX_SHARED_READER_BYTES`].
+    fn memory_room(&self, bytes: u64) -> Result<(), FsError> {
+        if self.map.len() >= MAX_VFS_HANDLES {
+            return Err(FsError::invalid(format!(
+                "LimitExceeded: at most {MAX_VFS_HANDLES} VFS handles may be open"
+            )));
+        }
+        if self.shared_bytes.saturating_add(bytes) > MAX_SHARED_READER_BYTES {
+            return Err(FsError::invalid(format!(
+                "LimitExceeded: open /shared readers may hold at most \
+                 {MAX_SHARED_READER_BYTES} bytes together"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Adds an in-memory reader of `bytes` at `vfs`, counting its bytes.
+    fn insert_memory(
+        &mut self,
+        bytes: Vec<u8>,
+        mtime_ms: u64,
+        vfs: String,
+    ) -> Result<u64, FsError> {
+        let len = bytes.len() as u64;
+        self.memory_room(len)?;
+        let id = self.insert(Handle::Reader(Reader {
+            content: Content::Memory(Arc::new(bytes), mtime_ms),
+            vfs,
+        }))?;
+        self.shared_bytes += len;
+        Ok(id)
     }
 
     /// The content and VFS path of reader `id`; `invalid` once it is closed.
@@ -77,11 +117,9 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let _no_follow = bool_arg(args, "noFollow");
     let r = vfs.resolve(str_arg(args, "path")?, FsOp::Read, call_arg(args))?;
     if r.shared().is_some() {
-        let (bytes, mtime_ms) = shared::read(vfs, &r)?;
-        let id = vfs.handles().insert(Handle::Reader(Reader {
-            content: Content::Memory(Arc::new(bytes), mtime_ms),
-            vfs: r.vfs,
-        }))?;
+        // Checked before the provider reads (by the stated size) and again with the real length.
+        let (bytes, mtime_ms) = shared::read(vfs, &r, |size| vfs.handles().memory_room(size))?;
+        let id = vfs.handles().insert_memory(bytes, mtime_ms, r.vfs)?;
         return Ok(json!({ "id": id }));
     }
     let file = open_nofollow(OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
@@ -153,7 +191,10 @@ pub(super) fn close(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Closing twice is fine; a watch id is left alone (`vfs_watch_stop` ends a watch).
     let id = uint_arg(args, "id")?;
     let mut handles = vfs.handles();
-    if matches!(handles.map.get(&id), Some(Handle::Reader(_))) {
+    if let Some(Handle::Reader(r)) = handles.map.get(&id) {
+        if let Content::Memory(bytes, _) = &r.content {
+            handles.shared_bytes -= bytes.len() as u64;
+        }
         handles.map.remove(&id);
     }
     Ok(json!({}))

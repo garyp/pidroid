@@ -40,6 +40,7 @@ use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
 
 pub(crate) use path::{normalize, validated_path};
 use readers::Handles;
+pub use readers::MAX_SHARED_READER_BYTES;
 #[cfg(feature = "test-hooks")]
 pub use shared::DirSharedFs;
 use shared::SharedAt;
