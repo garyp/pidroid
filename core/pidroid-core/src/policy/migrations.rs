@@ -70,6 +70,14 @@ const SCHEMA: &str = r#"
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;
+
+    -- Durable's reports (onReport), a ring of the newest 10,000 rows (spec §7.11).
+    CREATE TABLE reports (
+        id INTEGER PRIMARY KEY,
+        at_ms INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        json TEXT NOT NULL
+    );
 "#;
 
 /// Creates the schema in a fresh database (version 0) in one transaction, and accepts one at

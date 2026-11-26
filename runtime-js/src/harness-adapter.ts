@@ -6,12 +6,16 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing can run until a signal (an approval answer) arrives: the turn is parked.
 import { AssistantEntry, Harness, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
-import type { Conversation, Cursor, EntryRecord, Report, Wake } from "@earendil-works/pi-durable";
+import type { Conversation, Cursor, EntryRecord, HarnessSettings, Report, Wake } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
+import { createSqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
+import type { SqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
+import { hostCall } from "./host.ts";
 import { hostSqliteDatabase } from "./storage.ts";
+import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { vfsEnv } from "./vfs-env.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
@@ -37,9 +41,20 @@ export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
 let root: Conversation | undefined;
+/** Span store in `telemetry.db` (spec §7.11); closed after the Harness in `close()`. */
+let telemetry: { store: SqliteTelemetry; db: SqliteDatabase } | undefined;
+/** The settings the Harness was opened with (read by `settingsForTest`). */
+let settings: HarnessSettings | undefined;
 const reports: Report[] = [];
 /** Highest `restarts` among the live task records right after `Harness.open` recovered them. */
 let bootRestarts = 0;
+
+/** The telemetry database, in the host's database directory next to the Durable one. */
+const TELEMETRY_DB = "telemetry.db";
+/** How long spans are kept (chord's default, 7 days). */
+const TELEMETRY_RETENTION_MS = 7 * 24 * 3_600_000;
+/** How often in a row a task may be cut off before it ends (spec §7.1: a runtime discard counts like a crash). */
+const RESTART_LIMIT = 10;
 
 /** A sleep due within this long is not a park: the adapter's timer resumes it (spec §7.3, the 2-minute grace). */
 const GRACE_MS = 120_000;
@@ -110,20 +125,26 @@ export async function boot(cfg: BootConfig): Promise<void> {
   registry.install(Approvals);
   registry.install(FsTools);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
-  const h = await Harness.open(
-    storage,
-    {
-      models,
-      registry,
-      env: vfsEnv,
-      settings: cfg.retryBaseDelayMs === undefined ? {} : { retry: { baseDelayMs: cfg.retryBaseDelayMs } },
-      onReport: r => {
-        reports.push(r);
-      },
-      onWake,
-    },
-    BACKGROUND_CONTEXT,
-  );
+  const telDb = await hostSqliteDatabase(TELEMETRY_DB);
+  const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
+  const s: HarnessSettings = {
+    restartLimit: RESTART_LIMIT,
+    ...(cfg.retryBaseDelayMs === undefined ? {} : { retry: { baseDelayMs: cfg.retryBaseDelayMs } }),
+  };
+  let h: Harness;
+  try {
+    h = await Harness.open(
+      storage,
+      { models, registry, env: vfsEnv, settings: s, telemetry: tel, onReport, onWake },
+      BACKGROUND_CONTEXT,
+    );
+  } catch (e) {
+    await tel.close().catch(() => {});
+    await telDb.close().catch(() => {});
+    throw e;
+  }
+  telemetry = { store: tel, db: telDb };
+  settings = s;
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
@@ -238,6 +259,22 @@ export async function debugAbort(): Promise<void> {
   await root.abort(BACKGROUND_CONTEXT);
 }
 
+/**
+ * Kept for `restartCount`, and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
+ * storage on `storage_failed`. The error crosses as its message.
+ */
+function onReport(r: Report): void {
+  reports.push(r);
+  const { error, ...info } = r;
+  const report = { ...info, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+  hostCall("diag_report", { report }).catch(() => {});
+}
+
+/** Test-only: the settings the Harness was opened with. */
+export function settingsForTest(): HarnessSettings | undefined {
+  return settings;
+}
+
 export async function restartCount(): Promise<number> {
   const { harness } = booted();
   let n = Math.max(bootRestarts, await liveRestarts(harness));
@@ -252,5 +289,13 @@ export async function close(): Promise<void> {
   root = undefined;
   bindHarness(undefined);
   armWakeTimer(undefined);
-  if (h) await h.close(BACKGROUND_CONTEXT);
+  const tel = telemetry;
+  telemetry = undefined;
+  settings = undefined;
+  try {
+    if (h) await h.close(BACKGROUND_CONTEXT);
+  } finally {
+    // Drains the spans the close recorded, then closes their database.
+    if (tel) await tel.store.close().finally(() => tel.db.close());
+  }
 }
