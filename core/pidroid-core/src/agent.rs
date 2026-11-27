@@ -57,6 +57,7 @@ use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
+use crate::html_text::{ChildRunner, HtmlTextRunner};
 use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
@@ -214,6 +215,10 @@ pub struct AgentConfig {
     /// The provider of `/shared` (the user's picked document trees); `None` (the default)
     /// leaves `/shared` out of the VFS.
     pub shared: Option<Arc<dyn SharedFs>>,
+    /// Where `web_fetch` converts HTML to text ([`crate::html_text`]); default: a child process
+    /// running `pidroid-html-text` from next to the current executable
+    /// ([`ChildRunner::beside_current_exe`]). Android passes its isolated service.
+    pub html_text: Arc<dyn HtmlTextRunner>,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -251,6 +256,7 @@ impl AgentConfig {
             storage_backoff: STORAGE_BACKOFF,
             close_timeout: CLOSE_TIMEOUT,
             shared: None,
+            html_text: Arc::new(ChildRunner::beside_current_exe()),
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -411,6 +417,8 @@ struct Settings {
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
     shared: Option<Arc<dyn SharedFs>>,
+    /// The HTML converter of every runtime's `html_text`.
+    html_text: Arc<dyn HtmlTextRunner>,
 }
 
 /// One runtime and the host services it uses.
@@ -506,6 +514,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             ui_window_min: None,
             shared: cfg.shared,
+            html_text: cfg.html_text,
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -1084,7 +1093,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
-    host.extend(crate::html_text::host_fns());
+    host.extend(crate::html_text::host_fns(settings.html_text.clone()));
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),

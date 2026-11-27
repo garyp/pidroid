@@ -161,6 +161,8 @@ fn init(
     agent.clock = Arc::new(SystemClock);
     // `/shared`: the trees the user picked, through the Storage Access Framework.
     agent.shared = Some(bridge.clone());
+    // `web_fetch`'s HTML to text: the isolated `HtmlTextService` process (html_text.rs).
+    agent.html_text = bridge.clone();
     if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start.
         agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];

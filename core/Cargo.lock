@@ -2595,14 +2595,13 @@ dependencies = [
  "futures",
  "getrandom 0.4.3",
  "globset",
- "html2text",
- "html5ever",
  "ignore",
  "ipnet",
  "jni",
  "libc",
  "log",
  "notify",
+ "pidroid-html-text",
  "proptest",
  "regex",
  "reqwest",
@@ -2623,9 +2622,18 @@ dependencies = [
  "typify",
  "unicode-general-category",
  "url",
+ "wait-timeout",
  "walkdir",
  "webpki-roots",
  "zeroize",
+]
+
+[[package]]
+name = "pidroid-html-text"
+version = "0.0.0"
+dependencies = [
+ "html2text",
+ "jni",
 ]
 
 [[package]]

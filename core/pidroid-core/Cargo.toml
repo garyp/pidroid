@@ -15,6 +15,15 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
 [features]
 test-hooks = []
 
+# The HTML converter's child process (html_text.rs `ChildRunner`): it links only the converter
+# crate, never this library. Tests find it through `CARGO_BIN_EXE_pidroid-html-text`, the CLI
+# next to its own binary.
+[[bin]]
+name = "pidroid-html-text"
+path = "src/bin/pidroid-html-text.rs"
+test = false
+doc = false
+
 [dependencies]
 rquickjs = { workspace = true }
 tokio = { workspace = true }
@@ -37,8 +46,10 @@ libc = { workspace = true }
 ignore = { workspace = true }
 # fs-search globs (vfs_list_files `glob`, vfs_glob_match): linear time, on `regex`.
 globset = { workspace = true }
-html2text = { workspace = true }
-html5ever = { workspace = true }
+# HTML to text for web_fetch: run only in a child process (the `pidroid-html-text` binary
+# below) or Android's isolated service; the core itself only reads its wire format.
+pidroid-html-text = { path = "../html-text" }
+wait-timeout = { workspace = true }
 # fs-search `grep` patterns (vfs_grep_file): linear time, ripgrep's engine.
 regex = { workspace = true }
 aes-gcm = { workspace = true }

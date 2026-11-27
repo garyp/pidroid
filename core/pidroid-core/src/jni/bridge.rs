@@ -1,7 +1,8 @@
 //! Upcalls into Kotlin's `app.pidroid.core.HostBridge`: the Keystore that wraps the data key
 //! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
 //! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`), and
-//! the approval notifications ([`Platform::approvals`]: `showApprovals`).
+//! the approval notifications ([`Platform::approvals`]: `showApprovals`), and the HTML converter
+//! in the isolated `HtmlTextService` ([`HtmlTextRunner`]: `htmlText`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
@@ -9,6 +10,7 @@
 //! [`upcall`], and nowhere else (ruling Q14).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ::jni::objects::{JByteArray, JObject, JString, JValue};
 use ::jni::refs::Global;
@@ -18,6 +20,7 @@ use zeroize::Zeroizing;
 use serde_json::{json, Value};
 
 use crate::broker::PendingApproval;
+use crate::html_text::{ConvertError, HtmlTextRunner, Text};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Platform, WakePlan};
@@ -377,5 +380,62 @@ impl SharedFs for AndroidBridge {
     fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
         let args = json!({ "rel": rel, "recursive": recursive });
         self.saf_call("remove", tree, args, None).map(|_| ())
+    }
+}
+
+/// `HostBridge.htmlText(html, maxOut, timeoutMs)`: Kotlin's `HtmlTextClient` converts in the
+/// isolated `HtmlTextService` process and kills it at the deadline. The reply's `status`: 0 text
+/// (`bytes`, the converter's wire format), 1 timeout, 2 crashed, 3 failed (`message`).
+impl HtmlTextRunner for AndroidBridge {
+    fn convert(&self, html: &[u8], max_out: usize, timeout: Duration) -> Result<Text, ConvertError> {
+        let max = i32::try_from(max_out).unwrap_or(i32::MAX);
+        let ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
+        let (status, bytes, message) = upcall(&self.vm, |env| {
+            let arg = env.byte_array_from_slice(html).map_err(|e| caught(env, e))?;
+            let res = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("htmlText"),
+                    jni_sig!("([BIJ)Lapp/pidroid/html/HtmlTextReply;"),
+                    &[JValue::Object(&arg), JValue::Int(max), JValue::Long(ms)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if res.is_null() {
+                return Err("htmlText returned null".to_string());
+            }
+            let status = env
+                .get_field(&res, jni_str!("status"), jni_sig!("I"))
+                .and_then(|v| v.i())
+                .map_err(|e| caught(env, e))?;
+            let bytes = env
+                .get_field(&res, jni_str!("bytes"), jni_sig!("[B"))
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            let bytes = if bytes.is_null() {
+                Vec::new()
+            } else {
+                let arr = JByteArray::cast_local(env, bytes).map_err(|e| caught(env, e))?;
+                env.convert_byte_array(&arr).map_err(|e| caught(env, e))?
+            };
+            let message = env
+                .get_field(&res, jni_str!("message"), jni_sig!("Ljava/lang/String;"))
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            let message = if message.is_null() {
+                String::new()
+            } else {
+                let s = env.cast_local::<JString>(message).map_err(|e| caught(env, e))?;
+                s.try_to_string(env).map_err(|e| caught(env, e))?
+            };
+            Ok((status, bytes, message))
+        })
+        .map_err(|e| ConvertError::Failed(format!("htmlText: {e}")))?;
+        match status {
+            0 => pidroid_html_text::decode(bytes, max_out).map_err(ConvertError::Failed),
+            1 => Err(ConvertError::Timeout),
+            2 => Err(ConvertError::Crashed(message)),
+            _ => Err(ConvertError::Failed(message)),
+        }
     }
 }

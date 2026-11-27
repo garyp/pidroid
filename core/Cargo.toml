@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pidroid-core", "pidroid-cli", "test-support"]
+members = ["pidroid-core", "pidroid-cli", "html-text", "test-support"]
 
 [workspace.package]
 version = "0.0.0"
@@ -37,7 +37,8 @@ hyper-util = { version = "=0.1.21", features = ["tokio"] }
 http-body-util = "=0.1.5"
 globset = "=0.4.22"
 html2text = "=0.17.4"
-html5ever = "=0.40.1"
+# Waits for the HTML converter child with a deadline (pidroid-core html_text.rs).
+wait-timeout = "=0.2.1"
 ignore = "=0.4.35"
 regex = "=1.13.2"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
@@ -69,4 +70,17 @@ opt-level = 3
 [profile.dev.package.scrypt]
 opt-level = 3
 [profile.dev.package.salsa20]
+opt-level = 3
+
+# The HTML converter (pidroid-html-text) runs under a 3 s deadline; unoptimised, html5ever and
+# html2text are several times slower, so debug test runs would time out on ordinary pages.
+[profile.dev.package.pidroid-html-text]
+opt-level = 3
+[profile.dev.package.html2text]
+opt-level = 3
+[profile.dev.package.html5ever]
+opt-level = 3
+[profile.dev.package.markup5ever]
+opt-level = 3
+[profile.dev.package.tendril]
 opt-level = 3

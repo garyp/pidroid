@@ -1,8 +1,8 @@
 // The `web-fetch` built-in (plan 1d Task 8): `web_fetch` GETs one URL through the global `fetch`, which is Rust's
 // egress (grants, the SSRF filter, redirects followed in Rust and re-checked on every hop), and returns the response as
-// text: `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text in Rust (host call
-// `html_text`, core/pidroid-core/src/html_text.rs: html5ever and html2text, off the QuickJS thread); `text/*`, JSON and
-// XML go as-is; any other type is only counted.
+// text: `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text outside the runtime and
+// the core (host call `html_text`, core/pidroid-core/src/html_text.rs: html2text in a process Rust kills after a
+// deadline; Task 8b); `text/*`, JSON and XML go as-is; any other type is only counted.
 //
 // Why our own: pi-durable 1.6.1 ships no fetch tool (`dist/tools/index.d.ts`: read, write, edit, bash, powershell), nor
 // does pi-coding-agent 1.6.1 (`dist/core/tools/`) or pi-ai (upstream-pi.md §1, "web-fetch"). The tool follows their
@@ -11,8 +11,9 @@
 // stays bounded however large the page.
 //
 // Every bound is on untrusted input (F15; the lessons of Task 7): the body is read in host-call chunks (each a new CPU
-// slice) and kept only up to `maxBytes`; only the first `MAX_HTML_BYTES` of HTML go to Rust, which returns at most the
-// output budget; a text body decodes only what fits the budget. No page content is parsed in JS.
+// slice) and kept only up to `maxBytes`; the whole HTML body read goes to Rust, which returns at most the output budget
+// (or a short error when the page is too complex to convert in time); a text body decodes only what fits the budget. No
+// page content is parsed in JS.
 //
 // The call names its tool call in `fetch` (`pidroidCall`, ruling O9), so an `Allow once` lease on this call covers the
 // fetch. That lease is for the exact URL (1a Ruling B3): a redirect, even to another path on the same origin, is a new
@@ -38,14 +39,6 @@ const NOTE_LINES = 4;
 const TEXT_TYPES = new Set(["application/json", "application/xml", "application/javascript", "application/ecmascript"]);
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
 
-/** The most HTML converted (F15; Rust's `html_text::MAX_HTML_BYTES`). */
-export const MAX_HTML_BYTES = 512 * 1024;
-/** The note after text converted from a cut page. */
-export const HTML_CUT = "[HTML cut at 512 KiB]";
-/** The note after text converted from a page nested deeper than Rust's `html_text::MAX_DEPTH`. */
-export const NESTING_CUT = "[HTML nested too deeply; the deeper tags were dropped]";
-/** The note after text converted from a page whose conversion ran out of time (Rust's `TOKENIZE_TIME`). */
-export const TIME_CUT = "[page cut: conversion time limit reached]";
 /** Error texts are cut to this many characters. */
 const MAX_ERROR_CHARS = 1024;
 
@@ -177,6 +170,19 @@ function errorText(e: unknown): string {
   return String(e);
 }
 
+/** The call's details: the response's status, final URL, type and body size. */
+function detailsOf(res: Response, contentType: string, body: Body) {
+  return {
+    status: res.status,
+    // The tool view shows it (P12).
+    statusText: String(res.status),
+    url: res.url,
+    contentType,
+    bytes: body.bytes,
+    truncated: body.truncated,
+  };
+}
+
 const parameters = obj({
   url: str({ description: "The http or https URL to fetch" }),
   maxBytes: opt(
@@ -190,7 +196,7 @@ const webFetch = defineTool({
   name: "web_fetch",
   description:
     "Fetch a web page or other URL with HTTP GET and return its status line and body as text. " +
-    "HTML is converted to plain text (only its first 512 KiB); text, JSON and XML are returned as-is; " +
+    "HTML is converted to plain text; text, JSON and XML are returned as-is; " +
     `other types are not shown. Output is truncated to ${MAX_OUTPUT_BYTES / 1024}KB. ` +
     "Each URL needs the user's approval for its origin. \"Allow once\" covers only that exact URL, so a redirect " +
     "(even to another path on the same origin) fails with CapabilityRequired: then fetch the new URL, " +
@@ -220,8 +226,8 @@ const webFetch = defineTool({
     const kind = bodyKind(mime);
     let body: Body;
     try {
-      // Only what can be shown is kept: the HTML Rust converts, the text that fits the output budget.
-      body = await readBody(res, limit, kind === "html" ? MAX_HTML_BYTES : kind === "text" ? MAX_OUTPUT_BYTES : 0);
+      // Only what can be shown is kept: the HTML Rust converts (all of it), the text that fits the output budget.
+      body = await readBody(res, limit, kind === "html" ? limit : kind === "text" ? MAX_OUTPUT_BYTES : 0);
     } catch (e) {
       if (context.abortSignal?.aborted) throw e;
       return failed(errorText(e));
@@ -238,29 +244,22 @@ const webFetch = defineTool({
         // Only the first `MAX_OUTPUT_BYTES` bytes can fit the output budget, so only they are decoded.
         out.push(new TextDecoder().decode(body.data.subarray(0, MAX_OUTPUT_BYTES), { stream: true }));
       } else {
-        // Rust converts off the QuickJS thread and returns no more than the budget can hold.
-        const converted = await hostCall<{ text: string; cut: boolean; nestingCut: boolean; timeCut: boolean }>("html_text", {
-          html: body.data.subarray(0, MAX_HTML_BYTES),
+        // Rust converts in a separate process and returns no more than the budget can hold, or why it could not.
+        const converted = await hostCall<{ text: string; cut: boolean } | { error: string }>("html_text", {
+          html: body.data,
           maxBytes: MAX_OUTPUT_BYTES,
         });
+        if ("error" in converted) {
+          // The page is not shown: an error result the model can act on (another URL, or a smaller `maxBytes`).
+          out.push(converted.error);
+          return { output: [{ type: "text", text: out.text(notes) }], details: detailsOf(res, contentType, body), isError: true };
+        }
         out.push(converted.text);
         if (converted.cut) out.cut = true;
-        if (converted.nestingCut) notes.push(NESTING_CUT);
-        if (converted.timeCut) notes.push(TIME_CUT);
-        if (body.bytes > MAX_HTML_BYTES) notes.push(HTML_CUT);
       }
     }
     if (body.truncated) notes.push(`[body cut at ${limit} bytes]`);
-    const details = {
-      status: res.status,
-      // The tool view shows it (P12).
-      statusText: String(res.status),
-      url: res.url,
-      contentType,
-      bytes: body.bytes,
-      truncated: body.truncated,
-    };
-    return { output: [{ type: "text", text: out.text(notes) }], details };
+    return { output: [{ type: "text", text: out.text(notes) }], details: detailsOf(res, contentType, body) };
   },
 });
 

@@ -1,9 +1,10 @@
 //! The web-fetch built-in (plan 1d Task 8): `web_fetch` GETs a URL through Rust's egress (the
 //! `net:` grant, the SSRF filter, redirects re-checked on every hop) and returns its text, HTML
-//! converted in Rust (`html_text`, html5ever and html2text) off the QuickJS thread (F15). The page
+//! converted by Rust's `html_text` in the converter's child process (html2text; Task 8b). The page
 //! is served by a second `ScriptedServer`, with the page's origin rewritten to it (loopback, Ruling 8).
 
 mod common;
+mod html_cases;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,6 +13,7 @@ use common::{net, test_config};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::{card_fields, Mode};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::html_text::{CONVERT_TIMEOUT, TOO_COMPLEX};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -317,31 +319,38 @@ async fn same_origin_redirect_after_once() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// F15: of a 4 MiB HTML page, only the first 512 KiB is converted, with no CPU budget trip (the
-/// runtime is never replaced), and the text says so.
+/// F15 and Task 8b: the whole fetched body is converted, up to the largest `maxBytes` (4 MiB),
+/// in the converter's child process, with no CPU budget trip (the runtime is never replaced).
 #[tokio::test]
-async fn html_conversion_bounded() {
+async fn html_whole_body_converted() {
     let dir = tempfile::tempdir().unwrap();
-    // Markup-heavy rows with a little text, so the whole 512 KiB is converted (the text stays
-    // under the output budget).
+    // Markup-heavy rows with a little text, so the text of all 4 MiB stays under the output
+    // budget (bytes and lines), then a last paragraph at the very end of the body.
+    let end = "<p>THE END</p>";
     let mut html = String::from("<html><body>");
     let mut i = 0;
-    while html.len() < 4 * 1024 * 1024 {
-        if i % 64 == 0 {
+    let mut last = 0;
+    while html.len() < 4 * 1024 * 1024 - 200 {
+        if i % 256 == 0 {
             html.push_str(&format!("<p>row {i}</p>"));
+            last = i;
         }
         html.push_str(r#"<span class="row"><a name="a"><b></b><i></i></a><em></em></span>"#);
         html.push('\n');
         i += 1;
     }
-    html.truncate(4 * 1024 * 1024);
+    html.push_str(end);
+    assert!(html.len() <= 4 * 1024 * 1024);
     let call = tool_call_sse(
         "web_fetch",
         &json!({"url": format!("{PAGE}/a"), "maxBytes": 4 * 1024 * 1024}),
     );
     let model = model(&[call]).await;
-    let pages =
-        ScriptedServer::start(vec![("/a", vec![page("text/html", html.into_bytes())])]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![page("text/html", html.clone().into_bytes())],
+    )])
+    .await;
     let agent = start(config(dir.path(), &model, &pages)).await;
     allow_always(&agent, PAGE);
     let results = answered(&agent, 1, Duration::from_secs(30)).await;
@@ -351,77 +360,31 @@ async fn html_conversion_bounded() {
         text.starts_with("HTTP 200 http://page.test/a (text/html)\nrow 0"),
         "{tail:?}"
     );
+    assert!(text.ends_with("\nTHE END"), "{} {tail:?}", text.len());
     assert!(
-        text.ends_with("\n\n[HTML cut at 512 KiB]"),
-        "{} {tail:?}",
-        text.len()
+        last > 60_000 && text.contains(&format!("\nrow {last}\n")),
+        "{tail:?}"
     );
-    // Rows past the first 512 KiB are not there; rows before it are.
-    assert!(text.contains("row 6400\n"), "{text}");
-    assert!(!text.contains("row 64000\n"));
     let details = tool_details(&agent).await;
-    assert_eq!(details[0]["bytes"], 4 * 1024 * 1024);
+    assert_eq!(details[0]["bytes"], html.len());
     assert_eq!(details[0]["truncated"], false);
     assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }
 
-/// Hostile pages (the lessons of Task 7 and the Task 8 review), converted in Rust (`html_text`):
-/// 100,000 nested `<div>`s and `<ol><li>`s (a tree builder's scope checks are quadratic in the
-/// depth), misnested `<b><i>` and distinct `<b a=N>` floods (formatting-element reconstruction),
-/// a table flood, a 1 MiB attribute, 40 KB tag names, 130-character names 256 deep then text (the
-/// JS converter's review probe), a `<hr>` flood, a `<` flood, and (second review) a tag with
-/// ~100k attributes, deep quotes and lists around `pre` line breaks, and `<script/>`, and (third
-/// review) the same attribute flood behind tags `limit_tags` misreads, which the tokenizing
-/// deadline cuts. Each answers promptly, within the output budget, with no runtime restart.
+/// Hostile 4 MiB pages (the spike's worst shapes; tests/html_text.rs `hostile`): an attribute
+/// flood behind a misread tag, 700k nested `<div>`s, deep quotes around `pre` line breaks and a
+/// `<p>x` flood. The converter's process is killed at its deadline or runs out of its address
+/// space; each call answers within the deadline plus a margin with the short error, the runtime
+/// is never restarted, and an ordinary page after them converts.
 #[tokio::test]
 async fn hostile_html_bounded() {
     let dir = tempfile::tempdir().unwrap();
-    let k = 512 * 1024;
-    let fill = |s: &str| s.repeat(k / s.len());
-    let attrs_after = |prefix: &str| {
-        let mut x = String::from(prefix);
-        let mut i = 0u32;
-        while x.len() < k - 10 {
-            for d in [1, 26, 676, 17576] {
-                x.push((b'a' + (i / d % 26) as u8) as char);
-            }
-            x.push(' ');
-            i += 1;
-        }
-        x
-    };
-    let attrs = || attrs_after("<div ");
-    let bodies = [
-        "<div>".repeat(100_000) + "deep",
-        "<ol><li>".repeat(100_000) + "deep",
-        fill("<b><i>x</b></i>"),
-        (0..30_000)
-            .map(|i| format!("<b a={i}><i>x"))
-            .collect::<String>(),
-        fill("<table><tr><td>x"),
-        format!(r#"<div title="{}">x</div>"#, "a".repeat(1024 * 1024)),
-        format!("<{}>x", "a".repeat(40_000)).repeat(12),
-        format!("<{}>", "a".repeat(130)).repeat(256) + &"hello world ".repeat(10),
-        fill("&amp;&#x27;"),
-        fill("<hr>"),
-        fill("<"),
-        // Review 2: ~100k distinct attributes in one tag (html5ever checks each new attribute
-        // against the tag's earlier ones), closed and unterminated.
-        attrs() + ">x",
-        attrs(),
-        // Review 2: prefixing containers around `pre` line breaks (each line repeats every
-        // prefix): 127 nested quotes, 63 nested lists.
-        "<blockquote>".repeat(127) + "<pre>" + &fill("a\n"),
-        "<ol><li>".repeat(63) + "<pre>" + &fill("a\n"),
-        // Review 2: a self-closing `<script/>` still has content, which is dropped.
-        format!("<script/>{}</script><p>shown", "secret ".repeat(1000)),
-        // Review 3: tags `limit_tags` misreads, so the flood reaches the tokenizer, which stops
-        // at its deadline: an `=` starting an unquoted value, a tag in a comment, in raw text.
-        attrs_after(r#"<a b= ="x><div c=">" "#) + ">x",
-        attrs_after(r#"<!-- <a b=" --><div c=">" "#) + ">x",
-        attrs_after(r#"<script><a b="</script><div c=">" "#) + ">x",
-    ];
+    let mut bodies: Vec<String> = html_cases::hostile(4 * 1024 * 1024)
+        .into_iter()
+        .map(|(_, b)| b)
+        .collect();
+    bodies.push("<h1>Fine</h1><p>after".to_string());
     let n = bodies.len();
     let calls: Vec<String> = (0..n)
         .map(|i| {
@@ -433,10 +396,7 @@ async fn hostile_html_bounded() {
         .collect();
     let model = model(&calls).await;
     // Routes need `'static` paths.
-    const PATHS: [&str; 19] = [
-        "/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10", "/11", "/12", "/13",
-        "/14", "/15", "/16", "/17", "/18",
-    ];
+    const PATHS: [&str; 5] = ["/0", "/1", "/2", "/3", "/4"];
     let routes = bodies
         .iter()
         .enumerate()
@@ -445,57 +405,22 @@ async fn hostile_html_bounded() {
     let pages = ScriptedServer::start(routes).await;
     let agent = start(config(dir.path(), &model, &pages)).await;
     allow_always(&agent, PAGE);
-    // Per page: the conversion stops at its 1.5 s deadline, plus a debug build's html2text.
-    let results = answered(&agent, n, Duration::from_secs(20)).await;
-    for (i, r) in results.iter().enumerate() {
-        assert!(
-            r.starts_with(&format!("HTTP 200 {PAGE}/{i} (text/html)")),
-            "{i}: {:?}",
-            &r[..80.min(r.len())]
-        );
-        assert!(r.len() <= 64 * 1024, "{i}: {}", r.len());
-    }
-    let tail = |r: &str| r[r.len().saturating_sub(200)..].to_string();
-    for i in [0, 1] {
-        assert!(
-            results[i].contains("deep") && results[i].contains("[HTML nested too deeply"),
-            "{i}: {:?}",
-            tail(&results[i])
+    // The deadline, plus the model's turn and a 4 MiB fetch in a debug build.
+    let max = CONVERT_TIMEOUT + Duration::from_secs(4);
+    let results = answered(&agent, n, max).await;
+    for (i, r) in results.iter().enumerate().take(n - 1) {
+        assert_eq!(
+            r,
+            &format!("HTTP 200 {PAGE}/{i} (text/html)\n{TOO_COMPLEX}"),
+            "{i}"
         );
     }
-    assert!(results[2].contains("xxxx"), "{:?}", tail(&results[2]));
-    assert!(results[3].contains("xxxx"), "{:?}", tail(&results[3]));
-    assert!(results[4].contains("x x x"), "{:?}", tail(&results[4]));
-    // The attribute is past the first 512 KiB: no text, only the cut note.
-    assert!(
-        results[5].ends_with("[HTML cut at 512 KiB]"),
-        "{:?}",
-        tail(&results[5])
+    assert_eq!(
+        results[n - 1],
+        format!("HTTP 200 {PAGE}/{} (text/html)\n# Fine\n\nafter", n - 1)
     );
-    assert!(results[6].contains("x"), "{:?}", tail(&results[6]));
-    assert!(
-        results[7].contains("hello world"),
-        "{:?}",
-        tail(&results[7])
-    );
-    assert!(results[8].contains("&'&'&'"));
-    assert!(results[9].contains("---"));
-    assert!(results[10].contains("<<<<") && results[10].contains("[output cut at 64 KB]"));
-    assert!(results[11].ends_with("\nx"), "{:?}", tail(&results[11]));
-    assert!(results[13].contains("> > > a"), "{:?}", tail(&results[13]));
-    assert!(results[14].contains("a\n"), "{:?}", tail(&results[14]));
-    assert!(
-        results[15].ends_with("\nshown") && !results[15].contains("secret"),
-        "{:?}",
-        tail(&results[15])
-    );
-    for (i, r) in results.iter().enumerate().skip(16) {
-        assert!(
-            r.contains("[page cut: conversion time limit reached]"),
-            "{i}: {:?}",
-            tail(r)
-        );
-    }
+    let details = tool_details(&agent).await;
+    assert_eq!(details[0]["bytes"], bodies[0].len());
     assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }
