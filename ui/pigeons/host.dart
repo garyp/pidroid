@@ -1,0 +1,88 @@
+// The `app.pidroid/host` channel between the Flutter UI and the Android host (plan 1d Task 11,
+// upstream-android-flutter.md §3.1): Pigeon generates both sides. Run from ui/:
+//
+//   dart run pigeon --input pigeons/host.dart
+//
+// The output (lib/src/host_api.g.dart, android/.../HostApi.g.kt) is committed; scripts/test.sh
+// fails when it is stale. Kotlin implements [PidroidHostApi] in HostChannel.kt, which keeps the
+// security rules (Routes, isPickedTarget, F2 share-in URIs); failures are
+// `FlutterError("host" | "cancelled", <message for the user>)`.
+import 'package:pigeon/pigeon.dart';
+
+@ConfigurePigeon(
+  PigeonOptions(
+    dartOut: 'lib/src/host_api.g.dart',
+    dartOptions: DartOptions(),
+    kotlinOut: 'android/app/src/main/java/app/pidroid/HostApi.g.kt',
+    kotlinOptions: KotlinOptions(package: 'app.pidroid'),
+    dartPackageName: 'pidroid',
+  ),
+)
+/// A file Kotlin copied into the app's staging directory (`Attachments.stage`): [name] is the
+/// provider's display name (untrusted; Rust's `safe_name` cleans it on import), [path] the
+/// staging file (named by Kotlin, `att…`), [mime] the provider's type (`image/jpeg` for a
+/// converted HEIF or AVIF).
+class StagedFile {
+  StagedFile({required this.name, required this.path, required this.mime});
+  String name;
+  String path;
+  String mime;
+}
+
+/// What the UI asks of the Android host. Blocking work runs on a background task queue; the
+/// pickers answer once the user has chosen.
+@HostApi()
+abstract class PidroidHostApi {
+  /// The route the app was opened with, once; `null` otherwise. Later routes arrive through
+  /// [PidroidHostEvents.route].
+  String? takeRoute();
+
+  /// The `/shared` folders' names.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  List<String> folders();
+
+  /// Shows the system folder picker and adds the picked tree (read only); its name.
+  @asyncCallback
+  String pickFolder();
+
+  /// Revokes the folder's grants, then forgets it.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  void forgetFolder(String name);
+
+  /// Shows the system save picker: the document URI, or `null` when cancelled.
+  @asyncCallback
+  String? pickExportTarget();
+
+  /// The display name of [uri], the save target just picked.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  String? exportTargetName(String uri);
+
+  /// The user cancelled the export to [uri]: deletes the empty file the picker created.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  void discardExportTarget(String uri);
+
+  /// Exports an encrypted backup to [uri], the target just picked: `Saved: <n> files, <size>`.
+  @TaskQueue(type: TaskQueueType.serialBackgroundThread)
+  String exportTo(String uri, String passphrase);
+
+  /// Shows the system file picker, then hands over to the native restore screen.
+  @asyncCallback
+  void restoreBackup();
+
+  /// Milliseconds since this process started.
+  int processUptimeMs();
+
+  /// Shows the photo picker (`PickMultipleVisualMedia(8)`) when [media], else the document
+  /// picker (`OpenMultipleDocuments`), and stages what the user picked (at most 8 files);
+  /// empty when the user backed out.
+  @asyncCallback
+  List<StagedFile> pickAttachments(bool media);
+}
+
+/// What the Android host pushes to the UI.
+@FlutterApi()
+abstract class PidroidHostEvents {
+  /// A route delivered later (`onNewIntent`, a late save picker answer, a share).
+  @asyncCallback
+  void route(String route);
+}

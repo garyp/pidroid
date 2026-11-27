@@ -34,6 +34,8 @@ object Core {
         val mockOrigin = DebugHooks.beforeInit(app)
         val config = JSONObject()
             .put("dataDir", dataDir(app).path)
+            // Attachments and shared files are staged in its `attachments-staging/` (F3).
+            .put("cacheDir", app.cacheDir.path)
             .put("paused", UserStop.checkAtStart(app))
         if (mockOrigin != null) config.put("mockOrigin", mockOrigin)
         val t0 = SystemClock.elapsedRealtimeNanos()

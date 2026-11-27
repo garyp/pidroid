@@ -10,7 +10,7 @@ object Native {
     }
 
     /**
-     * Installs the per-process core once: `{"dataDir","paused","mockOrigin"?}` -> status JSON.
+     * Installs the per-process core once: `{"dataDir","cacheDir","paused","mockOrigin"?}` -> status JSON.
      * Opens the key file through [bridge] (one Keystore call) and returns while the agent boots.
      * A second call returns the current status.
      */
@@ -35,6 +35,15 @@ object Native {
     /** The heartbeat alarm fired: wakes the agent (unless paused) and returns at once. */
     @JvmStatic
     external fun alarm()
+
+    /**
+     * Moves [src], a file staged directly inside `cacheDir/attachments-staging/` (F3), into
+     * `/inbox/<kind>/…` (`kind`: `attachments` or `shared`) under [name], sanitized by Rust.
+     * `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
+     * deletes [src]. Blocks.
+     */
+    @JvmStatic
+    external fun importAttachment(kind: String, name: String, src: String): String
 
     /** Runs a turn. Blocks: call it off the main thread. `{"outcome":"answered|parked"}` or `{"error"}`. */
     @JvmStatic

@@ -6,13 +6,19 @@ import android.app.ApplicationStartInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Process
+import android.provider.MediaStore
+import android.util.Base64
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
+import app.pidroid.Attachments
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.ResumedActivity
@@ -108,6 +114,8 @@ object SelfTest {
             "background_posts_notification" to ::backgroundPostsNotification,
             "notify_opens_conversation" to ::notifyOpensConversation,
             "distinct_pending_intents" to ::distinctPendingIntents,
+            // Share-in (Task 11): F2, staging, the HEIF/AVIF conversion and the import.
+            "share_in_refuses_own_files" to ::shareInRefusesOwnFiles,
         ),
         // web_fetch's HTML converter in the isolated HtmlTextService (Task 8b).
         "html" to listOf(
@@ -1159,6 +1167,88 @@ object SelfTest {
         } finally {
             clearAgentNotifications(ctx)
             file.delete()
+        }
+    }
+
+    /** A 640x480 AVIF still (ffmpeg testsrc, libaom), which only the platform decoder can read. */
+    private const val AVIF_B64 = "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"
+
+    /** The first bytes of [f] start a JPEG. */
+    private fun isJpeg(f: File): Boolean = f.inputStream().use { s ->
+        val b = ByteArray(3)
+        s.read(b) == 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()
+    }
+
+    /**
+     * F2 (Task 11): a SEND intent whose stream is PiDroid's own FileProvider URI (also
+     * percent-encoded, or with a user prefix), or a `file:` URI of its private files, stages
+     * nothing. Another app's `content:` URI (a MediaStore download holding an AVIF) is staged
+     * under a generated `att…` name, converted to JPEG by `ImageDecoder` (software allocator), and
+     * Rust imports it into `/inbox/shared` (F3 refuses an unstaged path).
+     */
+    private fun shareInRefusesOwnFiles(ctx: Ctx) {
+        val c = ctx.context
+        val staging = Attachments.stagingDir(c)
+        staging.listFiles()?.forEach { it.delete() }
+        val secret = shareFile(ctx, "secret.txt")
+        val policy = File(c.filesDir, "pidroid/policy/policy.db")
+        val own = FileProvider.getUriForFile(c, "${c.packageName}.files", secret)
+        val encoded = Uri.parse(own.toString().replace("${c.packageName}.files", "${c.packageName.replace(".", "%2E")}.files"))
+        check(encoded.authority == "${c.packageName}.files") { "encoded authority ${encoded.authority}" }
+        val prefixed = Uri.parse(own.toString().replace("://", "://0@"))
+        fun send(vararg uris: Uri): Intent =
+            if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, uris[0])
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(*uris))
+            }
+        var media: Uri? = null
+        try {
+            for (uri in listOf(own, encoded, prefixed, Uri.fromFile(policy), Uri.fromFile(secret))) {
+                val out = Attachments.fromShare(c, send(uri))
+                check(out == null) { "staged $uri: $out" }
+            }
+            check(Attachments.fromShare(c, send(own, Uri.fromFile(policy))) == null) { "SEND_MULTIPLE staged our own files" }
+            check(staging.list().isNullOrEmpty()) { "staging holds ${staging.list()?.toList()}" }
+
+            // Another app's provider: MediaStore.
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, "selftest-share.avif")
+                put(MediaStore.Downloads.MIME_TYPE, "image/avif")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            media = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore refused the insert")
+            c.contentResolver.openOutputStream(media)!!.use { it.write(Base64.decode(AVIF_B64, Base64.DEFAULT)) }
+            c.contentResolver.update(media, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            val share = send(media).putExtra(Intent.EXTRA_TEXT, "look at this")
+            val payload = Attachments.fromShare(c, share) ?: error("nothing staged from $media")
+            check(payload.optString("text") == "look at this") { "text $payload" }
+            val files = payload.getJSONArray("files")
+            check(files.length() == 1) { "files $files" }
+            val f = files.getJSONObject(0)
+            val staged = File(f.getString("path"))
+            check(staged.parentFile?.canonicalPath == staging.canonicalPath && staged.name.startsWith("att")) { "staged at $staged" }
+            check(f.getString("name").endsWith(".avif")) { "name ${f.getString("name")}" }
+            check(f.getString("mime") == "image/jpeg" && isJpeg(staged)) { "not converted: ${f.getString("mime")}" }
+            info("share_in_refuses_own_files", "AVIF converted to a ${staged.length()}-byte JPEG; staging holds ${staging.list()?.size} file(s)")
+            check(staging.list()?.size == 1) { "the AVIF original stayed: ${staging.list()?.toList()}" }
+
+            // Rust imports it (F3) and refuses an unstaged path.
+            val refused = JSONObject(Native.importAttachment("shared", "x", secret.path))
+            check(refused.has("error")) { "imported an unstaged file: $refused" }
+            val imported = JSONObject(Native.importAttachment("shared", f.getString("name"), staged.path))
+            val path = imported.optString("path")
+            check(path.startsWith("/inbox/shared/") && path.endsWith(".avif")) { "import $imported" }
+            check(!staged.exists()) { "the staged file stayed after its import" }
+            val landed = File(c.filesDir, "pidroid/vfs" + path)
+            check(landed.isFile && isJpeg(landed)) { "landed $landed" }
+            landed.parentFile?.deleteRecursively()
+        } finally {
+            secret.delete()
+            media?.let { c.contentResolver.delete(it, null, null) }
+            staging.listFiles()?.forEach { it.delete() }
         }
     }
 

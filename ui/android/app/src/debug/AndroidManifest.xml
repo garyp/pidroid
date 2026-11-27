@@ -2,9 +2,16 @@
 <!-- Debug build only: the self-test deep link, pidroid-debug://selftest/<suite>, the
      recreate link (pidroid-debug://recreate: MainActivity recreates itself, so a new Flutter
      engine attaches to the running core) and the test documents provider behind the `saf`
-     self-tests. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application>
+     self-tests.
+     Safer Intents here also allow a null action (allowNullAction): run.cloud's `launch-app`
+     starts MainActivity from the shell with an explicit intent that has no action, which
+     enforceIntentFilter alone refuses ("Access blocked", result -92, seen on the API 36
+     emulator, Task 11). The device build keeps enforceIntentFilter alone. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:intentMatchingFlags="enforceIntentFilter|allowNullAction"
+        tools:replace="android:intentMatchingFlags">
         <!-- Merges into the main manifest's MainActivity. -->
         <activity
             android:name=".MainActivity"

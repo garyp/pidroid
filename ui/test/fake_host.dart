@@ -18,6 +18,7 @@ class FakeHost implements Host {
   HostError? exportError;
   HostError? restoreError;
   int? nextUptimeMs;
+  List<StagedFile> nextAttachments = [];
 
   @override
   Future<String?> takeRoute() async {
@@ -86,5 +87,11 @@ class FakeHost implements Host {
   Future<int?> processUptimeMs() async {
     calls.add('processUptimeMs');
     return nextUptimeMs;
+  }
+
+  @override
+  Future<List<StagedFile>> pickAttachments({required bool media}) async {
+    calls.add('pickAttachments(${media ? 'media' : 'files'})');
+    return nextAttachments;
   }
 }

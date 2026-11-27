@@ -30,8 +30,8 @@ if command -v flutter >/dev/null; then
   echo "== ui: format, analyze, test =="
   cd "$ROOT/ui"
   flutter pub get
-  # Every Dart file outside the frb output (lib/src/rust).
-  find lib test -name '*.dart' -not -path 'lib/src/rust/*' -print0 |
+  # Every Dart file outside the generated output (frb's lib/src/rust, Pigeon's host_api.g.dart).
+  find lib test pigeons -name '*.dart' -not -path 'lib/src/rust/*' -not -name '*.g.dart' -print0 |
     xargs -0 dart format --output=none --set-exit-if-changed
   flutter analyze
   flutter test
@@ -46,6 +46,17 @@ if command -v flutter >/dev/null; then
   flutter_rust_bridge_codegen generate
   if [ "$(frb_hash)" != "$before" ]; then
     echo "FAIL: flutter_rust_bridge_codegen generate changed its output: commit the regenerated files" >&2
+    exit 1
+  fi
+
+  echo "== ui: the Pigeon output is fresh =="
+  pigeon_hash() {
+    (cd "$ROOT" && sha256sum ui/lib/src/host_api.g.dart ui/android/app/src/main/java/app/pidroid/HostApi.g.kt)
+  }
+  before="$(pigeon_hash)"
+  (cd "$ROOT/ui" && dart run pigeon --input pigeons/host.dart)
+  if [ "$(pigeon_hash)" != "$before" ]; then
+    echo "FAIL: pigeon changed its output (pigeons/host.dart): commit the regenerated files" >&2
     exit 1
   fi
 else

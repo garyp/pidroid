@@ -13,9 +13,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- No backup and no device transfer: the data key is wrapped by this device's Keystore,
-         and an old secrets.sealed must not come back through a restore. -->
+         and an old secrets.sealed must not come back through a restore.
+         enforceIntentFilter (Android 16 "Safer Intents", P1-4): explicit intents from other
+         apps must match the component's filters, and intents with no action are refused. -->
     <application
         android:name=".PidroidApp"
+        android:intentMatchingFlags="enforceIntentFilter"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="${appLabel}">
@@ -32,6 +35,15 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share-in (Task 11): any type, since any file becomes a path line the agent can
+                 read; Attachments stages only other apps' content: URIs (F2), and nothing is
+                 sent until the user taps Send. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- Flutter's Android embedding version (the Flutter Gradle plugin checks it). -->

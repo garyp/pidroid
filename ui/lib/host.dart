@@ -2,12 +2,20 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-/// What the Android host (`HostChannel.kt`) does for the UI over the `app.pidroid/host`
-/// channel: routes, the `/shared` folders, and backup. The system pickers run in Kotlin
-/// (Activity Result contracts); every `Native` call runs there off the main thread.
+import 'src/host_api.g.dart' as pigeon;
+
+export 'src/host_api.g.dart' show StagedFile;
+
+/// What the Android host (`HostChannel.kt`) does for the UI over the Pigeon `PidroidHostApi`
+/// (`pigeons/host.dart`): routes, the `/shared` folders, backup and attachments. The system
+/// pickers run in Kotlin (Activity Result contracts); every `Native` call runs there off the
+/// main thread.
 abstract interface class Host {
-  /// The route the app was opened with (`inbox` from a notification, `export:<uri>` when a
-  /// save picker's answer outlived the call that asked for it), once; `null` otherwise.
+  /// The route the app was opened with (`inbox` from a notification, `chat:<id>` from an agent
+  /// notification, `share:<json>` from another app's share, `export:<uri>` when a save
+  /// picker's answer outlived the call that asked for it), once; `null` otherwise.
+  /// `share:` carries `{"text"?, "files": [{"name", "path", "mime"}]}`: staged files, each
+  /// still to import with `Gateway.importAttachment('shared', …)`.
   Future<String?> takeRoute();
 
   /// Routes delivered later (`onNewIntent`, a late save picker answer).
@@ -43,6 +51,11 @@ abstract interface class Host {
 
   /// Milliseconds since this process started.
   Future<int?> processUptimeMs();
+
+  /// Shows the photo picker ([media]) or the document picker and stages what the user picked
+  /// (at most 8 files) in the host's staging directory; empty when the user backed out. Each
+  /// file still needs `Gateway.importAttachment('attachments', …)`. Throws [HostError].
+  Future<List<pigeon.StagedFile>> pickAttachments({required bool media});
 }
 
 /// A failed host call; [message] is for the user.
@@ -58,67 +71,67 @@ class HostError implements Exception {
   String toString() => 'HostError: $message';
 }
 
-/// The [Host] over the `app.pidroid/host` [MethodChannel]. Kotlin answers failures with the
-/// code `host` (the message is for the user) or `cancelled`, and pushes late routes with the
-/// method `route`.
-class ChannelHost implements Host {
-  ChannelHost() {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'route' && call.arguments is String) {
-        _routes.add(call.arguments as String);
-      }
-    });
+/// The [Host] over the generated Pigeon `PidroidHostApi`. Kotlin answers failures with the code
+/// `host` (the message is for the user) or `cancelled`, and pushes late routes through
+/// `PidroidHostEvents.route`.
+class ChannelHost implements Host, pigeon.PidroidHostEvents {
+  ChannelHost({pigeon.PidroidHostApi? api})
+    : _api = api ?? pigeon.PidroidHostApi() {
+    pigeon.PidroidHostEvents.setUp(this);
   }
 
-  static const _channel = MethodChannel('app.pidroid/host');
+  final pigeon.PidroidHostApi _api;
   final _routes = StreamController<String>.broadcast();
 
-  static Future<T?> _invoke<T>(String method, [Object? args]) async {
+  @override
+  Future<void> route(String route) async => _routes.add(route);
+
+  static Future<T> _guard<T>(Future<T> Function() call) async {
     try {
-      return await _channel.invokeMethod<T>(method, args);
+      return await call();
     } on PlatformException catch (e) {
       throw HostError(e.message ?? e.code, cancelled: e.code == 'cancelled');
     }
   }
 
   @override
-  Future<String?> takeRoute() => _invoke<String>('takeRoute');
+  Future<String?> takeRoute() => _guard(_api.takeRoute);
 
   @override
   Stream<String> routes() => _routes.stream;
 
   @override
-  Future<List<String>> folders() async =>
-      (await _invoke<List<Object?>>('folders'))?.cast<String>() ?? const [];
+  Future<List<String>> folders() => _guard(_api.folders);
 
   @override
-  Future<String> pickFolder() async => (await _invoke<String>('pickFolder'))!;
+  Future<String> pickFolder() => _guard(_api.pickFolder);
 
   @override
   Future<void> forgetFolder(String name) =>
-      _invoke<void>('forgetFolder', {'name': name});
+      _guard(() => _api.forgetFolder(name));
 
   @override
-  Future<String?> pickExportTarget() => _invoke<String>('pickExportTarget');
+  Future<String?> pickExportTarget() => _guard(_api.pickExportTarget);
 
   @override
   Future<String?> exportTargetName(String uri) =>
-      _invoke<String>('exportTargetName', {'uri': uri});
+      _guard(() => _api.exportTargetName(uri));
 
   @override
   Future<void> discardExportTarget(String uri) =>
-      _invoke<void>('discardExportTarget', {'uri': uri});
+      _guard(() => _api.discardExportTarget(uri));
 
   @override
-  Future<String> exportTo(String uri, String passphrase) async =>
-      (await _invoke<String>('exportTo', {
-        'uri': uri,
-        'passphrase': passphrase,
-      }))!;
+  Future<String> exportTo(String uri, String passphrase) =>
+      _guard(() => _api.exportTo(uri, passphrase));
 
   @override
-  Future<void> restoreBackup() => _invoke<void>('restoreBackup');
+  Future<void> restoreBackup() => _guard(_api.restoreBackup);
 
   @override
-  Future<int?> processUptimeMs() => _invoke<int>('processUptimeMs');
+  Future<int?> processUptimeMs() => _guard(_api.processUptimeMs);
+
+  @override
+  Future<List<pigeon.StagedFile>> pickAttachments({required bool media}) =>
+      _guard(() => _api.pickAttachments(media));
 }
