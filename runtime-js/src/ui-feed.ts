@@ -1,0 +1,308 @@
+// The conversation feed for the Flutter UI (plan 1c Task 3): the root conversation's structural view (`watch`), shaped
+// into compact entries and live state and pushed to Rust through `ui_conversation`. Rust caps, merges and assembles
+// it; it is the authority for every cap. The caps are applied here too (ruling R1), before anything is serialized, so a
+// megabyte tool output is not stringified again on every push.
+import type { Conversation, ConversationView, ConversationWatch, ConversationWindow, Cursor, EntryId, EntryRecord, LiveState } from "@earendil-works/pi-durable";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { hostCall } from "./host.ts";
+
+/** Longest text field, in UTF-8 bytes (Rust's `MAX_UI_TEXT`). */
+export const MAX_UI_TEXT = 256 * 1024;
+/** Longest serialized `args`/`details`, in bytes (Rust's `MAX_UI_JSON`); larger ones are dropped. */
+export const MAX_UI_JSON = 64 * 1024;
+/** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
+export const UI_PUSH_MS = 100;
+
+export type FeedToolCall = { id: string; name: string; args?: unknown };
+/** `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). */
+export type FeedEntry =
+  | { id: string; role: "user"; text: string; truncatedBytes?: number }
+  | {
+      id: string;
+      role: "assistant";
+      text: string;
+      toolCalls: FeedToolCall[];
+      error?: string;
+      truncatedBytes?: number;
+    }
+  | {
+      id: string;
+      role: "toolResult";
+      callId: string;
+      name: string;
+      text: string;
+      details?: unknown;
+      isError: boolean;
+      truncatedBytes?: number;
+    };
+export type FeedSlot = {
+  callId: string;
+  taskId?: string;
+  name: string;
+  status: string;
+  output?: string;
+  details?: unknown;
+  truncatedBytes?: number;
+};
+export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[] };
+
+const USER = "pi.user";
+const ASSISTANT = "pi.assistant";
+const TOOL_RESULT = "pi.tool-result";
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+/** A JSON text holding a lone surrogate escape, which Rust's JSON parser refuses. */
+const LONE_SURROGATE_ESCAPE = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}/i;
+
+/** Counts what the caps cut from one entry or slot. */
+class Cut {
+  bytes = 0;
+
+  /** `s` made well-formed and cut to `MAX_UI_TEXT` UTF-8 bytes at a character boundary. */
+  text(s: string): string {
+    const t = s.replace(LONE_SURROGATE, "�");
+    // Fast path: no character takes more than 3 UTF-8 bytes per UTF-16 unit.
+    if (t.length * 3 <= MAX_UI_TEXT) return t;
+    let bytes = 0;
+    let end = -1;
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charCodeAt(i);
+      let n: number;
+      if (c < 0x80) n = 1;
+      else if (c < 0x800) n = 2;
+      else if (c >= 0xd800 && c <= 0xdbff) {
+        n = 4;
+        i++;
+      } else n = 3;
+      if (end < 0 && bytes + n > MAX_UI_TEXT) end = c >= 0xd800 && c <= 0xdbff ? i - 1 : i;
+      bytes += n;
+    }
+    if (end < 0) return t;
+    const kept = t.slice(0, end);
+    this.bytes += bytes - utf8Length(kept);
+    return kept;
+  }
+
+  /** `v` unless its JSON is over `MAX_UI_JSON` bytes (or unparseable in Rust): then dropped and counted. */
+  json(v: unknown): unknown {
+    if (v === undefined) return undefined;
+    let s: string | undefined;
+    try {
+      s = JSON.stringify(v);
+    } catch {
+      return undefined;
+    }
+    if (s === undefined) return undefined;
+    // Only escapes and ASCII would keep this under the cap per UTF-16 unit; count exactly once it might not be.
+    const n = s.length * 3 <= MAX_UI_JSON ? s.length : utf8Length(s);
+    if (n > MAX_UI_JSON || LONE_SURROGATE_ESCAPE.test(s)) {
+      this.bytes += n;
+      return undefined;
+    }
+    return v;
+  }
+
+  /** `truncatedBytes` for the shape: present only when something was cut. */
+  get field(): { truncatedBytes?: number } {
+    return this.bytes > 0 ? { truncatedBytes: this.bytes } : {};
+  }
+}
+
+function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+type Block = { type: string; text?: string };
+
+/** The joined text blocks of `content`; an image block becomes `[image]` when `images`, other blocks are dropped. */
+function joinText(content: string | readonly Block[], images: boolean): string {
+  if (typeof content === "string") return content;
+  return content.map(b => (b.type === "text" ? (b.text ?? "") : images && b.type === "image" ? "[image]" : "")).join("");
+}
+
+function shapeEntry(e: EntryRecord): FeedEntry | undefined {
+  const m = e.model?.[0];
+  if (!m) return undefined;
+  const cut = new Cut();
+  if (e.kind === USER && m.role === "user") {
+    const text = cut.text(joinText(m.content, true));
+    return { id: String(e.id), role: "user", text, ...cut.field };
+  }
+  if (e.kind === ASSISTANT && m.role === "assistant") {
+    const text = cut.text(joinText(m.content as readonly Block[], false));
+    const toolCalls: FeedToolCall[] = [];
+    for (const b of m.content) {
+      if (b.type !== "toolCall") continue;
+      const args = cut.json(b.arguments);
+      toolCalls.push({ id: cut.text(b.id), name: cut.text(b.name), ...(args === undefined ? {} : { args }) });
+    }
+    const error =
+      m.stopReason === "error" ? cut.text(m.errorMessage ?? "error") : m.stopReason === "aborted" ? "stopped" : undefined;
+    return { id: String(e.id), role: "assistant", text, toolCalls, ...(error === undefined ? {} : { error }), ...cut.field };
+  }
+  if (e.kind === TOOL_RESULT && m.role === "toolResult") {
+    const text = cut.text(joinText(m.content, true));
+    const details = cut.json(m.details);
+    return {
+      id: String(e.id),
+      role: "toolResult",
+      callId: cut.text(m.toolCallId),
+      name: cut.text(m.toolName),
+      text,
+      ...(details === undefined ? {} : { details }),
+      isError: m.isError,
+      ...cut.field,
+    };
+  }
+  return undefined;
+}
+
+/** User, assistant and tool-result entries, shaped and capped; other kinds and roles are skipped. */
+export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  for (const e of entries) {
+    const f = shapeEntry(e);
+    if (f) out.push(f);
+  }
+  return out;
+}
+
+/** The live state the feed shows: busy, the streaming partial, a retry, the last failure and the tool round. */
+export function shapeLive(live: LiveState | undefined): FeedLive {
+  const top = new Cut();
+  const out: FeedLive = { busy: live?.run !== undefined, slots: [] };
+  const partial = live?.generation?.message;
+  if (partial) out.streaming = top.text(joinText(partial.content as readonly Block[], false));
+  const retryAt = live?.generation?.retry?.at;
+  if (typeof retryAt === "number" && Number.isFinite(retryAt)) out.retryAt = retryAt;
+  const failure = live?.runFailure;
+  if (failure) out.failure = top.text(failure.detail ? `${failure.reason}: ${failure.detail}` : failure.reason);
+  for (const s of live?.tools ?? []) {
+    const cut = new Cut();
+    const slot: FeedSlot = { callId: cut.text(s.callId), name: cut.text(s.name), status: s.status };
+    // Durable's task ID is a number; the broker stores `String(taskId)` (C3).
+    if (s.taskId !== undefined) slot.taskId = String(s.taskId);
+    if (s.output !== undefined) slot.output = cut.text(s.output);
+    const details = cut.json(s.details);
+    if (details !== undefined) slot.details = details;
+    out.slots.push({ ...slot, ...cut.field });
+  }
+  return out;
+}
+
+const MESSAGE_KINDS = new Set([USER, ASSISTANT, TOOL_RESULT]);
+
+/** Whether `e` shapes to a feed entry. */
+function isMessage(e: EntryRecord): boolean {
+  return MESSAGE_KINDS.has(e.kind) && shapeEntry(e) !== undefined;
+}
+
+/**
+ * The newest message-kind entry at or before `id` (ruling R2: the `before` Rust compares with what it holds), or
+ * `null` when there is none.
+ */
+async function messageAtOrBefore(conversation: Conversation, id: EntryId): Promise<string | null> {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await conversation.entries({ order: "descending", maxEntryId: id }, 20, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) if (isMessage(e)) return String(e.id);
+    cursor = page.next;
+  } while (cursor);
+  return null;
+}
+
+/**
+ * The `limit` newest shaped entries before entry `id`, oldest first, and whether any shaped entry is older still.
+ */
+export async function entriesBeforeIn(
+  conversation: Conversation,
+  id: string,
+  limit: number,
+): Promise<{ entries: FeedEntry[]; more: boolean }> {
+  // Entry IDs are integers; the feed carries them as strings.
+  const n = Number(id);
+  if (!/^[0-9]+$/.test(id) || !Number.isSafeInteger(n)) throw new Error(`BadHandle: bad entry id ${JSON.stringify(id)}`);
+  const max = n as EntryId;
+  const found: FeedEntry[] = [];
+  let cursor: Cursor | undefined;
+  scan: do {
+    const page = await conversation.entries({ order: "descending", maxEntryId: max }, 100, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) {
+      if (e.id === max) continue;
+      const f = shapeEntry(e);
+      if (!f) continue;
+      found.push(f);
+      if (found.length > limit) break scan;
+    }
+    cursor = page.next;
+  } while (cursor);
+  const more = found.length > limit;
+  return { entries: found.slice(0, limit).reverse(), more };
+}
+
+/** The running feed: its watch, stopped by `stopUiFeed`. */
+let feed: ConversationWatch | undefined;
+
+/**
+ * Starts pushing `conversation`'s view to Rust: `entries` only when the window's shaped entry ids changed since the last
+ * push, `live` every time, then a pause of `UI_PUSH_MS`. `window`: Durable's default (newest 50, at most 100) unless
+ * given.
+ */
+export async function startUiFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
+  const watch = await conversation.watch(BACKGROUND_CONTEXT, window);
+  feed = watch;
+  // Shaped entries by id: entries never change once committed, so each is shaped (and capped) once.
+  let cache = new Map<EntryId, FeedEntry | null>();
+  let lastIds: string | undefined;
+  let before: string | null = null;
+  /** Pushes `view`: its entries only when their ids changed since the last push. Never throws. */
+  const push = async (view: ConversationView): Promise<void> => {
+    try {
+      const next = new Map<EntryId, FeedEntry | null>();
+      const entries: FeedEntry[] = [];
+      for (const e of view.entries) {
+        let f = cache.get(e.id);
+        if (f === undefined) f = shapeEntry(e) ?? null;
+        next.set(e.id, f);
+        if (f) entries.push(f);
+      }
+      cache = next;
+      const ids = entries.map(e => e.id).join("\n");
+      const changed = ids !== lastIds;
+      if (changed) before = view.before === undefined ? null : await messageAtOrBefore(conversation, view.before);
+      const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
+      await hostCall("ui_conversation", { before, ...(changed ? { entries } : {}), live });
+      if (changed) lastIds = ids;
+    } catch {
+      // Rust refused, or the runtime is closing: the next commit pushes again.
+    }
+  };
+  // The watch calls its listener for later commits only: the current view goes first.
+  await push(watch.value);
+  watch.start(async call => {
+    // A throw would end the watch with `listener_error`; `push` never throws.
+    try {
+      if (call.kind === "value") await push(call.value);
+      await new Promise(resolve => setTimeout(resolve, UI_PUSH_MS));
+    } catch {
+      // Keep the watch alive.
+    }
+  });
+}
+
+/** Stops the feed's watch, if any. */
+export async function stopUiFeed(): Promise<void> {
+  const watch = feed;
+  feed = undefined;
+  if (watch) await watch.stop();
+}

@@ -18,6 +18,7 @@ export {
   debugAbort,
   debugHangClose,
   settingsForTest,
+  entriesBefore,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
 export { encode as boundaryEncode, decode as boundaryDecode } from "./boundary.ts";

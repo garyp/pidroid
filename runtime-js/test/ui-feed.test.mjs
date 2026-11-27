@@ -1,0 +1,144 @@
+// src/ui-feed.ts: shaping Durable entries and live state into the compact feed, with the caps applied before anything
+// is serialized (ruling R1).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { pathToFileURL } from "node:url";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-"));
+const out = path.join(dir, "ui-feed.mjs");
+await build({
+  entryPoints: ["src/ui-feed.ts"],
+  outfile: out,
+  format: "esm",
+  bundle: true,
+  platform: "neutral",
+  mainFields: ["module", "main"],
+});
+const { shapeEntries, shapeLive, MAX_UI_TEXT } = await import(pathToFileURL(out).href);
+
+const KIB = 1024;
+
+function user(id, content) {
+  return { id, conversationId: "c", kind: "pi.user", model: [{ role: "user", content, timestamp: 1 }] };
+}
+
+function assistant(id, content, extra = {}) {
+  return {
+    id,
+    conversationId: "c",
+    kind: "pi.assistant",
+    model: [{ role: "assistant", content, stopReason: "stop", api: "a", provider: "p", model: "m", usage: {}, timestamp: 1, ...extra }],
+  };
+}
+
+function toolResult(id, content, extra = {}) {
+  return {
+    id,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    data: { diagnostics: [] },
+    model: [{ role: "toolResult", toolCallId: "toolu_1", toolName: "write", content, isError: false, timestamp: 1, ...extra }],
+  };
+}
+
+test("shapes_user_assistant_tool", () => {
+  const entries = [
+    user("e1", [{ type: "text", text: "write " }, { type: "text", text: "it" }]),
+    assistant("e2", [
+      { type: "thinking", thinking: "hmm" },
+      { type: "text", text: "On it." },
+      { type: "toolCall", id: "toolu_1", name: "write", arguments: { path: "/files/notes.md", content: "hi" } },
+    ]),
+    toolResult("e3", [{ type: "text", text: "Wrote 2 bytes" }, { type: "image", data: "AA==", mimeType: "image/png" }], {
+      details: { n: 2 },
+    }),
+    { id: "e4", conversationId: "c", kind: "pi.system", model: [{ role: "system", content: "" }] },
+    { id: "e5", conversationId: "c", kind: "app.note", data: { x: 1 } },
+  ];
+  assert.deepEqual(shapeEntries(entries), [
+    { id: "e1", role: "user", text: "write it" },
+    {
+      id: "e2",
+      role: "assistant",
+      text: "On it.",
+      toolCalls: [{ id: "toolu_1", name: "write", args: { path: "/files/notes.md", content: "hi" } }],
+    },
+    {
+      id: "e3",
+      role: "toolResult",
+      callId: "toolu_1",
+      name: "write",
+      text: "Wrote 2 bytes[image]",
+      details: { n: 2 },
+      isError: false,
+    },
+  ]);
+  assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain" }]);
+});
+
+test("aborted_and_error_assistant", () => {
+  const [aborted, failed] = shapeEntries([
+    assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),
+    assistant("b", [], { stopReason: "error", errorMessage: "BudgetExceeded: today's cap" }),
+  ]);
+  assert.equal(aborted.error, "stopped");
+  assert.equal(aborted.text, "partial");
+  assert.equal(failed.error, "BudgetExceeded: today's cap");
+  assert.deepEqual(failed.toolCalls, []);
+});
+
+test("shape_live_slots", () => {
+  const live = {
+    run: { taskId: 7, inputs: ["s1"], turns: 1 },
+    generation: { attempt: 1, message: { role: "assistant", content: [{ type: "text", text: "Hel" }] }, retry: { at: 1234, error: "529" } },
+    tools: [{ callId: "toolu_1", name: "write", status: "running", taskId: 42, output: "so far", details: { k: 1 } }],
+    runFailure: { taskId: 3, inputs: [], reason: "model_error", detail: "overloaded" },
+  };
+  const shaped = shapeLive(live);
+  assert.deepEqual(shaped, {
+    busy: true,
+    streaming: "Hel",
+    retryAt: 1234,
+    failure: "model_error: overloaded",
+    slots: [{ callId: "toolu_1", taskId: "42", name: "write", status: "running", output: "so far", details: { k: 1 } }],
+  });
+  assert.equal(typeof shaped.slots[0].taskId, "string");
+  assert.deepEqual(shapeLive(undefined), { busy: false, slots: [] });
+  assert.deepEqual(shapeLive({ runFailure: { taskId: 1, inputs: [], reason: "aborted" } }), {
+    busy: false,
+    failure: "aborted",
+    slots: [],
+  });
+});
+
+test("caps_before_serializing", () => {
+  const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
+  const [cut, dropped] = shapeEntries([
+    toolResult("t1", [{ type: "text", text: big }]),
+    toolResult("t2", [{ type: "text", text: "ok" }], { details: { blob: "x".repeat(100 * KIB) } }),
+  ]);
+  assert.equal(MAX_UI_TEXT, 256 * KIB);
+  assert.equal(Buffer.byteLength(cut.text), 256 * KIB);
+  assert.equal(cut.truncatedBytes, 2 * KIB * KIB - 256 * KIB);
+  assert.equal(dropped.details, undefined);
+  assert.equal(dropped.truncatedBytes, JSON.stringify({ blob: "x".repeat(100 * KIB) }).length);
+
+  // A cut never splits a character: 4-byte characters around the boundary.
+  const [emoji] = shapeEntries([user("u", "a" + "😀".repeat(100 * KIB))]);
+  assert.equal(Buffer.byteLength(emoji.text), 256 * KIB - 3);
+  assert.equal(emoji.truncatedBytes, 1 + 400 * KIB - (256 * KIB - 3));
+  assert.ok(!emoji.text.endsWith("\uD83D"));
+
+  const slots = shapeLive({ tools: [{ callId: "c", name: "read", status: "running", output: big, details: { b: "y".repeat(70 * KIB) } }] }).slots;
+  assert.equal(Buffer.byteLength(slots[0].output), 256 * KIB);
+  assert.equal(slots[0].details, undefined);
+  assert.ok(slots[0].truncatedBytes > 2 * KIB * KIB - 256 * KIB);
+
+  // Lone surrogates become U+FFFD, so Rust's JSON parser accepts the push.
+  const [lone] = shapeEntries([user("l", "a\uD800b")]);
+  assert.equal(lone.text, "a�b");
+});

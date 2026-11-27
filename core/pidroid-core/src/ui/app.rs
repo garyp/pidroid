@@ -1,13 +1,16 @@
 //! Home (spec §7.4): the pinned surfaces, read before the agent starts, and the trusted
-//! pin/unpin.
+//! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
+//! merged and published for the UI, and the UI's composer.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
 
+use crate::agent::SubmitOutcome;
 use crate::app::{App, AppError};
 use crate::surfaces::read_home;
-use crate::ui::api::types::{UiSurface, UiSurfaceInput};
+use crate::ui::api::types::{UiConversation, UiLive, UiSurface, UiSurfaceInput};
+use crate::ui::conversation::{live_from, ConvHolder, UiPush, EARLIER_PAGE};
 
 const LOG: &str = "pidroid::ui";
 
@@ -53,5 +56,113 @@ impl App {
             }
         };
         self.home.send_replace(Arc::new(home));
+    }
+}
+
+/// The conversation feed of an [`App`]: the held entries and what the UI watches. One per
+/// process; it outlives agent restarts.
+pub(crate) struct ConvFeed {
+    holder: Mutex<ConvHolder>,
+    conversation: watch::Sender<Arc<UiConversation>>,
+    live: watch::Sender<Arc<UiLive>>,
+}
+
+impl Default for ConvFeed {
+    fn default() -> Self {
+        Self {
+            holder: Mutex::new(ConvHolder::default()),
+            conversation: watch::Sender::new(Arc::new(UiConversation::default())),
+            live: watch::Sender::new(Arc::new(UiLive::default())),
+        }
+    }
+}
+
+impl ConvFeed {
+    /// Spawns the task that forwards a booted agent's pushes ([`crate::agent::Agent::ui_window`])
+    /// into the holder. It ends when the agent is gone.
+    pub(crate) fn forward(self: &Arc<Self>, mut rx: watch::Receiver<Option<Arc<UiPush>>>) {
+        let feed = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let push = rx.borrow_and_update().clone();
+                if let Some(push) = push {
+                    feed.apply(&push);
+                }
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Merges `push`'s window (publishing the conversation when it changed) and publishes its
+    /// live state.
+    fn apply(&self, push: &UiPush) {
+        if let Some(entries) = &push.entries {
+            let mut holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            if holder.merge_window(push.before.clone(), entries.clone()) {
+                self.conversation.send_replace(Arc::new(holder.snapshot()));
+            }
+        }
+        self.live
+            .send_replace(Arc::new(live_from(push.live.clone())));
+    }
+
+    fn holder(&self) -> std::sync::MutexGuard<'_, ConvHolder> {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl App {
+    /// The conversation: the held entries assembled into items. Changes when a push or
+    /// [`App::load_earlier`] changes them.
+    pub fn watch_conversation(&self) -> watch::Receiver<Arc<UiConversation>> {
+        self.feed.conversation.subscribe()
+    }
+
+    /// The conversation's live state, published on every push.
+    pub fn watch_live(&self) -> watch::Receiver<Arc<UiLive>> {
+        self.feed.live.subscribe()
+    }
+
+    /// Loads up to [`EARLIER_PAGE`] entries before the oldest held one. Returns `false` when
+    /// nothing was added: nothing is earlier, or the held entries are at their cap. Needs a
+    /// running agent.
+    pub async fn load_earlier(&self) -> Result<bool, AppError> {
+        let oldest = {
+            let holder = self.feed.holder();
+            match holder.oldest() {
+                Some(id) if holder.has_earlier() => id.to_owned(),
+                _ => return Ok(false),
+            }
+        };
+        let (entries, more) = {
+            let slot = self.agent.read().await;
+            self.running(&slot)?
+                .entries_before(&oldest, EARLIER_PAGE)
+                .await?
+        };
+        let mut holder = self.feed.holder();
+        // A push replaced the held entries meanwhile: this page no longer joins them.
+        if holder.oldest() != Some(oldest.as_str()) {
+            return Ok(true);
+        }
+        let added = holder.prepend_page(entries, more);
+        self.feed
+            .conversation
+            .send_replace(Arc::new(holder.snapshot()));
+        Ok(added)
+    }
+
+    /// Submits text from the composer under a fresh request id (`"ui_"` and 16 random hex
+    /// digits) and waits until it is answered or parks.
+    pub async fn submit_text(&self, text: &str) -> Result<SubmitOutcome, AppError> {
+        let mut b = [0u8; 8];
+        getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
+        let id = b.iter().fold(String::from("ui_"), |mut s, b| {
+            s.push_str(&format!("{b:02x}"));
+            s
+        });
+        self.submit(text, &id).await
     }
 }

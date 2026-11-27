@@ -53,6 +53,7 @@ use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::UiSurface;
+use crate::ui::ConvFeed;
 use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
 
 /// Default [`AppConfig::tick`] (proposal).
@@ -150,6 +151,9 @@ pub struct App {
     pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
     /// Held across each Home read and its publish, so an older read never replaces a newer.
     pub(crate) home_lock: Mutex<()>,
+    /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
+    /// agent restarts.
+    pub(crate) feed: Arc<ConvFeed>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
     status: Mutex<AppStatus>,
@@ -181,6 +185,7 @@ impl App {
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
             home_lock: Mutex::new(()),
+            feed: Arc::new(ConvFeed::default()),
             wake: Mutex::new(None),
             status: Mutex::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
@@ -476,6 +481,7 @@ impl App {
         let status = match started {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
+                self.feed.forward(agent.ui_window());
                 *self.agent.write().await = Some(agent);
                 // The started agent may have created the store, or a restore replaced it.
                 self.reload_home();

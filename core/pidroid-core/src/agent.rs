@@ -63,6 +63,7 @@ use crate::runtime::{
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore};
+use crate::ui::conversation::{FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 /// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
@@ -220,6 +221,10 @@ pub struct AgentConfig {
     /// Test-only: boot from [`BUNDLE`] (source) instead of [`BUNDLE_BYTECODE`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_from_source: bool,
+    /// Test-only: the UI feed's window holds `min` to `2 * min` entries (Durable's default:
+    /// 50 to 100).
+    #[cfg(feature = "test-hooks")]
+    pub debug_ui_window_min: Option<u32>,
 }
 
 impl AgentConfig {
@@ -244,6 +249,8 @@ impl AgentConfig {
             debug_watch_polling: false,
             #[cfg(feature = "test-hooks")]
             debug_boot_from_source: false,
+            #[cfg(feature = "test-hooks")]
+            debug_ui_window_min: None,
         }
     }
 }
@@ -376,6 +383,11 @@ struct Settings {
     /// The latest wake the runtime reported (`wake_changed`) or [`Agent::resume`] returned.
     /// A hint from the untrusted runtime: it only steers scheduling.
     wake: Arc<watch::Sender<WakeState>>,
+    /// The latest `ui_conversation` push, parsed and capped ([`Agent::ui_window`]). From the
+    /// untrusted runtime: it only feeds the conversation view.
+    ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
+    /// The UI feed's window minimum; `None` keeps Durable's default.
+    ui_window_min: Option<u32>,
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -470,6 +482,11 @@ impl Agent {
             storage_backoff: cfg.storage_backoff,
             close_timeout: cfg.close_timeout,
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
+            ui_window: Arc::new(watch::Sender::new(None)),
+            #[cfg(feature = "test-hooks")]
+            ui_window_min: cfg.debug_ui_window_min,
+            #[cfg(not(feature = "test-hooks"))]
+            ui_window_min: None,
             shared: cfg.shared,
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
@@ -518,6 +535,26 @@ impl Agent {
     /// (a cap on total awake time is a Phase 2 entry condition).
     pub fn wake_state(&self) -> watch::Receiver<WakeState> {
         self.settings.wake.subscribe()
+    }
+
+    /// The runtime's latest view of the root conversation (`ui_conversation`), parsed and
+    /// capped; `None` before the first push. It survives runtime restarts. Untrusted: for the
+    /// conversation view only.
+    pub fn ui_window(&self) -> watch::Receiver<Option<Arc<UiPush>>> {
+        self.settings.ui_window.subscribe()
+    }
+
+    /// Up to `limit` (at most [`MAX_PUSH_ENTRIES`]) conversation entries before entry `id`,
+    /// oldest first and capped, and whether older ones exist.
+    pub async fn entries_before(
+        &self,
+        id: &str,
+        limit: usize,
+    ) -> Result<(Vec<FeedEntry>, bool), AgentError> {
+        let limit = limit.min(MAX_PUSH_ENTRIES);
+        let v = self.call("entriesBefore", json!([id, limit])).await?;
+        let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
+        Ok((page.entries, page.more))
     }
 
     /// The newest `limit` Durable reports, newest first.
@@ -977,12 +1014,17 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),
     );
+    host.insert(
+        "ui_conversation".into(),
+        ui_conversation_fn(settings.ui_window.clone()),
+    );
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
     let cwd = settings.cwd.clone();
+    let ui_window_min = settings.ui_window_min;
     #[cfg(feature = "test-hooks")]
     let source = settings.boot_from_source.then_some(BUNDLE);
     #[cfg(not(feature = "test-hooks"))]
@@ -1027,6 +1069,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         if let Some(cwd) = cwd {
             cfg["cwd"] = json!(cwd);
         }
+        if let Some(min) = ui_window_min {
+            cfg["uiWindowMin"] = json!(min);
+        }
         let args = Message::json(json!([cfg]).to_string());
         rt.call(MODULE, "boot", args).await?;
         Ok::<_, AgentError>(())
@@ -1065,6 +1110,20 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
             let state = WakeState::from_js(&v)
                 .ok_or("BadHandle: wake_changed needs {active: bool, at: number | null}")?;
             wake.send_replace(state);
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ui_conversation` `{before, entries?, live}` -> `{}`: the runtime's view of
+/// the root conversation, parsed strictly and capped ([`UiPush::parse`]), published to
+/// [`Agent::ui_window`]. A refused push changes nothing.
+fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let window = window.clone();
+        async move {
+            let push = UiPush::parse(&json)?;
+            window.send_replace(Some(Arc::new(push)));
             Ok("{}".to_string())
         }
     })

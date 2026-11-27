@@ -22,6 +22,8 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { bindHarness } from "./approvals.ts";
+import { entriesBeforeIn, startUiFeed, stopUiFeed } from "./ui-feed.ts";
+import type { FeedEntry } from "./ui-feed.ts";
 
 /**
  * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
@@ -37,6 +39,8 @@ export type BootConfig = {
   retryBaseDelayMs?: number;
   /** Test-only (Rust `AgentConfig::debug_cwd`): the root conversation's working directory; default `/workspace`. */
   cwd?: string;
+  /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
+  uiWindowMin?: number;
 };
 export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
@@ -159,6 +163,16 @@ export async function boot(cfg: BootConfig): Promise<void> {
   });
   harness = h;
   bindHarness(h);
+  await startUiFeed(
+    root,
+    cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin },
+  );
+}
+
+/** The UI's "Load earlier": the `limit` newest feed entries before entry `id`, oldest first, and whether more exist. */
+export async function entriesBefore(id: string, limit: number): Promise<{ entries: FeedEntry[]; more: boolean }> {
+  const { root } = booted();
+  return entriesBeforeIn(root, id, limit);
 }
 
 /**
@@ -326,6 +340,7 @@ export async function close(): Promise<void> {
     hangClose = false;
     await new Promise<never>(() => {});
   }
+  await stopUiFeed().catch(() => {});
   const h = harness;
   harness = undefined;
   root = undefined;

@@ -1,5 +1,9 @@
 //! The core's API for the Flutter UI (plan 1c): [`api`] holds the types that cross to Dart;
-//! [`app`] adds the UI's methods to [`crate::app::App`].
+//! [`app`] adds the UI's methods to [`crate::app::App`]; [`conversation`] is the conversation
+//! feed the runtime pushes.
 
 pub mod api;
 mod app;
+pub mod conversation;
+
+pub(crate) use app::ConvFeed;
