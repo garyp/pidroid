@@ -61,6 +61,11 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   fi
   # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
   (cd "$ROOT/ui" && flutter pub get)
+  # The release build compiles GeneratedPluginRegistrant, which `pub get` writes with the
+  # dev-dependency plugins (integration_test) that release builds leave off the classpath; this
+  # rewrites it without them. The debug APK then registers no integration_test plugin, which
+  # only the `ui` test build uses (scripts/emulator-selftest.sh runs `pub get` again).
+  (cd "$ROOT/ui" && flutter build apk --release --config-only)
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease

@@ -2,11 +2,17 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
+#   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
 # with it installed, grants POST_NOTIFICATIONS, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
+# Suite `ui` is the emulator UI test instead (plan 1c Task 10): the debug APK is built with
+# ui/integration_test/app_test.dart as its Dart entry point (and the Home fixture
+# integration_test/fixtures/hello_surface.json, base64, as the define PIDROID_HELLO_SURFACE); the
+# app is launched with no deep link, runs the tests at once and logs them under the tag
+# `flutter` (`flutter : PidroidTest <line>`, C15). Same pass/fail rules.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
 # not a test). Exits non-zero on any FAIL, on a missing DONE line, on a DONE line whose
@@ -54,7 +60,15 @@ fi
 echo "== build the debug APK (x86_64) ==" >&2
 # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
 (cd "$ROOT/ui" && flutter pub get >&2)
-(cd "$ROOT/ui/android" && ./gradlew -q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleDebug)
+GRADLE_ARGS=(-q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64)
+if [ "$SUITE" = ui ]; then
+  # Dart defines go to the Flutter Gradle plugin as base64 `KEY=VALUE` entries; the value is
+  # base64 itself, so no comma can split it.
+  FIXTURE_B64="$(base64 -w0 "$ROOT/ui/integration_test/fixtures/hello_surface.json")"
+  GRADLE_ARGS+=(-Ptarget=integration_test/app_test.dart
+    "-Pdart-defines=$(printf 'PIDROID_HELLO_SURFACE=%s' "$FIXTURE_B64" | base64 -w0)")
+fi
+(cd "$ROOT/ui/android" && ./gradlew "${GRADLE_ARGS[@]}" :app:assembleDebug)
 APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 
 echo "== push $APK ==" >&2
@@ -75,6 +89,7 @@ EMU="$("$RC" android create --install-asset "$ASSET" --hard-timeout 30m --inacti
 echo "emulator $EMU" >&2
 LOG="$(mktemp)"
 cleanup() {
+  if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
   echo "== delete the emulator $EMU ==" >&2
   "$RC" android delete "$EMU" >&2 || echo "WARNING: delete $EMU failed; delete it by hand" >&2
   rm -f "$LOG" "${RAW:-}"
@@ -102,25 +117,29 @@ launch() {
   exit 1
 }
 
-LAUNCHED=$SECONDS
-launch
-# Let the process start (the core init and the mock) before the deep link.
-sleep 5
-if [ -n "$AFTER_TERMINATE" ]; then
-  echo "== terminate and launch again ==" >&2
-  "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
-  sleep 2
-  launch
-  sleep 5
-fi
-"$RC" android open-url --id "$EMU" "pidroid-debug://selftest/$SUITE" >&2
-
-echo "== follow logcat (PidroidTest) ==" >&2
-# Follow mode writes one JSON object per log entry to $RAW; the filter turns the PidroidTest
-# entries into plain lines in $LOG, printed as they arrive, until SELFTEST DONE.
+# The `ui` suite starts its tests at the launch: follow the log from before it. Follow mode
+# writes one JSON object per log entry to $RAW; the filter below turns the PidroidTest entries
+# into plain lines in $LOG, printed as they arrive, until SELFTEST DONE.
 RAW="$(mktemp)"
 "$RC" android logs "$EMU" -f --json >"$RAW" 2>&1 &
 LOGS_PID=$!
+
+LAUNCHED=$SECONDS
+launch
+if [ "$SUITE" != ui ]; then
+  # Let the process start (the core init and the mock) before the deep link.
+  sleep 5
+  if [ -n "$AFTER_TERMINATE" ]; then
+    echo "== terminate and launch again ==" >&2
+    "$RC" android terminate-app "$EMU" "$PACKAGE" >&2
+    sleep 2
+    launch
+    sleep 5
+  fi
+  "$RC" android open-url --id "$EMU" "pidroid-debug://selftest/$SUITE" >&2
+fi
+
+echo "== follow logcat (PidroidTest) ==" >&2
 FILTER='
   const lines = require("fs").readFileSync(process.argv[1], "utf8").split("\n");
   for (const line of lines) {
@@ -131,9 +150,11 @@ FILTER='
     const text = typeof msg === "string" ? msg : JSON.stringify(msg);
     // Logcat threadtime text ("<date> <time> <pid> <tid> I PidroidTest: <line>") or a tagged
     // entry; either way print only <line>.
-    const m = /\sPidroidTest\s*: (.*)$/.exec(text);
+    // The UI test logs through Dart, tag `flutter` (C15).
+    const m = /\sPidroidTest\s*: (.*)$/.exec(text) ?? /flutter\s*: PidroidTest (.*)$/.exec(text);
     if (m) console.log(m[1]);
     else if (tag === "PidroidTest") console.log(text);
+    else if (tag === "flutter" && text.startsWith("PidroidTest ")) console.log(text.slice(12));
     // A crash of the app: the Java runtime ("FATAL EXCEPTION" then "Process: <pkg>, PID: n")
     // or a native fatal signal ("Fatal signal ... (<pkg>)", debuggerd ">>> <pkg> <<<").
     else if (/Process: app\.pidroid\.debug, PID/.test(text) ||
@@ -168,6 +189,11 @@ while :; do
     break
   fi
   [ $((SECONDS - LAUNCHED)) -ge "$TIMEOUT_S" ] && break
+  if [ "$SUITE" = ui ] && [ "$PRINTED" -eq 0 ] && [ $((SECONDS - LAUNCHED)) -ge 60 ]; then
+    # The integration_test binding ran nothing without a test driver.
+    echo "FAILED: no PidroidTest line within 60 s of the launch" >&2
+    break
+  fi
   sleep 5
 done
 kill "$LOGS_PID" 2>/dev/null || true

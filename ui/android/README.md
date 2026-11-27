@@ -76,12 +76,19 @@ export FLUTTER_ROOT="$HOME/.cache/pidroid-flutter/3.50.1/flutter" PATH="$FLUTTER
 export ANDROID_HOME=/opt/android-sdk
 export ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370   # optional: Gradle passes its NDK
 (cd ui && flutter pub get)        # first: the Flutter plugin loader reads its output
+(cd ui && flutter build apk --release --config-only)  # release only: see below
 cd ui/android
 ./gradlew :app:assembleDebug :app:assembleRelease             # arm64-v8a and x86_64
 ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleRelease  # the emulator's ABI
 ```
 
 - APKs: `app/build/outputs/apk/{debug,release}/app-{debug,release}.apk`.
+- `flutter pub get` writes `GeneratedPluginRegistrant` with the dev-dependency plugin
+  `integration_test`, which release builds leave off the classpath, so a release build after it
+  fails to compile. `flutter build apk --release --config-only` rewrites it without (and builds
+  nothing); `pub get` puts it back for the `ui` test build. `gradle.properties` states AGP 9's
+  defaults `android.builtInKotlin=true` and `android.newDsl=true` so that this command's Flutter
+  migrators add no opt-outs.
 - The Gradle tasks `buildRustDebug` and `buildRustRelease` run
   `scripts/build-android-libs.sh <outDir> <abis> [test-hooks]`, and the variant picks the output
   up as generated `jniLibs` (AGP places it under `app/build/generated/jniLibs/<task>/`). Nothing
@@ -225,6 +232,92 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
     and "Replace all data" sit inside the trusted frame (accent border, lock badge,
     "PiDroid asks").
 
+### Owner's Pixel checklist, Flutter shell (plan 1c)
+
+Items 7 and 8 above now run through the Flutter Settings and composer. No device run was
+possible for any of these; the emulator UI test (`scripts/emulator-selftest.sh ui`) covers only
+what is listed under Self-tests.
+
+**The `ui` test build on the Pixel (C16).** Nothing in the device build pins a surface in 1c,
+so Home with surfaces is set up with the debug `ui` test build, which pins
+`integration_test/fixtures/hello_surface.json` once per run. Build it for arm64 from
+`ui/android` (after `(cd ui && flutter pub get)`):
+
+```sh
+B64="$(base64 -w0 ../integration_test/fixtures/hello_surface.json)"
+./gradlew -Ppidroid.abis=arm64-v8a -Ptarget=integration_test/app_test.dart \
+  "-Pdart-defines=$(printf 'PIDROID_HELLO_SURFACE=%s' "$B64" | base64 -w0)" :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests: one more pin
+```
+
+14. **Home cold start (spec §4: 1 s):** on the device build, cold-start the app five times
+    (`adb shell am force-stop app.pidroid.dev`, then `adb shell am start -n
+    app.pidroid.dev/app.pidroid.MainActivity`) and read `adb logcat -s flutter | grep
+    home_ms=` (the first line after each launch). Do it **empty**, then **with three
+    surfaces**: cold-start the `ui` test build (above) three times (`am force-stop
+    app.pidroid.debug` between) so Home holds three pins, export from it (Settings → Backup), restore that backup on
+    `app.pidroid.dev` (this also exercises the digest-bound restore: the restore screen's
+    preview must match the archive it restores), and repeat the five launches. Add both rows
+    to `docs/perf/2026-11-26-phase1c-home.md`.
+15. **Home renders without the network:** pin `ui/test/fixtures/surfaces/beacon.json` and a
+    Markdown surface with a remote image (the beacon fixtures of `catalog_test`/
+    `safe_markdown_test`) in the `ui` test build, and watch the network while Home shows them
+    (`adb shell dumpsys netstats detail | grep app.pidroid` before and after, or a proxy):
+    no request; each image shows its placeholder with the alt text.
+16. **A broken surface in a release build:** a surface that throws while it builds shows
+    "This surface can't be shown" with **Remove** in its own tile (release `ErrorWidget`
+    behaviour differs from debug), and the rest of Home renders.
+17. **Look:** Home, Chat, the approval card and the Inbox match the goldens in `ui/test/goldens`
+    on a real screen (light and dark); the NavigationBar's Inbox badge counts pending
+    approvals; with the keyboard open the composer sits above it (`adjustResize` insets) and
+    the NavigationBar does not cover it.
+18. **Init failure text:** clear the app's Keystore key but keep its data (Settings → Security
+    → clear credentials, or uninstall with `adb uninstall -k`, reinstall): Chat shows
+    `PiDroid: failed` with the init failure reason from Rust (the real frb `UiError`).
+19. **Folders:** Settings → Folders → **Add folder** a real folder: it lists as
+    `/shared/<name>`; the agent can read in it without asking, a write in it asks, listing
+    `/shared` itself asks, and **Forget** removes the tree and its grants (Permissions no longer
+    lists them). Cancel the folder picker, the save picker and the restore picker once each:
+    nothing happens and no error is shown.
+20. **Export:** Settings → Backup → **Export…** to Downloads: the file is non-empty; a passphrase
+    mismatch is refused; with the agent not running (no key yet) the message is "PiDroid is
+    not running. Open it and try again."; then **Restore…** that file with the digest check
+    (the preview is bound to the archive it restores): confirm → picker → the app closes →
+    `RestoreActivity` in `:restore` (`adb shell ps -A | grep pidroid`) → the app comes back with
+    the restored data.
+21. **Process death during a picker** (Developer options → **Don't keep activities**):
+    during the save picker, the app reopens on the passphrase prompt for that target and the
+    export succeeds (this also checks that the activity-result URI grant still works in the
+    new process, which the export relies on; it takes no persistable grant); during the folder
+    or the restore picker, the pick is dropped and no restore starts.
+22. **Intent routes:** `adb shell am start -n app.pidroid.dev/app.pidroid.MainActivity --es
+    app.pidroid.route export:content://x`, cold (after force-stop) and warm, must **not** open
+    the passphrase prompt; `--es app.pidroid.route inbox` opens the Inbox.
+23. **FLAG_SECURE:** screenshots and Recents thumbnails of the key page and the passphrase
+    dialog are blank.
+24. **`POST_NOTIFICATIONS`:** on a fresh install the first run shows the permission dialog
+    (Android stops asking after two refusals).
+25. **Approval notifications:** with the app in the background, start a turn that needs an
+    approval (on the debug build: send `pidroid-tool-write please`, then press Home):
+    - one notification "PiDroid asks: write" with **Allow once** and **Deny**; tapping it
+      opens the Inbox;
+    - on a locked device (a PIN or pattern set), **Allow once** and **Deny** show the real
+      unlock prompt before they answer; an answer fired while locked without that prompt (for
+      example from a notification listener) is refused and the notification stays;
+    - the lock screen shows only "PiDroid needs your approval", no tool name or text;
+    - the action's real `PendingIntent` reaches `ApprovalReceiver` end to end (the tool runs
+      once, the notification goes away), also when the process was dead
+      (`adb shell am kill app.pidroid.dev` after the notification is posted; the receiver
+      waits up to 8 s for the core);
+    - re-posts after going to the background again, or of a swiped notification, are silent
+      (no second sound or vibration).
+26. **Real-key turn from the Flutter composer:** on the device build, Settings → Provider key,
+    paste a real key, then send a turn from the composer: Chat streams the answer.
+27. **Text selection on agent text (accepted residual, 1c):** selecting agent-seeded text (a
+    surface's TextField, chat text) offers the system toolbar's Share and process-text
+    actions, which hand the text to another app. Note it; it is accepted for 1c.
+
 ## `/shared` (spec §7.4)
 
 "Pick folder" (`ACTION_OPEN_DOCUMENT_TREE`) registers the tree in `shared/SafTrees` (prefs `saf`,
@@ -327,6 +420,21 @@ is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copi
 `debugPassphrase` extra (`RestoreActivity` inspects and replaces at once and logs
 `INFO restore: …`). After the relaunch the continuation checks status `running`, the marker reads
 `before`, the copy is gone and `keys/` is byte-identical.
+
+Suite `ui` (plan 1c, not part of `all`) is the Flutter UI test, `ui/integration_test/app_test.dart`:
+`scripts/emulator-selftest.sh ui` builds the debug APK with that file as its Dart entry point and
+the Home fixture `integration_test/fixtures/hello_surface.json` as the define
+`PIDROID_HELLO_SURFACE` (base64), launches the app with no deep link and reads the lines the
+tests log under the tag `flutter` (`flutter : PidroidTest <line>`, same grammar). It needs no
+test driver: `IntegrationTestWidgetsFlutterBinding` runs the tests at launch. In order, on one fresh data directory, against the real core and the in-app mock:
+`set_key_boots` (Settings → Provider key `test-key`; Diagnostics shows `running` within 20 s),
+`home_shows_pinned_surface` (`RustGateway().pinSurface` of the fixture; Home shows it within
+2 s), `approval_inline_allow_once` (`pidroid-tool-write please` from the composer; Chat shows an
+`ApprovalCard` for `/files/notes.md`; **Allow**; the `write` row turns done and `Hello there.`
+appears), `inbox_empty_after_answer` (`Nothing needs you.`), `activity_lists_answer` (Settings →
+Activity lists `ApprovalAnswered`) and `budget_roundtrip` (request limit `500` survives
+reopening Budgets). Text is set through each field's controller: the binding registers no
+test text input.
 
 Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
 op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
