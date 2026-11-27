@@ -202,7 +202,13 @@ async fn shared_listing_asks() {
     let fs = Arc::new(DirSharedFs::new());
     fs.add_tree("t", tree.path().to_path_buf());
     let call = tool_call_sse("grep", &json!({"pattern": "needle", "path": "/shared"}));
-    let server = server(&call).await;
+    // Then a find in the tree: the walk's entries filtered by `vfs_glob_match`.
+    let find = tool_call_sse("find", &json!({"pattern": "*.txt", "path": "/shared/t"}));
+    let scripts = [&call, HELLO, &find, HELLO]
+        .into_iter()
+        .map(script)
+        .collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let mut cfg = test_config(dir.path(), &server.origin());
     cfg.shared = Some(fs);
     let agent = start_with(cfg).await;
@@ -246,6 +252,50 @@ async fn shared_listing_asks() {
         results.last().unwrap(),
         "/shared/t/a.txt:1: needle\n/shared/t/sub/b.txt:2: needle"
     );
+    let outcome = within("submit", agent.submit("find shared", "r2"))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let results = tool_results(&agent).await;
+    assert_eq!(results.last().unwrap(), "a.txt\nsub/b.txt");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// F15 for globs: `*a` x12 then `b` (seconds under a backtracking matcher such as a JS
+/// `RegExp`) against a 50-character name, as `find`'s pattern and `grep`'s glob, answers
+/// promptly in Rust's `globset`, with no runtime restart. A malformed glob is an error result.
+#[tokio::test]
+async fn glob_backtracking_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "a".repeat(50);
+    put(dir.path(), &format!("/workspace/{name}"), b"x\n");
+    let glob = format!("{}b", "*a".repeat(12));
+    let calls = [
+        tool_call_sse("find", &json!({"pattern": glob})),
+        tool_call_sse("grep", &json!({"pattern": "x", "glob": glob})),
+        tool_call_sse("find", &json!({"pattern": "a["})),
+    ];
+    let scripts = calls
+        .iter()
+        .flat_map(|c| [script(c), script(HELLO)])
+        .collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let agent = start(dir.path(), &server).await;
+    for (i, id) in ["r1", "r2", "r3"].into_iter().enumerate() {
+        let started = Instant::now();
+        let outcome = within("submit", agent.submit("search", id)).await.unwrap();
+        assert_eq!(outcome, SubmitOutcome::Answered, "call {i}");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "call {i} took {:?}",
+            started.elapsed()
+        );
+    }
+    let results = tool_results(&agent).await;
+    assert_eq!(results[0], "No files found matching pattern");
+    assert_eq!(results[1], "No matches found");
+    assert!(results[2].contains("Invalid glob:"), "{}", results[2]);
+    assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }
 

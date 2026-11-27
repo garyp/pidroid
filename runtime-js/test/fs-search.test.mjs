@@ -81,28 +81,7 @@ test("descriptions_match_upstream", () => {
   assert.deepEqual(tool("ls").parameters.required ?? [], []);
 });
 
-test("glob_cases", () => {
-  const md = m.globMatcher("**/*.md");
-  assert.equal(md("a/b.md"), true);
-  assert.equal(md("b.md"), true);
-  assert.equal(md("b.mdx"), false);
-  const brace = m.globMatcher("{a,b}.ts");
-  assert.equal(brace("a.ts"), true);
-  assert.equal(brace("b.ts"), true);
-  assert.equal(brace("c.ts"), false);
-  // Upstream: "Without '/', e.g. '*.ts', it matches file names at any depth".
-  const ts = m.globMatcher("*.ts");
-  assert.equal(ts("src/deep/x.ts"), true);
-  assert.equal(ts("x.ts"), true);
-  assert.equal(ts("src/x.tsx"), false);
-  // With "/", it is relative to the search path.
-  const rel = m.globMatcher("src/*.ts");
-  assert.equal(rel("src/x.ts"), true);
-  assert.equal(rel("lib/src/x.ts"), false);
-  // As upstream: a leading "./" is dropped, and dotfiles match (--hidden).
-  assert.equal(m.globMatcher("./src/*.ts")("src/x.ts"), true);
-  assert.equal(m.globMatcher("*.ts")(".hidden/x.ts"), true);
-});
+// glob_cases runs in Rust, where globs are matched (core/pidroid-core/src/vfs/glob.rs unit tests, `globset`).
 
 // grep_context_and_cut and literal_escapes run in Rust, where matching moved (core/pidroid-core/src/vfs/grep.rs unit
 // tests): the line cut, context, literal patterns and the limit. Here, the output buffer.
@@ -119,6 +98,12 @@ test("output_buffer", () => {
   assert.ok(many.text(["[note]"]).split("\n").length <= 2000);
   assert.equal(m.utf8Length("aé😀"), 1 + 2 + 4);
 });
+
+/** A stand-in for Rust's globset matching, enough for these tests' simple globs (`*` within a segment). */
+function testGlob(glob, rel) {
+  const re = new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+  return re.test(glob.includes("/") ? rel : rel.split("/").pop());
+}
 
 /** A fake ExecutionEnv over `files` (path → text) under `/files`. */
 function fakeEnv(files) {
@@ -144,13 +129,17 @@ function fakeEnv(files) {
       for (const q of [...Object.keys(files), ...dirs]) if (path.posix.dirname(q) === d && q !== d) names.add(q);
       return ok([...names].map(info));
     },
-    async listFiles(p) {
+    async listFiles(p, o) {
       const d = abs(p);
       const entries = [...Object.keys(files), ...dirs]
         .filter(q => q.startsWith(`${d}/`))
         .sort()
-        .map(q => ({ path: q.slice(d.length + 1), kind: info(q).kind }));
+        .map(q => ({ path: q.slice(d.length + 1), kind: info(q).kind }))
+        .filter(e => o?.glob === undefined || testGlob(o.glob, e.path));
       return ok({ entries, truncated: false });
+    },
+    async globMatch(glob, paths) {
+      return ok(paths.map(p => testGlob(glob, p)));
     },
     // A stand-in for Rust's `vfs_grep_file` (no context, no cut): enough for the tool's walk and formatting.
     async grepFile(p, o) {

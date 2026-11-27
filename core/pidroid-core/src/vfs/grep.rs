@@ -79,6 +79,25 @@ pub fn compile(pattern: &str, ignore_case: bool, literal: bool) -> Result<Regex,
         .map_err(|e| FsError::invalid(format!("Invalid regex: {e}")))
 }
 
+/// The last compiled pattern: one `grep` calls this once per file with the same pattern.
+static LAST: std::sync::Mutex<Option<(PatternKey, Regex)>> = std::sync::Mutex::new(None);
+
+/// A pattern and its `ignoreCase` and `literal` flags.
+type PatternKey = (String, bool, bool);
+
+/// [`compile`], reusing the last pattern's program (a `Regex` clone shares it).
+fn cached(pattern: &str, ignore_case: bool, literal: bool) -> Result<Regex, FsError> {
+    let key = (pattern.to_owned(), ignore_case, literal);
+    if let Some((k, re)) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *k == key {
+            return Ok(re.clone());
+        }
+    }
+    let re = compile(pattern, ignore_case, literal)?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, re.clone()));
+    Ok(re)
+}
+
 /// At most `max` UTF-16 code units of `text`, without splitting a surrogate pair (upstream
 /// `sliceHead`); `true` when anything was cut.
 pub fn cut_line(text: &str, max: usize) -> (&str, bool) {
@@ -241,7 +260,7 @@ pub(super) fn grep_file(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         .unwrap_or(MAX_GREP_TEXT_BYTES)
         .min(MAX_GREP_TEXT_BYTES);
     // Compiled before the file is read: a bad pattern fails the same everywhere.
-    let re = compile(&a.pattern, a.ignore_case, a.literal)?;
+    let re = cached(&a.pattern, a.ignore_case, a.literal)?;
     let (_, bytes) = read_file(vfs, &a)?;
     let Some(bytes) = bytes else {
         return Ok(json!({ "skipped": "large" }));

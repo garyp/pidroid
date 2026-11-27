@@ -17,11 +17,11 @@
 // `listDir` instead: the same 50,000-entry bound, no gitignore.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
-import type { ExecutionEnv, FileError, FileListEntry, FileListing, Result } from "@earendil-works/pi-durable/env";
+import type { ExecutionEnv, FileError, FileListEntry, FileListing, ListFilesOptions, Result } from "@earendil-works/pi-durable/env";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { GrepFileLine, GrepFileOptions, GrepFileResult } from "../../vfs-env.ts";
-import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, globMatcher, limitLine } from "./search.ts";
+import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, OutputBuffer, limitLine } from "./search.ts";
 
 /** The most matches one `grep` returns, whatever `limit` asks (Rust's `MAX_GREP_MATCHES`). */
 export const MAX_GREP_LIMIT = 1000;
@@ -35,15 +35,26 @@ const MAX_CONTEXT = 100;
 
 const outputLimits = { maxBytes: DEFAULT_MAX_BYTES };
 
-/** An environment that can search a file (`VfsExecutionEnv`). */
-type GrepEnv = ExecutionEnv & {
+/** An environment that searches files and matches globs in Rust (`VfsExecutionEnv`). */
+type SearchEnv = ExecutionEnv & {
   grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>>;
+  globMatch(glob: string, paths: string[], context: Context): Promise<Result<boolean[], FileError>>;
+  listFiles(path: string, options: (ListFilesOptions & { glob?: string }) | undefined, context: Context): Promise<Result<FileListing, FileError>>;
 };
 
 /** The call's environment (as pi-durable's `requireEnv`, `dist/tools/env.js`). */
 function requireEnv(api: ToolExecutionApi): ExecutionEnv {
   if (api.env === undefined) throw new Error("No execution environment is configured");
   return api.env;
+}
+
+/** The environment, which must search and match globs in Rust: no agent pattern reaches a JS `RegExp` (F15). */
+function searchEnv(api: ToolExecutionApi): SearchEnv {
+  const env = requireEnv(api);
+  if (!("grepFile" in env) || !("globMatch" in env) || env.listFiles === undefined) {
+    throw new Error("This environment cannot search files");
+  }
+  return env as SearchEnv;
 }
 
 /** The value of `res`, or throws its error (with upstream's "Path not found" for a missing `path`). */
@@ -74,15 +85,14 @@ function byteOrder(a: string, b: string): number {
 }
 
 /**
- * The files and directories under `dir`, relative, gitignore applied, dotfiles included (upstream `--hidden`). Where
- * the environment cannot list (`not_supported`, as on `/shared`), a `listDir` walk: depth first, parents before their
- * entries, siblings in name order, at most `MAX_LIST_ENTRIES`, symbolic links not followed, no gitignore.
+ * The files and directories under `dir` whose relative path matches `glob` (all without one), gitignore applied,
+ * dotfiles included (upstream `--hidden`). Globs are matched in Rust (`globset`, `vfs/glob.rs`). Where the environment
+ * cannot list (`not_supported`, as on `/shared`), a `listDir` walk: depth first, parents before their entries, siblings
+ * in name order, at most `MAX_LIST_ENTRIES`, symbolic links not followed, no gitignore; then `vfs_glob_match`.
  */
-async function listUnder(env: ExecutionEnv, dir: string, context: Context): Promise<FileListing> {
-  if (env.listFiles !== undefined) {
-    const listed = await env.listFiles(dir, { hidden: true, gitignore: true }, context);
-    if (listed.ok || listed.error.code !== "not_supported") return value(listed, dir);
-  }
+async function listUnder(env: SearchEnv, dir: string, glob: string | undefined, context: Context): Promise<FileListing> {
+  const listed = await env.listFiles(dir, { hidden: true, gitignore: true, ...(glob === undefined ? {} : { glob }) }, context);
+  if (listed.ok || listed.error.code !== "not_supported") return value(listed, dir);
   const entries: FileListEntry[] = [];
   const walk = async (rel: string): Promise<boolean> => {
     const listed = value(await env.listDir(rel === "" ? dir : join(dir, rel), context), dir);
@@ -97,7 +107,9 @@ async function listUnder(env: ExecutionEnv, dir: string, context: Context): Prom
     return true;
   };
   const complete = await walk("");
-  return { entries, truncated: !complete };
+  if (glob === undefined || entries.length === 0) return { entries, truncated: !complete };
+  const keep = value(await env.globMatch(glob, entries.map(e => e.path), context));
+  return { entries: entries.filter((_, i) => keep[i]), truncated: !complete };
 }
 
 /** A line as upstream prints it: `path:line: text` for a match, `path-line- text` for context; a cut line marked. */
@@ -126,18 +138,15 @@ const grep = defineTool({
   replay: "safe",
   outputLimits,
   execute: async (args, api, context) => {
-    const env = requireEnv(api);
-    if (!("grepFile" in env)) throw new Error("This environment cannot search files");
-    const genv = env as GrepEnv;
+    const env = searchEnv(api);
     const root = await searchPath(env, args.path, context);
     const limit = Math.min(MAX_GREP_LIMIT, effectiveLimit(args.limit, GREP_DEFAULT_LIMIT));
     const ctx = args.context && args.context > 0 ? Math.min(MAX_CONTEXT, Math.floor(args.context)) : 0;
     const info = value(await env.fileInfo(root, context), root);
     let files: string[];
     if (info.kind === "directory") {
-      const listing = await listUnder(env, root, context);
-      const match = args.glob ? globMatcher(args.glob) : undefined;
-      files = listing.entries.filter(e => e.kind === "file" && (!match || match(e.path))).map(e => join(root, e.path));
+      const listing = await listUnder(env, root, args.glob || undefined, context);
+      files = listing.entries.filter(e => e.kind === "file").map(e => join(root, e.path));
     } else {
       files = [root];
     }
@@ -150,7 +159,7 @@ const grep = defineTool({
     for (; i < files.length && matches < limit; i++) {
       // One host call per file: the CPU slice ends between files.
       const found = value(
-        await genv.grepFile(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 }, context),
+        await env.grepFile(files[i], { ...search, context: ctx, maxMatches: limit - matches, maxBytes: out.room + 1024 }, context),
       );
       if ("skipped" in found || found.matches === 0) continue;
       matchedFiles++;
@@ -162,7 +171,7 @@ const grep = defineTool({
     }
     // At the limit, only another match proves that results were cut off (upstream `grep.js`).
     for (; !truncated && matches >= limit && i < files.length; i++) {
-      const found = value(await genv.grepFile(files[i], { ...search, maxMatches: 1, maxBytes: 0 }, context));
+      const found = value(await env.grepFile(files[i], { ...search, maxMatches: 1, maxBytes: 0 }, context));
       if (!("skipped" in found) && found.matches > 0) truncated = true;
     }
     const details = { matches, files: matchedFiles, truncated };
@@ -185,16 +194,14 @@ const find = defineTool({
   replay: "safe",
   outputLimits,
   execute: async (args, api, context) => {
-    const env = requireEnv(api);
+    const env = searchEnv(api);
     const root = await searchPath(env, args.path, context);
     const limit = effectiveLimit(args.limit, FIND_DEFAULT_LIMIT);
-    const match = globMatcher(args.pattern);
-    const listing = await listUnder(env, root, context);
+    const listing = await listUnder(env, root, args.pattern, context);
     const out = new OutputBuffer();
     let results = 0;
     let truncated = false;
     for (const e of listing.entries) {
-      if (!match(e.path)) continue;
       if (results === limit) {
         truncated = true;
         break;

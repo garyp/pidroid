@@ -1,8 +1,8 @@
-// Pure helpers of the `fs-search` built-in (plan 1d Task 7): globs with upstream's semantics and the bounded output
-// buffer. No host calls here, so `test/fs-search.test.mjs` runs them in Node. Line matching is in Rust
-// (`vfs_grep_file`, core/pidroid-core/src/vfs/grep.rs): the agent picks the pattern, and the `regex` crate runs in
-// linear time where QuickJS's backtracking `RegExp` could exceed the CPU budget (F15).
-import picomatch from "picomatch/posix.js";
+// Pure helpers of the `fs-search` built-in (plan 1d Task 7): the bounded output buffer and the closing notes. No host
+// calls here, so `test/fs-search.test.mjs` runs them in Node. Patterns and globs are matched in Rust
+// (`vfs_grep_file`, `vfs_list_files` `glob`, `vfs_glob_match`; core/pidroid-core/src/vfs/{grep,glob}.rs): the agent
+// picks them, and the `regex` crate runs in linear time where QuickJS's backtracking `RegExp` could exceed the CPU
+// budget (F15). No agent pattern reaches a JS `RegExp`.
 
 /** pi-coding-agent 1.6.1 `truncate.js` `GREP_MAX_LINE_LENGTH`: each line is cut to this many characters. */
 export const GREP_MAX_LINE_LENGTH = 500;
@@ -13,16 +13,6 @@ export const DEFAULT_MAX_LINES = 2000;
 /** Room kept below both caps for the closing notes, so Durable's truncation never drops them. */
 const NOTE_BYTES = 256;
 const NOTE_LINES = 2;
-
-/**
- * A matcher for `glob` against paths relative to the search path. As pi-coding-agent's descriptions say, a glob
- * without "/" (e.g. "*.ts") matches file names at any depth (picomatch `matchBase`); a leading "./" is dropped and
- * dotfiles match, as upstream's `rg --hidden` / `fd --hidden` calls do.
- */
-export function globMatcher(glob: string): (relPath: string) => boolean {
-  const g = glob.replace(/^(?:\.\/)+/, "");
-  return picomatch(g, { dot: true, matchBase: !g.includes("/") });
-}
 
 /** The note that ends a result cut at its limit. */
 export function limitLine(limit: number): string {

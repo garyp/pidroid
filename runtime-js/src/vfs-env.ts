@@ -506,7 +506,11 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return this.host<FileInfo[]>("vfs_list", { path: p }, context, p);
   }
 
-  async listFiles(path: string, options: ListFilesOptions | undefined, context: Context): Promise<Result<FileListing, FileError>> {
+  /**
+   * Durable's `listFiles`, plus PiDroid's `glob` (fs-search): only entries whose relative path matches it, matched in
+   * Rust with `globset` (`vfs/glob.rs`), so an agent's glob never becomes a JS `RegExp`.
+   */
+  async listFiles(path: string, options: (ListFilesOptions & { glob?: string }) | undefined, context: Context): Promise<Result<FileListing, FileError>> {
     const p = this.resolve(path);
     return this.host<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
   }
@@ -518,6 +522,12 @@ export class VfsExecutionEnv implements ExecutionEnv {
   async grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>> {
     const p = this.resolve(path);
     return this.host<GrepFileResult>("vfs_grep_file", { ...options, path: p }, context, p);
+  }
+
+  /** Which of `paths` (relative, `/`-separated) match `glob`, matched in Rust (`vfs_glob_match`, `vfs/glob.rs`). */
+  async globMatch(glob: string, paths: string[], context: Context): Promise<Result<boolean[], FileError>> {
+    const res = await this.host<{ matches: boolean[] }>("vfs_glob_match", { glob, paths }, context);
+    return res.ok ? ok(res.value.matches) : res;
   }
 
   async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {

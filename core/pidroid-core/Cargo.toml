@@ -35,6 +35,8 @@ async-trait = { workspace = true }
 serde = { workspace = true }
 libc = { workspace = true }
 ignore = { workspace = true }
+# fs-search globs (vfs_list_files `glob`, vfs_glob_match): linear time, on `regex`.
+globset = { workspace = true }
 # fs-search `grep` patterns (vfs_grep_file): linear time, ripgrep's engine.
 regex = { workspace = true }
 aes-gcm = { workspace = true }

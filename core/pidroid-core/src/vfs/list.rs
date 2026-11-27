@@ -220,6 +220,9 @@ struct ListFilesArgs {
     gitignore: Option<bool>,
     /// Names to leave out; absent or null: none.
     exclude: Option<Vec<String>>,
+    /// PiDroid's addition (fs-search): only entries whose relative path matches this glob
+    /// ([`super::glob::Glob`]) are returned. The bounds still count every entry walked.
+    glob: Option<String>,
 }
 
 pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
@@ -232,6 +235,8 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let timeout_ms = a.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let (hidden, gitignore) = (a.hidden.unwrap_or(true), a.gitignore.unwrap_or(true));
     let exclude = a.exclude.unwrap_or_default();
+    // Compiled first: a bad glob fails before any walk.
+    let glob = a.glob.as_deref().map(super::glob::Glob::new).transpose()?;
     if is_root(&a.at.path)? {
         // The mounts carry separate grants; callers fall back to their own walk.
         return Err(FsError::new(
@@ -273,5 +278,9 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
         truncated: false,
     };
     walk.walk(disk, "");
+    if let Some(g) = &glob {
+        walk.entries
+            .retain(|e| e["path"].as_str().is_some_and(|p| g.is_match(p)));
+    }
     Ok(json!({ "entries": walk.entries, "truncated": walk.truncated }))
 }
