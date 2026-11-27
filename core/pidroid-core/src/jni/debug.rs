@@ -15,6 +15,7 @@ use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
 use crate::broker::{Clock, GrantScope, GrantSpec, SystemClock, Target};
 use crate::conformance;
+use crate::html_text::{ConvertError, HtmlTextRunner, CONVERT_TIMEOUT};
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
 
@@ -109,6 +110,35 @@ struct VfsArgs {
     data: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct HtmlTextArgs {
+    html: String,
+    max_out: usize,
+}
+
+/// `htmlText {html, maxOut}`: the core's own HTML converter path (the Android bridge's
+/// `HtmlTextRunner`: JNI upcall, `HtmlTextClient`, the isolated service) with
+/// [`CONVERT_TIMEOUT`]: `{text, cut, ms}` or `{failure: "timeout|crashed|failed", message, ms}`.
+fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let res = core
+        .bridge
+        .convert(a.html.as_bytes(), a.max_out, CONVERT_TIMEOUT);
+    let ms = started.elapsed().as_millis() as u64;
+    Ok(match res {
+        Ok(t) => json!({ "text": t.text, "cut": t.cut, "ms": ms }),
+        Err(e) => {
+            let failure = match &e {
+                ConvertError::Timeout => "timeout",
+                ConvertError::Crashed(_) => "crashed",
+                ConvertError::Failed(_) => "failed",
+            };
+            json!({ "failure": failure, "message": e.to_string(), "ms": ms })
+        }
+    })
+}
+
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
@@ -138,6 +168,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "grantAlways" => grant_always(core()?, parse(op, args)?),
         "vfs" => vfs(core()?, parse(op, args)?),
         "pending" => pending(core()?),
+        "htmlText" => html_text(core()?, parse(op, args)?),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),

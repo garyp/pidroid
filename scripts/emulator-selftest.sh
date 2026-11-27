@@ -156,6 +156,8 @@ FILTER='
     if (m) console.log(m[1]);
     else if (tag === "PidroidTest") console.log(text);
     else if (tag === "flutter" && text.startsWith("PidroidTest ")) console.log(text.slice(12));
+    // Sizes and times from the isolated HTML converter (suite html, tag PidroidHtml), as HTML <line>.
+    else if (tag === "PidroidHtml" || /\sPidroidHtml\s*: /.test(text)) console.log("HTML " + text.replace(/^.*PidroidHtml\s*: /, ""));
     // A crash of the app: the Java runtime ("FATAL EXCEPTION" then "Process: <pkg>, PID: n")
     // or a native fatal signal ("Fatal signal ... (<pkg>)", debuggerd ">>> <pkg> <<<").
     else if (/Process: app\.pidroid\.debug, PID/.test(text) ||

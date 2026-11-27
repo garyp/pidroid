@@ -11,7 +11,7 @@ val pidroidAbis: List<String> = (findProperty("pidroid.abis") as String? ?: "arm
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
 /**
- * Builds `libpidroid_core.so` for each ABI into [outputDir] with `scripts/build-android-libs.sh`
+ * Builds `libpidroid_core.so` and `libpidroid_html_text.so` (the isolated HTML converter) for each ABI into [outputDir] with `scripts/build-android-libs.sh`
  * (the JS bundles, then `cargo ndk ... build --release`). Never up to date: cargo and npm decide
  * what to rebuild, and a no-change run is quick.
  */
@@ -108,6 +108,7 @@ android {
             manifestPlaceholders["appLabel"] = "PiDroid debug"
             // Keep symbols so native crashes in logcat are readable.
             packaging.jniLibs.keepDebugSymbols += "**/libpidroid_core.so"
+            packaging.jniLibs.keepDebugSymbols += "**/libpidroid_html_text.so"
         }
         release {
             // The device build: production code only. `.dev` installs it next to the current
@@ -120,6 +121,11 @@ android {
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
         }
+    }
+
+    buildFeatures {
+        // IHtmlText (src/main/aidl): the isolated HTML converter's interface (Task 8b).
+        aidl = true
     }
 
     compileOptions {

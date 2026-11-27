@@ -82,6 +82,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
   # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_html_text.so >/dev/null
 
   echo "== android: the device build's library has no test-hook entry points =="
   so="$(mktemp)"

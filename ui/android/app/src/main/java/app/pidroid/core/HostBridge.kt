@@ -1,6 +1,8 @@
 package app.pidroid.core
 
 import android.content.Context
+import app.pidroid.html.HtmlTextClient
+import app.pidroid.html.HtmlTextReply
 import app.pidroid.lifecycle.Waker
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.shared.SafArgs
@@ -55,6 +57,13 @@ class HostBridge(context: Context) {
      */
     fun safCall(op: String, tree: String, argsJson: String, data: ByteArray?): SafResult =
         SafFs.call(context, op, tree, SafArgs.parse(argsJson), data)
+
+    /**
+     * `web_fetch`'s HTML to text in the isolated `HtmlTextService` process ([HtmlTextClient]):
+     * at most [maxOut] bytes of text within [timeoutMs]. Blocks (Rust calls from a blocking thread).
+     */
+    fun htmlText(html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply =
+        HtmlTextClient.convert(context, html, maxOut, timeoutMs)
 }
 
 /**

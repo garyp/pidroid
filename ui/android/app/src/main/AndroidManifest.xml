@@ -64,6 +64,14 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- web_fetch's HTML to text (plan 1d Task 8b): html2text in an isolated process (no
+             permissions, no app data, only the Service API), its own native library, bound only by
+             HtmlTextClient. -->
+        <service
+            android:name=".html.HtmlTextService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":html" />
         <!-- An approval notification's "Allow once" / "Deny" (explicit, immutable PendingIntents
              only; ApprovalNotifier). -->
         <receiver

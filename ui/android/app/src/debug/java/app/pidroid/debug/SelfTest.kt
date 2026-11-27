@@ -16,6 +16,8 @@ import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
 import app.pidroid.core.Core
 import app.pidroid.core.Native
+import app.pidroid.html.HtmlTextClient
+import app.pidroid.html.HtmlTextReply
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
@@ -95,6 +97,12 @@ object SelfTest {
             "notification_answer_reaches_core" to ::notificationAnswerReachesCore,
             "shown_only_in_background" to ::shownOnlyInBackground,
         ),
+        // web_fetch's HTML converter in the isolated HtmlTextService (Task 8b).
+        "html" to listOf(
+            "html_ordinary_page" to ::htmlOrdinaryPage,
+            "html_hostile_times_out" to ::htmlHostileTimesOut,
+            "html_latency_and_size" to ::htmlLatencyAndSize,
+        ),
         "restore" to listOf(
             // Ends the process: the restore runs in `:restore`, which relaunches the app.
             "export_inspect_restore" to ::exportInspectRestore,
@@ -108,6 +116,9 @@ object SelfTest {
             // Last: it ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
         ),
+        // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
+        // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
+        HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
@@ -199,9 +210,10 @@ object SelfTest {
     )
 
     private const val PERF = "perf"
+    private const val HTML_PERF = "htmlperf"
 
     private fun testsOf(suite: String) =
-        if (suite == "all") suites.filterKeys { it != PERF }.values.flatten() else suites[suite]
+        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF }.values.flatten() else suites[suite]
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -912,6 +924,140 @@ object SelfTest {
             ApprovalNotifier.post(ctx.context, approvalsJson(emptyList()), foreground = false)
         }
         waitFor(5_000, "no approval notification after an empty list") { shownApprovals(ctx).isEmpty() }
+    }
+
+    // --- suite html (web_fetch's HTML to text in the isolated HtmlTextService, Task 8b) ---
+
+    /** The article of core/pidroid-core/tests/html_cases (same bytes), repeated to about [n] bytes. */
+    private fun article(n: Int): String {
+        val unit = """<article><h1>The Danube &amp; the Rhine</h1>
+<p class=byline>By <span class=author>A. Writer</span> &middot; <time>1 Nov 2026</time>
+<p>The <b>Danube</b> flows through ten countries. It rises in the <a href="https://en.example/Black_Forest">Black Forest</a>.
+<h2>Key facts</h2><ul><li>Length: 2,850 km<li>Countries: ten<li>Cities: <a href="/vienna">Vienna</a>, <a href=/budapest>Budapest</a></ul>
+<table><tr><th>River<th>Length<tr><td>Danube<td>2,850<tr><td>Rhine<td>1,230</table>
+<blockquote><p>A river is the report card for its watershed.</blockquote>
+<script>for(var i=0;i<10;i++){console.log("<p>not text</p>")}</script></article>
+"""
+        return unit.repeat(n / unit.length)
+    }
+
+    /** About [n] bytes of distinct attributes in one tag behind a misread tag (`esc1`). */
+    private fun attrFlood(n: Int): String {
+        val b = StringBuilder("<a b= =\"x><div c=\">\" ")
+        var i = 0
+        while (b.length < n - 10) {
+            for (d in intArrayOf(1, 26, 676, 17576)) b.append('a' + (i / d % 26))
+            b.append(' ')
+            i++
+        }
+        return b.append(">x").toString()
+    }
+
+    /** `htmlText` through the core (Rust's `HtmlTextRunner`, the JNI upcall, the service). */
+    private fun coreHtmlText(html: String, maxOut: Int = 65536): JSONObject =
+        call("htmlText", JSONObject().put("html", html).put("maxOut", maxOut))
+
+    /** An ordinary page converts through the core's path; its text is cut at `maxOut`. */
+    private fun htmlOrdinaryPage(ctx: Ctx) {
+        val r = coreHtmlText(article(8 * 1024))
+        check(!r.has("failure")) { "failed: $r" }
+        val text = r.getString("text")
+        check(text.startsWith("# The Danube & the Rhine\n")) { "text: ${text.take(200)}" }
+        check(!text.contains("not text")) { "script shown" }
+        check(!r.getBoolean("cut")) { "cut" }
+        val cut = coreHtmlText(article(8 * 1024), maxOut = 100)
+        check(cut.getBoolean("cut") && cut.getString("text").toByteArray().size <= 100) { "cut: $cut" }
+        info("html_ordinary_page", "8 KiB page in ${r.getLong("ms")} ms")
+    }
+
+    /**
+     * A hostile page (an attribute flood: html5ever is quadratic in the attributes of one tag)
+     * times out within the deadline plus a margin, the app process lives on, and the next
+     * ordinary page converts in a fresh service process (the kill-to-rebind latency).
+     */
+    private fun htmlHostileTimesOut(ctx: Ctx) {
+        val pid = Process.myPid()
+        val r = coreHtmlText(attrFlood(1024 * 1024))
+        check(r.optString("failure") == "timeout") { "hostile: $r" }
+        check(r.getLong("ms") < 4_000) { "hostile took ${r.getLong("ms")} ms" }
+        val after = coreHtmlText(article(8 * 1024))
+        check(!after.has("failure")) { "after: $after" }
+        check(Process.myPid() == pid) { "the app process changed" }
+        val status = JSONObject(Native.status()).getString("status")
+        check(status != "failed") { "core $status" }
+        info(
+            "html_hostile_times_out",
+            "timeout after ${r.getLong("ms")} ms; next page (rebind) ${after.getLong("ms")} ms",
+        )
+    }
+
+    /**
+     * Measurements for the report: cold bind, warm call and kill-to-rebind latency, and ordinary
+     * 1 MiB and 4 MiB pages (time, generous deadline; the service logs its peak RSS, tag
+     * `PidroidHtml`). Each size starts in a fresh service process.
+     */
+    private fun htmlLatencyAndSize(ctx: Ctx) {
+        val small = article(8 * 1024).toByteArray()
+        fun timed(html: ByteArray, timeoutMs: Long = 3_000): Pair<HtmlTextReply, Long> {
+            val t0 = SystemClock.uptimeMillis()
+            val r = HtmlTextClient.convert(ctx.context, html, 65536, timeoutMs)
+            return r to SystemClock.uptimeMillis() - t0
+        }
+        val colds = mutableListOf<Long>()
+        val binds = mutableListOf<Long>()
+        repeat(3) {
+            HtmlTextClient.unbindForTest()
+            Thread.sleep(500)
+            val (r, ms) = timed(small)
+            check(r.status == HtmlTextReply.OK) { "cold: ${r.status} ${r.message}" }
+            colds += ms
+            binds += HtmlTextClient.lastBindMs
+        }
+        val warm = (1..5).map { timed(small).also { (r, _) -> check(r.status == HtmlTextReply.OK) } .second }.sorted()
+        info("html_latency_and_size", "8 KiB page: cold $colds ms (bind wait $binds ms), warm median ${warm[2]} ms of $warm")
+        for (mib in listOf(1, 4)) {
+            val page = article(mib * 1024 * 1024).toByteArray()
+            HtmlTextClient.unbindForTest()
+            Thread.sleep(500)
+            val (cold, coldMs) = timed(page, 30_000)
+            check(cold.status == HtmlTextReply.OK) { "$mib MiB cold: ${cold.status} ${cold.message}" }
+            val (w, warmMs) = timed(page, 30_000)
+            check(w.status == HtmlTextReply.OK) { "$mib MiB warm: ${w.status} ${w.message}" }
+            info("html_latency_and_size", "$mib MiB article (${page.size} bytes): cold $coldMs ms, warm $warmMs ms")
+        }
+        HtmlTextClient.unbindForTest()
+    }
+
+    /**
+     * Suite `htmlperf`: large real pages (developer.android.com references, the pages the desktop
+     * measurements used), each cut to 4 MiB and converted in a fresh service process with a
+     * generous deadline. Measurement only; a page that cannot be fetched is logged and skipped.
+     */
+    private fun htmlRealPages(ctx: Ctx) {
+        val pages = listOf("android/view/View", "android/widget/TextView", "android/app/Activity", "android/content/Context")
+        var converted = 0
+        for (page in pages) {
+            val url = java.net.URL("https://developer.android.com/reference/$page")
+            val html = try {
+                val c = url.openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 20_000
+                c.readTimeout = 60_000
+                c.inputStream.use { it.readNBytes(4 * 1024 * 1024) }
+            } catch (e: Exception) {
+                info("html_real_pages", "$url: not fetched: $e")
+                continue
+            }
+            HtmlTextClient.unbindForTest()
+            Thread.sleep(500)
+            val t0 = SystemClock.uptimeMillis()
+            val r = HtmlTextClient.convert(ctx.context, html, 65536, 30_000)
+            val ms = SystemClock.uptimeMillis() - t0
+            check(r.status == HtmlTextReply.OK) { "$page: ${r.status} ${r.message}" }
+            info("html_real_pages", "$page (${html.size} bytes): cold $ms ms")
+            converted++
+        }
+        HtmlTextClient.unbindForTest()
+        check(converted > 0) { "no page could be fetched" }
     }
 
     // --- suite restore (export, inspect and restore, spec §7.4) ---
