@@ -10,3 +10,5 @@ frb_hidden! {
 }
 
 pub(crate) use app::ConvFeed;
+#[cfg(target_os = "android")]
+pub(crate) use inbox::notification_json;

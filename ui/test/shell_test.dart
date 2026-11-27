@@ -95,4 +95,13 @@ void main() {
     await tester.pump();
     expect(find.byTooltip('Send'), findsNothing);
   });
+
+  testWidgets('inbox_route_selects_inbox', (tester) async {
+    final host = FakeHost()..pendingRoute = 'inbox';
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pump();
+    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(bar.selectedIndex, 1);
+    expect(host.pendingRoute, isNull);
+  });
 }

@@ -64,5 +64,10 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- An approval notification's "Allow once" / "Deny" (explicit, immutable PendingIntents
+             only; ApprovalNotifier). -->
+        <receiver
+            android:name=".notify.ApprovalReceiver"
+            android:exported="false" />
     </application>
 </manifest>

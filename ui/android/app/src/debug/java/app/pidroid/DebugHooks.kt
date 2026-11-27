@@ -22,15 +22,16 @@ object DebugHooks {
 
     /**
      * Starts the in-app mock provider and returns its origin, so the debug build never talks to
-     * the real API: its turns are answered with the `anthropic_hello.sse` fixture. If the mock
+     * the real API: its turns are answered with the `anthropic_hello.sse` fixture (and the
+     * scripted tool write, `anthropic_tool_write.sse`, for [MockServer.TOOL_WRITE_MARKER]). If the mock
      * cannot start (its port is taken), the origin is returned anyway, so the core still never
      * reaches the real API; turns then fail, and [mockError] says why.
      */
     fun beforeInit(app: Application): String? {
         mock?.let { return it.origin }
         return try {
-            val sse = app.assets.open("anthropic_hello.sse").use { it.readBytes().decodeToString() }
-            val server = MockServer(sse).start().also { mock = it }
+            fun asset(name: String) = app.assets.open(name).use { it.readBytes().decodeToString() }
+            val server = MockServer(asset("anthropic_hello.sse"), asset("anthropic_tool_write.sse")).start().also { mock = it }
             Log.i("Pidroid", "debug: mock provider at ${server.origin}")
             if (SelfTest.stallOnResume(app)) server.stallArmed.set(true)
             server.origin

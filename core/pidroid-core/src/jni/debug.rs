@@ -136,6 +136,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         }
         "grantAlways" => grant_always(core()?, parse(op, args)?),
         "vfs" => vfs(core()?, parse(op, args)?),
+        "pending" => pending(core()?),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
@@ -310,6 +311,19 @@ fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
         .block_on(core.app.grant(spec))
         .map_err(|e| e.to_string())?;
     Ok(json!({ "id": id }))
+}
+
+/// The running agent's pending approvals, oldest first: `{"approvals":[{"id","taskId","tool"}]}`.
+fn pending(core: &Core) -> Result<Value, String> {
+    let list = core
+        .rt
+        .block_on(core.app.pending_approvals())
+        .map_err(|e| e.to_string())?;
+    let approvals: Vec<Value> = list
+        .iter()
+        .map(|p| json!({ "id": p.id.0, "taskId": p.task_id, "tool": p.tool }))
+        .collect();
+    Ok(json!({ "approvals": approvals }))
 }
 
 /// Host function `fn` of the running agent, called with `args` (and `data` as buffer 0) as JS

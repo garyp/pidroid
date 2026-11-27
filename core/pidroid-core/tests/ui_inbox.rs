@@ -375,7 +375,7 @@ async fn settings_roundtrip() {
     // The provider key is replaced, never removed.
     let res = app.remove_secret("anthropic").await;
     assert!(
-        matches!(&res, Err(AppError::Invalid(m)) if m.contains("set_provider_key")),
+        matches!(&res, Err(AppError::ProviderKey(m)) if m.contains("set_provider_key")),
         "{res:?}"
     );
     assert!(app

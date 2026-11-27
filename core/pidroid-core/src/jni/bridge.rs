@@ -1,6 +1,7 @@
 //! Upcalls into Kotlin's `app.pidroid.core.HostBridge`: the Keystore that wraps the data key
 //! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
-//! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`).
+//! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`), and
+//! the approval notifications ([`Platform::approvals`]: `showApprovals`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
@@ -16,6 +17,7 @@ use zeroize::Zeroizing;
 
 use serde_json::{json, Value};
 
+use crate::broker::PendingApproval;
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Platform, WakePlan};
@@ -160,6 +162,26 @@ impl Platform for AndroidBridge {
     fn backstop(&self, at_ms: u64) {
         if let Err(e) = self.backstop_call(at_ms) {
             log::error!("backstopAlarm {at_ms} failed: {e}");
+        }
+    }
+
+    /// `HostBridge.showApprovals(json)`: Kotlin only stores the list and posts the work to its
+    /// main thread (we hold `App`'s Inbox lock here), so this returns at once.
+    fn approvals(&self, pending: &[PendingApproval]) {
+        let json = crate::ui::notification_json(pending);
+        let res = upcall(&self.vm, |env| {
+            let arg = env.new_string(&json).map_err(|e| caught(env, e))?;
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("showApprovals"),
+                jni_sig!("(Ljava/lang/String;)V"),
+                &[JValue::Object(&arg)],
+            )
+            .and_then(|v| v.v())
+            .map_err(|e| caught(env, e))
+        });
+        if let Err(e) = res {
+            log::error!("showApprovals ({} pending) failed: {e}", pending.len());
         }
     }
 }

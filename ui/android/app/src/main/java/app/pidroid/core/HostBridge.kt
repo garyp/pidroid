@@ -2,6 +2,7 @@ package app.pidroid.core
 
 import android.content.Context
 import app.pidroid.lifecycle.Waker
+import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
 import app.pidroid.shared.SafTrees
@@ -32,6 +33,15 @@ class HostBridge(context: Context) {
     /** While a boot is unsettled: keeps an alarm armed by [atMs] ([Waker.backstop]). */
     fun backstopAlarm(atMs: Long) {
         Waker.backstop(context, atMs)
+    }
+
+    /**
+     * The pending approvals changed: [json] `[{"id","tool","title","text","onceAllowed"}]`
+     * (Rust-written title and text; empty cancels every approval notification). Called with
+     * Rust's Inbox lock held: [ApprovalNotifier.show] only stores it and returns.
+     */
+    fun showApprovals(json: String) {
+        ApprovalNotifier.show(context, json)
     }
 
     /** The `/shared` trees' names, a JSON array ([SafTrees.all]). */

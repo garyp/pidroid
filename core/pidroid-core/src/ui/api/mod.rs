@@ -53,7 +53,8 @@ pub enum UiSubmit {
 /// A refused or failed call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError {
-    /// `not_running`, `already_answered`, `invalid`, `limit` or `failed`.
+    /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
+    /// removed; replace it), `limit` or `failed`.
     pub code: String,
     pub message: String,
 }
@@ -88,6 +89,7 @@ impl From<AppError> for UiError {
             AppError::Invalid(_)
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
             AppError::Surface(SurfaceError::Full) => "limit",
+            AppError::ProviderKey(_) => "provider_key",
             _ => "failed",
         };
         Self::new(code, e.to_string())
@@ -369,6 +371,13 @@ mod tests {
             "already_answered"
         );
         assert_eq!(code(AppError::Invalid("x".into())).0, "invalid");
+        assert_eq!(
+            code(AppError::ProviderKey(
+                "\"anthropic\" is the provider key".into()
+            ))
+            .0,
+            "provider_key"
+        );
         assert_eq!(
             code(AppError::Surface(SurfaceError::Invalid("x".into()))).0,
             "invalid"

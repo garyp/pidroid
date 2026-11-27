@@ -316,7 +316,7 @@ impl App {
     /// refused: it is replaced with [`App::set_provider_key`], never removed.
     pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
         if name == self.cfg.agent.provider.provider {
-            return Err(AppError::Invalid(format!(
+            return Err(AppError::ProviderKey(format!(
                 "{name:?} is the model provider's key: replace it with set_provider_key"
             )));
         }

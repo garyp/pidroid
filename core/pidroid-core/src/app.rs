@@ -130,6 +130,9 @@ pub enum AppError {
     /// An argument from the UI was refused.
     #[error("invalid: {0}")]
     Invalid(String),
+    /// The provider key cannot be removed, only replaced (`set_provider_key`).
+    #[error("{0}")]
+    ProviderKey(String),
 }
 
 impl AppError {

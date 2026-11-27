@@ -152,7 +152,7 @@ void main() {
         const UiSecret(name: 'anthropic', origins: [], header: 'x-api-key'),
       ]
       ..failOn['removeSecret'] = const UiError(
-        code: 'invalid',
+        code: 'provider_key',
         message: 'the model provider\'s key',
       );
     await pumpPage(tester, SecretsPage(gateway: gateway));
@@ -167,8 +167,11 @@ void main() {
   });
 
   testWidgets('other_refusal_offers_no_replace', (tester) async {
+    // Only the core's `provider_key` code offers Replace key, whatever the secret's name.
     final gateway = FakeGateway()
-      ..nextSecrets = [_secret]
+      ..nextSecrets = [
+        const UiSecret(name: 'anthropic', origins: [], header: 'x-api-key'),
+      ]
       ..failOn['removeSecret'] = const UiError(
         code: 'invalid',
         message: 'invalid: something else',

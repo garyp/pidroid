@@ -18,25 +18,30 @@ object Backup {
 
     /**
      * Exports to `cacheDir/export.age` (Rust writes paths), then copies it to [uri]. The archive
-     * is encrypted; the cache copy is deleted either way, and a target the copy failed to fill is
-     * deleted too. Returns `Native.exportTo`'s JSON (`{"databases","files","bytes"}` or
-     * `{"error","message",…}`); throws [BackupException] when the copy fails.
+     * is encrypted; the cache copy is deleted either way. Unless the export succeeded, the target
+     * (the save picker's empty file, or a half-written one) is deleted too: on a core error, a bad
+     * reply or any exception. Returns `Native.exportTo`'s JSON (`{"databases","files","bytes"}` or
+     * `{"error","message",…}`); throws [BackupException] when the copy fails, and rethrows
+     * anything else.
      */
     fun export(ctx: Context, uri: Uri, passphrase: String): JSONObject {
         val tmp = File(ctx.cacheDir, "export.age")
         try {
             val out = JSONObject(Native.exportTo(tmp.path, passphrase))
-            if (out.has("error")) return out
-            try {
-                val o = ctx.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("no output stream")
-                o.use { tmp.inputStream().use { i -> i.copyTo(it) } }
-            } catch (e: Exception) {
-                if (e !is IOException && e !is SecurityException) throw e
-                Log.w(TAG, "backup: writing $uri: $e")
+            if (out.has("error")) {
                 discard(ctx, uri)
+                return out
+            }
+            val o = ctx.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("no output stream")
+            o.use { tmp.inputStream().use { i -> i.copyTo(it) } }
+            return out
+        } catch (e: Throwable) {
+            Log.w(TAG, "backup: exporting to $uri: $e")
+            discard(ctx, uri)
+            if (e is IOException || e is SecurityException) {
                 throw BackupException("Could not write the backup file. Pick another place and try again.", e)
             }
-            return out
+            throw e
         } finally {
             tmp.delete()
         }

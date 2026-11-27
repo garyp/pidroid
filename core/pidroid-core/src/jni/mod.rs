@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::app::{App, AppConfig, AppError, AppStatus};
-use crate::broker::{SystemClock, Target};
+use crate::broker::{ApprovalAnswer, GrantScope, SystemClock, Target};
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::secrets::FileKeyCipher;
 use bridge::AndroidBridge;
@@ -321,6 +321,50 @@ fn app_error_json(e: &AppError) -> String {
         v["notRunning"] = json!(true);
     }
     v.to_string()
+}
+
+/// `String answerApproval(String id, boolean allow, String scope)`: the user's answer from an
+/// approval notification's action ([`App::answer_approval`]); `scope` is `once`, `1h` or
+/// `always`. `{"ok":true}`, or `{"error","code"}` with the UI's error code
+/// (`already_answered` when the approval was answered already, which the caller treats as
+/// done). Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_answerApproval<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    id: JString<'caller>,
+    allow: ::jni::sys::jboolean,
+    scope: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let id = id.try_to_string(env)?;
+        let scope = scope.try_to_string(env)?;
+        Ok(with_core(|core| answer_approval(core, &id, allow, &scope)))
+    })
+}
+
+fn answer_approval(core: &Core, id: &str, allow: bool, scope: &str) -> String {
+    let scope = match scope {
+        "once" => GrantScope::Once,
+        "1h" => GrantScope::OneHour,
+        "always" => GrantScope::Always,
+        other => {
+            return json!({ "error": format!("bad scope {other:?}"), "code": "invalid" })
+                .to_string()
+        }
+    };
+    let answer = if allow {
+        ApprovalAnswer::Allow(scope)
+    } else {
+        ApprovalAnswer::Deny(scope)
+    };
+    match core.rt.block_on(core.app.answer_approval(id, answer)) {
+        Ok(()) => json!({ "ok": true }).to_string(),
+        Err(e) => {
+            let e = crate::ui::api::UiError::from(e);
+            json!({ "error": e.message, "code": e.code }).to_string()
+        }
+    }
 }
 
 /// `String addSharedTree(String name)`: the user picked tree `name` (already registered by

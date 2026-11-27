@@ -18,20 +18,29 @@ import kotlin.concurrent.thread
  * API: every request gets [sse] as a chunked `text/event-stream`, one SSE event per chunk,
  * flushed per event, with no sleeps. Connections are kept alive (the Rust client pools them).
  *
+ * Scripted tool write: a request whose body contains [TOOL_WRITE_MARKER] and no `tool_result`
+ * gets [toolWriteSse] instead (the model asks to write `/files/notes.md`); the request after
+ * the tool ran carries its `tool_result` and gets [sse] again.
+ *
  * Stall mode ([stallArmed]): the first request whose body contains [STALL_MARKER] stops for
  * [STALL_MS] after its first text delta, so the runtime can be poisoned mid-stream.
  */
-class MockServer(sse: String) : AutoCloseable {
+class MockServer(sse: String, toolWriteSse: String) : AutoCloseable {
     companion object {
         /** A fixed port, so the origin is the same in every process. */
         const val PORT = 18080
         /** Text a test sends to make its request stall (see [stallArmed]). */
         const val STALL_MARKER = "pidroid-stall-once"
         const val STALL_MS = 10_000L
+        /** Text a test sends to get the scripted tool write (see the class doc). */
+        const val TOOL_WRITE_MARKER = "pidroid-tool-write"
+
+        private fun events(sse: String): List<ByteArray> =
+            sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
     }
 
-    private val events: List<ByteArray> =
-        sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
+    private val events: List<ByteArray> = events(sse)
+    private val toolWrite: List<ByteArray> = events(toolWriteSse)
     private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
 
     val origin: String get() = "http://127.0.0.1:${server.localPort}"
@@ -81,6 +90,7 @@ class MockServer(sse: String) : AutoCloseable {
                         out.flush()
                         continue
                     }
+                    val script = if (body.contains(TOOL_WRITE_MARKER) && !body.contains("tool_result")) toolWrite else events
                     val stall = body.contains(STALL_MARKER) && stallArmed.compareAndSet(true, false)
                     out.write(
                         ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
@@ -88,7 +98,7 @@ class MockServer(sse: String) : AutoCloseable {
                     )
                     out.flush()
                     var stalled = false
-                    for (ev in events) {
+                    for (ev in script) {
                         writeChunk(out, ev)
                         if (stall && !stalled && String(ev).contains("text_delta")) {
                             stalled = true

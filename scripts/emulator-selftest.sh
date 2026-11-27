@@ -5,7 +5,7 @@
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
 # Builds the debug APK for x86_64, pushes it with `runcloud asset push`, creates an emulator
-# with it installed, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
+# with it installed, grants POST_NOTIFICATIONS, launches the app, opens pidroid-debug://selftest/<suite>, follows logcat
 # until `SELFTEST DONE` (printing the `PidroidTest` lines), then deletes the emulator.
 # `--after-terminate` runs `terminate-app` and `launch-app` before the deep link, so the run's
 # `last exit: reason=<n> <description>` line records how a terminate shows up (for the README;
@@ -80,6 +80,10 @@ cleanup() {
   rm -f "$LOG" "${RAW:-}"
 }
 trap cleanup EXIT
+
+# Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS
+# while it is not granted, and that dialog must not cover the run; the `notify` suite posts.
+"$RC" android permissions grant "$EMU" notifications --app "$PACKAGE" >&2
 
 # run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"
 # right after create; try 4 times, 12 s apart, and fail after the last.

@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import app.pidroid.DebugHooks
 import app.pidroid.lifecycle.UserStop
+import app.pidroid.notify.ApprovalNotifier
 import org.json.JSONObject
 import java.io.File
 
@@ -18,7 +19,8 @@ object Core {
         private set
 
     /**
-     * Installs the core: [DebugHooks.beforeInit] (the debug build may start the in-app mock),
+     * Installs the core: the approval notifications' lifecycle observer
+     * ([ApprovalNotifier.register]), [DebugHooks.beforeInit] (the debug build may start the in-app mock),
      * the user-Stop check ([UserStop.checkAtStart]: a user Stop starts the core paused),
      * then [Native.init] on the calling (main) thread, then [DebugHooks.afterInit] (the debug
      * build resumes a pending self-test). Cheap: one Keystore call, and the agent
@@ -27,6 +29,8 @@ object Core {
     @Synchronized
     fun init(app: Application) {
         if (ready) return
+        // Before the core can report approvals: the foreground/background switch (J4).
+        ApprovalNotifier.register(app)
         val mockOrigin = DebugHooks.beforeInit(app)
         val config = JSONObject()
             .put("dataDir", dataDir(app).path)

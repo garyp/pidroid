@@ -245,11 +245,9 @@ class HostChannel(private val activity: Activity) {
     }
 
     private fun export(uri: Uri, pass: String): String {
+        // Backup.export deletes the target on any failure (the save picker's empty file too).
         val out = Backup.export(app, uri, pass)
-        failure(out)?.let {
-            Backup.discard(app, uri) // the save picker's empty file
-            throw HostFailure(it)
-        }
+        failure(out)?.let { throw HostFailure(it) }
         val n = (out.optJSONArray("databases")?.length() ?: 0) + out.optLong("files")
         return "Saved: $n files, ${Formatter.formatShortFileSize(app, out.optLong("bytes"))}"
     }

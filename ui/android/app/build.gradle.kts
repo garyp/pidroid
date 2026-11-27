@@ -52,7 +52,7 @@ abstract class BuildRustLibs : DefaultTask() {
     }
 }
 
-// Assets for the debug APK only: Durable's conformance bundle and the mock's SSE fixture.
+// Assets for the debug APK only: Durable's conformance bundle and the mock's SSE fixtures.
 // Nothing generated is committed.
 abstract class CopyDebugAssets : DefaultTask() {
     @get:InputFiles
@@ -138,6 +138,8 @@ dependencies {
     // RestoreActivity: ComponentActivity, OnBackPressedCallback and its ViewModel (J1).
     implementation("androidx.activity:activity:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
+    // ApprovalNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
+    implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     testImplementation("junit:junit:4.13.2")
 }
 
@@ -160,6 +162,7 @@ val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
     sources.from(
         repoRoot.resolve("runtime-js/dist/conformance.mjs"),
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_hello.sse"),
+        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_write.sse"),
     )
     // The Rust build's script writes the bundle (npm run build:conformance).
     dependsOn(buildRustDebug)

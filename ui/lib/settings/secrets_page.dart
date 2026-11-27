@@ -10,7 +10,7 @@ import 'settings_page.dart';
 
 /// Settings → Secrets: each sealed secret's name, the origins it is sent to and its header
 /// (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
-/// provider key (`invalid`); the page then shows why and offers **Replace key**.
+/// provider key (code `provider_key`); the page then shows why and offers **Replace key**.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway});
 
@@ -76,7 +76,7 @@ class _SecretsPageState extends State<SecretsPage> {
       if (mounted) {
         setState(() {
           _error = e.message;
-          _isProviderKey = e.code == 'invalid' && name == providerSecret;
+          _isProviderKey = e.code == 'provider_key';
         });
       }
     } finally {

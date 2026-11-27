@@ -1,8 +1,12 @@
 package app.pidroid
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
+import android.util.Log
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import app.pidroid.core.Native
 import app.pidroid.lifecycle.UserStop
@@ -19,6 +23,11 @@ class MainActivity : FlutterFragmentActivity() {
     /** Exists before Flutter configures its engine, which may happen during `super.onCreate`. */
     private val host = HostChannel(this)
 
+    private lateinit var askNotifications: ActivityResultLauncher<String>
+
+    /** This activity asked for POST_NOTIFICATIONS once already (no repeat on every start). */
+    private var askedNotifications = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // No screenshots or recents thumbnails (the provider key and passphrase fields are in Flutter).
@@ -31,6 +40,9 @@ class MainActivity : FlutterFragmentActivity() {
             host::onExportTarget,
         )
         host.openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument(), host::onBackupPicked)
+        askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            Log.i("Pidroid", "POST_NOTIFICATIONS ${if (granted) "granted" else "refused"}")
+        }
         host.restore(savedInstanceState)
         if (savedInstanceState == null) {
             host.deliverIntentRoute(intent.getStringExtra(EXTRA_ROUTE))
@@ -59,6 +71,18 @@ class MainActivity : FlutterFragmentActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         host.detach()
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    /**
+     * Asks for POST_NOTIFICATIONS (approval notifications) while it is not granted, once per
+     * activity (J2); Android itself stops asking after two refusals.
+     */
+    override fun onStart() {
+        super.onStart()
+        if (!askedNotifications && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askedNotifications = true
+            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     override fun onResume() {

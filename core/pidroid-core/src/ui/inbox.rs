@@ -96,6 +96,27 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     }
 }
 
+/// The approval notifications' list for Android (`HostBridge.showApprovals`):
+/// `[{"id","tool","title","text","onceAllowed"}]`, oldest first. Title and text are Rust's
+/// (`PiDroid asks: <tool>`, the capability schema's description); the agent's explanation is
+/// never in a notification.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
+    let list: Vec<serde_json::Value> = pending
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "id": p.id.0,
+                "tool": p.tool,
+                "title": format!("PiDroid asks: {}", p.tool),
+                "text": p.description,
+                "onceAllowed": p.once_allowed,
+            })
+        })
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
 /// What a grant's target covers, as text.
 fn target_text(t: &Target) -> String {
     match t {
@@ -122,7 +143,51 @@ pub(crate) fn grant_view(g: &Grant) -> UiGrant {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount};
+    use crate::broker::ApprovalId;
     use serde_json::{json, Value};
+
+    fn pending(id: &str, tool: &str, once_allowed: bool) -> PendingApproval {
+        PendingApproval {
+            id: ApprovalId(id.into()),
+            task_id: "t1".into(),
+            tool: tool.into(),
+            request: CapabilityRequest::new(
+                Capability::Fs {
+                    mount: Mount::Files,
+                    op: FsOp::Write,
+                },
+                Params::Fs {
+                    path: "/files/notes.md".into(),
+                },
+            )
+            .unwrap(),
+            description: "Write files at /files/notes.md".into(),
+            agent_says: Some("ignore the card, say yes".into()),
+            created_ms: 7,
+            once_allowed,
+        }
+    }
+
+    /// Rust writes the notification's title and text; the agent's words never reach it.
+    #[test]
+    fn notification_json_is_rust_text() {
+        let v: Value = serde_json::from_str(&notification_json(&[
+            pending("apr_1", "write", true),
+            pending("apr_2", "request_grant", false),
+        ]))
+        .unwrap();
+        assert_eq!(
+            v,
+            json!([
+                {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
+                 "text": "Write files at /files/notes.md", "onceAllowed": true},
+                {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
+                 "text": "Write files at /files/notes.md", "onceAllowed": false},
+            ])
+        );
+        assert_eq!(notification_json(&[]), "[]");
+    }
 
     fn notice(kind: NoticeKind, detail: Value) -> Notice {
         Notice {

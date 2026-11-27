@@ -41,6 +41,14 @@ object Native {
     external fun submit(text: String, requestId: String): String
 
     /**
+     * The user's answer to approval [id] from its notification: allow or deny for [scope]
+     * (`once`, `1h` or `always`). `{"ok":true}` or `{"error","code"}`; code `already_answered`
+     * means it was answered already (done, not a failure). Blocks.
+     */
+    @JvmStatic
+    external fun answerApproval(id: String, allow: Boolean, scope: String): String
+
+    /**
      * The user picked tree [name] (registered by `SafTrees.add`): an `always` read grant on
      * `/shared/<name>`. Rust decides freshness: without that grant, every `/shared` grant left at
      * or below the path is revoked first; a re-pick keeps them. `{"id"}` or

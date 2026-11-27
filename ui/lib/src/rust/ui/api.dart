@@ -92,7 +92,8 @@ Future<void> removeSecret({required String name}) =>
 
 /// A refused or failed call.
 class UiError implements FrbException {
-  /// `not_running`, `already_answered`, `invalid`, `limit` or `failed`.
+  /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
+  /// removed; replace it), `limit` or `failed`.
   final String code;
   final String message;
 

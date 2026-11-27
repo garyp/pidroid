@@ -3,8 +3,12 @@ package app.pidroid.debug
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationStartInfo
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -14,6 +18,8 @@ import app.pidroid.core.Native
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
+import app.pidroid.notify.ApprovalNotifier
+import app.pidroid.notify.ApprovalReceiver
 import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
@@ -76,6 +82,13 @@ object SelfTest {
             "saf_read_grant_from_pick" to ::safReadGrantFromPick,
             "saf_duplicate_names" to ::safDuplicateNames,
             "saf_missing_document" to ::safMissingDocument,
+        ),
+        // Approval notifications (spec §7.3): unlock-required actions, the answer path into
+        // the core, and foreground suppression.
+        "notify" to listOf(
+            "approval_actions_require_unlock" to ::approvalActionsRequireUnlock,
+            "notification_answer_reaches_core" to ::notificationAnswerReachesCore,
+            "shown_only_in_background" to ::shownOnlyInBackground,
         ),
         "restore" to listOf(
             // Ends the process: the restore runs in `:restore`, which relaunches the app.
@@ -702,6 +715,132 @@ object SelfTest {
         check(vfsRead("/shared/$TREE/gone.txt") == "soon gone") { "read something else" }
         check(f.delete()) { "could not delete ${f.path}" }
         expectFailure("not_found") { vfsRead("/shared/$TREE/gone.txt") }
+    }
+
+    // --- suite notify (approval notifications, spec §7.3, §7.9) ---
+
+    private fun approvalJson(id: String, onceAllowed: Boolean = true): JSONObject = JSONObject()
+        .put("id", id)
+        .put("tool", "write")
+        .put("title", "PiDroid asks: write")
+        .put("text", "Write files at /files/notes.md")
+        .put("onceAllowed", onceAllowed)
+
+    /**
+     * Checks [action] answers approval [id] with [allow]: unlock required, and an immutable
+     * broadcast `PendingIntent` that is the one for the explicit [ApprovalReceiver] intent.
+     */
+    private fun checkAnswerAction(ctx: Ctx, action: Notification.Action, id: String, allow: Boolean) {
+        val title = action.title.toString()
+        check(action.isAuthenticationRequired) { "$title does not require unlock" }
+        val pi = action.actionIntent
+        check(pi.isImmutable) { "$title: the PendingIntent is mutable" }
+        check(pi.isBroadcast) { "$title: the PendingIntent is not a broadcast" }
+        val intent = ApprovalNotifier.answerIntent(ctx.context, id, allow)
+        check(intent.component?.className == ApprovalReceiver::class.java.name) { "$title: intent for ${intent.component}" }
+        val same = PendingIntent.getBroadcast(
+            ctx.context,
+            ApprovalNotifier.requestCode(id, allow),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+        )
+        check(same != null && same == pi) { "$title: its PendingIntent does not target ApprovalReceiver for ($id, $allow)" }
+    }
+
+    /**
+     * "Allow once" and "Deny", each needing unlock, each an immutable PendingIntent to
+     * [ApprovalReceiver] with its own request code; a `request_grant` card (`onceAllowed`
+     * false) gets only "Deny". Tapping opens the Inbox (an immutable activity intent).
+     */
+    private fun approvalActionsRequireUnlock(ctx: Ctx) {
+        val n = ApprovalNotifier.build(ctx.context, approvalJson("apr_test"))
+        check(n.channelId == ApprovalNotifier.CHANNEL) { "channel ${n.channelId}" }
+        check(n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "PiDroid asks: write") {
+            "title ${n.extras.getCharSequence(Notification.EXTRA_TITLE)}"
+        }
+        val actions = n.actions.orEmpty().toList()
+        check(actions.map { it.title.toString() } == listOf("Allow once", "Deny")) { "actions ${actions.map { it.title }}" }
+        checkAnswerAction(ctx, actions[0], "apr_test", allow = true)
+        checkAnswerAction(ctx, actions[1], "apr_test", allow = false)
+        check(ApprovalNotifier.requestCode("apr_test", true) != ApprovalNotifier.requestCode("apr_test", false)) {
+            "one request code for both actions"
+        }
+        val open = n.contentIntent
+        check(open != null && open.isImmutable && open.isActivity) { "content intent $open" }
+
+        val grant = ApprovalNotifier.build(ctx.context, approvalJson("apr_grant", onceAllowed = false))
+        val only = grant.actions.orEmpty().toList()
+        check(only.map { it.title.toString() } == listOf("Deny")) { "request_grant actions ${only.map { it.title }}" }
+        checkAnswerAction(ctx, only[0], "apr_grant", allow = false)
+    }
+
+    private fun pendingIds(): List<String> {
+        val a = call("pending").getJSONArray("approvals")
+        return (0 until a.length()).map { a.getJSONObject(it).getString("id") }
+    }
+
+    /**
+     * No grant on `/files`: the mock's tool write parks the turn on one approval. "Allow once"
+     * delivered to a fresh [ApprovalReceiver] answers it: within 10 s nothing is pending and the
+     * write happened (`/files/notes.md` reads `hi`); the turn then ends with the mock's answer.
+     */
+    private fun notificationAnswerReachesCore(ctx: Ctx) {
+        storeTestKey()
+        check(pendingIds().isEmpty()) { "approvals pending before the test: ${pendingIds()}" }
+        val out = call("turn", JSONObject().put("text", MockServer.TOOL_WRITE_MARKER))
+        check(out.getString("outcome") == "parked") { "turn: $out" }
+        val pending = call("pending").getJSONArray("approvals")
+        check(pending.length() == 1) { "pending: $pending" }
+        val approval = pending.getJSONObject(0)
+        check(approval.getString("tool") == "write") { "pending: $approval" }
+        val id = approval.getString("id")
+        ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, id, allow = true))
+        waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
+        var text: String? = null
+        waitFor(10_000, "/files/notes.md reading hi") {
+            text = try {
+                vfsRead("/files/notes.md")
+            } catch (e: VfsFailure) {
+                null
+            }
+            text == "hi"
+        }
+        waitFor(10_000, "the turn's answer after the tool ran") {
+            transcript().lastOrNull() == listOf("assistant", "Hello there.")
+        }
+    }
+
+    /** The approval notifications showing now: their tags (approval ids). */
+    private fun shownApprovals(ctx: Ctx): Set<String> =
+        ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+            .filter { it.notification.channelId == ApprovalNotifier.CHANNEL }
+            .mapNotNull { it.tag }
+            .toSet()
+
+    /**
+     * `post` shows nothing while the app is in the foreground and one notification per approval
+     * in the background; `foreground()` is true while this self-test activity is started.
+     */
+    private fun shownOnlyInBackground(ctx: Ctx) {
+        check(ctx.context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            "POST_NOTIFICATIONS is not granted (emulator-selftest.sh grants it)"
+        }
+        check(ApprovalNotifier.foreground()) { "foreground() is false while the self-test activity is started" }
+        val ids = listOf("apr_bg_1", "apr_bg_2")
+        val json = JSONArray(ids.map { approvalJson(it) }).toString()
+        try {
+            ApprovalNotifier.post(ctx.context, json, foreground = true)
+            Thread.sleep(1_000)
+            check(shownApprovals(ctx).isEmpty()) { "shown in the foreground: ${shownApprovals(ctx)}" }
+            ApprovalNotifier.post(ctx.context, json, foreground = false)
+            waitFor(5_000, "one notification per approval in the background") { shownApprovals(ctx) == ids.toSet() }
+            // One approval left the list: its notification goes, the other stays.
+            ApprovalNotifier.post(ctx.context, JSONArray(listOf(approvalJson("apr_bg_2"))).toString(), foreground = false)
+            waitFor(5_000, "only apr_bg_2 after apr_bg_1 left the list") { shownApprovals(ctx) == setOf("apr_bg_2") }
+        } finally {
+            ApprovalNotifier.post(ctx.context, "[]", foreground = false)
+        }
+        waitFor(5_000, "no approval notification after an empty list") { shownApprovals(ctx).isEmpty() }
     }
 
     // --- suite restore (export, inspect and restore, spec §7.4) ---
