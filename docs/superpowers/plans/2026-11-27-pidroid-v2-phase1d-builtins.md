@@ -1101,7 +1101,7 @@ class ToolViewSurface extends StatelessWidget { const ToolViewSurface({super.key
   - `a2ui_conformance_test.dart` (upstream data, Task 5; 1d-R18):
     - `upstream_examples_render`: each of the 43 `core/schema/a2ui/upstream/examples/*.json` renders through `pidroidCatalog()` in an `InlineSurface` with no `BrokenSurface`. Upstream runs the same set against `basicCatalog` (`a2ui_flutter-0.5.0/test/catalog/basic/examples_test.dart`); this run catches regressions in PiDroid's Modal, Button, media and DateTimeInput overrides.
     - `e2e_scenarios_render`: each `upstream/e2e/*.yaml` `expectWire` renders, its `uiOps` apply, and its `expectDataModel` holds (`expectOutbound` is Task 16's).
-    - `pidroid_overrides`: each `core/schema/a2ui/fixtures/*.json` renders and shows its `expectText`.
+    - `pidroid_overrides`: each `core/schema/a2ui/fixtures/*.json` renders and shows its `expectText`. Extend `inline_modal.json`'s `expectText` with the modal's content text (`Shipped on 2026-11-20`), checked after tapping the trigger, so the test tells the inline Modal from an overlay.
     - Goldens for two upstream examples (`goldens/example_<name>.png`).
   - `markdown_subset_test.dart`: the 7 cases of `upstream/markdown_subset.yaml` against `SafeMarkdown` as surfaces use it. Image syntax may show the 1c placeholder box with its alt text, a recorded divergence: upstream renders only the alt text. A link renders as plain text with no target, and raw HTML renders as text.
   - `inline_surface_test.dart`: `latest_call_wins` (two calls for `main`: the first row shows `Replaced below`); `pin_sends_current_state` (type into a `TextField` bound to `/name`, tap **Pin to Home**: `pinSurface` gets `surfaceKey: 'main'`, the conversation id and data containing the typed text); `pin_button_outside_frame` (the button has no `AgentContentFrame` ancestor).
@@ -1298,6 +1298,7 @@ submitUiMessage(conversationId: string, surfaceKey: string, message: JsonObject,
     - `home_action_goes_to_its_conversation`: a surface pinned with conversation B; its action runs in B while A is selected.
     - `error_turns_capped`: three renderer errors in a row from one inline surface give two `pidroid.ui-error` turns, and the third is dropped.
     - `agent_function_call_is_not_a_turn`: a `callAgentFunction` message gives no turn.
+    - `update_surface_data_scoped` (F12; the `TODO(Task 16)` in `builtins/a2ui/index.ts`): `update_surface_data` passes the calling conversation's id to `pidroid:surface` `update`, so a call from conversation A changes A's pins of that `surfaceId` and leaves B's unchanged.
   - `actions_test.dart`:
     - `upstream_e2e_outbound`: for each `upstream/e2e/*.yaml` with `expectOutbound`, after its `uiOps`, `sendUiMessage` receives messages equal to `expectOutbound`, timestamps excepted.
     - `home_button_sends_action`;
@@ -1417,7 +1418,7 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R8 (height cap, not a label).** Agent boxes are capped at `min(560 dp, 60 %)` with inner scrolling, so a box's border is always on screen before actions are forwarded. *Cost: tall surfaces scroll inside their box.*
 - **1d-R9 (`Intl`).** The en-US polyfill stays; FormatJS only on a concrete failure (owner, 2026-11-26). Task 5 records the audit counts here:
   - `npm run intl-audit` on `dist/agent.mjs` with the a2ui built-in installed (2026-11-27): every member 0 (no `Intl.*`, `toLocale*` or `localeCompare` call site outside the polyfill). The basic catalog's formatting functions (`formatNumber`, `formatCurrency`, `formatDate`, `pluralize`) run in the Flutter renderer, not in the runtime, and web_core's `basicCatalog` is not bundled (see 1d-R32). `cargo test -p pidroid-core --features test-hooks --test intl` passes; nothing was added to `intl-polyfill.ts`.
-  - Bundle after Task 5: `dist/agent.mjs` 3,655,270 bytes (3,610,980 before: +44,290). Boot on the dev host (debug build, `agent_lifecycle` `boot_times_source_vs_bytecode`): median 1.31 s from bytecode, 1.55 s from source.
+  - Bundle after Task 5: `dist/agent.mjs` 3,655,270 bytes (3,610,980 before: +44,290). Boot on the dev host (debug build, `agent_lifecycle` `boot_times_source_vs_bytecode`): median 1.31 s from bytecode, 1.55 s from source. This is a debug build on the dev host with no earlier baseline to compare; Task 18 records device numbers.
 - **1d-R11 (`DateTimeInput` picker; owner-accepted).** The upstream picker dialogs show no agent text, only agent-chosen dates and a range; they cover the whole screen while open. *Cost: a surface can open a full-screen Material picker over trusted chrome; the user closes it.*
 - **1d-R12 (opening URLs, G2; owner 2026-11-27).** `device:intents.open` covers both the `open_url` tool and surface `openUrl`.
   - Every URI scheme is allowed, and every open is approved on a card showing the exact URI.
@@ -1442,11 +1443,6 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - the data-model YAML, which `apply_pointer` uses as vectors.
 
   They are vendored from the a2ui repository at the release commit (`a2ui/catalogs/basic/v1/examples/`, `a2ui/conformance/{e2e,adapter,core}/`). Only PiDroid-override fixtures remain hand-written. The JS and Dart A2UI packages move together, pinned by a test. *Cost: one vendored directory to refresh on upgrade.*
-- **1d-R32 (`render_ui`'s catalog at runtime; Task 5).**
-  - The runtime loads the catalog from its JSON document (`dist/a2ui-catalog.json`, written from `pidroidCatalog()`), with upstream's `InMemoryCatalogProvider` (the SDK's "Loading catalogs"), in `builtins/a2ui/compile.ts`, which holds `compileUi`. `pidroidCatalog()` itself stays build-time only: web_core's `basicCatalog` carries its Lit renderers, whose classes extend `HTMLElement` at load, and QuickJS has no DOM. A test checks that both catalogs have the same id and generate the same skills.
-  - Upstream e2e turns that update a surface an earlier turn created (`surface(…, update=true)`) are rejected by `compileUi` (`Surface not found`), since each call is self-contained (1d-R2, F18); the tests assert that. Three first turns compile to their `expectWire`.
-  - The example round trip compares against each example flattened as upstream's own specification round trip does (one `createSurface` with the components reachable from `root` and the final data model; `python/a2ui_agent/tests/test_specification_roundtrip.py`): the Express compiler emits that inline form, never the split `createSurface`/`updateComponents`/`updateDataModel` messages, so the raw messages cannot round-trip exactly. All 43 deep-equal.
-  - *Cost: one more file; the runtime reads the catalog through its document, which the Flutter test already pins.*
 - **1d-R19 (actions on upstream's path).**
   - **Dart:** `MessageProcessor(unifiedOutbound: true)` sends whole `ActionMessage`/`ErrorMessage`s.
   - **Runtime:** `RendererToAgentMessageProcessor` handles them, and the turn content follows upstream's `{"a2ui":{"messages":[…]}}` (`a2ui/docs/.../guides/agent-integration.mdx` Step 4).
@@ -1495,6 +1491,12 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - *Cost: our own ~200 lines of Kotlin.*
 - **1d-R30 (`video_player` with a copied `MediaPlayer`).** a2ui_flutter's player accepts only http(s) URLs and is not exported (`lib/src/catalog/basic/media.dart` L76–83), so PiDroid keeps a copy that takes a staged file. An upstream request for a source hook is filed. *Cost: about 170 copied lines until upstream adds the hook.*
 - **1d-R31 (Pigeon for the host channel).** When Task 11 adds methods, the 1c hand-written `MethodChannel` (1c-R18) gives way to `pigeon` 30.0.4, which generates type-safe Dart and Kotlin. Its output is committed and checked for staleness. *Cost: one dev dependency and generated files.*
+- **1d-R32 (`render_ui`'s catalog at runtime; Task 5).**
+  - The runtime loads the catalog from its JSON document (`dist/a2ui-catalog.json`, written from `pidroidCatalog()`), with upstream's `InMemoryCatalogProvider` (the SDK's "Loading catalogs"), in `builtins/a2ui/compile.ts`, which holds `compileUi`. `pidroidCatalog()` itself stays build-time only: web_core's `basicCatalog` carries its Lit renderers, whose classes extend `HTMLElement` at load, and QuickJS has no DOM. A test checks that both catalogs have the same id and generate the same skills.
+  - Upstream e2e turns that update a surface an earlier turn created (`surface(…, update=true)`) are rejected by `compileUi` (`Surface not found`), since each call is self-contained (1d-R2, F18); the tests assert that. Three first turns compile to their `expectWire`.
+  - The example round trip compares against each example flattened as upstream's own specification round trip does (one `createSurface` with the components reachable from `root` and the final data model; `python/a2ui_agent/tests/test_specification_roundtrip.py`): the Express compiler emits that inline form, never the split `createSurface`/`updateComponents`/`updateDataModel` messages, so the raw messages cannot round-trip exactly. All 43 deep-equal.
+  - Upstream's `parseResponse` recovers a missing closing tag at the end of the answer and a missing opening tag (text before the block included); that recovery is accepted, since the recovered block is checked like any other (`a2ui.test.mjs` `unclosed_block`). `render_ui` refuses a `ui` over 256 KiB before parsing, and cuts an error text to its first 2 KiB plus ` […]`, since upstream errors can quote the input.
+  - *Cost: one more file; the runtime reads the catalog through its document, which the Flutter test already pins.*
 
 ## Owner questions
 

@@ -21,7 +21,7 @@ const m = await (async () => {
     stdin: {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
-        'export { compileUi, runtimeCatalog } from "./src/builtins/a2ui/compile.ts";',
+        'export { capErrorText, compileUi, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -238,11 +238,33 @@ test("unclosed_block", () => {
   // cut inside a statement fails with a message the model can act on.
   const { surfaceIds } = m.compileUi('<a2ui>\nsurface("s")\nroot = Text("x")\n');
   assert.deepEqual(surfaceIds, ["s"]);
+  // A missing opening tag is recovered too, text before it included (1d-R32: upstream recovery accepted).
+  for (const ui of ['surface("s")\nroot = Text("x")\n</a2ui>', 'Sure:\nsurface("s")\nroot = Text("x")\n</a2ui>']) {
+    assert.deepEqual(m.compileUi(ui).surfaceIds, ["s"], ui);
+  }
   assert.throws(() => m.compileUi('<a2ui>\nsurface("s")\nroot = Text("x'), /root/);
   assert.throws(
     () => m.compileUi('<a2ui>\nsurface("s")\nroot = Column([a, b])\na = Text("x")\n</a2ui>'),
     /non-existent component 'b'/,
   );
+});
+
+test("error_text_capped", () => {
+  // An upstream error that quotes a 200 KB identifier.
+  const name = "Q".repeat(200_000);
+  let message;
+  assert.throws(() => m.compileUi(`<a2ui>\nsurface("s")\nroot = ${name}("x")\n</a2ui>`), e => {
+    message = e.message;
+    return true;
+  });
+  assert.ok(message.length > 200_000, "upstream echoes the input");
+  const capped = m.capErrorText(message);
+  assert.ok(capped.endsWith(m.CUT_MARKER));
+  assert.equal(capped, message.slice(0, m.MAX_ERROR_TEXT) + m.CUT_MARKER);
+  assert.equal(m.capErrorText("short"), "short");
+  // Cut at a character boundary: no half of a 4-byte character.
+  const emoji = m.capErrorText("😀".repeat(1000));
+  assert.equal(emoji, "😀".repeat(512) + m.CUT_MARKER);
 });
 
 test("text_around_block_dropped", () => {

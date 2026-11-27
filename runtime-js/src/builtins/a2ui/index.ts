@@ -11,7 +11,7 @@ import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str, unknown } from "@earendil-works/pi-schema";
 import { update } from "pidroid:surface";
 import { MAX_UI_JSON, utf8Length } from "../../ui-feed.ts";
-import { compileUi } from "./compile.ts";
+import { MAX_UI_INPUT, capErrorText, compileUi } from "./compile.ts";
 
 /** The largest serialized `render_ui` details: `MAX_UI_JSON` less room for the version stamp (F13). */
 export const MAX_RENDER_DETAILS = MAX_UI_JSON - 256;
@@ -29,11 +29,14 @@ const renderUi = defineTool({
   }),
   replay: "safe",
   execute: async args => {
+    const inputBytes = utf8Length(args.ui);
+    if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
     let compiled: ReturnType<typeof compileUi>;
     try {
       compiled = compileUi(args.ui);
     } catch (e) {
-      return failure(e instanceof Error ? e.message : String(e));
+      // Upstream's message, verbatim up to the cap: it can quote the input (Review Focus 1).
+      return failure(capErrorText(e instanceof Error ? e.message : String(e)));
     }
     const details = { messages: compiled.messages, surfaceIds: compiled.surfaceIds };
     const bytes = utf8Length(JSON.stringify(details));
@@ -57,6 +60,7 @@ const updateSurfaceData = defineTool({
   }),
   replay: "safe",
   execute: async (args, _api, context) => {
+    // TODO(Task 16): pass conversationId, so only this conversation's pins change (F12).
     const { updated } = await update(args.surfaceId, args.path, args.value, undefined, context);
     return { output: [{ type: "text", text: `Updated ${updated} pinned surface(s).` }] };
   },

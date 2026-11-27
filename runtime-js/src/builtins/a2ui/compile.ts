@@ -8,7 +8,30 @@
 // its Lit renderers, whose classes extend `HTMLElement` when the module loads, and QuickJS has no DOM.
 import { A2uiGenerator, CatalogConfig, InMemoryCatalogProvider } from "@a2ui/agent";
 import type { A2uiRequestProcessor, AgentToRendererMessage } from "@a2ui/agent";
+// Written by `npm run build` (build.mjs), before the bundle that imports it (plan 1d, P8 order); run the build first.
 import catalogDocument from "../../../dist/a2ui-catalog.json";
+import { utf8Length } from "../../ui-feed.ts";
+
+/** The largest `ui` argument `render_ui` parses, in UTF-8 bytes; a larger one is refused unread. */
+export const MAX_UI_INPUT = 256 * 1024;
+/** The longest error text `render_ui` returns, in UTF-8 bytes before the marker: upstream errors can echo input. */
+export const MAX_ERROR_TEXT = 2048;
+/** Appended to an error text that was cut. */
+export const CUT_MARKER = " […]";
+
+/** `text` cut to its first `MAX_ERROR_TEXT` UTF-8 bytes (at a character boundary) plus `CUT_MARKER`, or unchanged. */
+export function capErrorText(text: string): string {
+  if (utf8Length(text) <= MAX_ERROR_TEXT) return text;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of text) {
+    const n = utf8Length(ch);
+    if (bytes + n > MAX_ERROR_TEXT) break;
+    bytes += n;
+    end += ch.length;
+  }
+  return text.slice(0, end) + CUT_MARKER;
+}
 
 /** The PiDroid catalog, loaded from its JSON document. */
 export function runtimeCatalog(): CatalogConfig {
