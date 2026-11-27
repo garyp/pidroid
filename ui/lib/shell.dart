@@ -13,6 +13,8 @@ import 'gateway/gateway.dart';
 import 'home/home_page.dart';
 import 'host.dart';
 import 'inbox/inbox_page.dart';
+import 'settings/backup_page.dart';
+import 'settings/settings_page.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 
@@ -132,8 +134,22 @@ class _PidroidShellState extends State<PidroidShell> {
     });
   }
 
+  /// `inbox` opens the Inbox; `export:<uri>` (a save target picked before the process
+  /// died, J3) opens Backup on the passphrase prompt for that target.
   void _route(String? route) {
-    if (route == 'inbox' && mounted) setState(() => _tab = _Tab.inbox);
+    if (route == null || !mounted) return;
+    if (route == 'inbox') {
+      setState(() => _tab = _Tab.inbox);
+    } else if (route.startsWith('export:')) {
+      final target = route.substring('export:'.length);
+      if (target.isEmpty) return;
+      setState(() => _tab = _Tab.settings);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => BackupPage(host: widget.host, resumeTarget: target),
+        ),
+      );
+    }
   }
 
   Future<void> _send(String text) async {
@@ -156,14 +172,13 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 
   Widget _page(_Tab tab) => switch (tab) {
-    _Tab.home => HomePage(gateway: _gateway),
+    _Tab.home => HomePage(gateway: _gateway, host: widget.host),
     _Tab.inbox => InboxPage(gateway: _gateway),
     _Tab.chat =>
       _status.status == 'running'
           ? ConversationPage(gateway: _gateway)
           : _StatusPlaceholder(status: _status),
-    // Task 8: Settings.
-    _Tab.settings => const _Placeholder('Settings'),
+    _Tab.settings => SettingsPage(gateway: _gateway, host: widget.host),
   };
 
   @override
@@ -256,13 +271,4 @@ class _StatusPlaceholder extends StatelessWidget {
       ),
     );
   }
-}
-
-class _Placeholder extends StatelessWidget {
-  const _Placeholder(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Center(child: Text(text));
 }

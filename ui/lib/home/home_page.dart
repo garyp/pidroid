@@ -5,15 +5,22 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../host.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'surface_view.dart';
 
 /// Home: the pinned surfaces, in their stored order, each in its own [SurfaceView].
+///
+/// After the first frame that shows the first `home()` value, logs
+/// `PidroidUi home_ms=<ms since the process started>` once (the cold-start measure, M2).
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.gateway});
+  const HomePage({super.key, required this.gateway, this.host});
 
   final Gateway gateway;
+
+  /// Gives the process uptime for the cold-start log; none: no log.
+  final Host? host;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -23,18 +30,33 @@ class _HomePageState extends State<HomePage> {
   List<UiSurface>? _surfaces;
   String? _error;
   StreamSubscription<List<UiSurface>>? _sub;
+  bool _logged = false;
 
   @override
   void initState() {
     super.initState();
     _sub = widget.gateway.home().listen(
-      (surfaces) => setState(() {
-        _surfaces = surfaces;
-        _error = null;
-      }),
+      (surfaces) {
+        setState(() {
+          _surfaces = surfaces;
+          _error = null;
+        });
+        _logColdStart();
+      },
       onError: (Object e) =>
           setState(() => _error = e is UiError ? e.message : '$e'),
     );
+  }
+
+  void _logColdStart() {
+    final host = widget.host;
+    if (_logged || host == null) return;
+    _logged = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      host.processUptimeMs().then((ms) {
+        if (ms != null) debugPrint('PidroidUi home_ms=$ms');
+      }, onError: (Object _) {});
+    });
   }
 
   @override

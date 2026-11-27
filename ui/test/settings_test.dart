@@ -1,0 +1,371 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/home/home_page.dart';
+import 'package:pidroid/host.dart';
+import 'package:pidroid/settings/backup_page.dart';
+import 'package:pidroid/settings/budget_page.dart';
+import 'package:pidroid/settings/diagnostics_page.dart';
+import 'package:pidroid/settings/folders_page.dart';
+import 'package:pidroid/settings/grants_page.dart';
+import 'package:pidroid/settings/key_page.dart';
+import 'package:pidroid/settings/activity_page.dart';
+import 'package:pidroid/settings/secrets_page.dart';
+import 'package:pidroid/settings/settings_page.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'fake_gateway.dart';
+
+Future<void> pumpPage(WidgetTester tester, Widget page) async {
+  tester.view.physicalSize = const Size(800, 1600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(home: page));
+  await tester.pumpAndSettle();
+}
+
+const _grant = UiGrant(
+  id: 41,
+  capability: 'fs:/files:write',
+  target: '/files/notes and below',
+  mode: 'allow',
+  scope: '1h',
+  expiresMs: 1764200000000,
+);
+
+const _secret = UiSecret(
+  name: 'weather',
+  origins: ['https://api.weather.test'],
+  header: 'X-Api-Key',
+);
+
+void main() {
+  testWidgets('key_saved_and_cleared', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, KeyPage(gateway: gateway));
+    expect(find.text('No key stored'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'test-key');
+    gateway.nextSecrets = [
+      const UiSecret(
+        name: 'anthropic',
+        origins: ['https://api.anthropic.com'],
+        header: 'x-api-key',
+      ),
+    ];
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setProviderKey(test-key)'));
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, isEmpty);
+    expect(field.obscureText, isTrue);
+    expect(find.text('test-key'), findsNothing);
+    expect(find.text('Key stored'), findsOneWidget);
+  });
+
+  testWidgets('key_page_without_core', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['secrets'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await pumpPage(tester, KeyPage(gateway: gateway));
+    expect(find.text('No key stored'), findsOneWidget);
+    expect(find.text('PiDroid is not running.'), findsNothing);
+  });
+
+  testWidgets('revoke_grant', (tester) async {
+    final gateway = FakeGateway()..nextGrants = [_grant];
+    await pumpPage(tester, GrantsPage(gateway: gateway));
+    expect(find.text('fs:/files:write'), findsOneWidget);
+    expect(find.textContaining('/files/notes and below'), findsOneWidget);
+    expect(find.byType(TrustedFrame), findsNothing);
+    gateway.nextGrants = [];
+    await tester.tap(find.text('Revoke'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('revokeGrant(41)'));
+    expect(find.text('fs:/files:write'), findsNothing);
+    expect(find.text('No permissions granted.'), findsOneWidget);
+  });
+
+  testWidgets('activity_lists_rows', (tester) async {
+    final gateway = FakeGateway()
+      ..nextActivity = [
+        const UiAudit(
+          id: 1,
+          atMs: 1764200000000,
+          kind: 'ApprovalAnswered',
+          detailJson: '{"tool":"write","allow":true}',
+        ),
+      ];
+    await pumpPage(tester, ActivityPage(gateway: gateway));
+    expect(gateway.calls, contains('activity(200)'));
+    expect(find.text('ApprovalAnswered'), findsOneWidget);
+    expect(find.textContaining('tool: write'), findsOneWidget);
+  });
+
+  testWidgets('budget_limits_roundtrip', (tester) async {
+    final gateway = FakeGateway()
+      ..nextBudget = const UiBudget(
+        day: '2026-11-27',
+        requests: 3,
+        bytes: 2048,
+        usageJson:
+            '{"models":{"anthropic/claude-x":{"input":120,"output":45,'
+            '"cost":{"total":0.0123}}},"tools":{}}',
+      );
+    await pumpPage(tester, BudgetPage(gateway: gateway));
+    expect(find.textContaining('anthropic/claude-x'), findsOneWidget);
+    expect(find.textContaining('120 in'), findsOneWidget);
+    final requests = find.widgetWithText(TextField, 'Requests per day');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setBudgetLimits(null, null)'));
+    await tester.enterText(requests, '5');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setBudgetLimits(5, null)'));
+  });
+
+  testWidgets('remove_secret_confirms', (tester) async {
+    final gateway = FakeGateway()..nextSecrets = [_secret];
+    await pumpPage(tester, SecretsPage(gateway: gateway));
+    expect(find.text('weather'), findsOneWidget);
+    expect(find.textContaining('https://api.weather.test'), findsOneWidget);
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('removeSecret')), isEmpty);
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('removeSecret(weather)'));
+  });
+
+  testWidgets('provider_key_removal_points_to_replace', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSecrets = [
+        const UiSecret(name: 'anthropic', origins: [], header: 'x-api-key'),
+      ]
+      ..failOn['removeSecret'] = const UiError(
+        code: 'invalid',
+        message: 'the model provider\'s key',
+      );
+    await pumpPage(tester, SecretsPage(gateway: gateway));
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('the model provider\'s key'), findsOneWidget);
+    await tester.tap(find.text('Replace key'));
+    await tester.pumpAndSettle();
+    expect(find.byType(KeyPage), findsOneWidget);
+  });
+
+  testWidgets('folders_pick_and_forget', (tester) async {
+    final host = FakeHost()..nextFolders = ['Photos'];
+    await pumpPage(tester, FoldersPage(host: host));
+    expect(find.text('/shared/Photos'), findsOneWidget);
+    await tester.tap(find.text('Add folder'));
+    await tester.pumpAndSettle();
+    expect(host.calls, contains('pickFolder'));
+    expect(find.text('/shared/Docs'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '/shared/Docs'),
+        matching: find.text('Forget'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(host.calls, contains('forgetFolder(Docs)'));
+    expect(find.text('/shared/Docs'), findsNothing);
+    expect(find.text('/shared/Photos'), findsOneWidget);
+  });
+
+  testWidgets('pick_error_shown', (tester) async {
+    final host = FakeHost()
+      ..pickError = const HostError('Could not add the folder');
+    await pumpPage(tester, FoldersPage(host: host));
+    await tester.tap(find.text('Add folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not add the folder'), findsOneWidget);
+
+    host.pickError = const HostError('Cancelled', cancelled: true);
+    await tester.tap(find.text('Add folder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cancelled'), findsNothing);
+  });
+
+  testWidgets('export_picks_then_asks', (tester) async {
+    final host = FakeHost();
+    await pumpPage(tester, BackupPage(host: host));
+    // Cancelled picker: nothing else happens.
+    await tester.tap(find.text('Export…'));
+    await tester.pumpAndSettle();
+    expect(host.calls, ['pickExportTarget']);
+    expect(find.text('Passphrase'), findsNothing);
+
+    host.nextExportTarget = 'content://doc/1';
+    await tester.tap(find.text('Export…'));
+    await tester.pump();
+    expect(host.calls.last, 'pickExportTarget');
+    await tester.pumpAndSettle();
+    final first = find.widgetWithText(TextField, 'Passphrase');
+    final second = find.widgetWithText(TextField, 'Repeat passphrase');
+    expect(first, findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a passphrase.'), findsOneWidget);
+
+    await tester.enterText(first, 'correct horse');
+    await tester.enterText(second, 'correct house');
+    await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+    await tester.pumpAndSettle();
+    expect(find.text('The passphrases differ.'), findsOneWidget);
+    expect(host.calls.where((c) => c.startsWith('exportTo')), isEmpty);
+
+    await tester.enterText(second, 'correct horse');
+    await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+    await tester.pumpAndSettle();
+    expect(host.calls.last, 'exportTo(content://doc/1, correct horse)');
+    expect(find.text('Passphrase'), findsNothing);
+    expect(find.text('Saved: 3 files, 1.2 kB'), findsOneWidget);
+  });
+
+  testWidgets('export_error_shown', (tester) async {
+    final host = FakeHost()
+      ..nextExportTarget = 'content://doc/1'
+      ..exportError = const HostError(
+        'PiDroid is not running. Open it and try again.',
+      );
+    await pumpPage(tester, BackupPage(host: host));
+    await tester.tap(find.text('Export…'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Passphrase'), 'p');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Repeat passphrase'),
+      'p',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('PiDroid is not running. Open it and try again.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('export_route_resumes', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()..pendingRoute = 'export:content://x';
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackupPage), findsOneWidget);
+    expect(host.calls, isNot(contains('pickExportTarget')));
+    await tester.enterText(find.widgetWithText(TextField, 'Passphrase'), 'pw');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Repeat passphrase'),
+      'pw',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Export'));
+    await tester.pumpAndSettle();
+    expect(host.calls.last, 'exportTo(content://x, pw)');
+  });
+
+  testWidgets('restore_confirms_first', (tester) async {
+    final host = FakeHost();
+    await pumpPage(tester, BackupPage(host: host));
+    await tester.tap(find.text('Restore…'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        "Restore replaces all of PiDroid's data. PiDroid will close and reopen.",
+      ),
+      findsOneWidget,
+    );
+    expect(host.calls, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(host.calls, isEmpty);
+    await tester.tap(find.text('Restore…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore'));
+    await tester.pumpAndSettle();
+    expect(host.calls, ['restoreBackup']);
+  });
+
+  testWidgets('diagnostics_shows_status', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(
+        status: 'failed',
+        error: 'egress: refused',
+        bootMs: 812.4,
+        service: true,
+        alarmAtMs: 1764200000000,
+      );
+    await pumpPage(tester, DiagnosticsPage(gateway: gateway));
+    expect(find.text('failed'), findsOneWidget);
+    expect(find.text('egress: refused'), findsOneWidget);
+    expect(find.text('812 ms'), findsOneWidget);
+    expect(find.text('On'), findsOneWidget);
+    gateway.pushStatus(const UiStatus(status: 'running', service: false));
+    await tester.pump();
+    expect(find.text('running'), findsOneWidget);
+    expect(find.text('Off'), findsOneWidget);
+    expect(find.text('None'), findsOneWidget);
+  });
+
+  testWidgets('settings_lists_sections', (tester) async {
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: FakeGateway(), host: FakeHost()),
+      ),
+    );
+    for (final title in [
+      'Provider key',
+      'Permissions',
+      'Activity',
+      'Budgets',
+      'Secrets',
+      'Folders',
+      'Backup',
+      'Diagnostics',
+    ]) {
+      expect(find.text(title), findsOneWidget);
+    }
+    await tester.tap(find.text('Folders'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FoldersPage), findsOneWidget);
+  });
+
+  testWidgets('home_logs_cold_start_once', (tester) async {
+    final logs = <String>[];
+    final saved = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null) logs.add(message);
+    };
+    addTearDown(() => debugPrint = saved);
+    final gateway = FakeGateway();
+    final host = FakeHost()..nextUptimeMs = 420;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomePage(gateway: gateway, host: host),
+        ),
+      ),
+    );
+    gateway.homeController.add(const []);
+    await tester.pumpAndSettle();
+    expect(logs.where((l) => l.startsWith('PidroidUi home_ms=')), [
+      'PidroidUi home_ms=420',
+    ]);
+    gateway.homeController.add(const []);
+    await tester.pumpAndSettle();
+    expect(logs.where((l) => l.startsWith('PidroidUi home_ms=')), hasLength(1));
+  });
+}

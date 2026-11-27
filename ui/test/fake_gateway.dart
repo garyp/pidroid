@@ -1,9 +1,10 @@
 import 'dart:async';
 
 import 'package:pidroid/gateway/gateway.dart';
-import 'package:pidroid/host.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+
+export 'fake_host.dart';
 
 /// A [Gateway] over synchronous broadcast [StreamController]s (an added value reaches the
 /// widgets at once; `pump` then shows it) that records every call. Tests push values with the
@@ -37,6 +38,9 @@ class FakeGateway implements Gateway {
   /// When set, every Future method throws it.
   UiError? failWith;
 
+  /// Per method (by name, e.g. `secrets`): that method throws the error.
+  final failOn = <String, UiError>{};
+
   /// When set, every Future method waits for it after recording the call.
   Completer<void>? hold;
 
@@ -44,6 +48,7 @@ class FakeGateway implements Gateway {
     calls.add(call);
     if (hold case final h?) await h.future;
     if (failWith != null) throw failWith!;
+    if (failOn[call.split('(').first] case final e?) throw e;
     return value;
   }
 
@@ -85,7 +90,7 @@ class FakeGateway implements Gateway {
 
   @override
   Future<UiStatus> setProviderKey(String key) => _call(
-    'setProviderKey',
+    'setProviderKey($key)',
     current ?? const UiStatus(status: 'starting', service: false),
   );
 
@@ -141,20 +146,4 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
-}
-
-/// A [Host] with no pending route and a controllable route stream.
-class FakeHost implements Host {
-  String? pendingRoute;
-  final routeController = StreamController<String>.broadcast(sync: true);
-
-  @override
-  Future<String?> takeRoute() async {
-    final r = pendingRoute;
-    pendingRoute = null;
-    return r;
-  }
-
-  @override
-  Stream<String> routes() => routeController.stream;
 }

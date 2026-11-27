@@ -1,0 +1,144 @@
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../gateway/gateway.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import 'key_page.dart';
+import 'settings_page.dart';
+
+/// Settings → Secrets: each sealed secret's name, the origins it is sent to and its header
+/// (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
+/// provider key (`invalid`); the page then shows why and offers **Replace key**.
+class SecretsPage extends StatefulWidget {
+  const SecretsPage({super.key, required this.gateway});
+
+  final Gateway gateway;
+
+  @override
+  State<SecretsPage> createState() => _SecretsPageState();
+}
+
+class _SecretsPageState extends State<SecretsPage> {
+  List<UiSecret>? _secrets;
+  String? _error;
+
+  /// The last error was the core refusing to remove the provider key.
+  bool _isProviderKey = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final secrets = await widget.gateway.secrets();
+      if (mounted) setState(() => _secrets = secrets);
+    } on UiError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  Future<void> _remove(String name) async {
+    if (_busy) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove secret?'),
+        content: Text(
+          'Tools can no longer use "$name". This cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _isProviderKey = false;
+    });
+    try {
+      await widget.gateway.removeSecret(name);
+    } on UiError catch (e) {
+      if (mounted) {
+        setState(() {
+          _error = e.message;
+          _isProviderKey = e.code == 'invalid';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final secrets = _secrets;
+    return SectionScaffold(
+      title: 'Secrets',
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (_error case final error?) ...[
+            ErrorLine(error),
+            if (_isProviderKey)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => KeyPage(gateway: widget.gateway),
+                    ),
+                  ),
+                  child: const Text('Replace key'),
+                ),
+              ),
+          ],
+          if (secrets != null && secrets.isEmpty)
+            const Text('No secrets stored.'),
+          for (final s in secrets ?? const <UiSecret>[])
+            Card(
+              key: ValueKey(s.name),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(s.name, style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 4),
+                    Text(
+                      s.origins.isEmpty
+                          ? 'Sent to: no origin'
+                          : 'Sent to: ${s.origins.join(', ')}',
+                    ),
+                    Text('Header: ${s.header}'),
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: TextButton(
+                        onPressed: _busy ? null : () => _remove(s.name),
+                        child: const Text('Remove'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
