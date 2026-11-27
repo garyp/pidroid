@@ -9,6 +9,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -41,9 +42,6 @@ object ApprovalNotifier {
     private const val THROTTLE_MS = 250L
     /** The content intent's request code: distinct from the agent service's (0). */
     private const val OPEN_REQUEST = 1
-    /** The group of silent re-posts; it has no summary, so its members never alert. */
-    private const val SILENT_GROUP = "approvals-silent"
-
     /** The summary notification's tag (approval ids start `apr_`). */
     const val MORE_TAG = "approvals-more"
 
@@ -194,33 +192,30 @@ object ApprovalNotifier {
         val text = a.getString("text")
         val open = openInbox(ctx)
         // The lock screen shows only this; the request itself needs an unlock.
-        val public = Notification.Builder(ctx, CHANNEL)
+        val public = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle(PUBLIC_TITLE)
             .build()
-        val b = Notification.Builder(ctx, CHANNEL)
+        val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle(title)
             .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
-        if (silent) {
-            // What NotificationCompat's setSilent does: a group child that only a summary
-            // (never posted) may alert for.
-            b.setGroup(SILENT_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-        }
+            // A re-post neither sounds nor peeks, whatever the channel's importance.
+            .setSilent(silent)
         if (a.optBoolean("onceAllowed")) b.addAction(answerAction(ctx, id, allow = true))
         b.addAction(answerAction(ctx, id, allow = false))
         return b.build()
     }
 
-    private fun answerAction(ctx: Context, id: String, allow: Boolean): Notification.Action {
+    private fun answerAction(ctx: Context, id: String, allow: Boolean): NotificationCompat.Action {
         val pi = PendingIntent.getBroadcast(ctx, requestCode(id, allow), answerIntent(ctx, id, allow), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Action.Builder(null, if (allow) "Allow once" else "Deny", pi)
+        return NotificationCompat.Action.Builder(null, if (allow) "Allow once" else "Deny", pi)
             .setAuthenticationRequired(true)
             .build()
     }

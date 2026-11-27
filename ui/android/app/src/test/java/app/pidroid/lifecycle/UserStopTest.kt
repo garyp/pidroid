@@ -44,4 +44,17 @@ class UserStopTest {
         assertEquals(true to 150L, UserStop.decide(stopThenSwipe, lastSeenMs = 100, pausedNow = false))
         assertEquals(false to 150L, UserStop.decide(stopThenSwipe, lastSeenMs = 150, pausedNow = false))
     }
+
+    @Test
+    fun forceStoppedStartPauses() {
+        // ApplicationStartInfo.wasForceStopped(): pauses even with no exit record, or an old one.
+        assertEquals(true to 50L, UserStop.decide(emptyList(), lastSeenMs = 50, pausedNow = false, forceStopped = true))
+        val seen = listOf(ExitRecord(REASON_SIGNALED, 200))
+        assertEquals(true to 200L, UserStop.decide(seen, lastSeenMs = 200, pausedNow = false, forceStopped = true))
+        // A newer record is still marked seen.
+        val newer = listOf(ExitRecord(REASON_SIGNALED, 300))
+        assertEquals(true to 300L, UserStop.decide(newer, lastSeenMs = 200, pausedNow = false, forceStopped = true))
+        // Without it, the exit-reason rule alone decides.
+        assertEquals(false to 300L, UserStop.decide(newer, lastSeenMs = 200, pausedNow = false, forceStopped = false))
+    }
 }

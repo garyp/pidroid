@@ -12,12 +12,14 @@ import android.content.pm.PackageManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
 import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
+import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.ApprovalReceiver
 import app.pidroid.restore.Restore
@@ -250,12 +252,14 @@ object SelfTest {
 
     /**
      * The newest exit record of this app (Q7: a record for the README, not a test), logged at
-     * every run start as `last exit: reason=<n> <description>`.
+     * every run start as `last exit: reason=<n> <description>`, with this process's start
+     * record's `wasForceStopped()` (`UserStop`'s documented force-stop signal).
      */
     private fun logLastExit(context: Context) {
         val am = context.getSystemService(ActivityManager::class.java)
         val last = am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull()
         Log.i(TAG, if (last == null) "last exit: none" else "last exit: reason=${last.reason} ${last.description}")
+        Log.i(TAG, "start after force stop: ${UserStop.startedAfterForceStop(context)}")
     }
 
     private fun oneLine(e: Throwable): String =
@@ -858,8 +862,13 @@ object SelfTest {
             waitFor(5_000, "apr_bg_1 re-posted") { shownApprovals(ctx) == ids.toSet() }
             val reposted = ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
                 .first { it.tag == "apr_bg_1" }.notification
-            check(reposted.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY) {
-                "the re-post alerts again (group alert ${reposted.groupAlertBehavior})"
+            // NotificationCompat.setSilent: a member of its silent group that only a summary
+            // (never posted) may alert for.
+            check(
+                reposted.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY &&
+                    reposted.group == NotificationCompat.GROUP_KEY_SILENT,
+            ) {
+                "the re-post alerts again (group ${reposted.group}, alert ${reposted.groupAlertBehavior})"
             }
             val first = ApprovalNotifier.build(ctx.context, approvalJson("apr_x"))
             check(first.groupAlertBehavior == Notification.GROUP_ALERT_ALL && first.group == null) { "a first post is silent" }

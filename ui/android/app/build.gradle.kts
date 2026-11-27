@@ -140,6 +140,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel:2.11.1")
     // ApprovalNotifier: whether the app process is in the foreground (ProcessLifecycleOwner, J4).
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
+    // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
+    implementation("androidx.core:core:1.19.1")
     testImplementation("junit:junit:4.13.2")
 }
 
