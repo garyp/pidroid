@@ -11,8 +11,15 @@ publish.workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+# The JNI entry of libpidroid_html_text.so. Only that library's own build enables it
+# (scripts/build-android-libs.sh builds it apart from pidroid-core), so the exported symbol never
+# reaches libpidroid_core.so, which links this crate's wire format only.
+jni = ["dep:jni"]
+
 [dependencies]
 html2text = { workspace = true }
+pidroid-html-wire = { path = "../html-wire" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-jni = { workspace = true }
+jni = { workspace = true, optional = true }

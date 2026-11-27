@@ -95,6 +95,16 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     echo "FAIL: the release libpidroid_core.so exports debug (test-hooks) JNI symbols" >&2
     exit 1
   fi
+  # The HTML converter runs only in the isolated service's own library (Task 8b).
+  if grep Java_app_pidroid_html_ <<<"$syms"; then
+    echo "FAIL: libpidroid_core.so exports the HTML converter's JNI entry" >&2
+    exit 1
+  fi
+  if "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" "$so" 2>/dev/null | grep html2text >/dev/null ||
+     grep -a -q 'html2text-0\.' "$so"; then
+    echo "FAIL: libpidroid_core.so contains html2text" >&2
+    exit 1
+  fi
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

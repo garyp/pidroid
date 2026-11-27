@@ -16,9 +16,8 @@
 //! list items, `> ` quotes, runs of blank lines reduced to one. Omitted end tags (`<li>`, `<p>`,
 //! `<tr>`) are closed as HTML says, by html5ever's tree builder.
 //!
-//! **Wire format** ([`encode`], [`decode`]): the text, at most `max_out` bytes, then the byte
-//! [`CUT_MARK`] when it was cut. `0xFF` never occurs in UTF-8, so the reader only needs to read
-//! `max_out + 1` bytes.
+//! **Wire format**: `pidroid-html-wire` ([`encode`], [`decode`]): the text, at most `max_out`
+//! bytes, then a status byte; a stream without one is a crash.
 
 use std::io::{Read, Write};
 
@@ -26,20 +25,11 @@ use html2text::render::{TaggedLine, TextDecorator};
 
 /// The render width: wide enough that text is practically never wrapped.
 const WIDTH: usize = 10_000;
-/// The byte after a text that was cut at `max_out` (never valid in UTF-8).
-pub const CUT_MARK: u8 = 0xFF;
+pub use pidroid_html_wire::{decode, encode, Text, WireError, COMPLETE, CUT};
+
 /// The most HTML [`child_main`] reads: more than `web_fetch`'s 4 MiB body cap, so the parent's
 /// input is never cut here.
 pub const MAX_INPUT_BYTES: u64 = 8 << 20;
-
-/// Converted text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Text {
-    /// At most the `max_out` given, cut at a character boundary.
-    pub text: String,
-    /// The text was longer than `max_out`.
-    pub cut: bool,
-}
 
 /// `html` (UTF-8; invalid bytes become U+FFFD) as plain text, cut to at most `max_out` bytes.
 /// The caller decodes other charsets first (or says it did not). Unbounded in time and memory
@@ -68,33 +58,6 @@ fn cut_to(mut s: String, max: usize) -> Text {
     }
     s.truncate(end);
     Text { text: s, cut: true }
-}
-
-/// `text` on the wire: its bytes, then [`CUT_MARK`] if it was cut.
-pub fn encode(text: &Text) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.text.len() + 1);
-    out.extend_from_slice(text.text.as_bytes());
-    if text.cut {
-        out.push(CUT_MARK);
-    }
-    out
-}
-
-/// Reads [`encode`]'s output for a conversion with `max_out`. Fails on text longer than
-/// `max_out` or that is not UTF-8 (the converter never writes either).
-pub fn decode(mut bytes: Vec<u8>, max_out: usize) -> Result<Text, String> {
-    let cut = bytes.last() == Some(&CUT_MARK);
-    if cut {
-        bytes.pop();
-    }
-    if bytes.len() > max_out {
-        return Err(format!(
-            "converter wrote {} bytes, over {max_out}",
-            bytes.len()
-        ));
-    }
-    let text = String::from_utf8(bytes).map_err(|e| format!("converter wrote bad UTF-8: {e}"))?;
-    Ok(Text { text, cut })
 }
 
 /// The child process's `main`: `pidroid-html-text <max_out>` reads HTML from stdin (at most
@@ -243,7 +206,7 @@ impl TextDecorator for WebDecorator {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "jni"))]
 mod android;
 
 #[cfg(test)]
@@ -344,27 +307,5 @@ mod tests {
                 cut: false
             }
         );
-    }
-
-    #[test]
-    fn wire_roundtrip() {
-        for t in [
-            Text {
-                text: "aé".into(),
-                cut: false,
-            },
-            Text {
-                text: "a".into(),
-                cut: true,
-            },
-            Text {
-                text: String::new(),
-                cut: true,
-            },
-        ] {
-            assert_eq!(decode(encode(&t), 3).unwrap(), t);
-        }
-        assert!(decode(b"abcd".to_vec(), 3).is_err());
-        assert!(decode(vec![b'a', 0xC3], 3).is_err());
     }
 }

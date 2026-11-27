@@ -101,6 +101,7 @@ object SelfTest {
         "html" to listOf(
             "html_ordinary_page" to ::htmlOrdinaryPage,
             "html_hostile_times_out" to ::htmlHostileTimesOut,
+            "html_crash_mid_call" to ::htmlCrashMidCall,
             "html_latency_and_size" to ::htmlLatencyAndSize,
         ),
         "restore" to listOf(
@@ -989,6 +990,20 @@ object SelfTest {
             "html_hostile_times_out",
             "timeout after ${r.getLong("ms")} ms; next page (rebind) ${after.getLong("ms")} ms",
         )
+    }
+
+    /**
+     * The service dies part way through its output (debug hook [DebugHooks.HTML_CRASH_MARKER]: it
+     * writes a few bytes, then kills its process): each time the result is `crashed`, never text,
+     * and the next ordinary page converts in a fresh process.
+     */
+    private fun htmlCrashMidCall(ctx: Ctx) {
+        repeat(3) { i ->
+            val r = coreHtmlText(DebugHooks.HTML_CRASH_MARKER + article(8 * 1024))
+            check(r.optString("failure") == "crashed") { "crash $i: $r" }
+            val after = coreHtmlText(article(8 * 1024))
+            check(!after.has("failure")) { "after crash $i: $after" }
+        }
     }
 
     /**

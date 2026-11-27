@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use serde_json::{json, Value};
 
-pub use pidroid_html_text::Text;
+pub use pidroid_html_wire::Text;
+use pidroid_html_wire::WireError;
 
 use crate::runtime::{HostFn, HostTable, Message};
 
@@ -111,18 +112,19 @@ impl ChildRunner {
         self
     }
 
-    /// `pidroid-html-text` next to the running executable (the CLI), or one directory up (a
-    /// test binary in `target/<profile>/deps`). Missing, every conversion fails `Failed`.
+    /// `pidroid-html-text` next to the running executable (the CLI), or, for a test binary in
+    /// `target/<profile>/deps`, in `target/<profile>`. Always an absolute path (never a bare name
+    /// looked up on `PATH`); missing, every conversion fails `Failed`.
     pub fn beside_current_exe() -> Self {
         let exe = std::env::current_exe().ok();
         let dir = exe.as_deref().and_then(|e| e.parent());
-        let candidates: Vec<PathBuf> = dir
-            .into_iter()
-            .flat_map(|d| [Some(d.join(CHILD_EXE)), d.parent().map(|p| p.join(CHILD_EXE))])
-            .flatten()
-            .collect();
-        let found = candidates.iter().find(|c| c.is_file()).cloned();
-        Self::new(found.unwrap_or_else(|| PathBuf::from(CHILD_EXE)))
+        let mut candidates: Vec<PathBuf> = dir.iter().map(|d| d.join(CHILD_EXE)).collect();
+        if let Some(d) = dir.filter(|d| d.file_name().is_some_and(|n| n == "deps")) {
+            candidates.extend(d.parent().map(|p| p.join(CHILD_EXE)));
+        }
+        let found = candidates.iter().find(|c| c.is_file()).or(candidates.first()).cloned();
+        // No executable path at all: an empty path, which never starts.
+        Self::new(found.unwrap_or_default())
     }
 
     /// The binary this runner starts.
@@ -203,7 +205,7 @@ impl HtmlTextRunner for ChildRunner {
                 let _ = (&mut stderr).take(1024).read_to_string(&mut msg);
                 return Err(ConvertError::Failed(format!("{status}: {}", msg.trim())));
             }
-            pidroid_html_text::decode(out, max_out).map_err(ConvertError::Failed)
+            decode(out, max_out)
         })
     }
 
@@ -211,6 +213,15 @@ impl HtmlTextRunner for ChildRunner {
     fn convert(&self, _: &[u8], _: usize, _: Duration) -> Result<Text, ConvertError> {
         Err(ConvertError::Failed("no HTML converter on this platform".into()))
     }
+}
+
+/// Reads the converter's output: a stream without its status byte (a converter that died or was
+/// killed part way, whatever its exit status) is `Crashed`.
+pub fn decode(out: Vec<u8>, max_out: usize) -> Result<Text, ConvertError> {
+    pidroid_html_wire::decode(out, max_out).map_err(|e| match e {
+        WireError::Incomplete => ConvertError::Crashed(e.to_string()),
+        WireError::Invalid(_) => ConvertError::Failed(e.to_string()),
+    })
 }
 
 /// The `html_text` host function over `runner`.

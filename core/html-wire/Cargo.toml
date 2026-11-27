@@ -1,0 +1,9 @@
+[package]
+name = "pidroid-html-wire"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The HTML converter's wire format (plan 1d Task 8b), alone: pidroid-core reads converted text
+# with it and never links the converter (pidroid-html-text, html2text) itself.
+[dependencies]

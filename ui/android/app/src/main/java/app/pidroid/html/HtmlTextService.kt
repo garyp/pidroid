@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import app.pidroid.DebugHooks
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -30,7 +31,9 @@ class HtmlTextService : Service() {
             val (read, write) = ParcelFileDescriptor.createReliablePipe()
             // The binder thread returns the read end at once (closing this process's copy, as a
             // return value); the conversion runs on its own thread.
-            thread(name = "html-convert") { run(html, write, maxOut, timeoutMs) }
+            // An 8 MB stack: html5ever and html2text recurse on deep markup, and a thread's
+            // default stack on Android is about 1 MB.
+            Thread(null, { run(html, write, maxOut, timeoutMs) }, "html-convert", CONVERT_STACK_BYTES).start()
             return read
         }
     }
@@ -47,6 +50,11 @@ class HtmlTextService : Service() {
         }
         try {
             val input = ParcelFileDescriptor.AutoCloseInputStream(html).use { it.readBytes() }
+            if (DebugHooks.htmlCrashMidCall(input)) {
+                // Debug builds only: part of the text, then the process dies.
+                ParcelFileDescriptor.AutoCloseOutputStream(text).write("partial".toByteArray())
+                Process.killProcess(Process.myPid())
+            }
             val started = SystemClock.uptimeMillis()
             val out = try {
                 HtmlTextNative.convert(input, maxOut)
@@ -83,6 +91,9 @@ class HtmlTextService : Service() {
 
         /** After the call's deadline, how long the watchdog waits before it kills the process. */
         const val WATCHDOG_MARGIN_MS = 1_000L
+
+        /** The conversion thread's stack size. */
+        const val CONVERT_STACK_BYTES = 8L * 1024 * 1024
 
         /** Starts the message of a conversion that failed (not a crash) on the text pipe. */
         const val FAILED_PREFIX = "convert failed: "

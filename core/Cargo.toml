@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pidroid-core", "pidroid-cli", "html-text", "test-support"]
+members = ["pidroid-core", "pidroid-cli", "html-text", "html-wire", "test-support"]
 
 [workspace.package]
 version = "0.0.0"

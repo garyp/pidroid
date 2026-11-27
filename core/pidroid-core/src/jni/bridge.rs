@@ -432,7 +432,7 @@ impl HtmlTextRunner for AndroidBridge {
         })
         .map_err(|e| ConvertError::Failed(format!("htmlText: {e}")))?;
         match status {
-            0 => pidroid_html_text::decode(bytes, max_out).map_err(ConvertError::Failed),
+            0 => crate::html_text::decode(bytes, max_out),
             1 => Err(ConvertError::Timeout),
             2 => Err(ConvertError::Crashed(message)),
             _ => Err(ConvertError::Failed(message)),

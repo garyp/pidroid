@@ -47,7 +47,9 @@ ignore = { workspace = true }
 # fs-search globs (vfs_list_files `glob`, vfs_glob_match): linear time, on `regex`.
 globset = { workspace = true }
 # HTML to text for web_fetch: run only in a child process (the `pidroid-html-text` binary
-# below) or Android's isolated service; the core itself only reads its wire format.
+# below, the only user of pidroid-html-text) or Android's isolated service; the library itself
+# uses only the wire format, so libpidroid_core.so never contains the converter.
+pidroid-html-wire = { path = "../html-wire" }
 pidroid-html-text = { path = "../html-text" }
 wait-timeout = { workspace = true }
 # fs-search `grep` patterns (vfs_grep_file): linear time, ripgrep's engine.

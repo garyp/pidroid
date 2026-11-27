@@ -18,7 +18,7 @@ OUT="$1"
 ABIS="$2"
 FEATURES=()
 if [ $# -eq 3 ]; then
-  FEATURES=(--features pidroid-core/test-hooks)
+  FEATURES=(--features test-hooks)
 fi
 : "${ANDROID_NDK_HOME:?set ANDROID_NDK_HOME to the NDK (r30, 30.0.16248370)}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -57,4 +57,7 @@ cd "$ROOT/core"
 # The variable names contain dashes, so they are set with env rather than export.
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
-  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core -p pidroid-html-text --lib "${FEATURES[@]}"
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core --lib "${FEATURES[@]}"
+# The converter's library in its own build: its `jni` feature (the exported JNI entry) must not
+# be unified into pidroid-core's build, so libpidroid_core.so never contains it.
+cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-html-text --lib --features jni

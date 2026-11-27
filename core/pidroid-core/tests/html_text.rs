@@ -127,3 +127,30 @@ fn default_runner_finds_the_binary() {
             .unwrap()
     );
 }
+
+/// A converter that exits 0 without the status byte (killed or crashed part way through its
+/// output, as far as the stream shows) is `Crashed`, never text; one that writes it is text.
+#[test]
+fn output_without_status_byte_is_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.path().join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ChildRunner::new(p)
+    };
+    let res = script("partial", "cat >/dev/null; printf abc").convert(b"<p>x", 10, CONVERT_TIMEOUT);
+    assert!(matches!(res, Err(ConvertError::Crashed(_))), "{res:?}");
+    let res = script("empty", "cat >/dev/null").convert(b"<p>x", 10, CONVERT_TIMEOUT);
+    assert!(matches!(res, Err(ConvertError::Crashed(_))), "{res:?}");
+    let res =
+        script("whole", r"cat >/dev/null; printf 'abc\376'").convert(b"<p>x", 10, CONVERT_TIMEOUT);
+    assert_eq!(res.unwrap().text, "abc");
+}
+
+/// The default runner's path is absolute: never a bare name looked up on `PATH`.
+#[test]
+fn default_runner_path_is_absolute() {
+    assert!(ChildRunner::beside_current_exe().exe().is_absolute());
+}

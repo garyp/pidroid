@@ -2602,6 +2602,7 @@ dependencies = [
  "log",
  "notify",
  "pidroid-html-text",
+ "pidroid-html-wire",
  "proptest",
  "regex",
  "reqwest",
@@ -2634,7 +2635,12 @@ version = "0.0.0"
 dependencies = [
  "html2text",
  "jni",
+ "pidroid-html-wire",
 ]
+
+[[package]]
+name = "pidroid-html-wire"
+version = "0.0.0"
 
 [[package]]
 name = "pin-project"

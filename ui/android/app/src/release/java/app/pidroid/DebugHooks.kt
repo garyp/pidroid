@@ -19,4 +19,7 @@ object DebugHooks {
 
     /** Nothing to report. */
     fun restoreFinished(result: String) {}
+
+    /** The isolated HTML service never fails on purpose. */
+    fun htmlCrashMidCall(html: ByteArray): Boolean = false
 }

@@ -58,4 +58,15 @@ object DebugHooks {
     fun restoreFinished(result: String) {
         Log.i("PidroidTest", "INFO restore: $result")
     }
+
+    /** The start of a page that makes the isolated HTML service die part way (suite `html`). */
+    const val HTML_CRASH_MARKER = "<!--pidroid-selftest-crash-mid-call-->"
+
+    /**
+     * HtmlTextService: whether [html] asks it to die part way through its output (it writes a few
+     * bytes, then kills its process), so a self-test can check the client reports a crash.
+     */
+    fun htmlCrashMidCall(html: ByteArray): Boolean =
+        html.size >= HTML_CRASH_MARKER.length &&
+            String(html, 0, HTML_CRASH_MARKER.length, Charsets.ISO_8859_1) == HTML_CRASH_MARKER
 }

@@ -59,6 +59,10 @@ class HtmlTextReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, 
 object HtmlTextClient {
     private const val TAG = "PidroidHtml"
 
+    /** The wire format's status bytes (`pidroid-html-wire`): complete, cut. */
+    private const val STATUS_COMPLETE: Byte = 0xFE.toByte()
+    private const val STATUS_CUT: Byte = 0xFF.toByte()
+
     /** How long a warm binding is kept without a call. */
     const val IDLE_UNBIND_MS = 60_000L
 
@@ -82,6 +86,7 @@ object HtmlTextClient {
         private fun died(why: String) {
             dead = true
             service.completeExceptionally(RemoteException("$instance: $why"))
+            unbindDead(this, why)
         }
     }
 
@@ -112,16 +117,35 @@ object HtmlTextClient {
     }
 
     /**
-     * Converts [html] in the isolated service: at most [maxOut] bytes of text (wire format), within
-     * [timeoutMs] from this call's start (binding included).
+     * A binding whose service died: with no call running, unbind it now, so the system does not
+     * restart the killed process for nobody (a running call unbinds it itself). Never waits for
+     * the lock (it runs on the callback thread).
      */
-    fun convert(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply = lock.withLock {
+    private fun unbindDead(b: Binding, why: String) {
+        if (lock.tryLock()) {
+            try {
+                if (binding === b) unbind("dead: $why")
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
+    /**
+     * Converts [html] in the isolated service: at most [maxOut] bytes of text (wire format), within
+     * [timeoutMs] from this call's start, waiting for an earlier call and binding included.
+     */
+    fun convert(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
-        main.removeCallbacks(idleUnbind)
+        if (!lock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) {
+            return HtmlTextReply(HtmlTextReply.TIMEOUT, null, "an earlier conversion held the converter for $timeoutMs ms")
+        }
         try {
-            call(context, html, maxOut, timeoutMs, deadline)
+            main.removeCallbacks(idleUnbind)
+            return call(context, html, maxOut, timeoutMs, deadline)
         } finally {
             main.postDelayed(idleUnbind, IDLE_UNBIND_MS)
+            lock.unlock()
         }
     }
 
@@ -142,26 +166,37 @@ object HtmlTextClient {
         }
         lastBindMs = SystemClock.uptimeMillis() - bindStart
         val (htmlRead, htmlWrite) = ParcelFileDescriptor.createPipe()
+        // Until the writer thread owns it, every way out closes the HTML write end.
+        var writerOwns = false
         val text = try {
-            htmlRead.use { service.convert(it, maxOut, timeoutMs) }
-        } catch (e: RemoteException) {
-            // DeadObjectException included: the process died before or during the call.
-            htmlWrite.close()
-            unbind("call failed")
-            return HtmlTextReply(HtmlTextReply.CRASHED, null, "call: $e")
-        }
-        if (text == null) {
-            htmlWrite.close()
-            unbind("no pipe")
-            return HtmlTextReply(HtmlTextReply.FAILED, null, "the service returned no pipe")
-        }
-        // The writer ends on its own: done, or EPIPE once the service is gone.
-        thread(name = "html-write") {
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(htmlWrite).use { it.write(html) }
-            } catch (e: IOException) {
-                Log.i(TAG, "HTML write ended early: $e")
+            val text = try {
+                htmlRead.use { service.convert(it, maxOut, timeoutMs) }
+            } catch (e: RemoteException) {
+                // DeadObjectException included: the process died before or during the call.
+                unbind("call failed")
+                return HtmlTextReply(HtmlTextReply.CRASHED, null, "call: $e")
             }
+            if (text == null) {
+                unbind("no pipe")
+                return HtmlTextReply(HtmlTextReply.FAILED, null, "the service returned no pipe")
+            }
+            try {
+                // The writer ends on its own: done, or EPIPE once the service is gone.
+                thread(name = "html-write") {
+                    try {
+                        ParcelFileDescriptor.AutoCloseOutputStream(htmlWrite).use { it.write(html) }
+                    } catch (e: IOException) {
+                        Log.i(TAG, "HTML write ended early: $e")
+                    }
+                }
+                writerOwns = true
+            } catch (e: Throwable) {
+                text.close()
+                throw e
+            }
+            text
+        } finally {
+            if (!writerOwns) htmlWrite.close()
         }
         text.use {
             val bytes = read(it, maxOut + 1, deadline)
@@ -178,6 +213,13 @@ object HtmlTextClient {
                 }
                 unbind("crashed")
                 return HtmlTextReply(HtmlTextReply.CRASHED, null, message)
+            }
+            // checkError() can miss a death (its status read does not wait), so the wire format's
+            // final status byte decides: without it the converter did not finish.
+            val last = bytes.lastOrNull()
+            if (last != STATUS_COMPLETE && last != STATUS_CUT) {
+                unbind("incomplete")
+                return HtmlTextReply(HtmlTextReply.CRASHED, null, "the text ended without its status byte (${bytes.size} bytes)")
             }
             return HtmlTextReply(HtmlTextReply.OK, bytes, null)
         }
