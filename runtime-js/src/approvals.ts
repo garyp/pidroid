@@ -19,7 +19,8 @@ export const ApprovalSignal = defineSignal({
   schema: obj({ decision: union([lit("allow"), lit("deny")]) }),
 });
 
-type Declare = (args: JsonObject, cwd: string) => CapabilityRequestJson[];
+/** What a call of a tool uses, from its arguments, its conversation's cwd and the conversation's id. */
+type Declare = (args: JsonObject, cwd: string, conversationId: string) => CapabilityRequestJson[];
 /** The agent's explanation for a call, shown on its approval card marked "the agent says". */
 type AgentSays = (args: JsonObject) => string | undefined;
 export type Declaration = { declare: Declare; agentSays?: AgentSays };

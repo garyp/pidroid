@@ -2,7 +2,8 @@
 //! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
 //! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`), and
 //! the approval notifications ([`Platform::approvals`]: `showApprovals`), and the HTML converter
-//! in the isolated `HtmlTextService` ([`HtmlTextRunner`]: `htmlText`).
+//! in the isolated `HtmlTextService` ([`HtmlTextRunner`]: `htmlText`), and `pidroid:device`'s
+//! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
@@ -20,6 +21,7 @@ use zeroize::Zeroizing;
 use serde_json::{json, Value};
 
 use crate::broker::PendingApproval;
+use crate::device::{Device, DeviceOp};
 use crate::html_text::{ConvertError, HtmlTextRunner, Text};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
@@ -436,6 +438,40 @@ impl HtmlTextRunner for AndroidBridge {
             1 => Err(ConvertError::Timeout),
             2 => Err(ConvertError::Crashed(message)),
             _ => Err(ConvertError::Failed(message)),
+        }
+    }
+}
+
+/// `HostBridge.deviceCall(op, argsJson)`: Kotlin's `DeviceProvider` shares or posts, already
+/// validated and authorized by Rust ([`crate::device`]). The reply is `{"shown": …}` or
+/// `{"error": message}`.
+impl Device for AndroidBridge {
+    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {
+        let reply = upcall(&self.vm, |env| {
+            let op = env.new_string(op.as_str()).map_err(|e| caught(env, e))?;
+            let args = env
+                .new_string(args.to_string())
+                .map_err(|e| caught(env, e))?;
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("deviceCall"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+                    &[JValue::Object(&op), JValue::Object(&args)],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("deviceCall returned null".to_string());
+            }
+            let out = env.cast_local::<JString>(out).map_err(|e| caught(env, e))?;
+            out.try_to_string(env).map_err(|e| caught(env, e))
+        })?;
+        let v: Value = serde_json::from_str(&reply).map_err(|e| format!("bad deviceCall reply: {e}"))?;
+        match (v.get("shown").and_then(Value::as_str), v.get("error")) {
+            (Some(shown), None) => Ok(json!({ "shown": shown })),
+            (_, Some(e)) => Err(e.as_str().unwrap_or("device call failed").to_string()),
+            _ => Err("bad deviceCall reply".to_string()),
         }
     }
 }

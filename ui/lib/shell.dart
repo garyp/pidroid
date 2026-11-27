@@ -41,6 +41,9 @@ class PidroidApp extends StatelessWidget {
 /// The tabs, in [NavigationBar] order.
 enum _Tab { home, inbox, chat, settings }
 
+/// A conversation id in a `chat:<id>` route (as Kotlin's `Routes` accepts it).
+final _conversationId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
 /// The shell: Home, Inbox, Chat and Settings, with the composer under every tab but
 /// Settings.
 class PidroidShell extends StatefulWidget {
@@ -135,6 +138,8 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 
   /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell);
+  /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat, and
+  /// only selects a conversation (Task 10 opens conversation `<id>`; an unknown one is ignored);
   /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
   /// passphrase prompt for that target.
   void _route(String? route) {
@@ -142,6 +147,11 @@ class _PidroidShellState extends State<PidroidShell> {
     if (route == 'inbox') {
       Navigator.of(context).popUntil((r) => r.isFirst);
       setState(() => _tab = _Tab.inbox);
+    } else if (route.startsWith('chat:')) {
+      final id = route.substring('chat:'.length);
+      if (!_conversationId.hasMatch(id)) return;
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      setState(() => _tab = _Tab.chat);
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
       if (target.isEmpty) return;

@@ -131,7 +131,12 @@ fn target_text(t: &Target) -> String {
         Target::Exact(Params::None) => "any".into(),
         Target::Exact(Params::Fs { path }) => path.clone(),
         Target::Exact(Params::Net { method, url }) => format!("{method} {url}"),
-        Target::Exact(Params::Device { args }) => args.to_string(),
+        // As the approval card shows them: card-safe, `text` cut (F4).
+        Target::Exact(Params::Device { args }) => crate::device::card_fields(args)
+            .into_iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join(", "),
     }
 }
 
@@ -213,6 +218,16 @@ mod tests {
             .collect();
         assert_eq!(ids, ["apr_0", "apr_1", "apr_2", "apr_3", "apr_4"]);
         assert_eq!(v["more"], 7);
+    }
+
+    /// F4: a device grant's target reads as its card did: card-safe, `text` cut.
+    #[test]
+    fn device_target_is_card_safe() {
+        let args = json!({"text": format!("a\u{202E}\n{}", "x".repeat(600)), "title": "t"});
+        let shown = target_text(&Target::Exact(Params::Device { args }));
+        assert!(shown.starts_with("title: t, text: a\u{FFFD} x"), "{shown}");
+        assert!(shown.ends_with("… (603 characters)"), "{shown}");
+        assert!(!shown.chars().any(crate::broker::capability::card_unsafe));
     }
 
     fn notice(kind: NoticeKind, detail: Value) -> Notice {

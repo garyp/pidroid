@@ -2,6 +2,7 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
+#     suites in `all`: core, saf, notify, device, html, restore, lifecycle; on their own: perf, htmlperf
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
@@ -101,7 +102,9 @@ trap cleanup EXIT
 "$RC" android permissions grant "$EMU" notifications --app "$PACKAGE" >&2
 
 # run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"
-# right after create; try 4 times, 12 s apart, and fail after the last.
+# right after create; try 4 times, 12 s apart, and fail after the last. Except for `ui` and
+# `--after-terminate`, which need the launcher start, the deep link below starts the app itself,
+# so there the last failure is only a warning (seen on every session on 2026-11-27).
 launch() {
   local i
   for i in 1 2 3 4; do
@@ -113,6 +116,10 @@ launch() {
       sleep 12
     fi
   done
+  if [ "$SUITE" != ui ] && [ -z "$AFTER_TERMINATE" ]; then
+    echo "WARNING: launch-app failed 4 times; the deep link starts the app" >&2
+    return 0
+  fi
   echo "FAIL: launch-app failed 4 times" >&2
   exit 1
 }

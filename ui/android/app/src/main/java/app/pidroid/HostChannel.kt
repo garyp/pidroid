@@ -36,7 +36,7 @@ import java.util.concurrent.Executors
  * Export picks the save target first and only then asks for the passphrase (J3). If the save
  * picker answers a recreated activity (the process died meanwhile), no Dart call waits for it:
  * the target becomes the route `export:<uri>`, so Backup opens on the passphrase prompt for it.
- * That route has no other source: an intent's route is only ever `inbox` ([deliverIntentRoute]),
+ * That route has no other source: an intent's route is only ever `inbox` or `chat:<id>` ([deliverIntentRoute]),
  * and `exportTo` writes only to the URI the save picker returned ([exportTarget], [Routes]).
  */
 class HostChannel(private val activity: Activity) {
@@ -95,7 +95,7 @@ class HostChannel(private val activity: Activity) {
         exportTarget?.let { out.putString(STATE_EXPORT_TARGET, it) }
     }
 
-    /** An intent's route ([MainActivity.EXTRA_ROUTE]): only `inbox` is accepted ([Routes.fromIntent]). */
+    /** An intent's route ([MainActivity.EXTRA_ROUTE]): only `inbox` and `chat:<id>` are accepted ([Routes.fromIntent]). */
     fun deliverIntentRoute(raw: String?) {
         val r = Routes.fromIntent(raw)
         if (r == null) {

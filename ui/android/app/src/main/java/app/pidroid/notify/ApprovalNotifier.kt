@@ -63,6 +63,12 @@ object ApprovalNotifier {
      * switch, or of one the user swiped away) is silent. Pruned to the current list.
      */
     private val alerted = mutableSetOf<String>()
+
+    /**
+     * The summary alerted since `more` was last 0: its re-posts (after a swipe, or a return from
+     * the foreground) are silent. Guarded by [alerted]'s lock.
+     */
+    private var moreAlerted = false
     private val registered = AtomicBoolean(false)
 
     private val flush = Runnable {
@@ -125,6 +131,7 @@ object ApprovalNotifier {
             Log.e(TAG, "approvals: bad list from the core: $e")
             return
         }
+        if (more <= 0) synchronized(alerted) { moreAlerted = false }
         val ids = if (foreground) emptySet() else list.map { it.getString("id") }.toSet()
         val keep = if (!foreground && more > 0) ids + MORE_TAG else ids
         for (s in shown) if (s.tag !in keep) nm.cancel(s.tag, NOTIFICATION_ID)
@@ -142,21 +149,29 @@ object ApprovalNotifier {
             val silent = synchronized(alerted) { !alerted.add(id) }
             nm.notify(id, NOTIFICATION_ID, build(ctx, a, silent))
         }
-        // Updated in place as the count changes; it alerts only when first posted.
-        if (more > 0) nm.notify(MORE_TAG, NOTIFICATION_ID, buildMore(ctx, more))
+        // Updated in place as the count changes; it alerts only when first posted, until `more`
+        // drops to 0 again.
+        if (more > 0) {
+            val silent = synchronized(alerted) { moreAlerted.also { moreAlerted = true } }
+            nm.notify(MORE_TAG, NOTIFICATION_ID, buildMore(ctx, more, silent))
+        }
     }
 
-    /** The summary for [more] approvals past the oldest five: no actions; tapping opens the Inbox. */
-    fun buildMore(ctx: Context, more: Int): Notification {
+    /**
+     * The summary for [more] approvals past the oldest five: no actions; tapping opens the Inbox.
+     * [silent] for a re-post while it already alerted (`NotificationCompat.Builder.setSilent`).
+     */
+    fun buildMore(ctx: Context, more: Int, silent: Boolean = false): Notification {
         val title = if (more == 1) "1 more approval waiting" else "$more more approvals waiting"
-        return Notification.Builder(ctx, CHANNEL)
+        return NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setContentTitle(title)
             .setContentText("Open the Inbox to answer them.")
             .setContentIntent(openInbox(ctx))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setSilent(silent)
             .build()
     }
 

@@ -14,8 +14,10 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
+import app.pidroid.MainActivity
 import app.pidroid.core.Core
 import app.pidroid.core.Native
+import app.pidroid.device.DeviceProvider
 import app.pidroid.html.HtmlTextClient
 import app.pidroid.html.HtmlTextReply
 import app.pidroid.lifecycle.AgentService
@@ -96,6 +98,15 @@ object SelfTest {
             "approval_actions_require_unlock" to ::approvalActionsRequireUnlock,
             "notification_answer_reaches_core" to ::notificationAnswerReachesCore,
             "shown_only_in_background" to ::shownOnlyInBackground,
+            "summary_repost_is_silent" to ::summaryRepostIsSilent,
+        ),
+        // pidroid:device on Android (Task 9): the share chooser, agent notifications and their
+        // PendingIntents. Nothing is launched.
+        "device" to listOf(
+            "share_builds_chooser" to ::shareBuildsChooser,
+            "background_posts_notification" to ::backgroundPostsNotification,
+            "notify_opens_conversation" to ::notifyOpensConversation,
+            "distinct_pending_intents" to ::distinctPendingIntents,
         ),
         // web_fetch's HTML converter in the isolated HtmlTextService (Task 8b).
         "html" to listOf(
@@ -925,6 +936,196 @@ object SelfTest {
             ApprovalNotifier.post(ctx.context, approvalsJson(emptyList()), foreground = false)
         }
         waitFor(5_000, "no approval notification after an empty list") { shownApprovals(ctx).isEmpty() }
+    }
+
+    /** Whether [n] was posted silently (`NotificationCompat.setSilent`, as Android 16 records it). */
+    private fun isSilent(n: Notification): Boolean {
+        // NotificationCompat.setSilent: a member of group GROUP_KEY_SILENT that only a summary
+        // (never posted) may alert for; Android 16 clears that group when posting and sets its
+        // hidden FLAG_SILENT instead (see shownOnlyInBackground).
+        val silentGroup = n.group == NotificationCompat.GROUP_KEY_SILENT ||
+            (n.group == null && (n.flags and FLAG_SILENT) != 0)
+        return n.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY && silentGroup
+    }
+
+    /**
+     * 1c carry-over: the "N more approvals waiting" summary alerts once. Swiped away and posted
+     * again while `more` stays above 0, it comes back silently; once `more` was 0, it alerts again.
+     */
+    private fun summaryRepostIsSilent(ctx: Ctx) {
+        val nm = ctx.context.getSystemService(NotificationManager::class.java)
+        val list = listOf(approvalJson("apr_sum_1"))
+        fun summary(): Notification? = nm.activeNotifications.firstOrNull { it.tag == ApprovalNotifier.MORE_TAG }?.notification
+        try {
+            // `more` at 0 first: the summary has not alerted.
+            ApprovalNotifier.post(ctx.context, approvalsJson(emptyList()), foreground = false)
+            ApprovalNotifier.post(ctx.context, approvalsJson(list, more = 2), foreground = false)
+            waitFor(5_000, "the summary") { summary() != null }
+            check(!isSilent(summary()!!)) { "the first summary is silent" }
+            nm.cancel(ApprovalNotifier.MORE_TAG, 1)
+            waitFor(5_000, "the summary gone after the swipe") { summary() == null }
+            ApprovalNotifier.post(ctx.context, approvalsJson(list, more = 2), foreground = false)
+            waitFor(5_000, "the summary re-posted") { summary() != null }
+            val reposted = summary()!!
+            check(isSilent(reposted)) {
+                "the re-posted summary alerts again (group ${reposted.group}, flags ${reposted.flags}, alert ${reposted.groupAlertBehavior})"
+            }
+            // `more` back at 0 clears the mark: the next summary alerts.
+            ApprovalNotifier.post(ctx.context, approvalsJson(list), foreground = false)
+            waitFor(5_000, "the summary gone at more = 0") { summary() == null }
+            ApprovalNotifier.post(ctx.context, approvalsJson(list, more = 1), foreground = false)
+            waitFor(5_000, "a new summary") { summary() != null }
+            check(!isSilent(summary()!!)) { "a summary after more = 0 is silent" }
+        } finally {
+            ApprovalNotifier.post(ctx.context, approvalsJson(emptyList()), foreground = false)
+        }
+    }
+
+    // --- suite device (pidroid:device on Android, Task 9) ---
+
+    /** A file in the VFS `/files` mount (`<filesDir>/pidroid/vfs/files`), for the share tests. */
+    private fun shareFile(ctx: Ctx, name: String): File =
+        File(ctx.context.filesDir, "pidroid/vfs/files/$name").also {
+            it.parentFile?.mkdirs()
+            it.writeText("selftest share")
+        }
+
+    private fun shareArgs(file: File): JSONObject =
+        JSONObject().put("realPath", file.path).put("mime", "text/plain").put("name", file.name)
+
+    /** The agent notifications showing now, by tag. */
+    private fun agentNotifications(ctx: Ctx): Map<String, Notification> =
+        ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+            .filter { it.notification.channelId == DeviceProvider.CHANNEL }
+            .mapNotNull { sbn -> sbn.tag?.let { it to sbn.notification } }
+            .toMap()
+
+    private fun clearAgentNotifications(ctx: Ctx) {
+        val nm = ctx.context.getSystemService(NotificationManager::class.java)
+        for (tag in agentNotifications(ctx).keys) nm.cancel(tag, DeviceProvider.NOTIFICATION_ID)
+    }
+
+    /** Runs [op] in the background path and returns the one agent notification it posted (tag, notification). */
+    private fun postedBy(ctx: Ctx, op: String, args: JSONObject): Pair<String, Notification> {
+        val before = agentNotifications(ctx).keys
+        val out = DeviceProvider.call(ctx.context, op, args, foreground = false)
+        check(out.optString("shown") == "notification") { "$op: $out" }
+        var added: Map<String, Notification> = emptyMap()
+        waitFor(5_000, "the notification of $op") {
+            added = agentNotifications(ctx).filterKeys { it !in before }
+            added.size == 1
+        }
+        return added.entries.single().toPair()
+    }
+
+    /** The PendingIntent a share notification tagged [tag] would carry: the chooser identified [tag]. */
+    private fun chooserPending(ctx: Ctx, tag: String): PendingIntent? = PendingIntent.getActivity(
+        ctx.context,
+        DeviceProvider.REQUEST,
+        Intent(Intent.ACTION_CHOOSER).setIdentifier(tag),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+    )
+
+    /** The PendingIntent an agent notification opening [route] carries. */
+    private fun routePending(ctx: Ctx, route: String): PendingIntent? = PendingIntent.getActivity(
+        ctx.context,
+        DeviceProvider.REQUEST,
+        DeviceProvider.openIntent(ctx.context, route),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
+    )
+
+    /**
+     * `buildShareIntent` gives a chooser whose inner ACTION_SEND carries the file as a
+     * `FileProvider` URI (authority `<package>.files`) in its `ClipData`, with the read grant.
+     */
+    private fun shareBuildsChooser(ctx: Ctx) {
+        val file = shareFile(ctx, "a.txt")
+        try {
+            val chooser = DeviceProvider.buildShareIntent(ctx.context, shareArgs(file))
+            check(chooser.action == Intent.ACTION_CHOOSER) { "action ${chooser.action}" }
+            val inner = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            check(inner != null && inner.action == Intent.ACTION_SEND) { "inner $inner" }
+            check(inner.type == "text/plain") { "type ${inner.type}" }
+            val uri = inner.clipData?.getItemAt(0)?.uri
+            check(uri?.authority == "${ctx.context.packageName}.files") { "ClipData URI $uri" }
+            check(ctx.context.packageName == "app.pidroid.debug") { "package ${ctx.context.packageName}" }
+            check(inner.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) { "no read grant: flags ${inner.flags}" }
+            // Text goes in EXTRA_TEXT; a file outside the provider's roots is refused.
+            val text = DeviceProvider.buildShareIntent(ctx.context, JSONObject().put("text", "hello"))
+                .getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            check(text?.getStringExtra(Intent.EXTRA_TEXT) == "hello") { "text extra ${text?.extras}" }
+            val outside = File(ctx.context.filesDir, "pidroid/db/x.db")
+            val refused = DeviceProvider.call(ctx.context, "share", shareArgs(outside), foreground = false)
+            check(refused.has("error")) { "shared a file outside the roots: $refused" }
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** In the background, `share` posts one agent notification whose content intent is the chooser. */
+    private fun backgroundPostsNotification(ctx: Ctx) {
+        val file = shareFile(ctx, "b.txt")
+        try {
+            val (tag, n) = postedBy(ctx, "share", shareArgs(file))
+            check(tag.startsWith(DeviceProvider.SHARE_PREFIX) && tag.length == 6 + 16) { "tag $tag" }
+            check(n.channelId == DeviceProvider.CHANNEL) { "channel ${n.channelId}" }
+            val open = n.contentIntent
+            check(open != null && open.isActivity && open.isImmutable) { "content intent $open" }
+            check(chooserPending(ctx, tag) == open) { "the content intent is not the chooser for $tag" }
+        } finally {
+            clearAgentNotifications(ctx)
+            file.delete()
+        }
+    }
+
+    /**
+     * `notify.post` posts on `agent_messages` (not the service's `agent`), at default importance,
+     * marked "From the agent", and its tap opens route `chat:c1`.
+     */
+    private fun notifyOpensConversation(ctx: Ctx) {
+        try {
+            val args = JSONObject().put("title", "Done").put("text", "All\nset").put("conversationId", "c1")
+            val (_, n) = postedBy(ctx, "notify.post", args)
+            check(n.channelId == "agent_messages") { "channel ${n.channelId}" }
+            val channel = ctx.context.getSystemService(NotificationManager::class.java).getNotificationChannel("agent_messages")
+            check(channel?.importance == NotificationManager.IMPORTANCE_DEFAULT) { "importance ${channel?.importance}" }
+            check(n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString() == "From the agent") {
+                "sub-text ${n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT)}"
+            }
+            check(n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "Done") { "title" }
+            check(n.contentIntent == routePending(ctx, "chat:c1")) { "the content intent does not open chat:c1" }
+            check(DeviceProvider.openIntent(ctx.context, "chat:c1").getStringExtra(MainActivity.EXTRA_ROUTE) == "chat:c1") {
+                "the open intent's route"
+            }
+            // F10 in Kotlin too: a title posing as PiDroid is refused.
+            val posing = DeviceProvider.call(ctx.context, "notify.post", JSONObject().put("title", "PiDroid asks: write").put("text", "x"), false)
+            check(posing.has("error")) { "posted a PiDroid title: $posing" }
+        } finally {
+            clearAgentNotifications(ctx)
+        }
+    }
+
+    /** P0-2: each conversation's notification, and each background share, has its own PendingIntent. */
+    private fun distinctPendingIntents(ctx: Ctx) {
+        val file = shareFile(ctx, "c.txt")
+        try {
+            val (_, n1) = postedBy(ctx, "notify.post", JSONObject().put("title", "One").put("text", "x").put("conversationId", "c1"))
+            val (_, n2) = postedBy(ctx, "notify.post", JSONObject().put("title", "Two").put("text", "x").put("conversationId", "c2"))
+            check(n1.contentIntent != n2.contentIntent) { "c1 and c2 share a PendingIntent" }
+            check(n1.contentIntent == routePending(ctx, "chat:c1")) { "c1's intent does not carry chat:c1" }
+            check(n2.contentIntent == routePending(ctx, "chat:c2")) { "c2's intent does not carry chat:c2" }
+            val (t1, s1) = postedBy(ctx, "share", shareArgs(file))
+            val (t2, s2) = postedBy(ctx, "share", shareArgs(file))
+            check(t1 != t2) { "two shares, one tag $t1" }
+            check(s1.contentIntent != s2.contentIntent) { "two shares share a PendingIntent" }
+            val p1 = chooserPending(ctx, t1)
+            val p2 = chooserPending(ctx, t2)
+            check(p1 == s1.contentIntent) { "$t1's intent is not its own chooser" }
+            check(p2 == s2.contentIntent) { "$t2's intent is not its own chooser" }
+        } finally {
+            clearAgentNotifications(ctx)
+            file.delete()
+        }
     }
 
     // --- suite html (web_fetch's HTML to text in the isolated HtmlTextService, Task 8b) ---

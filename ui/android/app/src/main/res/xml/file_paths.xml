@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the FileProvider (authority ${applicationId}.files) can name, for pidroid:device `share`:
+     only the VFS mounts an agent may share from, under <filesDir>/pidroid/vfs. No <root-path> and
+     nothing else of the data directory (developer.android.com, "FileProvider risks": share narrow
+     path ranges). -->
+<paths>
+    <files-path name="files" path="pidroid/vfs/files/" />
+    <files-path name="workspace" path="pidroid/vfs/workspace/" />
+    <files-path name="inbox" path="pidroid/vfs/inbox/" />
+</paths>

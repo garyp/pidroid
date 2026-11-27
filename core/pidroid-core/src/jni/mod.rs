@@ -163,6 +163,8 @@ fn init(
     agent.shared = Some(bridge.clone());
     // `web_fetch`'s HTML to text: the isolated `HtmlTextService` process (html_text.rs).
     agent.html_text = bridge.clone();
+    // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
+    agent.device = Some(bridge.clone());
     if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start.
         agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];

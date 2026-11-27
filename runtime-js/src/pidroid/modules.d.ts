@@ -5,3 +5,9 @@ declare module "pidroid:surface" {
   export const ext: Surface["ext"];
   export const update: Surface["update"];
 }
+declare module "pidroid:device" {
+  type Device = ReturnType<typeof import("./device.ts").bind>;
+  export const ext: Device["ext"];
+  export const share: Device["share"];
+  export const notify: Device["notify"];
+}

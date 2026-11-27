@@ -95,7 +95,7 @@ impl DeviceOp {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         [Self::Share, Self::IntentsOpen, Self::NotifyPost]
             .into_iter()
             .find(|o| o.as_str() == s)
@@ -335,7 +335,11 @@ impl CapabilityRequest {
                     url: parsed.to_string(),
                 }
             }
-            (Capability::Device { .. }, Params::Device { args }) if args.is_object() => {
+            // The card shows these arguments: each op's rules ([`crate::device::validate`]).
+            (Capability::Device { op }, Params::Device { args }) => {
+                crate::device::validate(*op, &args).map_err(|why| {
+                    err(format!("device:{} arguments: {why}", op.as_str()))
+                })?;
                 Params::Device { args }
             }
             (
@@ -539,7 +543,8 @@ fn templates() -> &'static [(String, String)] {
 
 /// The approval card's fields for `req`, in card order: `net` gives its origin first, then the
 /// method and URL of the use; `fs` gives the path (the mount when the use names none), the op
-/// and the mount; every other kind its capability's own fields.
+/// and the mount; `device` its op, then the action's `path`, `url`, `title` and `text` (F4);
+/// every other kind its capability's own fields.
 pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
     match (&req.capability, &req.params) {
         (Capability::Fs { mount, op }, params) => {
@@ -562,7 +567,14 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
         }
         (Capability::Secret { name }, _) => vec![("name", name.clone())],
         (Capability::Surface, _) => vec![],
-        (Capability::Device { op }, _) => vec![("op", op.as_str().to_owned())],
+        // F4: `op`, then `path`, `url`, `title` and `text` when present, `text` cut for the card.
+        (Capability::Device { op }, params) => {
+            let mut f = vec![("op", op.as_str().to_owned())];
+            if let Params::Device { args } = params {
+                f.extend(crate::device::card_fields(args));
+            }
+            f
+        }
         (Capability::Model { provider }, _) => vec![("provider", provider.clone())],
         (Capability::Mcp { server, tool }, _) => {
             vec![("server", server.clone()), ("tool", tool.clone())]

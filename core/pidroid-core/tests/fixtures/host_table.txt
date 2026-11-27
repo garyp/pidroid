@@ -1,5 +1,6 @@
 broker_check
 broker_task_ended
+device_call
 diag_report
 fetch_abort
 fetch_open

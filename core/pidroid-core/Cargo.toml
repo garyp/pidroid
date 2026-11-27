@@ -66,6 +66,8 @@ rustix = { workspace = true }
 ipnet = { workspace = true }
 walkdir = { workspace = true }
 form_urlencoded = { workspace = true }
+# The type of a shared file, from its name (pidroid:device `share`).
+mime_guess = { workspace = true }
 time = { workspace = true }
 flutter_rust_bridge = { workspace = true }
 
@@ -203,4 +205,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "web_fetch"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "device"
 required-features = ["test-hooks"]

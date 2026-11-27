@@ -1,6 +1,7 @@
 package app.pidroid.core
 
 import android.content.Context
+import app.pidroid.device.DeviceProvider
 import app.pidroid.html.HtmlTextClient
 import app.pidroid.html.HtmlTextReply
 import app.pidroid.lifecycle.Waker
@@ -9,6 +10,7 @@ import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * What Rust calls in Kotlin. There is no catch-all here: an exception propagates to Rust,
@@ -64,6 +66,14 @@ class HostBridge(context: Context) {
      */
     fun htmlText(html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply =
         HtmlTextClient.convert(context, html, maxOut, timeoutMs)
+
+    /**
+     * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]
+     * `share` or `notify.post` with [argsJson]; a share becomes a notification while the app is
+     * in the background. Returns `{"shown": …}` or `{"error": message}`.
+     */
+    fun deviceCall(op: String, argsJson: String): String =
+        DeviceProvider.call(context, op, JSONObject(argsJson), ApprovalNotifier.foreground()).toString()
 }
 
 /**

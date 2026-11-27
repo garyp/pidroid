@@ -98,7 +98,10 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     companion object {
-        /** The route to open: only `inbox` (from an approval notification) is accepted ([Routes]). */
+        /**
+         * The route to open: only `inbox` (an approval notification) and `chat:<id>` (an agent
+         * notification) are accepted ([Routes.fromIntent]).
+         */
         const val EXTRA_ROUTE = "app.pidroid.route"
     }
 }

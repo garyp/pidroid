@@ -105,6 +105,24 @@ void main() {
     expect(host.pendingRoute, isNull);
   });
 
+  testWidgets('chat_route_opens_conversation', (tester) async {
+    final host = FakeHost()..pendingRoute = 'chat:c1';
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pump();
+    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(bar.selectedIndex, 2);
+    expect(host.pendingRoute, isNull);
+    // A route that is not a conversation id changes nothing.
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    host.routeController.add('chat:../x');
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      3,
+    );
+  });
+
   testWidgets('inbox_route_closes_open_pages', (tester) async {
     final host = FakeHost();
     await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));

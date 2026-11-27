@@ -75,7 +75,7 @@ test("examples_typecheck", () => {
     config,
     JSON.stringify({
       compilerOptions: tsconfig.compilerOptions,
-      files: [...examples, path.resolve("src/pidroid/modules.d.ts"), path.resolve("test/fixtures/pidroid-device.d.ts")],
+      files: [...examples, path.resolve("src/pidroid/modules.d.ts")],
     }),
   );
   try {

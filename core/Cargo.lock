@@ -2600,6 +2600,7 @@ dependencies = [
  "jni",
  "libc",
  "log",
+ "mime_guess",
  "notify",
  "pidroid-html-text",
  "pidroid-html-wire",

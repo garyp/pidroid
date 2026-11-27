@@ -1,1 +1,1 @@
-{ "kind": "device", "op": "intents.open", "args": { "action": "android.intent.action.VIEW" } }
+{ "kind": "device", "op": "intents.open", "args": { "url": "https://example.com/page" } }

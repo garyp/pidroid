@@ -24,6 +24,7 @@ frb_hidden! {
     #[cfg(feature = "test-hooks")]
     pub mod conformance;
     pub mod datadir;
+    pub mod device;
     pub mod diag;
     pub mod egress;
     pub mod export;

@@ -1,6 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
 // provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools`,
-// `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search` and `web-fetch` built-ins (installed with `installBuiltin`, which stamps
+// `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch` and `device` built-ins (installed with `installBuiltin`, which stamps
 // their tool results).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
@@ -27,6 +27,7 @@ import { A2ui } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
+import { Device } from "./builtins/device/index.ts";
 import { installBuiltin } from "./builtins/install.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
@@ -36,6 +37,7 @@ import a2uiPkg from "./builtins/a2ui/package.json";
 import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
+import devicePkg from "./builtins/device/package.json";
 import { bindHarness } from "./approvals.ts";
 import { entriesBeforeIn, startUiFeed, stopUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
@@ -154,6 +156,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   installBuiltin(registry, "user-instructions", userInstructionsPkg.version, UserInstructions);
   installBuiltin(registry, "fs-search", fsSearchPkg.version, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg.version, WebFetch);
+  installBuiltin(registry, "device", devicePkg.version, Device);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

@@ -1,1 +1,1 @@
-{ "kind": "device", "op": "notify.post" }
+{ "kind": "device", "op": "notify.post", "args": { "title": "Backup done", "text": "12 files copied." } }

@@ -431,6 +431,18 @@ is `wrong passphrase` and that no `pidroid-inspect-*` directory is left. It copi
 `INFO restore: …`). After the relaunch the continuation checks status `running`, the marker reads
 `before`, the copy is gone and `keys/` is byte-identical.
 
+Suite `device` (plan 1d Task 9) exercises `DeviceProvider` directly; nothing is launched.
+`share_builds_chooser` (the chooser's inner `ACTION_SEND` holds a `FileProvider` URI of authority
+`app.pidroid.debug.files` in its `ClipData`, with the read grant; a file outside `file_paths.xml`'s
+roots is refused), `background_posts_notification` (in the background a share posts one
+notification on `agent_messages` whose content intent is that chooser, identified
+`share:<16 hex>`), `notify_opens_conversation` (channel `agent_messages` at default importance,
+sub-text `From the agent`, content intent opening route `chat:c1`; a title starting `PiDroid`
+is refused) and `distinct_pending_intents` (conversations `c1` and `c2`, and two background
+shares, each get their own `PendingIntent`). Suite `notify` also has `summary_repost_is_silent`:
+the "N more approvals waiting" summary, swiped away and posted again while `more` stays above 0,
+comes back silent (`NotificationCompat.setSilent`).
+
 Suite `ui` (plan 1c, not part of `all`) is the Flutter UI test, `ui/integration_test/app_test.dart`:
 `scripts/emulator-selftest.sh ui` builds the debug APK with that file as its Dart entry point and
 the Home fixture `integration_test/fixtures/hello_surface.json` as the define

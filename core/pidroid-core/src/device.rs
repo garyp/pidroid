@@ -1,0 +1,433 @@
+//! `pidroid:device` (spec §7.2, §7.3; plan 1d Task 9): the device actions an extension may ask
+//! for, `share` (a VFS file or text, through Android's share sheet) and `notify.post` (an agent
+//! notification; tapping it opens its conversation). Task 15 adds `intents.open`.
+//!
+//! The host function `device_call` `{ext, call?, op, args}` validates `args` ([`validate`]: the
+//! caps of the Global Constraints, card-safe titles (F4), no title posing as PiDroid (F10)),
+//! authorizes `device:<op>` with exactly those `args` through the broker (so an `Allow once`
+//! answer to the call's card covers it, ruling O9), and for a shared file also `fs:<mount>:read`
+//! on its path, which the VFS resolves to the real file (symlinks refused). Only then does it
+//! reach the platform's [`Device`] (Android: `HostBridge.deviceCall`, `DeviceProvider.kt`).
+//! `notify.post` is capped at [`NOTIFY_PER_HOUR`] per rolling hour.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Map, Value};
+
+use crate::broker::capability::{card_unsafe, Capability, CapabilityRequest, FsOp, Mount, Params};
+use crate::broker::{Broker, Clock};
+use crate::runtime::{json_host_fn, HostFn};
+use crate::vfs::Vfs;
+
+pub use crate::broker::capability::DeviceOp;
+
+/// Longest `title` (a notification's, or a shared text's), in characters.
+pub const MAX_TITLE_CHARS: usize = 100;
+/// Longest notification text, in characters.
+pub const MAX_NOTIFY_TEXT_CHARS: usize = 1_000;
+/// Largest shared text, in UTF-8 bytes: nothing larger ever travels as an intent extra.
+pub const MAX_SHARE_TEXT_BYTES: usize = 100 * 1024;
+/// Largest shared file.
+pub const MAX_SHARE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Longest URL (`intents.open`, Task 15), in bytes.
+pub const MAX_URL_BYTES: usize = 8 * 1024;
+/// `notify.post` calls allowed per rolling hour.
+pub const NOTIFY_PER_HOUR: usize = 20;
+const HOUR_MS: u64 = 3_600_000;
+/// The approval card shows this many characters of a `text`.
+pub const CARD_TEXT_CHARS: usize = 500;
+/// A platform error is cut to this many characters.
+const MAX_ERROR_CHARS: usize = 500;
+
+/// The platform's device actions. Every call reaching it was validated and authorized.
+pub trait Device: Send + Sync {
+    /// `op` with `args`: `share` `{realPath, mime, name}` (a regular file at most 64 MiB inside
+    /// `/files`, `/workspace` or `/inbox`) or `{text, title?}`; `notify.post`
+    /// `{title, text, conversationId?}`. `Ok({"shown": "activity" | "notification"})`; an error
+    /// is a message for the agent. Blocks; called on a blocking thread.
+    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;
+}
+
+/// Test-only: a [`Device`] that records each call and answers `{"shown": "activity"}`.
+#[cfg(feature = "test-hooks")]
+#[derive(Default)]
+pub struct RecordingDevice {
+    /// `(op, args)` of each call, oldest first.
+    pub calls: Mutex<Vec<(String, Value)>>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Device for RecordingDevice {
+    fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((op.as_str().to_string(), args.clone()));
+        Ok(json!({ "shown": "activity" }))
+    }
+}
+
+/// `^[A-Za-z0-9_-]{1,64}$`: a conversation id, as the `chat:<id>` route accepts it (F9).
+fn valid_conversation_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own
+/// text on a card); `None` if another card-unsafe character remains (F4).
+fn card_title(s: &str) -> Option<String> {
+    let s: String = s
+        .chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
+        })
+        .collect();
+    (!s.chars().any(card_unsafe)).then_some(s)
+}
+
+/// A free text as the card shows it (F4): line breaks and tabs become spaces, any other
+/// card-unsafe character U+FFFD; past [`CARD_TEXT_CHARS`] it is cut, with
+/// `… (<n> characters)` after it.
+pub(crate) fn card_text(s: &str) -> String {
+    let shown = |c: char| match c {
+        '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}' => ' ',
+        c if card_unsafe(c) => '\u{FFFD}',
+        c => c,
+    };
+    let n = s.chars().count();
+    let mut out: String = s.chars().take(CARD_TEXT_CHARS).map(shown).collect();
+    if n > CARD_TEXT_CHARS {
+        out.push_str(&format!("… ({n} characters)"));
+    }
+    out
+}
+
+/// The card's fields for a device request's `args`, after `op`: `path`, `url`, `title` and
+/// `text` when present ([`card_text`] for `text`).
+pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
+    let mut f = Vec::new();
+    for key in ["path", "url", "title", "text"] {
+        if let Some(v) = args.get(key).and_then(Value::as_str) {
+            let shown = match key {
+                "text" => card_text(v),
+                // Validated card-safe after this normalization.
+                "title" => card_title(v).unwrap_or_else(|| card_text(v)),
+                _ => v.to_string(),
+            };
+            f.push((key, shown));
+        }
+    }
+    f
+}
+
+fn string<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{key} must be a string")),
+    }
+}
+
+fn only_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
+    match args.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(format!("unknown argument {:?}", k.chars().take(64).collect::<String>())),
+        None => Ok(()),
+    }
+}
+
+fn check_title(title: &str) -> Result<(), String> {
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(format!("title is longer than {MAX_TITLE_CHARS} characters"));
+    }
+    if card_title(title).is_none() {
+        return Err("title contains a control or format character".into());
+    }
+    Ok(())
+}
+
+/// The mount of a shared file's `path`: normalized, inside `/files`, `/workspace` or `/inbox`
+/// and not the mount itself.
+fn share_mount(path: &str) -> Result<Mount, String> {
+    let (mount, normalized) =
+        crate::vfs::path::normalize(path).map_err(|e| format!("path: {}", e.message))?;
+    if normalized != path {
+        return Err(format!("path {path:?} is not normalized"));
+    }
+    if !matches!(mount, Mount::Files | Mount::Workspace | Mount::Inbox) || path == mount.as_str() {
+        return Err(format!(
+            "path {path:?} is not a file under /files, /workspace or /inbox"
+        ));
+    }
+    if !path[1..].split('/').all(crate::vfs::path::valid_segment) {
+        return Err(format!("path {path:?} has an invalid name"));
+    }
+    Ok(mount)
+}
+
+/// Whether `args` fit `op` (Global Constraints caps; F4, F10). The approval card shows them, so
+/// every request for `device:<op>` must pass this ([`CapabilityRequest::new`]).
+pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
+    let args = args.as_object().ok_or("args must be an object")?;
+    match op {
+        DeviceOp::Share => {
+            only_keys(args, &["path", "text", "title"])?;
+            match (string(args, "path")?, string(args, "text")?) {
+                (Some(path), None) => {
+                    if args.contains_key("title") {
+                        return Err("a shared file takes no title".into());
+                    }
+                    share_mount(path).map(|_| ())
+                }
+                (None, Some(text)) => {
+                    if text.is_empty() {
+                        return Err("text is empty".into());
+                    }
+                    if text.len() > MAX_SHARE_TEXT_BYTES {
+                        return Err(format!(
+                            "text is {} bytes; at most {MAX_SHARE_TEXT_BYTES}",
+                            text.len()
+                        ));
+                    }
+                    string(args, "title")?.map_or(Ok(()), check_title)
+                }
+                _ => Err("share takes a path or a text".into()),
+            }
+        }
+        DeviceOp::NotifyPost => {
+            only_keys(args, &["title", "text", "conversationId"])?;
+            let title = string(args, "title")?.ok_or("title is required")?;
+            let text = string(args, "text")?.ok_or("text is required")?;
+            if title.trim().is_empty() {
+                return Err("title is empty".into());
+            }
+            check_title(title)?;
+            // F10: an agent notification cannot pose as PiDroid's own.
+            if title
+                .trim_start()
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("pidroid"))
+            {
+                return Err("an agent notification's title cannot start with \"PiDroid\"".into());
+            }
+            if text.chars().count() > MAX_NOTIFY_TEXT_CHARS {
+                return Err(format!(
+                    "text is longer than {MAX_NOTIFY_TEXT_CHARS} characters"
+                ));
+            }
+            if let Some(id) = string(args, "conversationId")? {
+                if !valid_conversation_id(id) {
+                    return Err("conversationId must match ^[A-Za-z0-9_-]{1,64}$".into());
+                }
+            }
+            Ok(())
+        }
+        // Task 15 brings the URL target; until then only the bounds the card relies on.
+        DeviceOp::IntentsOpen => {
+            only_keys(args, &["url"])?;
+            if let Some(url) = string(args, "url")? {
+                if url.len() > MAX_URL_BYTES {
+                    return Err(format!("url is longer than {MAX_URL_BYTES} bytes"));
+                }
+                if url.chars().any(card_unsafe) {
+                    return Err("url contains a control or format character".into());
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The `notify.post` times of the last hour, shared by every runtime of an agent.
+#[derive(Default)]
+pub(crate) struct NotifyWindow(Mutex<VecDeque<u64>>);
+
+impl NotifyWindow {
+    /// Counts a post at `now_ms`, or refuses it when [`NOTIFY_PER_HOUR`] posts were counted in
+    /// the hour before.
+    fn admit(&self, now_ms: u64) -> Result<(), String> {
+        let mut times = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        while times
+            .front()
+            .is_some_and(|t| now_ms.saturating_sub(*t) >= HOUR_MS)
+        {
+            times.pop_front();
+        }
+        if times.len() >= NOTIFY_PER_HOUR {
+            return Err(format!(
+                "LimitExceeded: at most {NOTIFY_PER_HOUR} agent notifications per hour"
+            ));
+        }
+        times.push_back(now_ms);
+        Ok(())
+    }
+}
+
+/// Arguments of `device_call`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct CallArgs {
+    op: String,
+    #[serde(default)]
+    args: Option<Value>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// What `device_call` works with.
+#[derive(Clone)]
+pub(crate) struct DeviceHost {
+    pub device: Option<Arc<dyn Device>>,
+    pub broker: Arc<Broker>,
+    pub vfs: Arc<Vfs>,
+    pub clock: Arc<dyn Clock>,
+    pub notify: Arc<NotifyWindow>,
+}
+
+/// Host function `device_call` `{ext, call?, op, args}` -> the [`Device`]'s result, on a
+/// blocking thread (the broker, the VFS and the platform call all block).
+pub(crate) fn host_fn(host: DeviceHost) -> HostFn {
+    json_host_fn(move |json: String| {
+        let host = host.clone();
+        async move {
+            tokio::task::spawn_blocking(move || host.call(&json).map(|v| v.to_string()))
+                .await
+                .map_err(|e| format!("BadHandle: device_call panicked: {e}"))?
+        }
+    })
+}
+
+impl DeviceHost {
+    fn call(&self, json: &str) -> Result<Value, String> {
+        let v: Value = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
+        let a: CallArgs = crate::host_args::parse(&v)
+            .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
+        let device = self
+            .device
+            .clone()
+            .ok_or("Unsupported: no device provider")?;
+        let op = DeviceOp::parse(&a.op).ok_or_else(|| {
+            format!(
+                "invalid: unknown device op {:?}",
+                a.op.chars().take(64).collect::<String>()
+            )
+        })?;
+        if op == DeviceOp::IntentsOpen {
+            return Err("Unsupported: intents.open is not available yet".into());
+        }
+        let args = a.args.unwrap_or_else(|| json!({}));
+        // `CapabilityRequest::new` validates the arguments (`validate`).
+        let req = CapabilityRequest::new(
+            Capability::Device { op },
+            Params::Device { args: args.clone() },
+        )
+        .map_err(|e| format!("invalid: {}", e.0))?;
+        let ext = a.ext.as_deref().filter(|e| crate::agent::valid_ext_name(e));
+        let call = a.call.as_deref();
+        self.broker
+            .authorize(&req, ext, call)
+            .map_err(|e| e.to_string())?;
+        let platform_args = match (op, args.get("path").and_then(Value::as_str)) {
+            (DeviceOp::Share, Some(path)) => self.shared_file(path, call)?,
+            (DeviceOp::NotifyPost, _) => {
+                self.notify.admit(self.clock.now_ms())?;
+                args
+            }
+            _ => args,
+        };
+        device.call(op, &platform_args).map_err(|e| {
+            format!(
+                "DeviceFailed: {}",
+                e.chars().take(MAX_ERROR_CHARS).collect::<String>()
+            )
+        })
+    }
+
+    /// `{realPath, mime, name}` of the file at VFS `path`, after `fs:<mount>:read` on it for
+    /// tool call `call`: a regular file (no symlink on the way) of at most
+    /// [`MAX_SHARE_FILE_BYTES`].
+    fn shared_file(&self, path: &str, call: Option<&str>) -> Result<Value, String> {
+        let r = self
+            .vfs
+            .resolve(path, FsOp::Read, call)
+            .map_err(|e| match e.code {
+                "permission_denied" => e.message,
+                _ => format!("invalid: {}", e.message),
+            })?;
+        if !matches!(r.mount, Mount::Files | Mount::Workspace | Mount::Inbox) {
+            return Err(format!("invalid: {path} is not under /files, /workspace or /inbox"));
+        }
+        let disk = r.disk().map_err(|e| format!("invalid: {}", e.message))?;
+        let meta = std::fs::symlink_metadata(disk)
+            .map_err(|e| format!("invalid: {path}: {e}"))?;
+        if !meta.file_type().is_file() {
+            return Err(format!("invalid: {path} is not a file"));
+        }
+        if meta.len() > MAX_SHARE_FILE_BYTES {
+            return Err(format!(
+                "invalid: {path} is {} bytes; at most {MAX_SHARE_FILE_BYTES} can be shared",
+                meta.len()
+            ));
+        }
+        let real = disk
+            .to_str()
+            .ok_or_else(|| format!("invalid: {path}: the data directory's path is not UTF-8"))?;
+        let name = crate::vfs::vfs_name(&r.vfs);
+        let mime = mime_guess::from_path(name)
+            .first_raw()
+            .unwrap_or("application/octet-stream");
+        Ok(json!({ "realPath": real, "mime": mime, "name": name }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_text_cuts_and_flattens() {
+        assert_eq!(card_text("a\nb\tc"), "a b c");
+        assert_eq!(card_text("a\u{202E}b"), "a\u{FFFD}b");
+        let long = "é".repeat(600);
+        assert_eq!(
+            card_text(&long),
+            format!("{}… (600 characters)", "é".repeat(500))
+        );
+    }
+
+    #[test]
+    fn notify_window_rolls() {
+        let w = NotifyWindow::default();
+        for i in 0..NOTIFY_PER_HOUR as u64 {
+            w.admit(i).unwrap();
+        }
+        assert!(w.admit(HOUR_MS - 1).is_err());
+        w.admit(HOUR_MS).unwrap();
+        assert!(w.admit(HOUR_MS).is_err());
+    }
+
+    #[test]
+    fn validate_rules() {
+        let share = |a: Value| validate(DeviceOp::Share, &a);
+        assert!(share(json!({"path": "/files/a.txt"})).is_ok());
+        assert!(share(json!({"path": "/workspace/d/a"})).is_ok());
+        assert!(share(json!({"path": "/inbox/x"})).is_ok());
+        assert!(share(json!({"path": "/files/a", "text": "x"})).is_err());
+        assert!(share(json!({"path": "/files/a", "title": "x"})).is_err());
+        assert!(share(json!({"path": "/files/./a"})).is_err());
+        assert!(share(json!({})).is_err());
+        assert!(share(json!({"text": "x", "title": "t".repeat(101)})).is_err());
+        assert!(share(json!({"text": "x", "title": "a\nb"})).is_ok());
+        let notify = |a: Value| validate(DeviceOp::NotifyPost, &a);
+        assert!(notify(json!({"title": "PiDroi", "text": ""})).is_ok());
+        assert!(notify(json!({"title": "PIDROID!", "text": ""})).is_err());
+        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_ok());
+        assert!(notify(json!({"title": "t", "text": 1})).is_err());
+        assert!(validate(DeviceOp::IntentsOpen, &json!({})).is_ok());
+    }
+}
