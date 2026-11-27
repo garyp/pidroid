@@ -259,10 +259,19 @@ async fn notice_grant() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    let gid = app
-        .grant_from_notice(n.id, GrantScope::OneHour)
-        .await
-        .unwrap();
+    // A double tap: one grant, the other tap refused.
+    let (a, b) = within(
+        "grants",
+        futures::future::join(
+            app.grant_from_notice(n.id, GrantScope::OneHour),
+            app.grant_from_notice(n.id, GrantScope::OneHour),
+        ),
+    )
+    .await;
+    let gid = match (a, b) {
+        (Ok(id), Err(AppError::Invalid(_))) | (Err(AppError::Invalid(_)), Ok(id)) => id,
+        other => panic!("expected one grant: {other:?}"),
+    };
     let grants = app.grants().await.unwrap();
     assert_eq!(grants.len(), before + 1);
     let g = grants.iter().find(|g| g.id == gid).unwrap();
@@ -363,13 +372,18 @@ async fn settings_roundtrip() {
     assert_eq!(detail["id"], json!(id));
     assert_eq!(detail["decision"], json!("deny"));
 
-    app.remove_secret("anthropic").await.unwrap();
+    // The provider key is replaced, never removed.
+    let res = app.remove_secret("anthropic").await;
+    assert!(
+        matches!(&res, Err(AppError::Invalid(m)) if m.contains("set_provider_key")),
+        "{res:?}"
+    );
     assert!(app
         .secrets()
         .await
         .unwrap()
         .iter()
-        .all(|s| s.name != "anthropic"));
+        .any(|s| s.name == "anthropic"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -420,4 +434,44 @@ async fn status_watch_follows() {
     assert_eq!(app.status(), AppStatus::Running);
     within("shutdown", app.shutdown()).await.unwrap();
     until("paused", &mut status, |s| *s == AppStatus::Paused).await;
+}
+
+/// A notice whose capability is denied by now grants nothing and stays.
+#[tokio::test]
+async fn notice_grant_refused_when_denied() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = running(dir.path(), &server).await;
+    provoke_notice(&app, "/files/x").await;
+    let mut rx = app.watch_inbox();
+    let inbox = until("the notice", &mut rx, |i: &Arc<UiInbox>| {
+        !i.notices.is_empty()
+    })
+    .await;
+    let id = inbox.notices[0].id;
+    app.grant(GrantSpec {
+        capability: Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write,
+        },
+        target: Target::Any,
+        mode: Mode::Deny,
+        scope: GrantScope::Always,
+    })
+    .await
+    .unwrap();
+    let before = app.grants().await.unwrap();
+    let res = app.grant_from_notice(id, GrantScope::Always).await;
+    assert!(
+        matches!(&res, Err(AppError::Invalid(m)) if m.contains("denied")),
+        "{res:?}"
+    );
+    assert_eq!(app.grants().await.unwrap(), before);
+    assert!(app
+        .watch_inbox()
+        .borrow()
+        .notices
+        .iter()
+        .any(|n| n.id == id));
+    within("shutdown", app.shutdown()).await.unwrap();
 }

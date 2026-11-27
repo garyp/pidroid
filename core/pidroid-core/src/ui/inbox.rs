@@ -23,6 +23,12 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 notice_capability(n).unwrap_or_default()
             ),
         ),
+        NoticeKind::CapabilityOverflow => (
+            "More permission requests were refused today".into(),
+            "PiDroid refused more background permission requests today than the Inbox lists. \
+             Each one is in Settings → Activity."
+                .into(),
+        ),
         NoticeKind::BudgetWarning => {
             let metric = n.detail["metric"]
                 .as_str()

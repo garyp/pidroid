@@ -9,6 +9,7 @@ use pidroid_core::broker::capability::{
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
+    MAX_CAPABILITY_NOTICES,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
@@ -954,7 +955,7 @@ fn deny_reasons() {
 }
 
 #[test]
-fn gate_deny_is_audited_and_noticed() {
+fn gate_deny_is_audited_not_noticed() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
@@ -966,7 +967,7 @@ fn gate_deny_is_audited_and_noticed() {
             GateVerdict::Deny { .. }
         ));
     }
-    assert_eq!(capability_notices(&f.store), 1);
+    assert_eq!(capability_notices(&f.store), 0);
     let denied = f
         .store
         .audit_tail(100)
@@ -1163,4 +1164,81 @@ fn subscribe_bumps_on_approval_changes() {
     rx.borrow_and_update();
     assert_eq!(f.broker.cancel_task("t2").unwrap(), 1);
     assert!(rx.has_changed().unwrap());
+}
+
+/// A denial (by default or by a deny grant) needs no prompt: it is audited, never noticed.
+#[test]
+fn denials_add_no_notice() {
+    let f = fixture();
+    let b = &f.broker;
+    let model = CapabilityRequest::new(
+        Capability::Model {
+            provider: "other".into(),
+        },
+        Params::None,
+    )
+    .unwrap();
+    assert!(matches!(
+        b.authorize(&model, None, None),
+        Err(CapabilityError::Denied(_))
+    ));
+    b.admin()
+        .set(GrantSpec {
+            capability: Capability::Net {
+                origin: "https://a.example".into(),
+            },
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    let req = net_url("https://a.example", "https://a.example/x");
+    assert!(matches!(
+        b.authorize(&req, None, None),
+        Err(CapabilityError::Denied(_))
+    ));
+    assert!(f.store.notices().unwrap().is_empty());
+    let denied = f
+        .store
+        .audit_tail(10)
+        .unwrap()
+        .iter()
+        .filter(|r| r.kind == "CapabilityDenied")
+        .count();
+    assert_eq!(denied, 2);
+}
+
+/// At most `MAX_CAPABILITY_NOTICES` capability notices a day, then one overflow notice; the
+/// next day starts again.
+#[test]
+fn capability_notices_capped_per_day() {
+    let f = fixture();
+    let b = &f.broker;
+    let refuse = |i: usize| {
+        let o = format!("https://a{i}.example");
+        let req = net_url(&o, &format!("{o}/x"));
+        assert!(matches!(
+            b.authorize(&req, None, None),
+            Err(CapabilityError::Required(_))
+        ));
+    };
+    for i in 0..MAX_CAPABILITY_NOTICES + 10 {
+        refuse(i);
+    }
+    let overflow = |store: &PolicyStore| {
+        store
+            .notices()
+            .unwrap()
+            .iter()
+            .filter(|n| n.kind == NoticeKind::CapabilityOverflow)
+            .count()
+    };
+    assert_eq!(capability_notices(&f.store), MAX_CAPABILITY_NOTICES);
+    assert_eq!(overflow(&f.store), 1);
+    // A capability already noticed today adds nothing, not even the overflow.
+    refuse(0);
+    assert_eq!(overflow(&f.store), 1);
+    f.clock.advance_ms(24 * 60 * MIN);
+    refuse(0);
+    assert_eq!(capability_notices(&f.store), MAX_CAPABILITY_NOTICES + 1);
 }

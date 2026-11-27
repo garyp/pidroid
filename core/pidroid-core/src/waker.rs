@@ -79,8 +79,12 @@ pub trait Platform: Send + Sync {
 
     /// The pending approvals changed to `pending` (oldest first): Android shows one
     /// notification per approval while the app is in the background and cancels the rest.
-    /// Empty once the agent stops running. Called with each new list, never twice in a row
-    /// with the same ids.
+    /// Called with each new list, never twice in a row with the same ids. An empty list means
+    /// "cancel every approval notification" (also sent once the agent stops running).
+    ///
+    /// It is called with `App`'s Inbox lock held, from inside `App`'s status changes: an
+    /// implementation must return promptly and must not call back into `App` synchronously
+    /// (it would deadlock); hand the list to another thread or queue instead.
     fn approvals(&self, pending: &[PendingApproval]) {
         let _ = pending;
     }

@@ -12,7 +12,7 @@ pub mod wire;
 
 use std::sync::Arc;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 use tokio::sync::watch;
 
@@ -21,7 +21,9 @@ pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, REQUEST_GRANT,
 };
-use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
+use capability::{
+    default_mode, parse_capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
+};
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
@@ -67,6 +69,19 @@ pub enum BrokerError {
 /// How long a lease (a `once` approval, ruling O9) lasts at most after its gate lets the tool
 /// call run: 10 minutes.
 pub const LEASE_MS: u64 = 600_000;
+
+/// Most `CapabilityRequired` notices a local day; one `CapabilityOverflow` notice stands for
+/// the rest.
+pub const MAX_CAPABILITY_NOTICES: usize = 50;
+
+/// What [`Broker::grant_from_notice`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoticeGrant {
+    /// The grant's id; the notice is dismissed.
+    Granted(i64),
+    /// Nothing changed, for this reason.
+    Refused(String),
+}
 
 pub struct Broker {
     policy: Arc<PolicyStore>,
@@ -202,7 +217,9 @@ impl Broker {
         })
     }
 
-    /// Audits a refusal of `capability` and adds its once-per-local-day Inbox notice.
+    /// Audits a refusal of `capability` and, unless it was denied (a deny the user or the
+    /// defaults chose needs no prompt), adds its once-per-local-day Inbox notice, at most
+    /// [`MAX_CAPABILITY_NOTICES`] a day.
     fn refused(&self, capability: &str, denied: bool, ext: Option<&str>) {
         let capability = capability.to_owned();
         let kind = if denied {
@@ -218,14 +235,89 @@ impl Broker {
             ext: ext.map(str::to_owned),
             kind,
         });
-        if let Err(e) = self.policy.add_notice_once_per_day(
-            NoticeKind::CapabilityRequired,
+        if denied {
+            return;
+        }
+        if let Err(e) = self.policy.add_capability_notice(
             &capability,
             &local_day(self.clock.as_ref()),
+            MAX_CAPABILITY_NOTICES,
             json!({ "capability": capability }),
         ) {
             log::error!(target: "pidroid::broker", "refusal notice lost: {e}");
         }
+    }
+
+    /// From the trusted Inbox: in one transaction, reads undismissed `CapabilityRequired`
+    /// notice `notice`, mints an allow grant of its stored capability over every use
+    /// (`Target::Any`, ruling 1c-R13) for `scope`, and dismisses the notice. Refused when the
+    /// notice is gone or of another kind, or the capability is denied now (by default or by a
+    /// deny grant). A second call for the same notice is refused, so a double tap mints one
+    /// grant.
+    pub(crate) fn grant_from_notice(
+        &self,
+        notice: i64,
+        scope: GrantScope,
+    ) -> Result<NoticeGrant, BrokerError> {
+        let now = self.clock.now_ms();
+        let out = self.policy.with_tx(|tx| {
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT kind, detail_json FROM notices WHERE id = ?1 AND dismissed = 0",
+                    [notice],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((kind, detail)) = row else {
+                return Ok(Err(format!("no notice {notice}")));
+            };
+            if kind != NoticeKind::CapabilityRequired.as_str() {
+                return Ok(Err(format!("notice {notice} grants nothing ({kind})")));
+            }
+            let detail: serde_json::Value = serde_json::from_str(&detail)
+                .map_err(|e| PolicyError::Corrupt(format!("bad notice detail: {e}")))?;
+            let capability = match detail["capability"].as_str().map(parse_capability) {
+                Some(Ok(ParsedCapability::Capability(c))) => c,
+                _ => {
+                    return Ok(Err(format!(
+                        "notice {notice} names no grantable capability"
+                    )))
+                }
+            };
+            let denied = default_mode(&capability, &self.defaults) == Mode::Deny
+                || grants::live_grants(tx, &capability, now, Leases::None)?
+                    .iter()
+                    .any(|g| g.mode == Mode::Deny);
+            if denied {
+                return Ok(Err(format!("{capability} is denied")));
+            }
+            let spec = GrantSpec {
+                capability,
+                target: Target::Any,
+                mode: Mode::Allow,
+                scope,
+            };
+            if let Err(e) = validate_spec(&spec) {
+                return Ok(Err(e.to_string()));
+            }
+            let id = grants::insert_grant(tx, &spec, now, None)?;
+            tx.execute("UPDATE notices SET dismissed = 1 WHERE id = ?1", [notice])?;
+            Ok(Ok((id, spec)))
+        })?;
+        let (id, spec) = match out {
+            Ok(granted) => granted,
+            Err(why) => return Ok(NoticeGrant::Refused(why)),
+        };
+        self.policy.notices_changed();
+        self.policy.record(AuditEvent {
+            ext: None,
+            kind: AuditKind::GrantSet {
+                capability: spec.capability.to_string(),
+                mode: grants::mode_str(spec.mode).into(),
+                scope: spec.scope.as_str().into(),
+            },
+        });
+        Ok(NoticeGrant::Granted(id))
     }
 }
 

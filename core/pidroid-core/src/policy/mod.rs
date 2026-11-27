@@ -27,6 +27,8 @@ pub(crate) use schema::check_schema;
 
 /// How long a statement waits for another connection's lock (an export snapshot, say).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most undismissed notices [`PolicyStore::notices`] returns (the newest).
+pub const MAX_NOTICES: usize = 100;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
@@ -58,14 +60,17 @@ pub struct AuditRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoticeKind {
     CapabilityRequired,
+    /// More capabilities were refused on a local day than get a `CapabilityRequired` notice.
+    CapabilityOverflow,
     BudgetWarning,
     BudgetCap,
     StorageTerminal,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 4] = [
+    const ALL: [NoticeKind; 5] = [
         Self::CapabilityRequired,
+        Self::CapabilityOverflow,
         Self::BudgetWarning,
         Self::BudgetCap,
         Self::StorageTerminal,
@@ -75,6 +80,7 @@ impl NoticeKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CapabilityRequired => "CapabilityRequired",
+            Self::CapabilityOverflow => "CapabilityOverflow",
             Self::BudgetWarning => "BudgetWarning",
             Self::BudgetCap => "BudgetCap",
             Self::StorageTerminal => "StorageTerminal",
@@ -183,7 +189,7 @@ impl PolicyStore {
         self.notice_changes.subscribe()
     }
 
-    fn notices_changed(&self) {
+    pub(crate) fn notices_changed(&self) {
         self.notice_changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
@@ -212,9 +218,7 @@ impl PolicyStore {
         local_day: &str,
         detail: Value,
     ) -> Result<Option<i64>, PolicyError> {
-        // JSON-encoded, so no choice of `key` can collide with another kind or day.
-        let dedupe =
-            serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize");
+        let dedupe = dedupe_key(kind, key, local_day);
         let id = {
             let c = self.lock();
             let added = c.execute(
@@ -230,14 +234,66 @@ impl PolicyStore {
         Ok(id)
     }
 
-    /// Undismissed notices, newest first.
+    /// Adds the `CapabilityRequired` notice for `capability` (`detail`), once per capability
+    /// and `local_day`, and at most `per_day` of them a day. Past that, one
+    /// `CapabilityOverflow` notice for the day stands for the rest. Returns the new notice's id,
+    /// or `None` when nothing was added.
+    pub fn add_capability_notice(
+        &self,
+        capability: &str,
+        local_day: &str,
+        per_day: usize,
+        detail: Value,
+    ) -> Result<Option<i64>, PolicyError> {
+        let required = NoticeKind::CapabilityRequired;
+        let own = dedupe_key(required, capability, local_day);
+        let id = self.with_tx(|tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notices WHERE dedupe_key = ?1)",
+                [&own],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Ok(None);
+            }
+            // Every dedupe key of the day ends `,"<day>"]`: the key before it is JSON-escaped,
+            // so no key can fake that ending (and a day has no LIKE wildcards).
+            let today: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM notices WHERE kind = ?1 AND dedupe_key LIKE ?2",
+                params![required.as_str(), format!("%,\"{local_day}\"]")],
+                |r| r.get(0),
+            )?;
+            let (kind, key, detail) = if usize::try_from(today).unwrap_or(usize::MAX) < per_day {
+                (required, own, detail)
+            } else {
+                let overflow = NoticeKind::CapabilityOverflow;
+                (
+                    overflow,
+                    dedupe_key(overflow, "", local_day),
+                    serde_json::json!({}),
+                )
+            };
+            let added = tx.execute(
+                "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![now_ms(), kind.as_str(), key, detail.to_string()],
+            )?;
+            Ok((added == 1).then(|| tx.last_insert_rowid()))
+        })?;
+        if id.is_some() {
+            self.notices_changed();
+        }
+        Ok(id)
+    }
+
+    /// The newest [`MAX_NOTICES`] undismissed notices, newest first.
     pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
         let c = self.lock();
         let mut stmt = c.prepare_cached(
             "SELECT id, at_ms, kind, detail_json FROM notices WHERE dismissed = 0 \
-             ORDER BY id DESC",
+             ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([MAX_NOTICES as i64], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
@@ -340,6 +396,12 @@ impl AuditSink for PolicyStore {
             log::error!(target: "pidroid::policy", "audit record lost ({:?}): {e}", event.kind.split().0);
         }
     }
+}
+
+/// A notice's dedupe key: JSON-encoded, so no choice of `key` can collide with another kind or
+/// day.
+fn dedupe_key(kind: NoticeKind, key: &str, local_day: &str) -> String {
+    serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize")
 }
 
 fn now_ms() -> i64 {

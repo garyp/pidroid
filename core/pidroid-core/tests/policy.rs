@@ -1,6 +1,8 @@
 //! `policy.db`: the trusted, Rust-only store for the audit log and notices (Phase 1a Task 6).
 
-use pidroid_core::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyStore};
+use pidroid_core::policy::{
+    AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyStore, MAX_NOTICES,
+};
 use serde_json::json;
 
 fn store() -> (tempfile::TempDir, std::sync::Arc<PolicyStore>) {
@@ -190,4 +192,19 @@ fn notice_changes_bump() {
     rx.borrow_and_update();
     s.dismiss_notice(id).unwrap();
     assert!(!rx.has_changed().unwrap());
+}
+
+/// The notices read is bounded: the newest `MAX_NOTICES`.
+#[test]
+fn notices_bounded() {
+    let (_d, s) = store();
+    let ids: Vec<i64> = (0..MAX_NOTICES + 20)
+        .map(|_| {
+            s.add_notice(NoticeKind::StorageTerminal, json!({}))
+                .unwrap()
+        })
+        .collect();
+    let list = s.notices().unwrap();
+    assert_eq!(list.len(), MAX_NOTICES);
+    assert_eq!(list[0].id, *ids.last().unwrap());
 }

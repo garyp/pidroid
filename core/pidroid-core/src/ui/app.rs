@@ -8,17 +8,15 @@ use tokio::sync::watch;
 
 use crate::agent::SubmitOutcome;
 use crate::app::{App, AppError, AppStatus};
-use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
-use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, GrantSpec, Target};
+use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, NoticeGrant};
 use crate::gateway::BudgetLimits;
-use crate::policy::NoticeKind;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiConversation, UiGrant, UiInbox, UiLive, UiSecret, UiSurface,
     UiSurfaceInput,
 };
 use crate::ui::conversation::{live_from, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE};
-use crate::ui::inbox::{approval_view, grant_view, notice_capability, notice_view};
+use crate::ui::inbox::{approval_view, grant_view, notice_view};
 
 /// Most audit rows [`App::activity`] returns.
 pub const MAX_ACTIVITY: usize = 1_000;
@@ -212,8 +210,9 @@ impl App {
     }
 
     /// Grants a `CapabilityRequired` notice's capability (read from the stored notice) for
-    /// `scope` over every use (`Target::Any`, ruling 1c-R13), then dismisses the notice.
-    /// Returns the grant's id. `Once` is refused: only an approval mints a lease.
+    /// `scope` over every use (`Target::Any`, ruling 1c-R13) and dismisses the notice, in one
+    /// transaction. Returns the grant's id. `Invalid`: `Once` (only an approval mints a lease),
+    /// a notice that is gone (answered already) or of another kind, or a capability denied now.
     pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
         if scope == GrantScope::Once {
             return Err(AppError::Invalid(
@@ -222,31 +221,10 @@ impl App {
         }
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
-        let notice = agent
-            .notices()?
-            .into_iter()
-            .find(|n| n.id == id)
-            .ok_or_else(|| AppError::Invalid(format!("no notice {id}")))?;
-        if notice.kind != NoticeKind::CapabilityRequired {
-            return Err(AppError::Invalid(format!(
-                "notice {id} grants nothing ({})",
-                notice.kind.as_str()
-            )));
+        match agent.grants().broker.grant_from_notice(id, scope)? {
+            NoticeGrant::Granted(grant) => Ok(grant),
+            NoticeGrant::Refused(why) => Err(AppError::Invalid(why)),
         }
-        let name = notice_capability(&notice)
-            .ok_or_else(|| AppError::Invalid(format!("notice {id} names no capability")))?;
-        let capability = match parse_capability(&name) {
-            Ok(ParsedCapability::Capability(c)) => c,
-            _ => return Err(AppError::Invalid(format!("notice {id}: bad capability"))),
-        };
-        let grant = agent.grants().set(GrantSpec {
-            capability,
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope,
-        })?;
-        agent.dismiss_notice(id)?;
-        Ok(grant)
     }
 
     /// The grants in force (consumed and expired ones left out), oldest first.
@@ -267,7 +245,9 @@ impl App {
         Ok(self.running(&slot)?.grants().revoke(id)?)
     }
 
-    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first.
+    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first. Their
+    /// `detail_json` holds values the runtime influenced (extension names, origins, paths):
+    /// the UI renders it as untrusted plain text.
     pub async fn activity(&self, limit: usize) -> Result<Vec<UiAudit>, AppError> {
         let slot = self.agent.read().await;
         let rows = self.running(&slot)?.audit_tail(limit.min(MAX_ACTIVITY))?;
@@ -282,7 +262,9 @@ impl App {
             .collect())
     }
 
-    /// Today's model use, its limits and the session's spend.
+    /// Today's model use, its limits and the session's spend. `usage_json` comes from the
+    /// runtime (`harness.usage()`, model and tool names included): the UI renders it as
+    /// untrusted plain text, never as Markdown or a link.
     pub async fn budget(&self) -> Result<UiBudget, AppError> {
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
@@ -330,8 +312,14 @@ impl App {
             .collect())
     }
 
-    /// Removes secret `name`; egress stops using it from its next hop.
+    /// Removes secret `name`; egress stops using it from its next hop. The provider key is
+    /// refused: it is replaced with [`App::set_provider_key`], never removed.
     pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
+        if name == self.cfg.agent.provider.provider {
+            return Err(AppError::Invalid(format!(
+                "{name:?} is the model provider's key: replace it with set_provider_key"
+            )));
+        }
         let slot = self.agent.read().await;
         self.running(&slot)?
             .secrets()
