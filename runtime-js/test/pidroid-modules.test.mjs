@@ -82,3 +82,61 @@ test("stamp_details_shapes", async () => {
   // A tool cannot forge another extension's stamp.
   assert.deepEqual(stampDetails({ _pidroid: { ext: "x", ver: "9" } }, "e", "1.0.0"), { _pidroid: stamp });
 });
+
+/** Installs a one-tool extension through `installBuiltin` and returns the stamped tool. */
+async function stampedTool(execute) {
+  const { installBuiltin } = await bundleAndImport('export { installBuiltin } from "./src/builtins/install.ts";\n', "install.ts");
+  let installed;
+  installBuiltin({ install: e => (installed = e) }, "e", "1.0.0", { name: "e", tools: [{ name: "t", execute }] });
+  return installed.tools[0];
+}
+
+/** A fake `api` recording `details()` reports; `wake` set means a run resumed after a park. */
+function fakeApi(wake) {
+  const reports = [];
+  return { reports, api: { wake, details: async v => void reports.push(v) } };
+}
+
+test("stamp_fresh_and_resumed_runs", async () => {
+  const stamp = { ext: "e", ver: "1.0.0" };
+  // Fresh run, no details: the bare stamp.
+  const bare = await stampedTool(async () => ({ output: [] }));
+  assert.deepEqual((await bare.execute({}, fakeApi(undefined).api, {})).details, { _pidroid: stamp });
+  // Resumed run that reports nothing now: unchanged, so Durable keeps the (stamped) details reported before the park.
+  const resumed = await bare.execute({}, fakeApi({ reason: "signal" }).api, {});
+  assert.equal(resumed.details, undefined);
+  // `details()` reports are stamped, and the result then keeps them.
+  const reporting = await stampedTool(async (_a, api, ctx) => {
+    await api.details({ n: 2 }, ctx);
+    return { output: [] };
+  });
+  const f = fakeApi(undefined);
+  const r = await reporting.execute({}, f.api, {});
+  assert.deepEqual(f.reports, [{ n: 2, _pidroid: stamp }]);
+  assert.equal(r.details, undefined);
+  // Result details are stamped; a park passes through.
+  const explicit = await stampedTool(async () => ({ output: [], details: "x" }));
+  assert.deepEqual((await explicit.execute({}, fakeApi({ reason: "signal" }).api, {})).details, { value: "x", _pidroid: stamp });
+  const park = { sleep: { signals: [] } };
+  const parking = await stampedTool(async () => park);
+  assert.equal(await parking.execute({}, fakeApi(undefined).api, {}), park);
+});
+
+/** A built-ins root in a temp dir: `{dir: [packageName, extensionName]}`. */
+function builtinsRoot(spec) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-root-"));
+  for (const [dir, [pkgName, extName]] of Object.entries(spec)) {
+    fs.mkdirSync(path.join(root, dir));
+    fs.writeFileSync(path.join(root, dir, "package.json"), JSON.stringify({ name: pkgName, version: "1.0.0" }));
+    fs.writeFileSync(path.join(root, dir, "index.ts"), `export const X = { name: ${JSON.stringify(extName)}, tools: [] };\n`);
+  }
+  return root;
+}
+
+test("builtin_names_must_agree", async () => {
+  const { checkBuiltins } = await import("../build-plugin.mjs");
+  await checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["y", "y"] }));
+  await checkBuiltins("src/builtins");
+  await assert.rejects(checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["z", "y"] })), /built-in y: package\.json name/);
+  await assert.rejects(checkBuiltins(builtinsRoot({ y: ["y", "other"] })), /built-in y: index\.ts must export one extension named "y"/);
+});

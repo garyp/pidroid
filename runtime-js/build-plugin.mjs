@@ -1,8 +1,11 @@
 // The `pidroid:*` modules (spec §7.2, §7.7): each built-in extension gets its own instance.
 // `pidroid:<m>` imported from `<root>/<ext>/**` resolves to a virtual module, one per (module, extension), whose
 // exports are `bind("<ext>")` of `src/pidroid/<m>.ts`. Importing one from anywhere else fails the build, naming the file.
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 
 /** The sources of the `pidroid:*` modules. */
 const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src", "pidroid");
@@ -71,4 +74,58 @@ export function pidroidModules({ roots }) {
       });
     },
   };
+}
+
+/** Whether `v` looks like an extension (`defineExtension`): a named object with tools or hooks. */
+function isExtension(v) {
+  return v !== null && typeof v === "object" && typeof v.name === "string" && (Array.isArray(v.tools) || Array.isArray(v.hooks));
+}
+
+/**
+ * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
+ * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node and imports them to read the
+ * last; their module code must run without the host (it does: tools are only defined at load).
+ */
+export async function checkBuiltins(root) {
+  const absRoot = path.resolve(root);
+  const dirs = fs
+    .readdirSync(absRoot, { withFileTypes: true })
+    .filter(d => d.isDirectory())
+    .map(d => d.name)
+    .sort();
+  const errors = [];
+  for (const dir of dirs) {
+    const pkgPath = path.join(absRoot, dir, "package.json");
+    const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, "utf8")) : undefined;
+    if (pkg?.name !== dir) errors.push(`built-in ${dir}: package.json name is ${JSON.stringify(pkg?.name)}, not "${dir}"`);
+    if (typeof pkg?.version !== "string") errors.push(`built-in ${dir}: package.json has no version`);
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-builtins-"));
+  try {
+    const out = path.join(tmp, "builtins.mjs");
+    await build({
+      stdin: {
+        contents: dirs.map((d, i) => `export * as m${i} from ${JSON.stringify(path.join(absRoot, d, "index.ts"))};\n`).join(""),
+        resolveDir: absRoot,
+        sourcefile: "builtins-check.ts",
+        loader: "ts",
+      },
+      outfile: out,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      logLevel: "silent",
+      plugins: [pidroidModules({ roots: [absRoot] })],
+    });
+    const m = await import(pathToFileURL(out).href);
+    dirs.forEach((dir, i) => {
+      const names = Object.values(m[`m${i}`]).filter(isExtension).map(e => e.name);
+      if (names.length !== 1 || names[0] !== dir) {
+        errors.push(`built-in ${dir}: index.ts must export one extension named "${dir}", found ${JSON.stringify(names)}`);
+      }
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  if (errors.length > 0) throw new Error(`built-in names disagree:\n${errors.join("\n")}`);
 }

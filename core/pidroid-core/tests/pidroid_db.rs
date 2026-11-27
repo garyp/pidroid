@@ -199,3 +199,31 @@ async fn builtin_tools_are_stamped() {
     );
     within("close", agent.close()).await.unwrap();
 }
+
+/// Every `pidroid:db` database gets the 256 MiB quota, `harness` included (the plain
+/// `harness.db` gets 2 GiB).
+#[tokio::test]
+async fn ext_quota_is_256_mib() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let sqlite = agent.debug_sqlite().await.unwrap();
+    for ns in ["notes", "harness"] {
+        let open = call(&agent, "sql_open", json!({"namespace": ns, "ext": "t"}))
+            .await
+            .unwrap();
+        let handle = open["handle"].as_u64().unwrap();
+        let bytes = sqlite
+            .debug_raw(handle, |c| {
+                let pages: i64 = c
+                    .query_row("PRAGMA max_page_count", [], |r| r.get(0))
+                    .unwrap();
+                let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+                pages * size
+            })
+            .unwrap();
+        assert_eq!(bytes, 256 << 20, "{ns}");
+    }
+    drop(sqlite);
+    within("close", agent.close()).await.unwrap();
+}

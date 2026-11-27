@@ -5,7 +5,7 @@
 import { build } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
-import { pidroidModules } from "./build-plugin.mjs";
+import { checkBuiltins, pidroidModules } from "./build-plugin.mjs";
 
 const conformance = process.argv.includes("--conformance");
 const name = conformance ? "conformance" : "agent";
@@ -16,6 +16,9 @@ const shims = Object.fromEntries(
     return [[`node:${n}`, p], [n, p]];
   }),
 );
+
+// Each built-in's directory, package.json `name` and extension `name` agree, or the build fails.
+await checkBuiltins("src/builtins");
 
 fs.mkdirSync("dist", { recursive: true });
 const result = await build({
