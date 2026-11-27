@@ -10,7 +10,7 @@
 - **Rust is still the only boundary.** Each `pidroid:*` module is a thin JS wrapper over host functions (`surface_update`, `device_call`). Rust authorizes every call against grants (`surface:write`, `device:<op>`). Built-ins that call the model use Pi Durable's own `api.models`, which goes through Rust egress. Extension state lives in Pi Durable documents (`defineDoc`). The extension name in each call is used for audit only (spec §7.3 "No per-extension enforcement").
 - **The UI stays a viewer.** New data (the conversation list, tool views, inline surfaces) reaches Flutter through `App` watches, as in 1c. Inline surfaces render from the transcript (`render_ui` details). Pins, actions, attachments and retries are UI→Rust calls that Rust checks, then hands to the runtime.
 
-**Tech Stack:** Rust 1.97.0 core (1a–1c), new crates `flate2` and `image`, JS `html-to-text` and `picomatch`, Dart dev `pigeon` (Global Constraints); runtime-js on Pi Durable 1.6.1, pi-ai 1.6.1, chord 1.6.1 (all `@earendil-works/*` at 1.6.1 after Task U), `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
+**Tech Stack:** Rust 1.97.0 core (1a–1c), new crates `flate2`, `image`, `html2text` (web-fetch, in a separate converter crate and process, Task 8b) and `wait-timeout`, JS `picomatch`, Dart dev `pigeon` (Global Constraints); runtime-js on Pi Durable 1.6.1, pi-ai 1.6.1, chord 1.6.1 (all `@earendil-works/*` at 1.6.1 after Task U), `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
 
 **Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Read §6.3, §7.2 (`pidroid:*`), §7.3 (capabilities, approvals, UI→core messages), §7.4 (Home surfaces, VFS), §7.6, §7.7, §7.9, §10, §11 Phase 1 and Appendix B.
 
@@ -26,7 +26,7 @@
 - **G1 (accept every suggested ruling in preflight.md).** Each is in the task that owns the code:
   - **Pairs:** P5 (frb and Dart for `UiSurfaceInput`, Task 3); P6 (action keys, Task 16); P8 (`build.mjs` order, Task 4); P11 (device views, Task 9); P12 (`statusText`, Task 8); P13 (`open` moves to Task 15); P14 (Dart conversation gateway, Task 10); P18 (per-conversation Load earlier and test helpers, Task 10); P19 (`UiSubmitResult` replaces `UiSubmit`, Task 17).
   - **Security:** F1 (instructions outside the VFS, read-only to the runtime, Task 6); F2 and F3 (share-in and import sources, Task 11); F4 (device card fields, Task 9); F5 (the `TaskFaulted` kind, Task 12); F7 and F8 (media sniffing and revocation, Task 15); F9 (the `chat:<id>` route, option a, Task 9); F10 (agent notifications, Task 9); F11 (park detection, Task 10); F12 (action framing and surface-update scope, Tasks 3, 16); F14 (titles, Task 10); F18 (a stateless `render_ui` processor, Task 5).
-  - **Bounds and caps:** F13 (the stamp versus the 64 KiB cap, Tasks 5, 13); F15 (bounded `grep` and HTML conversion, Tasks 7, 8).
+  - **Bounds and caps:** F13 (the stamp versus the 64 KiB cap, Tasks 5, 13); F15 (bounded `grep` and HTML conversion, Tasks 7, 8; HTML conversion reworked in Task 8b: the converter runs in a separate process killed after `CONVERT_TIMEOUT`).
   - **Pins:** F6 (`flate2 =1.1.11`; its `jsonschema` half is void, since the owner removed the Rust catalog check).
   - **Housekeeping:** the T1/T2/T3/T8/T9/T11/T12/T15/T16 row notes; E2 and E3 (measurement, Task 4); O4 (a simpler media cache, Task 15); the pins for `androidx.core` (Task 9) and `video_player` 2.14.1 (Task 15).
 - **G2 (F16, F17, O5, P23).** Opening URLs uses the spec's capability `device:intents.open` with the URL as its target, on the one approval path (pending approvals, `ApprovalCard`, `answer_approval`): ask by default; `Once` is a lease; `1 hour`/`Always` grant the URL's origin. There is no `link:` capability, no token flow and no `LinkCard` (Task 15).
@@ -109,7 +109,8 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 | `image` (Rust) | the current 0.25.x, exact; `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` | the host-backed `ImageProcessor` for pi-durable's `images/fit` (Task 11) |
 | `pigeon` (Dart, dev) | 30.0.4 (flutter.dev) | the typed host channel (Task 11) |
 | `video_player` (Dart) | 2.14.1 (matches `pubspec.lock`), made direct | the PiDroid media player, a copy of a2ui_flutter's `MediaPlayer` taking a staged file until upstream adds a source hook (Task 15) |
-| `html-to-text` (JS) | 10.0.1 (MIT; published 2026-08-19) | web-fetch's HTML→text (Task 8). Checked 2026-11-27: bundles with esbuild `platform: "neutral"` with no Node imports (about 190 KB minified); it uses `atob` (with a `Buffer` fallback). `turndown` was rejected: it needs a DOM (`document`, through `@mixmark-io/domino`). |
+| `html2text` (Rust) | `=0.17.4` (html5ever 0.40.1 through it), only in the converter crate `core/html-text` (Task 8b; owner, 2026-11-27: plain established libraries, no hand-written HTML parsing). Replaces JS `html-to-text`, used by Task 8 first. | web-fetch's HTML→text, run in a separate process (desktop child, Android isolated service) |
+| `wait-timeout` (Rust) | `=0.2.1` | waits for the desktop converter child with a deadline (Task 8b) |
 
 ### `pidroid:*` modules (spec §7.2, §7.7)
 
@@ -128,7 +129,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 | `surface_update` `value` JSON | 64 KiB; data after the update ≤ `MAX_SURFACE_BYTES` (256 KiB, 1c) | `LimitExceeded`, nothing changes |
 | `render_ui` details (its wire messages) | `MAX_UI_JSON - 256` = 65,280 bytes, leaving room for the stamp (F13) | tool error `UI too large: …` |
 | `grep` input | each line cut to 500 characters before matching; files over 1 MiB skipped (F15) | — |
-| HTML converted by `web_fetch` | the first 512 KiB (F15) | `[HTML cut at 512 KiB]` |
+| HTML converted by `web_fetch` | the whole body read, up to the call's `maxBytes` (default 1 MiB, max 4 MiB; owner, 2026-11-27: no separate HTML cap), in a separate process killed after `CONVERT_TIMEOUT` (3 s) (F15, Task 8b) | error result `This page is too complex to convert to text.` (timeout, crash, out of memory) or `This page could not be converted to text.` (other failure) |
 | `notify.post` | title ≤ 100 chars, text ≤ 1,000 chars; 20 per rolling hour | `invalid` / `LimitExceeded` |
 | `share` | a file ≤ 64 MiB under `/files`, `/workspace` or `/inbox`, or text ≤ 100 KB | `invalid` |
 | `intents.open` / `openUrl` URI | ≤ 8 KiB; an absolute URI with any scheme (owner, 2026-11-27); no control or `card_unsafe` characters | `invalid` |
@@ -682,7 +683,7 @@ export function grepText(text: string, re: RegExp, context: number): { line: num
 ### Task 8: The web-fetch built-in
 
 **Files:**
-- Create: `runtime-js/src/builtins/web-fetch/{index.ts,html-text.ts,package.json}`, `runtime-js/test/web-fetch.test.mjs`, `core/pidroid-core/tests/web_fetch.rs` (`[[test]]`, test-hooks), `tests/fixtures/anthropic_tool_web_fetch.sse`
+- Create (as reworked by Task 8b; the JS `html-text.ts` and `html-to-text` are gone): `core/html-text` (the converter crate: html2text, `child_main`, the Android JNI entry behind feature `jni`), `core/html-wire` (its wire format), `core/pidroid-core/src/html_text.rs` (`HtmlTextRunner`, `ChildRunner`), `src/bin/pidroid-html-text.rs`, `ui/android/.../html/{HtmlTextService,HtmlTextClient,HtmlTextNative}.kt` and `IHtmlText.aidl`, `runtime-js/src/builtins/web-fetch/{index.ts,package.json}`, `runtime-js/test/web-fetch.test.mjs`, `core/pidroid-core/tests/web_fetch.rs` (`[[test]]`, test-hooks), `tests/fixtures/anthropic_tool_web_fetch.sse`
 - Modify: `harness-adapter.ts` (install), `runtime-js/package.json` (`html-to-text` 10.0.1), `core/pidroid-core/src/shims/*` (`atob`/`btoa`, only if QuickJS-ng lacks them: `shims_atob` in `tests/shims.rs`)
 
 **Interfaces:**
@@ -692,11 +693,11 @@ export function grepText(text: string, re: RegExp, context: number): { line: num
 ```ts
 web_fetch: { url: string; maxBytes?: number }   // GET only; maxBytes default 1 MiB, max 4 MiB; replay "safe"
 // declared: [{ kind: "net", origin: new URL(url).origin, method: "GET", url }]
-export function htmlToText(html: string): string;   // html-to-text's convert(html, {wordwrap: false, selectors: [{selector: "img", format: "skip"}]}) on at most the first 512 KiB (F15)
+// HTML: host call html_text {html: body up to maxBytes, maxBytes: 64 KiB} -> {text, cut} | {error} (Task 8b)
 // details: { status, statusText /* String(status), for the view (P12) */, url /* final */, contentType, bytes, truncated }
 ```
 
-- **Output:** the first line is `HTTP <status> <final url> (<content type>)`, followed by the body. HTML bodies pass through `htmlToText`; `text/*`, JSON and XML bodies go as-is. Any other type gives `[<n> bytes of <type> not shown]`. `outputLimits.maxBytes` is 64 KB. A host error (for example `CapabilityRequired: net:https://other.example …`) becomes an error result with that text, so the model can call `request_grant`.
+- **Output:** the first line is `HTTP <status> <final url> (<content type>)`, followed by the body. HTML bodies are converted by Rust's `html_text` host call (Task 8b): html2text in a separate process (desktop: a child process killed after `CONVERT_TIMEOUT`, 3 s, with `RLIMIT_AS` 512 MiB, which isolates crashes and hangs only and is no sandbox, fit for the dev CLI; Android: an `android:isolatedProcess` service with no memory cap of our own, owner option a), and a conversion that times out or crashes is an error result `This page is too complex to convert to text.` (any other failure: `This page could not be converted to text.`); `text/*`, JSON and XML bodies go as-is. Any other type gives `[<n> bytes of <type> not shown]`. `outputLimits.maxBytes` is 64 KB. A host error (for example `CapabilityRequired: net:https://other.example …`) becomes an error result with that text, so the model can call `request_grant`.
 - **The tool description** says that an `Allow once` covers only the exact URL, so even a same-origin redirect needs a new grant (1a Ruling B3).
 - **Accepted residual:** a URL query can carry data to an origin that is always-granted. This is inherent to `net:` grants; the card shows the URL on first use (spec §7.3).
 - **Tool view:** icon `web`, summary `{args.url}`, components: a `Column` with a `Text` bound to `/details/statusText` and one bound to `/details/contentType`.
@@ -708,7 +709,8 @@ export function htmlToText(html: string): string;   // html-to-text's convert(ht
     - `redirect_to_other_origin_is_refused` (Review Focus 3): the granted page answers 302 to another loopback origin; the result is an error starting `CapabilityRequired: net:`, and no second card appears for that call.
     - `private_address_blocked` (Review Focus 3): a granted hostname resolving (test DNS override) to `10.0.0.1` gives an error result starting `SsrfBlocked`.
     - `same_origin_redirect_after_once` (B3): after `Allow(Once)`, a 302 to another path on the same origin gives an error starting `CapabilityRequired`.
-    - `html_conversion_bounded` (F15): a 4 MiB HTML page converts only its first 512 KiB, within one CPU slice under QuickJS (no `CpuBudgetExceeded`), and the output says `[HTML cut at 512 KiB]`.
+    - `html_whole_body_converted` (F15, Task 8b): the whole 4 MiB HTML body is converted (its last paragraph is in the text), with no runtime restart.
+    - `hostile_html_bounded` (Task 8b): hostile 4 MiB pages (attribute flood, deep `<div>`s, deep quotes around `pre`, a `<p>` flood) each give `This page is too complex to convert to text.` within `CONVERT_TIMEOUT` plus a margin, with no runtime restart; an ordinary page after them converts.
     - `binary_not_shown`: `image/png` gives `[… bytes of image/png not shown]`.
     - `html_converted_in_quickjs`: an HTML page with `<h1>Hi &amp; bye</h1><script>x()</script>` gives a body containing `HI & BYE` and no `x()` (proves the package runs under QuickJS).
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm test`, then `npm run build && cd ../core && cargo test -p pidroid-core --features test-hooks --test web_fetch`. Expected: FAIL.
@@ -1431,7 +1433,7 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R15 (runtime-reported text in chrome; F5, F14).** Conversation titles and the `RunFailed` notice's conversation id come from the runtime; Rust strips or validates them and Flutter shows them as plain text. *Cost: odd characters vanish from titles.*
 - **1d-R16 (accepted residuals).**
   - A URL query can carry data to an always-granted origin; this is inherent to `net:` grants.
-  - A slow built-in can still trip the CPU slice on input past the F15 bounds and rerun until `restart_limit`.
+  - A slow built-in can still trip the CPU slice on input past the F15 bounds and rerun until `restart_limit` (HTML conversion no longer can: it runs in a separate process under `CONVERT_TIMEOUT`, Task 8b).
   - *Cost: as stated; all inside spec §7.3's "no per-extension enforcement".*
 - **1d-R10 (stamp key).** The `{ext, ver}` stamp lives in `details._pidroid`. *Cost: a tool's own `_pidroid` key would be overwritten (none exist).*
 
