@@ -515,3 +515,109 @@ async fn oversized_list_refused() {
     assert_eq!(*app.watch_conversations().borrow(), before);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Review fix 1: overlapping opens (a double tap, a route and a tap) end with the feed and the
+/// agent on the same, last-asked conversation, also after a runtime restart.
+#[tokio::test]
+async fn overlapping_opens_then_restart() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let b = within("new B", app.new_conversation()).await.unwrap();
+    let c = within("new C", app.new_conversation()).await.unwrap();
+    within("open root", app.open_conversation(ROOT))
+        .await
+        .unwrap();
+    let mut conv = app.watch_conversation();
+    let app_b = app.clone();
+    let b2 = b.clone();
+    let open_b = tokio::spawn(async move { app_b.open_conversation(&b2).await });
+    // B's open holds the selection (its request is applied); C's overlaps it.
+    until("B asked for", &mut conv, |v| v.conversation_id == b).await;
+    let app_c = app.clone();
+    let c2 = c.clone();
+    let open_c = tokio::spawn(async move { app_c.open_conversation(&c2).await });
+    within("open B", open_b).await.unwrap().unwrap();
+    within("open C", open_c).await.unwrap().unwrap();
+    until("C shown", &mut conv, |v| v.conversation_id == c).await;
+    let agent_sel = app
+        .with_agent(async |a| a.selected_conversation())
+        .await
+        .unwrap();
+    assert_eq!(agent_sel.as_deref(), Some(c.as_str()));
+
+    let took = app
+        .with_agent(async |a| a.debug_poison_runtime().await)
+        .await
+        .unwrap();
+    took.unwrap();
+    let out = within("submit", app.submit_text("after restart"))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let v = until("C's turn", &mut conv, |v| {
+        kinds_texts(v) == turn("after restart")
+    })
+    .await;
+    assert_eq!(v.conversation_id, c);
+    assert_eq!(app.selected_conversation().as_deref(), Some(c.as_str()));
+    assert_eq!(transcript_of(&app, &c).await.len(), 2);
+    assert!(transcript_of(&app, &b).await.is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review fix 4: a refused open puts back what was shown, pages loaded earlier included.
+#[tokio::test]
+async fn failed_open_keeps_loaded_pages() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = running(dir.path(), &server, None).await;
+    for n in 1..=3 {
+        within("submit", first.submit_text(&format!("turn {n}")))
+            .await
+            .unwrap();
+    }
+    within("shutdown", first.shutdown()).await.unwrap();
+    drop(first);
+    let app = running(dir.path(), &server, Some(2)).await;
+    let mut conv = app.watch_conversation();
+    until("the window", &mut conv, |c| !c.items.is_empty()).await;
+    while within("load earlier", app.load_earlier()).await.unwrap() {}
+    let before = app.watch_conversation().borrow().clone();
+    assert_eq!(before.items.len(), 6);
+    let err = within("open", app.open_conversation("999"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    let after = app.watch_conversation().borrow().clone();
+    assert_eq!(after.items, before.items);
+    assert_eq!(after.conversation_id, ROOT);
+    assert!(after.rev > before.rev);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review fix 5: an App-level agent restart keeps the conversation the user showed, though
+/// another was updated later.
+#[tokio::test]
+async fn selection_survives_agent_restart() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let b = within("new", app.new_conversation()).await.unwrap();
+    within("submit B", app.submit_text("in B")).await.unwrap();
+    within("open root", app.open_conversation(ROOT))
+        .await
+        .unwrap();
+    within("submit root", app.submit_text("in root"))
+        .await
+        .unwrap();
+    within("open B", app.open_conversation(&b)).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(within("reopen", app.app_opened()).await, AppStatus::Running);
+    let mut conv = app.watch_conversation();
+    let v = until("B again", &mut conv, |v| kinds_texts(v) == turn("in B")).await;
+    assert_eq!(v.conversation_id, b);
+    within("submit", app.submit_text("more")).await.unwrap();
+    assert_eq!(transcript_of(&app, &b).await.len(), 4);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

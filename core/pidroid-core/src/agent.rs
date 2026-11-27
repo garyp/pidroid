@@ -227,6 +227,9 @@ pub struct AgentConfig {
     /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
     /// `Unsupported: no device provider`.
     pub device: Option<Arc<dyn Device>>,
+    /// The conversation the runtime shows at boot (the UI's last selection); `None`, or one
+    /// that no longer exists: the most recently updated listed conversation, or root.
+    pub conversation: Option<String>,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -266,6 +269,7 @@ impl AgentConfig {
             shared: None,
             html_text: Arc::new(ChildRunner::beside_current_exe()),
             device: None,
+            conversation: None,
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -419,8 +423,8 @@ struct Settings {
     /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
     /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
     conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
-    /// The conversation last selected through [`Agent::select_conversation`]; a restarted
-    /// runtime boots showing it.
+    /// The conversation the runtime shows: the one each boot reported, then each
+    /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
     selected: std::sync::Mutex<Option<String>>,
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
@@ -529,7 +533,7 @@ impl Agent {
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
-            selected: std::sync::Mutex::new(None),
+            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| valid_entry_id(id))),
             #[cfg(feature = "test-hooks")]
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
@@ -824,6 +828,15 @@ impl Agent {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(id.to_owned());
         Ok(())
+    }
+
+    /// The conversation the runtime shows (its boot's choice, or the last selection).
+    pub fn selected_conversation(&self) -> Option<String> {
+        self.settings
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Renames (`title`, cleaned and cut by the runtime) and/or pins listed conversation `id`.
@@ -1288,8 +1301,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             cfg["conversationId"] = json!(id);
         }
         let args = Message::json(json!([cfg]).to_string());
-        rt.call(MODULE, "boot", args).await?;
-        Ok::<_, AgentError>(())
+        let shown = rt.call(MODULE, "boot", args).await?;
+        Ok::<_, AgentError>(serde_json::from_str::<String>(&shown.json).ok())
     })
     .await
     .unwrap_or_else(|_| {
@@ -1297,10 +1310,18 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             "boot did not finish within {BOOT_TIMEOUT:?}"
         )))
     });
-    if let Err(e) = booted {
-        // Close what was opened, so a retry does not race these connections.
-        let _ = close_parts(&mut parts).await;
-        return Err(e);
+    match booted {
+        Err(e) => {
+            // Close what was opened, so a retry does not race these connections.
+            let _ = close_parts(&mut parts).await;
+            return Err(e);
+        }
+        // The conversation the feed shows; untrusted, so only a well-formed id is kept.
+        Ok(shown) => {
+            if let Some(id) = shown.filter(|id| valid_entry_id(id)) {
+                *settings.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+            }
+        }
     }
     // Answers recorded while no runtime ran (or whose delivery failed).
     match settings.broker.undelivered() {

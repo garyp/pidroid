@@ -1341,6 +1341,7 @@ class ConversationListPage extends StatefulWidget { const ConversationListPage({
   - an attach button (`tooltip` `Attach`) and removable chips for staged files;
   - text and attachments are cleared only when `submit` returns. A thrown error puts them back unless something new was typed meanwhile; `Failed` shows the snackbar `The turn failed: <error>` and puts nothing back, so no duplicate (1c carry-over);
   - the controller lives in the shell, so text survives a visit to Settings (1c carry-over).
+- **Titles are untrusted text** (F14, Task 10 review): the conversation title in the list rows and in Chat's app bar is runtime-reported, so it must not read as app chrome. Render it inside `AgentContentFrame` (or the same agent-text styling), as plain single-line text, never Markdown.
 - **Share-in route:** `share:<json>` opens Chat on the selected conversation with the text and files staged (each imported through `importAttachment("shared", …)` first). Nothing is sent until the user taps Send.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -1406,7 +1407,7 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - Media load only through Rust: fs grants for VFS paths, and egress for URLs (`net:` grants, SSRF filter). They are staged as cache files that Flutter plays or shows, and a refusal never prompts.
   - `openUrl` goes behind `device:intents.open` (G2).
   - *Cost: a video downloads in full (≤ 64 MiB) before it plays.*
-- **1d-R4 (conversation list in a Durable session document; first-line titles; owner 2026-11-27).** Meta is display data from the runtime, kept in conversation-meta's session document; titles come from the first user line, not a model call. *Cost: plainer titles; a model-written title (through `api.models` in a hook) is a small follow-up.*
+- **1d-R4 (conversation list in a Durable session document; first-line titles; owner 2026-11-27).** Meta is display data from the runtime, kept in conversation-meta's session document; titles come from the first user line, not a model call. *Cost: plainer titles; a model-written title (through `api.models` in a hook) is a small follow-up. Before titles can come from the model, that follow-up applies the F10 rule (a title may not start with "PiDroid", as for agent notifications) and makes `clean_title` strip or cap combining marks (Mn) too (Task 10 review).*
 - **1d-R5 (device minimal).** `share`, `intents.open` (any scheme, approved per URI, Task 15) and `notify.post` only; agent notifications have no action buttons; background starts become a notification the user taps. *Cost: agent-defined notification actions wait.*
 - **1d-R6 (`/resources` mount, `fs:/resources:read` allow; owner-approved).**
   - One read-only mount holds the bundled docs, examples, skills and package sources (`.map` files excluded).

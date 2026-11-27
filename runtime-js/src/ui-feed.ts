@@ -292,8 +292,26 @@ export function feedConversation(): Conversation | undefined {
  * push, `live` every time, then a pause of `UI_PUSH_MS`. `window`: Durable's default (newest 50, at most 100) unless
  * given.
  */
-export async function startUiFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
-  await stopUiFeed();
+export function startUiFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
+  return serial(async () => {
+    await stopFeed();
+    await runFeed(conversation, window);
+  });
+}
+
+/**
+ * Feed switches, one at a time: overlapping selections (a double tap, a route and a tap) would otherwise each stop
+ * the old watch and start their own, leaving a watch nobody stops.
+ */
+let queue: Promise<unknown> = Promise.resolve();
+
+function serial<T>(f: () => Promise<T>): Promise<T> {
+  const run = queue.then(f, f);
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function runFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
   const watch = await conversation.watch(BACKGROUND_CONTEXT, window);
   feed = { conversation, watch };
   const conversationId = String(conversation.id);
@@ -337,7 +355,11 @@ export async function startUiFeed(conversation: Conversation, window?: Conversat
 }
 
 /** Stops the feed's watch, if any: no push follows. */
-export async function stopUiFeed(): Promise<void> {
+export function stopUiFeed(): Promise<void> {
+  return serial(stopFeed);
+}
+
+async function stopFeed(): Promise<void> {
   const running = feed;
   feed = undefined;
   if (running) await running.watch.stop();

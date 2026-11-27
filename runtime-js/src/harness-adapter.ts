@@ -159,7 +159,8 @@ function booted(): { harness: Harness; root: Conversation } {
   return { harness, root };
 }
 
-export async function boot(cfg: BootConfig): Promise<void> {
+/** Boots; resolves with the conversation the feed shows (Rust keeps it as its selection). */
+export async function boot(cfg: BootConfig): Promise<string> {
   if (harness) throw new Error("already booted");
   // v1 bundles the Anthropic provider only (OD-30).
   if (cfg.provider !== "anthropic") throw new Error(`unsupported provider ${cfg.provider}`);
@@ -225,6 +226,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
     const last = newest(await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT));
     const selected = kept ?? (last === undefined ? undefined : await h.conversation(conversationIdOf(last), BACKGROUND_CONTEXT)) ?? root;
     await startUiFeed(selected, feedWindow);
+    return String(selected.id);
   } catch (e) {
     await stopUiFeed().catch(() => {});
     await unwatchConversations().catch(() => {});
@@ -279,10 +281,18 @@ export async function createConversation(): Promise<string> {
 }
 
 /** Makes the UI feed show listed conversation `id` (its pushes carry that id). Unknown id: `NotFound: …`. */
-export async function selectConversation(id: string): Promise<void> {
-  const conversation = await conversationFor(id);
-  await startUiFeed(conversation, feedWindow);
+export function selectConversation(id: string): Promise<void> {
+  // One selection at a time, in call order: the last call wins (Rust serializes its calls too).
+  const run = selecting.then(async () => {
+    const conversation = await conversationFor(id);
+    await startUiFeed(conversation, feedWindow);
+  });
+  selecting = run.catch(() => {});
+  return run;
 }
+
+/** The selection under way (`selectConversation`). */
+let selecting: Promise<unknown> = Promise.resolve();
 
 /** Renames and/or pins listed conversation `id`. Unknown id: `NotFound: …`. */
 export async function setConversationMeta(id: string, patch: { title?: string; pinned?: boolean }): Promise<void> {

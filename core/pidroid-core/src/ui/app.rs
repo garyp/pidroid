@@ -100,6 +100,15 @@ struct FeedState {
     merged: Option<Arc<Vec<FeedEntry>>>,
 }
 
+/// What [`ConvFeed::request`] replaced.
+struct Replaced {
+    holder: ConvHolder,
+    shown: Option<String>,
+    merged: Option<Arc<Vec<FeedEntry>>>,
+    selected: Option<String>,
+    live: Arc<UiLive>,
+}
+
 impl FeedState {
     /// The conversation the UI shows: the one asked for, else the one pushed last.
     fn target(&self) -> Option<&String> {
@@ -138,17 +147,19 @@ impl ConvFeed {
     }
 
     /// Spawns the task that forwards a booted agent's pushes ([`crate::agent::Agent::ui_window`])
-    /// into the holder, as forward `generation` (newer than any before it). The new agent's
-    /// runtime picks the conversation it shows at boot, so the last selection is dropped. The
-    /// task ends when the agent is gone; it then clears the live state only while no newer
-    /// forward started (an old agent's end must not blank a new agent's run).
+    /// into the holder, as forward `generation` (newer than any before it). `selected` is the
+    /// conversation the agent's runtime booted on (the one the UI showed, when it still
+    /// exists): only its pushes are taken. The task ends when the agent is gone; it then clears
+    /// the live state only while no newer forward started (an old agent's end must not blank a
+    /// new agent's run).
     pub(crate) fn forward(
         self: &Arc<Self>,
         mut rx: watch::Receiver<Option<Arc<UiPush>>>,
         generation: u64,
+        selected: Option<String>,
     ) {
         self.generation.fetch_max(generation, Ordering::SeqCst);
-        self.lock().selected = None;
+        self.lock().selected = selected;
         let feed = self.clone();
         tokio::spawn(async move {
             loop {
@@ -221,25 +232,41 @@ impl ConvFeed {
     }
 
     /// Starts showing conversation `id`: drops the held entries and the live state, and from
-    /// now on every push of another conversation. Returns the selection it replaced.
-    fn request(&self, id: &str) -> Option<String> {
+    /// now on every push of another conversation. Returns what it replaced, for
+    /// [`ConvFeed::cancel_request`].
+    fn request(&self, id: &str) -> Replaced {
         let mut st = self.lock();
-        let before = st.selected.replace(id.to_owned());
-        st.holder.clear();
-        st.merged = None;
+        let rev = st.holder.rev();
+        let mut fresh = ConvHolder::default();
+        fresh.rev_after(rev);
+        let before = Replaced {
+            holder: std::mem::replace(&mut st.holder, fresh),
+            shown: st.shown.clone(),
+            merged: st.merged.take(),
+            selected: st.selected.replace(id.to_owned()),
+            live: self.live.borrow().clone(),
+        };
         self.conversation.send_replace(Arc::new(st.snapshot()));
         self.live.send_replace(Arc::new(UiLive::default()));
         before
     }
 
-    /// Withdraws a [`ConvFeed::request`] of `id` whose selection failed, restoring the
-    /// selection `before` it (the caller re-applies the latest push).
-    fn cancel_request(&self, id: &str, before: Option<String>) {
+    /// Withdraws a [`ConvFeed::request`] of `id` whose selection failed: puts back what it
+    /// replaced (the held entries, pages loaded earlier included, and the selection), unless a
+    /// push of `id` was taken meanwhile.
+    fn cancel_request(&self, id: &str, before: Replaced) {
         let mut st = self.lock();
-        if st.selected.as_deref() == Some(id) {
-            st.selected = before;
-            self.conversation.send_replace(Arc::new(st.snapshot()));
+        if st.selected.as_deref() != Some(id) || st.shown.as_deref() == Some(id) {
+            return;
         }
+        let rev = st.holder.rev();
+        st.holder = before.holder;
+        st.holder.rev_after(rev);
+        st.shown = before.shown;
+        st.merged = before.merged;
+        st.selected = before.selected;
+        self.conversation.send_replace(Arc::new(st.snapshot()));
+        self.live.send_replace(before.live);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
@@ -308,6 +335,9 @@ impl App {
     /// unlisted or malformed id is [`AppError::Invalid`] and changes nothing.
     pub async fn open_conversation(&self, id: &str) -> Result<(), AppError> {
         check_conversation_id(id)?;
+        // One open at a time, so the feed's selection and the agent's always end on the same
+        // conversation (overlapping taps, a route and a tap).
+        let _one = self.select_lock.lock().await;
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
         let before = self.feed.request(id);
@@ -315,10 +345,6 @@ impl App {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.feed.cancel_request(id, before);
-                let last = agent.ui_window().borrow().clone();
-                if let Some(push) = last {
-                    self.feed.apply(&push);
-                }
                 Err(not_found(e))
             }
         }
@@ -693,7 +719,7 @@ mod tests {
         )
         .unwrap();
         let (tx, rx) = watch::channel(Some(Arc::new(push)));
-        feed.forward(rx, feed.next_generation());
+        feed.forward(rx, feed.next_generation(), None);
         live.wait_for(|l| l.busy).await.unwrap();
         drop(tx);
         let cleared = live.wait_for(|l| !l.busy).await.unwrap().clone();
@@ -714,9 +740,9 @@ mod tests {
         let feed = Arc::new(ConvFeed::default());
         let mut live = feed.live.subscribe();
         let (tx1, rx1) = watch::channel(Some(live_push(false)));
-        feed.forward(rx1, 1);
+        feed.forward(rx1, 1, None);
         let (tx2, rx2) = watch::channel(None);
-        feed.forward(rx2, 2);
+        feed.forward(rx2, 2, None);
         tx2.send_replace(Some(live_push(true)));
         live.wait_for(|l| l.busy).await.unwrap();
         drop(tx1);

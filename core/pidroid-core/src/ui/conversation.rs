@@ -601,6 +601,16 @@ pub(crate) struct ConvHolder {
 }
 
 impl ConvHolder {
+    /// Makes the revision grow past `rev` (a holder put back after another was shown).
+    pub fn rev_after(&mut self, rev: i64) {
+        self.rev = self.rev.max(rev.saturating_add(1));
+    }
+
+    /// The revision.
+    pub fn rev(&self) -> i64 {
+        self.rev
+    }
+
     /// Drops every held entry (another conversation is shown); the revision keeps growing.
     pub fn clear(&mut self) {
         *self = Self {

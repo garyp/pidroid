@@ -178,6 +178,9 @@ pub struct App {
     boot_ms: Mutex<Option<f64>>,
     /// Serializes boots, key stores and shutdowns.
     boot_lock: tokio::sync::Mutex<()>,
+    /// Serializes [`App::open_conversation`]s: the feed's selection and the agent's change
+    /// together, in call order.
+    pub(crate) select_lock: tokio::sync::Mutex<()>,
     /// Serializes plan applications, so each report compares with the plan applied before.
     apply_lock: tokio::sync::Mutex<()>,
     /// Set while a resume runs (single flight).
@@ -212,6 +215,7 @@ impl App {
             boot_ms: Mutex::new(None),
             boot_lock: tokio::sync::Mutex::new(()),
             apply_lock: tokio::sync::Mutex::new(()),
+            select_lock: tokio::sync::Mutex::new(()),
             resuming: AtomicBool::new(false),
             unsettled: AtomicBool::new(true),
             resume_calls: AtomicU32::new(0),
@@ -515,14 +519,20 @@ impl App {
             gate.notified().await;
         }
         let t0 = Instant::now();
-        let started = Agent::start(self.cfg.agent.clone()).await;
+        // The new runtime shows the conversation the UI showed last (if it still exists).
+        let mut cfg = self.cfg.agent.clone();
+        cfg.conversation = self.submit_target();
+        let started = Agent::start(cfg).await;
         let mut inbox_changes = None;
         *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);
         let status = match started {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
-                self.feed
-                    .forward(agent.ui_window(), self.feed.next_generation());
+                self.feed.forward(
+                    agent.ui_window(),
+                    self.feed.next_generation(),
+                    agent.selected_conversation(),
+                );
                 self.feed.forward_list(agent.watch_conversations());
                 inbox_changes = Some((
                     agent.broker_changes(),

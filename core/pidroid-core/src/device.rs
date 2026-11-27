@@ -68,12 +68,10 @@ impl Device for RecordingDevice {
     }
 }
 
-/// `^[A-Za-z0-9_-]{1,64}$`: a conversation id, as the `chat:<id>` route accepts it (F9).
+/// A Durable conversation id: a decimal safe integer (the entry-id rule), which the `chat:<id>`
+/// route (F9) also accepts.
 fn valid_conversation_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    crate::ui::conversation::valid_entry_id(id)
 }
 
 /// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own
@@ -220,7 +218,7 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
             }
             if let Some(id) = string(args, "conversationId")? {
                 if !valid_conversation_id(id) {
-                    return Err("conversationId must match ^[A-Za-z0-9_-]{1,64}$".into());
+                    return Err("conversationId must be a decimal conversation id".into());
                 }
             }
             Ok(())
@@ -426,7 +424,8 @@ mod tests {
         let notify = |a: Value| validate(DeviceOp::NotifyPost, &a);
         assert!(notify(json!({"title": "PiDroi", "text": ""})).is_ok());
         assert!(notify(json!({"title": "PIDROID!", "text": ""})).is_err());
-        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_ok());
+        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "12"})).is_ok());
+        assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_err());
         assert!(notify(json!({"title": "t", "text": 1})).is_err());
         assert!(validate(DeviceOp::IntentsOpen, &json!({})).is_ok());
     }
