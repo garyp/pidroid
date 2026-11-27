@@ -30,6 +30,8 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A share chooser starts only from a resumed activity (DeviceProvider).
+        ResumedActivity.track(this)
         // No screenshots or recents thumbnails (the provider key and passphrase fields are in Flutter).
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         // Registered on every create, before STARTED, so a picker's answer reaches a recreated

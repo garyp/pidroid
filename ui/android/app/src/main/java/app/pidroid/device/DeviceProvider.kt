@@ -14,6 +14,7 @@ import androidx.core.app.ShareCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.pidroid.MainActivity
+import app.pidroid.ResumedActivity
 import app.pidroid.Routes
 import org.json.JSONException
 import org.json.JSONObject
@@ -47,11 +48,7 @@ object DeviceProvider {
     /** The request code of every content intent here; their identifiers keep them apart. */
     const val REQUEST = 2
     const val SHARE_PREFIX = "share:"
-    private const val AGENT_PREFIX = "agent:"
-    /** Rust's caps again (Global Constraints): nothing larger travels as an extra. */
-    private const val MAX_TEXT_BYTES = 100 * 1024
-    private const val MAX_TITLE_CHARS = 100
-    private const val MAX_NOTIFY_TEXT_CHARS = 1_000
+    const val AGENT_PREFIX = "agent:"
     private const val MAX_ERROR_CHARS = 500
 
     private val random = SecureRandom()
@@ -60,8 +57,8 @@ object DeviceProvider {
     fun authority(ctx: Context): String = "${ctx.packageName}.files"
 
     /**
-     * Runs [op] with [args]; [foreground] is whether the app is in the foreground
-     * (`ApprovalNotifier.foreground()`). Returns `{"shown":"activity"|"notification"}`, or
+     * Runs [op] with [args]; [foreground] is whether an activity of the app is resumed
+     * ([ResumedActivity.any], re-checked on the main thread before a start). Returns `{"shown":"activity"|"notification"}`, or
      * `{"error": message}` for a refusal Android or these checks gave.
      */
     fun call(ctx: Context, op: String, args: JSONObject, foreground: Boolean): JSONObject = try {
@@ -98,11 +95,12 @@ object DeviceProvider {
             b.setType(args.optString("mime").ifEmpty { "application/octet-stream" }).setStream(uri)
         } else {
             val text = args.getString("text")
-            require(text.toByteArray().size <= MAX_TEXT_BYTES) { "text is over 100 KB" }
+            // Rust's caps again ([DeviceLimits]): nothing larger travels as an extra.
+            require(DeviceLimits.shareTextFits(text)) { "text is over 100 KB" }
             b.setType("text/plain").setText(text)
             val title = args.optString("title")
             if (title.isNotEmpty()) {
-                require(title.length <= MAX_TITLE_CHARS) { "title is too long" }
+                require(DeviceLimits.titleFits(title)) { "title is too long" }
                 // The Sharesheet's preview title ("Send simple data", rich content previews).
                 b.intent.putExtra(Intent.EXTRA_TITLE, title)
             }
@@ -110,12 +108,15 @@ object DeviceProvider {
         return b.createChooserIntent()
     }
 
+    /**
+     * [foreground] is a hint ([ResumedActivity.any]): the chooser starts only from an activity
+     * still resumed on the main thread ([ResumedActivity.start]). When none is (the app went to
+     * the background, maybe under 700 ms ago), the share falls back to its notification, as in
+     * the background: the brief's fallback, so a share is never dropped while the tool reports it.
+     */
     private fun share(ctx: Context, args: JSONObject, foreground: Boolean): String {
+        if (foreground && ResumedActivity.start(buildShareIntent(ctx, args))) return "activity"
         val chooser = buildShareIntent(ctx, args).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (foreground) {
-            ctx.startActivity(chooser)
-            return "activity"
-        }
         checkCanPost(ctx)
         val tag = SHARE_PREFIX + randomHex()
         val what = if (args.has("realPath")) args.optString("name").ifEmpty { "a file" } else "a text"
@@ -128,9 +129,8 @@ object DeviceProvider {
         val title = args.getString("title")
         val text = args.getString("text")
         // F10, as Rust checks: the title cannot pose as PiDroid's own.
-        require(title.isNotBlank() && title.length <= MAX_TITLE_CHARS) { "bad title" }
-        require(!title.trimStart().startsWith("PiDroid", ignoreCase = true)) { "the title cannot start with PiDroid" }
-        require(text.length <= MAX_NOTIFY_TEXT_CHARS) { "text is too long" }
+        require(DeviceLimits.notifyTitleOk(title)) { "bad title (empty, too long, or starting with PiDroid)" }
+        require(DeviceLimits.notifyTextFits(text)) { "text is too long" }
         checkCanPost(ctx)
         val conversation = args.optString("conversationId")
         val route = (if (conversation.isEmpty()) null else Routes.chat(conversation)) ?: Routes.INBOX

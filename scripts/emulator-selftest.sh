@@ -102,22 +102,25 @@ trap cleanup EXIT
 "$RC" android permissions grant "$EMU" notifications --app "$PACKAGE" >&2
 
 # run.cloud sometimes answers launch-app with "API 501 ... does not support app launch yet"
-# right after create; try 4 times, 12 s apart, and fail after the last. Except for `ui` and
-# `--after-terminate`, which need the launcher start, the deep link below starts the app itself,
-# so there the last failure is only a warning (seen on every session on 2026-11-27).
+# right after create; try 4 times, 12 s apart, and fail after the last. Only that 501 is
+# downgraded to a warning, and only for suites a deep link starts (not `ui` or
+# `--after-terminate`, which need the launcher start): the deep link starts the app itself
+# (seen on every session on 2026-11-27). Any other launch failure stays fatal.
 launch() {
-  local i
+  local i out
   for i in 1 2 3 4; do
-    if "$RC" android launch-app "$EMU" "$PACKAGE" >&2; then
+    if out="$("$RC" android launch-app "$EMU" "$PACKAGE" 2>&1)"; then
+      echo "$out" >&2
       return 0
     fi
+    echo "$out" >&2
     if [ "$i" -lt 4 ]; then
       echo "launch-app failed (attempt $i of 4); retrying in 12 s" >&2
       sleep 12
     fi
   done
-  if [ "$SUITE" != ui ] && [ -z "$AFTER_TERMINATE" ]; then
-    echo "WARNING: launch-app failed 4 times; the deep link starts the app" >&2
+  if [ "$SUITE" != ui ] && [ -z "$AFTER_TERMINATE" ] && grep -q 'API 501' <<<"$out"; then
+    echo "WARNING: launch-app answered API 501 4 times; the deep link starts the app" >&2
     return 0
   fi
   echo "FAIL: launch-app failed 4 times" >&2

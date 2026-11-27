@@ -1,6 +1,7 @@
 package app.pidroid.core
 
 import android.content.Context
+import app.pidroid.ResumedActivity
 import app.pidroid.device.DeviceProvider
 import app.pidroid.html.HtmlTextClient
 import app.pidroid.html.HtmlTextReply
@@ -69,11 +70,11 @@ class HostBridge(context: Context) {
 
     /**
      * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]
-     * `share` or `notify.post` with [argsJson]; a share becomes a notification while the app is
-     * in the background. Returns `{"shown": …}` or `{"error": message}`.
+     * `share` or `notify.post` with [argsJson]; a share becomes a notification unless an
+     * activity is resumed ([ResumedActivity]). Returns `{"shown": …}` or `{"error": message}`.
      */
     fun deviceCall(op: String, argsJson: String): String =
-        DeviceProvider.call(context, op, JSONObject(argsJson), ApprovalNotifier.foreground()).toString()
+        DeviceProvider.call(context, op, JSONObject(argsJson), ResumedActivity.any()).toString()
 }
 
 /**

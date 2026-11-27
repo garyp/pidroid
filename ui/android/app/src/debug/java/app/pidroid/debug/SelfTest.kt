@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
+import app.pidroid.ResumedActivity
 import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
@@ -419,6 +420,15 @@ object SelfTest {
         DebugHooks.mock ?: throw IllegalStateException(DebugHooks.mockError ?: "the mock is not running")
 
     /** Polls [cond] every 100 ms for up to [ms]; throws naming [what] if it never holds. */
+    /** [waitFor], with [state] (read at the timeout) in the failure message. */
+    private fun waitFor(ms: Long, what: String, state: () -> String, cond: () -> Boolean) {
+        try {
+            waitFor(ms, what, cond)
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("${e.message}; showing: ${state()}")
+        }
+    }
+
     private fun waitFor(ms: Long, what: String, cond: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + ms
         while (!cond()) {
@@ -873,9 +883,21 @@ object SelfTest {
     /** The approval notifications showing now: their tags (approval ids). */
     private fun shownApprovals(ctx: Ctx): Set<String> =
         ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
-            .filter { it.notification.channelId == ApprovalNotifier.CHANNEL }
+            .filter { it.notification.channelId == ApprovalNotifier.CHANNEL && !isGroupSummary(it.notification) }
             .mapNotNull { it.tag }
+            .filter { it.startsWith("apr_") || it == ApprovalNotifier.MORE_TAG }
             .toSet()
+
+    /** Every notification of this app now, as `tag(channel)`, for failure messages. */
+    private fun shownTags(ctx: Ctx): String =
+        ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+            .joinToString { "${it.tag}(${it.notification.channelId}${if (isGroupSummary(it.notification)) ", summary" else ""})" }
+
+    /**
+     * Whether [n] is a group summary: Android's autogroup summary (tag `ranker_group`) copies a
+     * child's channel and content intent, so the helpers that list ours skip it.
+     */
+    private fun isGroupSummary(n: Notification): Boolean = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
     /**
      * `post` shows nothing while the app is in the foreground and one notification per approval
@@ -900,7 +922,7 @@ object SelfTest {
             ctx.context.getSystemService(NotificationManager::class.java).cancel("apr_bg_1", 1)
             waitFor(5_000, "apr_bg_1 gone after the swipe") { "apr_bg_1" !in shownApprovals(ctx) }
             ApprovalNotifier.post(ctx.context, json, foreground = false)
-            waitFor(5_000, "apr_bg_1 re-posted") { shownApprovals(ctx) == ids.toSet() }
+            waitFor(5_000, "apr_bg_1 re-posted", { shownTags(ctx) }) { shownApprovals(ctx) == ids.toSet() }
             val reposted = ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
                 .first { it.tag == "apr_bg_1" }.notification
             // NotificationCompat.setSilent: a member of group GROUP_KEY_SILENT that only a summary
@@ -996,9 +1018,14 @@ object SelfTest {
     /** The agent notifications showing now, by tag. */
     private fun agentNotifications(ctx: Ctx): Map<String, Notification> =
         ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
-            .filter { it.notification.channelId == DeviceProvider.CHANNEL }
+            .filter { it.notification.channelId == DeviceProvider.CHANNEL && !isGroupSummary(it.notification) }
             .mapNotNull { sbn -> sbn.tag?.let { it to sbn.notification } }
+            .filter { (tag, _) -> tag.startsWith(DeviceProvider.SHARE_PREFIX) || tag.startsWith(DeviceProvider.AGENT_PREFIX) }
             .toMap()
+
+    /** The agent notifications showing now, as `tag -> content intent`, for failure messages. */
+    private fun describeAgent(ctx: Ctx): String =
+        agentNotifications(ctx).entries.joinToString { (tag, n) -> "$tag=${n.contentIntent}" }
 
     private fun clearAgentNotifications(ctx: Ctx) {
         val nm = ctx.context.getSystemService(NotificationManager::class.java)
@@ -1006,12 +1033,12 @@ object SelfTest {
     }
 
     /** Runs [op] in the background path and returns the one agent notification it posted (tag, notification). */
-    private fun postedBy(ctx: Ctx, op: String, args: JSONObject): Pair<String, Notification> {
+    private fun postedBy(ctx: Ctx, op: String, args: JSONObject, foreground: Boolean = false): Pair<String, Notification> {
         val before = agentNotifications(ctx).keys
-        val out = DeviceProvider.call(ctx.context, op, args, foreground = false)
+        val out = DeviceProvider.call(ctx.context, op, args, foreground)
         check(out.optString("shown") == "notification") { "$op: $out" }
         var added: Map<String, Notification> = emptyMap()
-        waitFor(5_000, "the notification of $op") {
+        waitFor(5_000, "exactly one new notification of $op", { describeAgent(ctx) }) {
             added = agentNotifications(ctx).filterKeys { it !in before }
             added.size == 1
         }
@@ -1071,7 +1098,14 @@ object SelfTest {
             check(n.channelId == DeviceProvider.CHANNEL) { "channel ${n.channelId}" }
             val open = n.contentIntent
             check(open != null && open.isActivity && open.isImmutable) { "content intent $open" }
-            check(chooserPending(ctx, tag) == open) { "the content intent is not the chooser for $tag" }
+            check(chooserPending(ctx, tag) == open) {
+                "the content intent $open is not the chooser for $tag (${chooserPending(ctx, tag)}); showing: ${describeAgent(ctx)}"
+            }
+            // "Foreground" by the hint, but no app activity is resumed (the self-test activity is
+            // not one of the app's): nothing is started blind; the share falls back to its notification.
+            check(!ResumedActivity.any()) { "an app activity is resumed during the self-test" }
+            val (fallback, _) = postedBy(ctx, "share", shareArgs(file), foreground = true)
+            check(fallback.startsWith(DeviceProvider.SHARE_PREFIX)) { "fallback tag $fallback" }
         } finally {
             clearAgentNotifications(ctx)
             file.delete()
@@ -1120,8 +1154,8 @@ object SelfTest {
             check(s1.contentIntent != s2.contentIntent) { "two shares share a PendingIntent" }
             val p1 = chooserPending(ctx, t1)
             val p2 = chooserPending(ctx, t2)
-            check(p1 == s1.contentIntent) { "$t1's intent is not its own chooser" }
-            check(p2 == s2.contentIntent) { "$t2's intent is not its own chooser" }
+            check(p1 == s1.contentIntent) { "$t1's intent ${s1.contentIntent} is not its chooser $p1; showing: ${describeAgent(ctx)}" }
+            check(p2 == s2.contentIntent) { "$t2's intent ${s2.contentIntent} is not its chooser $p2; showing: ${describeAgent(ctx)}" }
         } finally {
             clearAgentNotifications(ctx)
             file.delete()
