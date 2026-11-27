@@ -1,8 +1,16 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'fake_gateway.dart';
+
+Future<void> openChat(WidgetTester tester) async {
+  await tester.tap(find.text('Chat'));
+  await tester.pump();
+}
 
 void main() {
   testWidgets('shows_status_and_error', (tester) async {
@@ -11,7 +19,7 @@ void main() {
     gateway.pushStatus(
       const UiStatus(status: 'failed', error: 'boom', service: false),
     );
-    await tester.pump();
+    await openChat(tester);
     expect(find.textContaining('PiDroid: failed'), findsOneWidget);
     expect(find.textContaining('boom'), findsOneWidget);
   });
@@ -19,12 +27,72 @@ void main() {
   testWidgets('follows_status_stream', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
     gateway.pushStatus(const UiStatus(status: 'starting', service: false));
     await tester.pump();
-    expect(find.text('PiDroid: starting'), findsOneWidget);
+    expect(find.text('Starting…'), findsOneWidget);
     gateway.pushStatus(const UiStatus(status: 'running', service: true));
     await tester.pump();
-    expect(find.text('PiDroid: running'), findsOneWidget);
-    expect(find.text('PiDroid: starting'), findsNothing);
+    expect(find.text('Starting…'), findsNothing);
+  });
+
+  testWidgets('shows_init_failure_and_resubscribes', (tester) async {
+    final gateway = FakeGateway()
+      ..detached = const UiError(
+        code: 'not_running',
+        message: "PiDroid's core did not start: keys: unwrap failed",
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    expect(find.textContaining('keys: unwrap failed'), findsOneWidget);
+    expect(find.textContaining('not initialized'), findsNothing);
+
+    // The core comes up: the next resume resubscribes.
+    gateway
+      ..detached = null
+      ..current = const UiStatus(status: 'starting', service: false);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(find.text('Starting…'), findsOneWidget);
+    expect(find.textContaining('keys: unwrap failed'), findsNothing);
+    gateway.pushStatus(const UiStatus(status: 'missing_key', service: false));
+    await tester.pump();
+    expect(find.text('PiDroid: missing_key'), findsOneWidget);
+  });
+
+  testWidgets('inbox_badge_counts_approvals', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.inboxController.add(
+      UiInbox(
+        approvals: [
+          for (final id in ['a1', 'a2'])
+            UiApproval(
+              id: id,
+              taskId: 't',
+              tool: 'write',
+              capability: 'fs:/files:write',
+              fields: const [],
+              description: 'd',
+              createdMs: 0,
+              onceAllowed: true,
+            ),
+        ],
+        notices: const [],
+      ),
+    );
+    await tester.pump();
+    expect(find.text('2'), findsOneWidget);
+  });
+
+  testWidgets('settings_has_no_composer', (tester) async {
+    await tester.pumpWidget(
+      PidroidApp(gateway: FakeGateway(), host: FakeHost()),
+    );
+    expect(find.byTooltip('Send'), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    expect(find.byTooltip('Send'), findsNothing);
   });
 }

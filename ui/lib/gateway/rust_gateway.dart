@@ -1,5 +1,5 @@
 import '../src/rust/ui/api.dart' as api;
-import '../src/rust/ui/api.dart' show UiStatus, UiSubmit, UiError;
+import '../src/rust/ui/api.dart' show UiStatus, UiSubmit;
 import '../src/rust/ui/api/approval.dart' as approval;
 import '../src/rust/ui/api/types.dart';
 import 'gateway.dart';
@@ -7,13 +7,7 @@ import 'gateway.dart';
 /// The [Gateway] onto the Rust core through flutter_rust_bridge: one line per method.
 class RustGateway implements Gateway {
   @override
-  UiStatus? statusNow() {
-    try {
-      return api.uiStatus();
-    } on UiError {
-      return null;
-    }
-  }
+  UiStatus statusNow() => api.uiStatus();
 
   @override
   Stream<UiStatus> status() => api.watchStatus();

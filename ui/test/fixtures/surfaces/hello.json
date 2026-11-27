@@ -1,0 +1,10 @@
+{
+  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [
+    {"id": "root", "component": "Card", "child": "col"},
+    {"id": "col", "component": "Column", "children": ["title", "body"]},
+    {"id": "title", "component": "Text", "text": "Hello from PiDroid"},
+    {"id": "body", "component": "Text", "text": {"@path": "/greeting"}}
+  ],
+  "data": {"greeting": "Pinned surfaces render from storage."}
+}

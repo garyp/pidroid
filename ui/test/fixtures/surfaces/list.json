@@ -1,0 +1,10 @@
+{
+  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [
+    {"id": "root", "component": "Column", "children": ["title", "items"]},
+    {"id": "title", "component": "Text", "text": "Groceries"},
+    {"id": "items", "component": "List", "children": {"componentId": "item", "path": "/items"}},
+    {"id": "item", "component": "Text", "text": {"@path": "name"}}
+  ],
+  "data": {"items": [{"name": "Milk"}, {"name": "Eggs"}]}
+}

@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import 'gateway/rust_gateway.dart';
+import 'home/surface_view.dart';
 import 'host.dart';
 import 'shell.dart';
 import 'src/rust/frb_generated.dart';
@@ -10,5 +11,7 @@ Future<void> main() async {
   // Opens libpidroid_core.so, which the process already loaded: it attaches to the App the
   // JNI init installed.
   await RustLib.init();
+  // A surface that throws while it builds replaces only its own tile.
+  ErrorWidget.builder = surfaceErrorWidgetBuilder(ErrorWidget.builder);
   runApp(PidroidApp(gateway: RustGateway(), host: ChannelHost()));
 }

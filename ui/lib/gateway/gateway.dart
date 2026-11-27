@@ -4,8 +4,11 @@ import '../src/rust/ui/api/types.dart';
 /// Everything the UI asks of the Rust core. The DTOs are frb's classes. [RustGateway] is the
 /// real one; widget tests use a fake.
 abstract interface class Gateway {
-  /// The status now; `null` when the core is not initialized.
-  UiStatus? statusNow();
+  /// The status now. Throws [UiError] (`not_running`, with the init failure's reason)
+  /// while no core is attached.
+  UiStatus statusNow();
+
+  /// The status, then each change; fails like [statusNow] while no core is attached.
   Stream<UiStatus> status();
   Stream<UiConversation> conversation();
   Stream<UiLive> live();

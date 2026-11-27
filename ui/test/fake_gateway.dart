@@ -23,6 +23,9 @@ class FakeGateway implements Gateway {
   final calls = <String>[];
 
   UiStatus? current;
+
+  /// When set, the core is not attached: [statusNow] throws it and [status] fails with it.
+  UiError? detached;
   bool nextLoadEarlier = false;
   UiSubmit nextSubmit = UiSubmit.answered;
   String nextPinId = 'srf_0000000000000000';
@@ -47,10 +50,16 @@ class FakeGateway implements Gateway {
   }
 
   @override
-  UiStatus? statusNow() => current;
+  UiStatus statusNow() {
+    if (detached case final e?) throw e;
+    return current ?? const UiStatus(status: 'starting', service: false);
+  }
 
   @override
-  Stream<UiStatus> status() => statusController.stream;
+  Stream<UiStatus> status() {
+    if (detached case final e?) return Stream.error(e);
+    return statusController.stream;
+  }
 
   @override
   Stream<UiConversation> conversation() => conversationController.stream;

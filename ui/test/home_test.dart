@@ -1,0 +1,182 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/home/home_page.dart';
+import 'package:pidroid/home/surface_view.dart';
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
+import 'surfaces.dart';
+
+const _broken = "This surface can't be shown.";
+
+Future<void> pumpHome(
+  WidgetTester tester,
+  FakeGateway gateway,
+  List<UiSurface> surfaces,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(colorSchemeSeed: Colors.indigo),
+      home: Scaffold(body: HomePage(gateway: gateway)),
+    ),
+  );
+  gateway.homeController.add(surfaces);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('empty_home_text', (tester) async {
+    await pumpHome(tester, FakeGateway(), []);
+    expect(
+      find.text(
+        'Nothing pinned yet. Surfaces you pin from a conversation show up here.',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('renders_pinned_in_order', (tester) async {
+    final gateway = FakeGateway();
+    await pumpHome(tester, gateway, [
+      fixtureSurface('hello'),
+      fixtureSurface('list'),
+    ]);
+    final hello = find.text('Hello from PiDroid');
+    final groceries = find.text('Groceries');
+    expect(hello, findsOneWidget);
+    expect(groceries, findsOneWidget);
+    expect(find.text('Pinned surfaces render from storage.'), findsOneWidget);
+    expect(find.text('Milk'), findsOneWidget);
+    expect(find.text('Eggs'), findsOneWidget);
+    expect(
+      tester.getTopLeft(hello).dy,
+      lessThan(tester.getTopLeft(groceries).dy),
+    );
+    expect(find.byType(AgentContentFrame), findsNWidgets(2));
+
+    // The golden: hello.json alone.
+    tester.view.physicalSize = const Size(400, 400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    gateway.homeController.add([fixtureSurface('hello')]);
+    await tester.pumpAndSettle();
+    await expectLater(
+      find.byType(HomePage),
+      matchesGoldenFile('goldens/home_hello.png'),
+    );
+  });
+
+  testWidgets('broken_surface_is_isolated', (tester) async {
+    final gateway = FakeGateway();
+    await pumpHome(tester, gateway, [
+      fixtureSurface('hello'),
+      fixtureSurface('broken'),
+      fixtureSurface('list'),
+    ]);
+    expect(find.text(_broken), findsOneWidget);
+    expect(find.text('Hello from PiDroid'), findsOneWidget);
+    expect(find.text('Groceries'), findsOneWidget);
+    expect(find.text('Milk'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['unpinSurface(srf_broken)']);
+  });
+
+  testWidgets('dangling_child_is_broken', (tester) async {
+    // A child id that does not exist, with every component known.
+    final surface = UiSurface(
+      id: 'srf_dangling',
+      catalogId: fixtureSurface('hello').catalogId,
+      componentsJson:
+          '[{"id":"root","component":"Column","children":["gone"]}]',
+      dataJson: '{}',
+    );
+    await pumpHome(tester, FakeGateway(), [surface]);
+    expect(find.text(_broken), findsOneWidget);
+  });
+
+  testWidgets('malformed_json_is_broken', (tester) async {
+    final surface = UiSurface(
+      id: 'srf_bad',
+      catalogId: fixtureSurface('hello').catalogId,
+      componentsJson: '[{"id":',
+      dataJson: '{}',
+    );
+    await pumpHome(tester, FakeGateway(), [surface, fixtureSurface('hello')]);
+    expect(find.text(_broken), findsOneWidget);
+    expect(find.text('Hello from PiDroid'), findsOneWidget);
+  });
+
+  testWidgets('build_error_is_isolated', (tester) async {
+    // A builder that throws, caught through the app's ErrorWidget.builder scope.
+    final previous = ErrorWidget.builder;
+    ErrorWidget.builder = surfaceErrorWidgetBuilder(previous);
+    try {
+      var removed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SurfaceErrorScope(
+                  onRemove: () => removed++,
+                  child: Builder(builder: (_) => throw StateError('boom')),
+                ),
+                const Text('still here'),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isStateError);
+      await tester.pump();
+      expect(find.text(_broken), findsOneWidget);
+      expect(find.text('still here'), findsOneWidget);
+      await tester.tap(find.text('Remove'));
+      expect(removed, 1);
+    } finally {
+      ErrorWidget.builder = previous;
+    }
+  });
+
+  testWidgets('remove_from_home_menu', (tester) async {
+    final gateway = FakeGateway();
+    await pumpHome(tester, gateway, [fixtureSurface('hello')]);
+    await tester.tap(find.byTooltip('Surface options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove from Home'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['unpinSurface(srf_hello)']);
+  });
+
+  testWidgets('surface_cannot_pose_as_trusted', (tester) async {
+    final gateway = FakeGateway();
+    await pumpHome(tester, gateway, [fixtureSurface('fake_approval')]);
+    final asks = find.text('PiDroid asks');
+    expect(asks, findsOneWidget);
+    expect(
+      find.ancestor(of: asks, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    // Task 7 adds: no TrustedFrame ancestor.
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('composer_submits_and_switches', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('submit(hello)'));
+    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(bar.selectedIndex, 2);
+  });
+}

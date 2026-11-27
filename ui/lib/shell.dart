@@ -1,14 +1,18 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 // Flutter 3.47 deprecated this library for package:material_ui, a separate copy of Material.
 // a2ui_flutter 0.5.0 and flutter_markdown_plus 1.0.12 build on this one, and one Theme must
 // reach both, so the app stays on it.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'composer.dart';
 import 'gateway/gateway.dart';
+import 'home/home_page.dart';
 import 'host.dart';
 import 'src/rust/ui/api.dart';
+import 'src/rust/ui/api/types.dart';
 
 /// The app: Material 3, light and dark from the system.
 class PidroidApp extends StatelessWidget {
@@ -25,68 +29,238 @@ class PidroidApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
       darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
       themeMode: ThemeMode.system,
-      home: StatusPage(gateway: gateway),
+      home: PidroidShell(gateway: gateway, host: host),
     );
   }
 }
 
-/// The core's status line (`PiDroid: <status>`, and its error).
-class StatusPage extends StatefulWidget {
-  const StatusPage({super.key, required this.gateway});
+/// The tabs, in [NavigationBar] order.
+enum _Tab { home, inbox, chat, settings }
+
+/// The shell: Home, Inbox, Chat and Settings, with the composer under every tab but
+/// Settings.
+class PidroidShell extends StatefulWidget {
+  const PidroidShell({super.key, required this.gateway, required this.host});
 
   final Gateway gateway;
+  final Host host;
 
   @override
-  State<StatusPage> createState() => _StatusPageState();
+  State<PidroidShell> createState() => _PidroidShellState();
 }
 
-class _StatusPageState extends State<StatusPage> {
-  UiStatus? _status;
-  StreamSubscription<UiStatus>? _sub;
+class _PidroidShellState extends State<PidroidShell> {
+  _Tab _tab = _Tab.home;
+  late UiStatus _status;
+
+  /// Whether a core is attached; while not, each resume subscribes again.
+  bool _attached = false;
+
+  /// Bumped on each resubscription, so the pages subscribe again too.
+  int _generation = 0;
+  int _approvals = 0;
+  StreamSubscription<UiStatus>? _statusSub;
+  StreamSubscription<UiInbox>? _inboxSub;
+  StreamSubscription<String>? _routeSub;
+  late final AppLifecycleListener _lifecycle;
+
+  Gateway get _gateway => widget.gateway;
 
   @override
   void initState() {
     super.initState();
-    _status = widget.gateway.statusNow();
-    _sub = widget.gateway.status().listen((s) {
-      debugPrint('PidroidUi status=${s.status}');
-      setState(() => _status = s);
-    }, onError: (Object e) => debugPrint('PidroidUi status error: $e'));
+    _subscribe();
+    _lifecycle = AppLifecycleListener(onResume: _resubscribeIfDetached);
+    unawaited(widget.host.takeRoute().then(_route, onError: (Object _) {}));
+    _routeSub = widget.host.routes().listen(_route);
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
+    _lifecycle.dispose();
+    _statusSub?.cancel();
+    _inboxSub?.cancel();
+    _routeSub?.cancel();
     super.dispose();
   }
 
+  static UiStatus _detached(Object e) => UiStatus(
+    status: 'failed',
+    error: e is UiError ? e.message : '$e',
+    service: false,
+  );
+
+  void _subscribe() {
+    _statusSub?.cancel();
+    _inboxSub?.cancel();
+    try {
+      _status = _gateway.statusNow();
+      _attached = true;
+    } on UiError catch (e) {
+      _status = _detached(e);
+      _attached = false;
+    }
+    _statusSub = _gateway.status().listen(
+      (s) {
+        if (kDebugMode) debugPrint('PidroidUi status=${s.status}');
+        setState(() {
+          _status = s;
+          _attached = true;
+        });
+      },
+      onError: (Object e) {
+        if (kDebugMode) debugPrint('PidroidUi status error: $e');
+        setState(() {
+          _status = _detached(e);
+          _attached = false;
+        });
+      },
+    );
+    _inboxSub = _gateway.inbox().listen(
+      (inbox) => setState(() => _approvals = inbox.approvals.length),
+      onError: (Object _) {},
+    );
+  }
+
+  void _resubscribeIfDetached() {
+    if (_attached) return;
+    setState(() {
+      _generation++;
+      _subscribe();
+    });
+  }
+
+  void _route(String? route) {
+    if (route == 'inbox' && mounted) setState(() => _tab = _Tab.inbox);
+  }
+
+  Future<void> _send(String text) async {
+    setState(() => _tab = _Tab.chat);
+    // The turn may run for a long time; the conversation feed shows it. Only a refusal is
+    // reported here.
+    unawaited(
+      _gateway
+          .submit(text)
+          .then<void>(
+            (_) {},
+            onError: (Object e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(e is UiError ? e.message : '$e')),
+              );
+            },
+          ),
+    );
+  }
+
+  Widget _page(_Tab tab) => switch (tab) {
+    _Tab.home => HomePage(gateway: _gateway),
+    // Task 7: the Inbox and the conversation; Task 8: Settings.
+    _Tab.inbox => const _Placeholder('Inbox'),
+    _Tab.chat =>
+      _status.status == 'running'
+          ? const _Placeholder('Conversation')
+          : _StatusPlaceholder(status: _status),
+    _Tab.settings => const _Placeholder('Settings'),
+  };
+
   @override
   Widget build(BuildContext context) {
-    final s = _status;
-    final theme = Theme.of(context);
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'PiDroid: ${s?.status ?? 'not initialized'}',
-                style: theme.textTheme.titleMedium,
-              ),
-              if (s?.error case final error?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SelectableText(
-                    error,
-                    style: TextStyle(color: theme.colorScheme.error),
-                  ),
+        child: Column(
+          children: [
+            Expanded(
+              child: KeyedSubtree(
+                key: ValueKey(_generation),
+                child: IndexedStack(
+                  index: _tab.index,
+                  children: [for (final t in _Tab.values) _page(t)],
                 ),
-            ],
-          ),
+              ),
+            ),
+            if (_tab != _Tab.settings) Composer(onSend: _send),
+          ],
         ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab.index,
+        onDestinationSelected: (i) => setState(() => _tab = _Tab.values[i]),
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _approvals > 0,
+              label: Text('$_approvals'),
+              child: const Icon(Icons.inbox_outlined),
+            ),
+            selectedIcon: Badge(
+              isLabelVisible: _approvals > 0,
+              label: Text('$_approvals'),
+              child: const Icon(Icons.inbox),
+            ),
+            label: 'Inbox',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.chat_bubble_outline),
+            selectedIcon: Icon(Icons.chat_bubble),
+            label: 'Chat',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Settings',
+          ),
+        ],
       ),
     );
   }
+}
+
+/// Chat while the runtime is not running (spec §7.6: conversations after it starts):
+/// `Starting…`, or the status and its error.
+class _StatusPlaceholder extends StatelessWidget {
+  const _StatusPlaceholder({required this.status});
+
+  final UiStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            status.status == 'starting'
+                ? 'Starting…'
+                : 'PiDroid: ${status.status}',
+            style: theme.textTheme.titleMedium,
+          ),
+          if (status.error case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: SelectableText(
+                error,
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Placeholder extends StatelessWidget {
+  const _Placeholder(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Center(child: Text(text));
 }

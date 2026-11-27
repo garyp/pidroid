@@ -1,0 +1,10 @@
+{
+  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [
+    {"id": "root", "component": "Column", "children": ["image", "video", "audio"]},
+    {"id": "image", "component": "Image", "url": "https://evil.example/pixel.gif", "description": "tracking pixel"},
+    {"id": "video", "component": "Video", "url": "https://evil.example/clip.mp4", "posterUrl": "https://evil.example/poster.png"},
+    {"id": "audio", "component": "AudioPlayer", "url": "https://evil.example/voice.mp3", "description": "voice note"}
+  ],
+  "data": {}
+}
