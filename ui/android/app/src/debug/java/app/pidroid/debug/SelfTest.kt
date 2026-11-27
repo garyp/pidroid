@@ -45,6 +45,8 @@ import kotlin.concurrent.thread
  */
 object SelfTest {
     private const val TAG = "PidroidTest"
+    /** `Notification.FLAG_SILENT` (`@hide`, API 36): the system's mark of a silent notification. */
+    private const val FLAG_SILENT = 0x00020000
     /** The self-tests' own Keystore alias (Q1); the app's `pidroid-secrets-wrap-v1` is never touched. */
     private const val PROBE_ALIAS = "pidroid-selftest-wrap"
     /** The dummy provider key of every self-test; never a real key. */
@@ -862,13 +864,14 @@ object SelfTest {
             waitFor(5_000, "apr_bg_1 re-posted") { shownApprovals(ctx) == ids.toSet() }
             val reposted = ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
                 .first { it.tag == "apr_bg_1" }.notification
-            // NotificationCompat.setSilent: a member of its silent group that only a summary
-            // (never posted) may alert for.
-            check(
-                reposted.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY &&
-                    reposted.group == NotificationCompat.GROUP_KEY_SILENT,
-            ) {
-                "the re-post alerts again (group ${reposted.group}, alert ${reposted.groupAlertBehavior})"
+            // NotificationCompat.setSilent: a member of group GROUP_KEY_SILENT that only a summary
+            // (never posted) may alert for. Android 16 recognizes that group when posting
+            // (AOSP android16-release Notification.fixSilentGroup, called by
+            // NotificationManagerService): it clears the group and sets its hidden FLAG_SILENT.
+            val silentGroup = reposted.group == NotificationCompat.GROUP_KEY_SILENT ||
+                (reposted.group == null && (reposted.flags and FLAG_SILENT) != 0)
+            check(reposted.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY && silentGroup) {
+                "the re-post alerts again (group ${reposted.group}, flags ${reposted.flags}, alert ${reposted.groupAlertBehavior})"
             }
             val first = ApprovalNotifier.build(ctx.context, approvalJson("apr_x"))
             check(first.groupAlertBehavior == Notification.GROUP_ALERT_ALL && first.group == null) { "a first post is silent" }
