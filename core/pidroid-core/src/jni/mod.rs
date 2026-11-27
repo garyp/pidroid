@@ -100,11 +100,14 @@ fn no_core_json(error: Option<&str>) -> String {
     .to_string()
 }
 
-/// `{"dataDir","paused","mockOrigin"?}`.
+/// `{"dataDir","cacheDir","paused","mockOrigin"?}`.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct InitConfig {
     data_dir: PathBuf,
+    /// The app's cache directory: Kotlin stages attachments and shared files in its
+    /// `attachments-staging/` (F3).
+    cache_dir: PathBuf,
     paused: bool,
     mock_origin: Option<String>,
 }
@@ -171,7 +174,12 @@ fn init(
         agent.retry_base_delay_ms = Some(100);
     }
     let paused = cfg.paused;
-    let app = App::new(AppConfig::new(agent, bridge.clone()));
+    let mut app_cfg = AppConfig::new(agent, bridge.clone());
+    app_cfg.attachments_staging = Some(
+        cfg.cache_dir
+            .join(crate::ui::attachments::STAGING_DIR),
+    );
+    let app = App::new(app_cfg);
     // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).
     crate::ui::api::attach(app.clone(), rt.handle().clone());
     let starting = app.clone();
@@ -311,6 +319,34 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
                 Ok(SubmitOutcome::Answered) => json!({ "outcome": "answered" }).to_string(),
                 Ok(SubmitOutcome::Parked) => json!({ "outcome": "parked" }).to_string(),
                 Err(e) => error_json(e),
+            }
+        }))
+    })
+}
+
+/// `String importAttachment(String kind, String name, String src)`: [`App::import_attachment`]
+/// (share-in: `kind` `shared`, the staged file `src`, the provider's display name `name`).
+/// `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
+/// deletes `src`. Blocks.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_importAttachment<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    kind: JString<'caller>,
+    name: JString<'caller>,
+    src: JString<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |env| {
+        let kind = kind.try_to_string(env)?;
+        let name = name.try_to_string(env)?;
+        let src = PathBuf::from(src.try_to_string(env)?);
+        Ok(with_core(|core| {
+            match core
+                .rt
+                .block_on(core.app.import_attachment(&kind, &name, &src))
+            {
+                Ok(path) => json!({ "path": path }).to_string(),
+                Err(e) => app_error_json(&e),
             }
         }))
     })

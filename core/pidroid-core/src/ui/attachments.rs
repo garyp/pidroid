@@ -1,0 +1,311 @@
+//! Attachments and share-in (plan 1d Task 11): files Kotlin staged from other apps'
+//! `content://` URIs move into `/inbox/attachments/` or `/inbox/shared/`, under a sanitized name
+//! (Review Focus 2), and a submission names them by VFS path.
+//!
+//! F3: the source must be a regular file directly inside the staging directory Kotlin copies
+//! into (`<cache>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
+//! can name nothing else. Kotlin names staging files itself (`File.createTempFile("att", …)`,
+//! P0-3: never the provider's display name), which travels only as `name` and is cleaned by
+//! [`safe_name`].
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Component, Path, PathBuf};
+
+use time::OffsetDateTime;
+use unicode_general_category::{get_general_category, GeneralCategory};
+
+use crate::app::AppError;
+use crate::broker::Clock;
+
+/// Largest file one import takes (Global Constraints "Attachment import").
+pub const MAX_IMPORT_BYTES: u64 = 64 << 20;
+/// Most attachments of one submission.
+pub const MAX_ATTACHMENTS: usize = 8;
+/// Longest imported name, in UTF-8 bytes.
+pub const MAX_NAME_BYTES: usize = 120;
+/// The staging directory's name inside the app's cache directory.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub const STAGING_DIR: &str = "attachments-staging";
+
+/// Where an import lands: `/inbox/attachments/` (picked in the composer) or `/inbox/shared/`
+/// (shared in from another app).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    Attachments,
+    Shared,
+}
+
+impl ImportKind {
+    pub fn parse(kind: &str) -> Result<Self, AppError> {
+        match kind {
+            "attachments" => Ok(Self::Attachments),
+            "shared" => Ok(Self::Shared),
+            _ => Err(AppError::Invalid(format!(
+                "attachment kind {:?} is not attachments or shared",
+                kind.chars().take(32).collect::<String>()
+            ))),
+        }
+    }
+
+    fn dir(self) -> &'static str {
+        match self {
+            Self::Attachments => "attachments",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+/// `name`'s last path segment, made safe for the inbox: NUL, control, format (`Cf`: bidi
+/// overrides, zero-width characters) and line/paragraph separators dropped; leading dots
+/// dropped (no hidden files, no `.` or `..`); cut to [`MAX_NAME_BYTES`] at a character
+/// boundary; `"file"` when nothing is left.
+pub(crate) fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let kept: String = last
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                get_general_category(c),
+                GeneralCategory::Control
+                    | GeneralCategory::Format
+                    | GeneralCategory::LineSeparator
+                    | GeneralCategory::ParagraphSeparator
+                    | GeneralCategory::Surrogate
+            )
+        })
+        .collect();
+    let kept = kept.trim_start_matches('.');
+    let mut end = kept.len().min(MAX_NAME_BYTES);
+    while !kept.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = &kept[..end];
+    if cut.is_empty() {
+        "file".to_string()
+    } else {
+        cut.to_string()
+    }
+}
+
+/// `yyyymmdd-hhmmss-<4 random hex>`, in local time.
+fn stamp(clock: &dyn Clock) -> Result<String, AppError> {
+    let now = clock.now_ms();
+    let secs =
+        i64::try_from(now / 1000).unwrap_or(i64::MAX) + i64::from(clock.local_offset_secs(now));
+    let t = OffsetDateTime::from_unix_timestamp(secs).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+    let mut r = [0u8; 2];
+    getrandom::fill(&mut r).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
+    Ok(format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}-{:02x}{:02x}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second(),
+        r[0],
+        r[1]
+    ))
+}
+
+fn io_err(what: &str, e: io::Error) -> AppError {
+    AppError::Io(format!("{what}: {e}"))
+}
+
+/// Opens `src`, which must be a regular file directly inside `staging` (F3), with
+/// `O_NOFOLLOW` (a symlink fails to open) and `O_NONBLOCK` (a FIFO never blocks the open).
+fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metadata), AppError> {
+    let invalid = |why: &str| AppError::Invalid(format!("not a staged file: {why}"));
+    let mut comps = src.components();
+    let name = match comps.next_back() {
+        Some(Component::Normal(n)) => n,
+        _ => return Err(invalid("no file name")),
+    };
+    if comps.as_path() != staging
+        || src
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || name.is_empty()
+    {
+        return Err(invalid("outside the staging directory"));
+    }
+    let dir = fs::symlink_metadata(staging).map_err(|_| invalid("no staging directory"))?;
+    if !dir.is_dir() {
+        return Err(invalid("the staging directory is not a directory"));
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(src)
+        .map_err(|_| invalid("cannot be opened (missing, or a link)"))?;
+    let meta = file.metadata().map_err(|e| io_err("staged file", e))?;
+    if !meta.is_file() {
+        return Err(invalid("not a regular file"));
+    }
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(AppError::Invalid(format!(
+            "the file is {} bytes; attachments are limited to {MAX_IMPORT_BYTES}",
+            meta.len()
+        )));
+    }
+    Ok((file, meta))
+}
+
+/// Moves staged `src` (F3: directly inside `staging`) into
+/// `<vfs_root>/inbox/<kind>/<stamp>/<safe name>` and returns its VFS path. Renames when
+/// source and target share a filesystem, else copies from the opened source and then deletes
+/// it. A refused `src` is left where it is (the caller deletes it).
+pub(crate) fn import(
+    vfs_root: &Path,
+    staging: &Path,
+    clock: &dyn Clock,
+    kind: ImportKind,
+    name: &str,
+    src: &Path,
+) -> Result<String, AppError> {
+    let (mut file, meta) = open_staged(staging, src)?;
+    let name = safe_name(name);
+    let kind_dir = vfs_root.join("inbox").join(kind.dir());
+    fs::create_dir_all(&kind_dir).map_err(|e| io_err("inbox", e))?;
+    // A fresh directory per import, so equal names never meet.
+    let (stamp, dir) = loop {
+        let s = stamp(clock)?;
+        let d = kind_dir.join(&s);
+        match fs::create_dir(&d) {
+            Ok(()) => break (s, d),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_err("inbox", e)),
+        }
+    };
+    let target = dir.join(&name);
+    let placed = match fs::rename(src, &target) {
+        // The same file that was checked (a swap after the open would show here).
+        Ok(()) => match fs::symlink_metadata(&target) {
+            Ok(m) if m.is_file() && m.dev() == meta.dev() && m.ino() == meta.ino() => Ok(()),
+            _ => {
+                let _ = fs::remove_file(&target);
+                Err(AppError::Invalid(
+                    "not a staged file: it changed while it was imported".into(),
+                ))
+            }
+        },
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_delete(&mut file, src, &target),
+        Err(e) => Err(io_err("import", e)),
+    };
+    if let Err(e) = placed {
+        let _ = fs::remove_dir(&dir);
+        return Err(e);
+    }
+    Ok(format!("/inbox/{}/{stamp}/{name}", kind.dir()))
+}
+
+fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(), AppError> {
+    let res = (|| -> io::Result<()> {
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(target)?;
+        // At most the cap and one byte more: a file that grew is refused.
+        let n = io::copy(&mut io::Read::take(&mut *file, MAX_IMPORT_BYTES + 1), &mut out)?;
+        if n > MAX_IMPORT_BYTES {
+            return Err(io::Error::other("the file grew past the limit"));
+        }
+        out.sync_all()
+    })();
+    match res {
+        Ok(()) => {
+            let _ = fs::remove_file(src);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = fs::remove_file(target);
+            Err(io_err("import", e))
+        }
+    }
+}
+
+/// Checks a submission's attachments: at most [`MAX_ATTACHMENTS`], each
+/// `/inbox/attachments/<stamp>/<name>` or `/inbox/shared/<stamp>/<name>` naming an existing
+/// regular file (not a link) under `vfs_root`.
+pub(crate) fn check_attachments(vfs_root: &Path, paths: &[String]) -> Result<(), AppError> {
+    if paths.len() > MAX_ATTACHMENTS {
+        return Err(AppError::LimitExceeded(format!(
+            "{} attachments; at most {MAX_ATTACHMENTS} per message",
+            paths.len()
+        )));
+    }
+    for p in paths {
+        let shown = p.chars().take(200).collect::<String>();
+        let bad = || AppError::Invalid(format!("{shown:?} is not an attachment in /inbox"));
+        let segs: Vec<&str> = p.split('/').collect();
+        let ok_shape = segs.len() == 5
+            && segs[0].is_empty()
+            && segs[1] == "inbox"
+            && (segs[2] == "attachments" || segs[2] == "shared")
+            && segs[3..]
+                .iter()
+                .all(|s| !s.is_empty() && *s != "." && *s != ".." && !s.contains(['\0', '\\']));
+        if !ok_shape {
+            return Err(bad());
+        }
+        let on_disk = vfs_root.join(&p[1..]);
+        match fs::symlink_metadata(&on_disk) {
+            Ok(m) if m.is_file() => {}
+            _ => {
+                return Err(AppError::Invalid(format!(
+                    "{shown:?} does not exist (or is not a file)"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(safe_name("../../policy/policy.db"), "policy.db");
+        assert_eq!(safe_name("a\u{202E}gpj.exe"), "agpj.exe");
+        assert_eq!(safe_name(""), "file");
+        assert_eq!(safe_name(".hidden"), "hidden");
+        assert_eq!(safe_name(".."), "file");
+        assert_eq!(safe_name("dir\\x.txt"), "x.txt");
+        assert_eq!(safe_name("a\0b\nc\u{2028}d"), "abcd");
+        let emoji = "😀".repeat(75); // 300 bytes
+        let cut = safe_name(&emoji);
+        assert_eq!(cut.len(), 120);
+        assert!(cut.chars().all(|c| c == '😀'));
+        assert_eq!(safe_name(&format!("é{}", "x".repeat(200))).len(), 120);
+    }
+
+    #[test]
+    fn attachment_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("inbox/shared/s1")).unwrap();
+        fs::write(root.join("inbox/shared/s1/a.txt"), "x").unwrap();
+        assert!(check_attachments(root, &["/inbox/shared/s1/a.txt".into()]).is_ok());
+        for bad in [
+            "/files/x",
+            "/inbox/../files/x",
+            "/inbox/shared/s1/../s1/a.txt",
+            "/inbox/shared/s1/missing",
+            "/inbox/shared/s1",
+            "inbox/shared/s1/a.txt",
+            "/inbox/other/s1/a.txt",
+        ] {
+            assert!(
+                matches!(check_attachments(root, &[bad.into()]), Err(AppError::Invalid(_))),
+                "{bad}"
+            );
+        }
+        let nine = vec!["/inbox/shared/s1/a.txt".to_string(); 9];
+        assert!(matches!(check_attachments(root, &nine), Err(AppError::LimitExceeded(_))));
+    }
+}

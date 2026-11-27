@@ -92,7 +92,8 @@ impl From<AppError> for UiError {
             AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
             AppError::Invalid(_)
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
-            AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_)) => "limit",
+            AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
+            | AppError::LimitExceeded(_) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             _ => "failed",
         };
@@ -326,13 +327,26 @@ pub async fn load_earlier() -> Result<bool, UiError> {
     run(|app| async move { app.load_earlier().await }).await
 }
 
-/// Submits composer text and waits until it is answered or parks.
-pub async fn submit(text: String) -> Result<UiSubmit, UiError> {
-    let out = run(|app| async move { app.submit_text(&text).await }).await?;
+/// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
+/// most 8) and waits until it is answered or parks.
+pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmit, UiError> {
+    let out = run(|app| async move { app.submit_text(&text, attachments).await }).await?;
     Ok(match out {
         SubmitOutcome::Answered => UiSubmit::Answered,
         SubmitOutcome::Parked => UiSubmit::Parked,
     })
+}
+
+/// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
+/// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` or
+/// `shared`. Returns its VFS path, which [`submit`] takes. A refusal moves nothing: the caller
+/// deletes `src`.
+pub async fn import_attachment(kind: String, name: String, src: String) -> Result<String, UiError> {
+    run(|app| async move {
+        app.import_attachment(&kind, &name, std::path::Path::new(&src))
+            .await
+    })
+    .await
 }
 
 /// Stores the provider key (booting the agent when it is not running).

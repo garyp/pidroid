@@ -126,7 +126,7 @@ async fn render_ui_turn() {
     let server = server(RENDER_UI).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let outcome = within("submit", app.submit_text("show a login form"))
+    let outcome = within("submit", app.submit_text("show a login form", vec![]))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -154,7 +154,7 @@ async fn render_ui_too_large_is_error() {
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let outcome = within("submit", app.submit_text("show a big text"))
+    let outcome = within("submit", app.submit_text("show a big text", vec![]))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -195,7 +195,7 @@ async fn update_surface_data_refreshes_pin() {
         })
         .await
         .unwrap();
-    let outcome = within("submit", app.submit_text("refresh the weather"))
+    let outcome = within("submit", app.submit_text("refresh the weather", vec![]))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);

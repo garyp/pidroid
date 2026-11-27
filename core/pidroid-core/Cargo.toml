@@ -68,6 +68,8 @@ walkdir = { workspace = true }
 form_urlencoded = { workspace = true }
 # The type of a shared file, from its name (pidroid:device `share`).
 mime_guess = { workspace = true }
+# image_prepare: decodes, orients, scales and re-encodes images for the model (images.rs).
+image = { workspace = true }
 time = { workspace = true }
 flutter_rust_bridge = { workspace = true }
 
@@ -213,4 +215,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "conversations"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "attachments"
 required-features = ["test-hooks"]

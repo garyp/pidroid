@@ -106,7 +106,23 @@ class FakeGateway implements Gateway {
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
 
   @override
-  Future<UiSubmit> submit(String text) => _call('submit($text)', nextSubmit);
+  Future<UiSubmit> submit(String text, {List<String> attachments = const []}) =>
+      _call(
+        attachments.isEmpty
+            ? 'submit($text)'
+            : 'submit($text, ${attachments.join(', ')})',
+        nextSubmit,
+      );
+
+  /// What [importAttachment] answers (a fresh `/inbox/<kind>/s/<name>` path when null).
+  String? nextImportPath;
+
+  @override
+  Future<String> importAttachment(String kind, String name, String path) =>
+      _call(
+        'importAttachment($kind, $name, $path)',
+        nextImportPath ?? '/inbox/$kind/s/$name',
+      );
 
   @override
   Future<UiStatus> setProviderKey(String key) => _call(

@@ -80,7 +80,9 @@ async fn turn_appears_in_feed() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let outcome = within("submit", app.submit_text("hi")).await.unwrap();
+    let outcome = within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     let mut conv = app.watch_conversation();
     let want = [
@@ -114,7 +116,9 @@ async fn tool_row_joined() {
     })
     .await
     .unwrap();
-    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    let outcome = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     let mut conv = app.watch_conversation();
     let c = until("three items", &mut conv, |c| c.items.len() == 3).await;
@@ -143,7 +147,9 @@ async fn parked_slot_carries_task() {
     let server = server(TOOL_WRITE).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    let outcome = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     let pending = app.pending_approvals().await.unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
@@ -168,7 +174,7 @@ async fn earlier_pages_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let first = running(dir.path(), &server, None).await;
     for n in 1..=3 {
-        let outcome = within("submit", first.submit_text(&format!("turn {n}")))
+        let outcome = within("submit", first.submit_text(&format!("turn {n}"), vec![]))
             .await
             .unwrap();
         assert_eq!(outcome, SubmitOutcome::Answered);
@@ -206,7 +212,9 @@ async fn oversized_push_refused() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    within("submit", app.submit_text("hi")).await.unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
     let mut conv = app.watch_conversation();
     let before = until("the turn", &mut conv, |c| c.items.len() == 2).await;
     let entries: Vec<_> = (0..201)
@@ -234,7 +242,9 @@ async fn live_only_push_keeps_window() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    within("submit", app.submit_text("hi")).await.unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
     let mut conv = app.watch_conversation();
     until("the turn", &mut conv, |c| c.items.len() == 2).await;
     let entries = json!([

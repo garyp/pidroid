@@ -96,7 +96,9 @@ async fn one_approval(app: &App) -> Arc<UiInbox> {
 
 /// Parks the tool-write fixture's call and returns its approval's id.
 async fn park(app: &App) -> String {
-    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    let outcome = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     one_approval(app).await.approvals[0].id.clone()
 }
@@ -118,7 +120,9 @@ async fn inbox_shows_pending_then_clears() {
     let server = server(TOOL_WRITE).await;
     let dir = tempfile::tempdir().unwrap();
     let (app, _p) = running(dir.path(), &server).await;
-    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    let outcome = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     let inbox = one_approval(&app).await;
     let a = &inbox.approvals[0];

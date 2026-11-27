@@ -55,6 +55,8 @@ walkdir = "=2.5.1"
 form_urlencoded = "=1.2.3"
 # No `rev-mappings`: only extension -> type is used.
 mime_guess = { version = "=2.0.5", default-features = false }
+# image_prepare (images.rs): pure-Rust decoders for the formats providers take, plus BMP; no rayon.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 time = { version = "=0.3.55", default-features = false }
 clap = { version = "=4.6.10", features = ["derive"] }
 rpassword = "=7.5.5"
@@ -85,4 +87,17 @@ opt-level = 3
 [profile.dev.package.markup5ever]
 opt-level = 3
 [profile.dev.package.tendril]
+opt-level = 3
+
+# image_prepare decodes, scales and re-encodes photos of up to 50 MP; unoptimised, a 12 MP
+# photo takes many seconds, so the attachment tests would crawl.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.image-webp]
 opt-level = 3

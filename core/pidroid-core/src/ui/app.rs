@@ -22,6 +22,7 @@ use crate::ui::api::types::{
 use crate::ui::conversation::{
     live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
+use crate::ui::attachments;
 use crate::ui::inbox::{approval_view, grant_view, notice_view};
 
 /// Most audit rows [`App::activity`] returns.
@@ -432,16 +433,56 @@ impl App {
         self.feed.lock().target().cloned()
     }
 
-    /// Submits text from the composer to the conversation shown, under a fresh request id
-    /// (`"ui_"` and 16 random hex digits), and waits until it is answered or parks.
-    pub async fn submit_text(&self, text: &str) -> Result<SubmitOutcome, AppError> {
+    /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
+    /// returned: each under `/inbox/attachments/` or `/inbox/shared/`, existing, at most 8), to
+    /// the conversation shown, under a fresh request id (`"ui_"` and 16 random hex digits), and
+    /// waits until it is answered or parks. A refused attachment submits nothing.
+    pub async fn submit_text(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+    ) -> Result<SubmitOutcome, AppError> {
+        attachments::check_attachments(&self.vfs_root(), &attachments)?;
         let mut b = [0u8; 8];
         getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
         let id = b.iter().fold(String::from("ui_"), |mut s, b| {
             s.push_str(&format!("{b:02x}"));
             s
         });
-        self.submit(text, &id).await
+        self.submit_with(text, &id, &attachments).await
+    }
+
+    /// `<data>/vfs`.
+    fn vfs_root(&self) -> std::path::PathBuf {
+        self.cfg.agent.data_dir.join("vfs")
+    }
+
+    /// Moves `src` into `/inbox/<kind>/<stamp>/<safe name>` and returns that VFS path; `kind`
+    /// is `attachments` (picked in the composer) or `shared` (shared in from another app), and
+    /// `name` the provider's display name, sanitized here (Review Focus 2). F3: `src` must be a
+    /// regular, non-symlink file directly inside [`AppConfig::attachments_staging`] (opened
+    /// with `O_NOFOLLOW`), at most 64 MiB; anything else is [`AppError::Invalid`] and moves
+    /// nothing (the caller deletes its staged file). Needs no running agent.
+    ///
+    /// [`AppConfig::attachments_staging`]: crate::app::AppConfig::attachments_staging
+    pub async fn import_attachment(
+        &self,
+        kind: &str,
+        name: &str,
+        src: &std::path::Path,
+    ) -> Result<String, AppError> {
+        let kind = attachments::ImportKind::parse(kind)?;
+        let Some(staging) = self.cfg.attachments_staging.clone() else {
+            return Err(AppError::Invalid("no staging directory".into()));
+        };
+        let vfs_root = self.vfs_root();
+        let clock = self.cfg.agent.clock.clone();
+        let (name, src) = (name.to_owned(), src.to_owned());
+        tokio::task::spawn_blocking(move || {
+            attachments::import(&vfs_root, &staging, clock.as_ref(), kind, &name, &src)
+        })
+        .await
+        .map_err(|e| AppError::Io(format!("import: {e}")))?
     }
 }
 

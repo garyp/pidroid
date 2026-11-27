@@ -108,7 +108,7 @@ async fn new_conversation_listed_and_titled() {
 
     let id = within("new", app.new_conversation()).await.unwrap();
     assert_ne!(id, ROOT);
-    let out = within("submit", app.submit_text("Plan the trip\nmore")).await;
+    let out = within("submit", app.submit_text("Plan the trip\nmore", vec![])).await;
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
     let l = until("titled", &mut list, |l| {
         row(l, &id).is_some_and(|r| r.title == "Plan the trip")
@@ -120,7 +120,9 @@ async fn new_conversation_listed_and_titled() {
     within("open root", app.open_conversation(ROOT))
         .await
         .unwrap();
-    within("submit", app.submit_text("hi")).await.unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
     let l = until("root titled", &mut list, |l| {
         row(l, ROOT).is_some_and(|r| r.title == "hi")
     })
@@ -136,13 +138,17 @@ async fn submit_goes_to_selected() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let mut conv = app.watch_conversation();
-    within("submit A", app.submit_text("in A")).await.unwrap();
+    within("submit A", app.submit_text("in A", vec![]))
+        .await
+        .unwrap();
     until("A's turn", &mut conv, |c| kinds_texts(c) == turn("in A")).await;
 
     let b = within("new", app.new_conversation()).await.unwrap();
     let c = until("B empty", &mut conv, |c| c.conversation_id == b).await;
     assert!(c.items.is_empty(), "{c:?}");
-    within("submit B", app.submit_text("in B")).await.unwrap();
+    within("submit B", app.submit_text("in B", vec![]))
+        .await
+        .unwrap();
     until("B's turn", &mut conv, |c| kinds_texts(c) == turn("in B")).await;
     assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
 
@@ -193,7 +199,7 @@ async fn stale_push_after_switch_ignored() {
     let app = running(dir.path(), &server, None).await;
     let mut live = app.watch_live();
     let app2 = app.clone();
-    let turn_a = tokio::spawn(async move { app2.submit_text("in A").await });
+    let turn_a = tokio::spawn(async move { app2.submit_text("in A", vec![]).await });
     until("A busy", &mut live, |l| l.busy).await;
 
     // Every value the conversation shows from here on.
@@ -283,7 +289,9 @@ async fn list_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let first = running(dir.path(), &server, None).await;
     let b = within("new", first.new_conversation()).await.unwrap();
-    within("submit", first.submit_text("Trip")).await.unwrap();
+    within("submit", first.submit_text("Trip", vec![]))
+        .await
+        .unwrap();
     within(
         "pin",
         first.set_conversation_meta(ROOT, Some("Root".into()), Some(true)),
@@ -311,7 +319,9 @@ async fn fork_is_listed_task_owned_is_not() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     // The write call parks on its approval: a live task to own a conversation.
-    let out = within("submit", app.submit_text("write it")).await.unwrap();
+    let out = within("submit", app.submit_text("write it", vec![]))
+        .await
+        .unwrap();
     assert_eq!(out, SubmitOutcome::Parked);
     let call = |export: &'static str| {
         let app = app.clone();
@@ -356,7 +366,7 @@ async fn meta_and_admission_atomic() {
     app.with_agent(async |a| a.debug_fail_storage_commits(1))
         .await
         .unwrap();
-    let res = within("submit", app.submit_text("Doomed title")).await;
+    let res = within("submit", app.submit_text("Doomed title", vec![])).await;
     assert!(res.is_err(), "{res:?}");
     // The failure is counted, then storage recovers (a new runtime over the same database).
     within("recovery", async {
@@ -402,17 +412,19 @@ async fn submit_answered_while_other_parked() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    let out = within("submit B", app.submit_text("write it"))
+    let out = within("submit B", app.submit_text("write it", vec![]))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Parked);
     assert_eq!(app.pending_approvals().await.unwrap().len(), 1);
     within("open A", app.open_conversation(ROOT)).await.unwrap();
-    let out = within("submit A", app.submit_text("hello")).await.unwrap();
+    let out = within("submit A", app.submit_text("hello", vec![]))
+        .await
+        .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
     // B is still parked, and a second input to it queues behind the park.
     within("open B", app.open_conversation(&b)).await.unwrap();
-    let out = within("submit B again", app.submit_text("and more"))
+    let out = within("submit B again", app.submit_text("and more", vec![]))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Parked);
@@ -425,12 +437,12 @@ async fn load_earlier_pages_selected() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let first = running(dir.path(), &server, None).await;
-    within("root turn", first.submit_text("root turn"))
+    within("root turn", first.submit_text("root turn", vec![]))
         .await
         .unwrap();
     let b = within("new", first.new_conversation()).await.unwrap();
     for n in 1..=3 {
-        within("submit", first.submit_text(&format!("turn {n}")))
+        within("submit", first.submit_text(&format!("turn {n}"), vec![]))
             .await
             .unwrap();
     }
@@ -465,9 +477,12 @@ async fn title_stripped() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    within("submit", app.submit_text("Hi\u{202E}there\nsecond line"))
-        .await
-        .unwrap();
+    within(
+        "submit",
+        app.submit_text("Hi\u{202E}there\nsecond line", vec![]),
+    )
+    .await
+    .unwrap();
     let mut list = app.watch_conversations();
     until("titled", &mut list, |l| {
         row(l, &b).is_some_and(|r| r.title == "Hithere")
@@ -551,7 +566,7 @@ async fn overlapping_opens_then_restart() {
         .await
         .unwrap();
     took.unwrap();
-    let out = within("submit", app.submit_text("after restart"))
+    let out = within("submit", app.submit_text("after restart", vec![]))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
@@ -573,7 +588,7 @@ async fn failed_open_keeps_loaded_pages() {
     let dir = tempfile::tempdir().unwrap();
     let first = running(dir.path(), &server, None).await;
     for n in 1..=3 {
-        within("submit", first.submit_text(&format!("turn {n}")))
+        within("submit", first.submit_text(&format!("turn {n}"), vec![]))
             .await
             .unwrap();
     }
@@ -604,11 +619,13 @@ async fn selection_survives_agent_restart() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    within("submit B", app.submit_text("in B")).await.unwrap();
+    within("submit B", app.submit_text("in B", vec![]))
+        .await
+        .unwrap();
     within("open root", app.open_conversation(ROOT))
         .await
         .unwrap();
-    within("submit root", app.submit_text("in root"))
+    within("submit root", app.submit_text("in root", vec![]))
         .await
         .unwrap();
     within("open B", app.open_conversation(&b)).await.unwrap();
@@ -617,7 +634,9 @@ async fn selection_survives_agent_restart() {
     let mut conv = app.watch_conversation();
     let v = until("B again", &mut conv, |v| kinds_texts(v) == turn("in B")).await;
     assert_eq!(v.conversation_id, b);
-    within("submit", app.submit_text("more")).await.unwrap();
+    within("submit", app.submit_text("more", vec![]))
+        .await
+        .unwrap();
     assert_eq!(transcript_of(&app, &b).await.len(), 4);
     within("shutdown", app.shutdown()).await.unwrap();
 }

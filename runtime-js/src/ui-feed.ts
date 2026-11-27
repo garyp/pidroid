@@ -54,6 +54,12 @@ export type FeedSlot = {
 export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[] };
 
 const USER = "pi.user";
+/**
+ * A user input with attachments (plan 1d Task 11, `builtins/attachments`): placed as this entry kind with
+ * `data.attachments`; its model message is the user message (text with the attachments' path lines and notes, then the
+ * fitted images), shown as a user entry.
+ */
+const USER_INPUT = "pidroid.user-input";
 const ASSISTANT = "pi.assistant";
 const TOOL_RESULT = "pi.tool-result";
 
@@ -146,8 +152,9 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   const m = e.model?.[0];
   if (!m) return undefined;
   const cut = new Cut();
-  if (e.kind === USER && m.role === "user") {
-    const text = cut.text(joinText(m.content, true));
+  if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
+    // With attachments, the text's path lines name every image, so the image blocks are not marked again.
+    const text = cut.text(joinText(m.content, e.kind === USER));
     return { id: String(e.id), role: "user", text, ...cut.field };
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {
@@ -228,7 +235,7 @@ export function isParked(live: Readonly<LiveState> | undefined): boolean {
   return parked;
 }
 
-const MESSAGE_KINDS = new Set([USER, ASSISTANT, TOOL_RESULT]);
+const MESSAGE_KINDS = new Set([USER, USER_INPUT, ASSISTANT, TOOL_RESULT]);
 
 /** Whether `e` shapes to a feed entry. */
 function isMessage(e: EntryRecord): boolean {

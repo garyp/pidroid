@@ -244,6 +244,10 @@ pub struct AgentConfig {
     /// 50 to 100).
     #[cfg(feature = "test-hooks")]
     pub debug_ui_window_min: Option<u32>,
+    /// Test-only: the runtime also installs its debug tools (`debug_image`: a VFS image file
+    /// as an unfitted image block, for the `fit-images` extension's test).
+    #[cfg(feature = "test-hooks")]
+    pub debug_tools: bool,
     /// Test-only: host -> address pairs the egress's SSRF resolver answers instead of a real
     /// lookup ([`EgressConfig::dns_overrides`]), so a test can point a name at a private
     /// address.
@@ -278,6 +282,8 @@ impl AgentConfig {
             debug_boot_from_source: false,
             #[cfg(feature = "test-hooks")]
             debug_ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            debug_tools: false,
             #[cfg(feature = "test-hooks")]
             debug_dns_overrides: Vec::new(),
         }
@@ -420,6 +426,8 @@ struct Settings {
     ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
     /// The UI feed's window minimum; `None` keeps Durable's default.
     ui_window_min: Option<u32>,
+    /// Test-only ([`AgentConfig::debug_tools`]): the runtime installs its debug tools.
+    debug_tools: bool,
     /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
     /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
     conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
@@ -538,6 +546,10 @@ impl Agent {
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
             ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            debug_tools: cfg.debug_tools,
+            #[cfg(not(feature = "test-hooks"))]
+            debug_tools: false,
             shared: cfg.shared,
             html_text: cfg.html_text,
             device: cfg.device,
@@ -779,9 +791,25 @@ impl Agent {
         request_id: &str,
         conversation: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_with(text, request_id, conversation, &[]).await
+    }
+
+    /// [`Agent::submit`] with `attachments`: VFS paths under `/inbox` the runtime turns into
+    /// image blocks (fitted by `image_prepare`) or path lines (plan 1d Task 11). The caller
+    /// checks them ([`crate::app::App::submit_text`]); the runtime reads them through the VFS.
+    pub async fn submit_with(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+    ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         let v = self
-            .call("submit", json!([text, request_id, conversation]))
+            .call(
+                "submit",
+                json!([text, request_id, conversation, attachments]),
+            )
             .await?;
         match v["status"].as_str() {
             Some("answered") => Ok(SubmitOutcome::Answered),
@@ -1204,6 +1232,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
     host.extend(crate::html_text::host_fns(settings.html_text.clone()));
+    host.extend(crate::images::host_fns());
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),
@@ -1245,6 +1274,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let provider = settings.provider.clone();
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
+    let debug_tools = settings.debug_tools;
     let selected = settings
         .selected
         .lock()
@@ -1296,6 +1326,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         }
         if let Some(min) = ui_window_min {
             cfg["uiWindowMin"] = json!(min);
+        }
+        if debug_tools {
+            cfg["debugTools"] = json!(true);
         }
         if let Some(id) = selected {
             cfg["conversationId"] = json!(id);

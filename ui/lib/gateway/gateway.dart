@@ -32,7 +32,17 @@ abstract interface class Gateway {
   Stream<UiInbox> inbox();
   Stream<List<UiSurface>> home();
   Future<bool> loadEarlier();
-  Future<UiSubmit> submit(String text);
+
+  /// Submits [text] with [attachments] (paths [importAttachment] returned, at most 8) to the
+  /// conversation shown. Throws [UiError] (`invalid`: an attachment is not in `/inbox`;
+  /// `limit`: more than 8).
+  Future<UiSubmit> submit(String text, {List<String> attachments = const []});
+
+  /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/…` under [name], sanitized
+  /// by Rust ([kind]: `attachments` for the composer's picker, `shared` for share-in);
+  /// returns its VFS path for [submit]. Throws [UiError] (`invalid`: not a staged file, over
+  /// 64 MiB); the staged file is then left for the host to delete.
+  Future<String> importAttachment(String kind, String name, String path);
   Future<UiStatus> setProviderKey(String key);
 
   /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`

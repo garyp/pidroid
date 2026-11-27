@@ -1,0 +1,511 @@
+//! Attachments and share-in (plan 1d Task 11): files Kotlin staged move into `/inbox` under a
+//! sanitized name (Review Focus 2) and only from the staging directory (F3); a submission's
+//! images reach the model fitted by pi-durable's `fitImage` through the host processor
+//! (`image_prepare`), other files as path lines; `read` and every tool result fit images too
+//! (`createReadTool({ images })`, `createFitImagesExtension`).
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use common::test_config;
+use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
+use pidroid_core::agent::{AgentConfig, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::{ScriptedServer, Step};
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+
+/// A fixture as one `Chunk` per SSE event, then `End`.
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+/// One Anthropic SSE answer that calls `tool` with `input`.
+fn tool_call_sse(tool: &str, input: &Value) -> String {
+    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+    [
+        ev(
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+        ),
+        ev(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
+        ),
+        ev(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
+        ),
+        ev(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        ev(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+        ),
+        ev("message_stop", json!({"type":"message_stop"})),
+    ]
+    .concat()
+}
+
+/// The model: `first` (a tool call) if given, then the hello fixture for every request.
+async fn model(first: Option<(&str, Value)>) -> ScriptedServer {
+    let mut scripts: Vec<Vec<Step>> = first
+        .iter()
+        .map(|(tool, input)| script(&tool_call_sse(tool, input)))
+        .collect();
+    scripts.extend((0..4).map(|_| script(HELLO)));
+    ScriptedServer::start(vec![("/v1/messages", scripts)]).await
+}
+
+async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
+}
+
+/// `<dir>/data` and `<dir>/cache/attachments-staging`.
+struct Dirs {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    staging: PathBuf,
+}
+
+fn dirs() -> Dirs {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let staging = tmp.path().join("cache/attachments-staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    Dirs {
+        _tmp: tmp,
+        data,
+        staging,
+    }
+}
+
+fn app_with(d: &Dirs, agent: AgentConfig) -> Arc<App> {
+    let mut cfg = AppConfig::new(agent, RecordingPlatform::new());
+    cfg.attachments_staging = Some(d.staging.clone());
+    App::new(cfg)
+}
+
+async fn started(d: &Dirs, server: &ScriptedServer, debug_tools: bool) -> Arc<App> {
+    let mut agent = test_config(&d.data, &server.origin());
+    agent.debug_tools = debug_tools;
+    let app = app_with(d, agent);
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// Stages `bytes` as Kotlin does: a generated name directly inside the staging directory.
+fn stage(d: &Dirs, bytes: &[u8]) -> PathBuf {
+    let f = tempfile::Builder::new()
+        .prefix("att")
+        .tempfile_in(&d.staging)
+        .unwrap();
+    let (_, path) = f.keep().unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Every file and directory under `root`, relative.
+fn tree(root: &Path) -> BTreeSet<PathBuf> {
+    walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|e| e.path().strip_prefix(root).unwrap().to_path_buf())
+        .collect()
+}
+
+fn jpeg(w: u32, h: u32) -> Vec<u8> {
+    let img = RgbImage::from_fn(w, h, |x, y| Rgb([(x % 256) as u8, (y % 256) as u8, 128]));
+    let mut out = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)
+        .unwrap();
+    out
+}
+
+fn png_of(img: RgbImage) -> Vec<u8> {
+    let mut out = Vec::new();
+    DynamicImage::ImageRgb8(img)
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+/// A noisy PNG: it hardly compresses.
+fn noisy_png(w: u32, h: u32) -> Vec<u8> {
+    let mut s: u32 = 0x9E37_79B9;
+    png_of(RgbImage::from_fn(w, h, |_, _| {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        Rgb([s as u8, (s >> 8) as u8, (s >> 16) as u8])
+    }))
+}
+
+fn body(server: &ScriptedServer, i: usize) -> Value {
+    serde_json::from_slice(&server.requests()[i].body).unwrap()
+}
+
+/// The content blocks of request `i`'s last user message.
+fn last_user_content(server: &ScriptedServer, i: usize) -> Vec<Value> {
+    let b = body(server, i);
+    let user = b["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .unwrap()
+        .clone();
+    match &user["content"] {
+        Value::Array(a) => a.clone(),
+        Value::String(s) => vec![json!({"type": "text", "text": s})],
+        other => panic!("content {other}"),
+    }
+}
+
+/// `(media type, decoded image)` of an Anthropic image block.
+fn image_of(block: &Value) -> (String, DynamicImage) {
+    let src = &block["source"];
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(src["data"].as_str().unwrap())
+        .unwrap();
+    (
+        src["media_type"].as_str().unwrap().to_string(),
+        image::load_from_memory(&data).unwrap(),
+    )
+}
+
+fn text_of(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .map(|b| b["text"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn images_in(blocks: &[Value]) -> Vec<&Value> {
+    blocks.iter().filter(|b| b["type"] == "image").collect()
+}
+
+#[tokio::test]
+async fn import_sanitizes_names() {
+    let d = dirs();
+    let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
+    std::fs::create_dir_all(d.data.join("policy")).unwrap();
+    std::fs::write(d.data.join("policy/policy.db"), "secret").unwrap();
+    let before = tree(&d.data);
+    let emoji = "😀".repeat(75);
+    let cases: [(&str, &str); 5] = [
+        ("../../policy/policy.db", "policy.db"),
+        ("a\u{202E}gpj.exe", "agpj.exe"),
+        (&emoji, ""),
+        ("", "file"),
+        (".hidden", "hidden"),
+    ];
+    for (name, want) in cases {
+        let src = stage(&d, b"content");
+        let path = within("import", app.import_attachment("attachments", name, &src))
+            .await
+            .unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        let segs: Vec<&str> = path.split('/').collect();
+        assert_eq!(&segs[..3], ["", "inbox", "attachments"], "{path}");
+        assert_eq!(segs.len(), 5, "{path}");
+        let stamp = segs[3];
+        assert!(
+            stamp.len() == 20 && stamp.as_bytes()[8] == b'-' && stamp.as_bytes()[15] == b'-',
+            "stamp {stamp}"
+        );
+        let landed = segs[4];
+        if want.is_empty() {
+            assert!(landed.len() <= 120 && !landed.is_empty(), "{landed}");
+            assert!(landed.chars().all(|c| c == '😀'));
+        } else {
+            assert_eq!(landed, want);
+        }
+        let on_disk = d.data.join("vfs").join(&path[1..]);
+        assert_eq!(std::fs::read(&on_disk).unwrap(), b"content");
+        assert!(!src.exists(), "the staged file moved");
+    }
+    // Nothing outside vfs/inbox/attachments changed (the policy file included).
+    let added: Vec<PathBuf> = tree(&d.data).difference(&before).cloned().collect();
+    assert!(!added.is_empty());
+    for p in &added {
+        assert!(
+            p.starts_with("vfs/inbox/attachments")
+                || p == Path::new("vfs")
+                || p == Path::new("vfs/inbox"),
+            "written outside the inbox: {p:?}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(d.data.join("policy/policy.db")).unwrap(),
+        b"secret"
+    );
+    // `shared` lands in /inbox/shared; another kind is refused.
+    let src = stage(&d, b"x");
+    let path = app
+        .import_attachment("shared", "n.txt", &src)
+        .await
+        .unwrap();
+    assert!(
+        path.starts_with("/inbox/shared/") && path.ends_with("/n.txt"),
+        "{path}"
+    );
+    let src = stage(&d, b"x");
+    assert!(matches!(
+        app.import_attachment("files", "n.txt", &src).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(src.exists());
+}
+
+#[tokio::test]
+async fn image_reaches_model_fitted() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let src = stage(&d, &jpeg(4000, 3000));
+    let path = app
+        .import_attachment("attachments", "IMG_0001.jpg", &src)
+        .await
+        .unwrap();
+    let out = within(
+        "submit",
+        app.submit_text("what is this", vec![path.clone()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let blocks = last_user_content(&server, 0);
+    let images = images_in(&blocks);
+    assert_eq!(images.len(), 1, "{blocks:?}");
+    let (mime, img) = image_of(images[0]);
+    assert_eq!(mime, "image/jpeg");
+    let (w, h) = img.dimensions();
+    assert!(w <= 2000 && h <= 1500, "{w}x{h}");
+    let text = text_of(&blocks);
+    assert!(text.starts_with("what is this\n"), "{text}");
+    assert!(
+        text.contains("Resized from 4000x3000 to 2000x1500. Multiply coordinates by 2.00 to map them to the original."),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("Attached image: {path} (")),
+        "{text}"
+    );
+    assert!(path.starts_with("/inbox/attachments/"));
+    // The feed shows the input (a `pidroid.user-input` entry) as a user entry, its path lines
+    // naming the attachment.
+    let mut rx = app.watch_conversation();
+    let user = within("feed", async {
+        loop {
+            let snap = rx.borrow_and_update().clone();
+            if let Some(i) = snap
+                .items
+                .iter()
+                .find(|i| i.text.starts_with("what is this"))
+            {
+                return i.clone();
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(
+        user.text.contains("Attached image: /inbox/attachments/"),
+        "{}",
+        user.text
+    );
+}
+
+#[tokio::test]
+async fn damaged_image_omitted() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let png = png_of(RgbImage::from_pixel(64, 64, Rgb([1, 2, 3])));
+    let src = stage(&d, &png[..png.len() / 2]);
+    let path = app
+        .import_attachment("attachments", "broken.png", &src)
+        .await
+        .unwrap();
+    within("submit", app.submit_text("see", vec![path.clone()]))
+        .await
+        .unwrap();
+    let blocks = last_user_content(&server, 0);
+    assert!(images_in(&blocks).is_empty(), "{blocks:?}");
+    let text = text_of(&blocks);
+    assert!(
+        text.contains("An image (image/png) cannot be prepared for the model and was left out."),
+        "{text}"
+    );
+    assert!(text.contains(&format!("Attached file: {path} (")), "{text}");
+}
+
+#[tokio::test]
+async fn file_is_a_path_line() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let src = stage(&d, b"%PDF-1.7\n% a report\n");
+    let path = app
+        .import_attachment("shared", "report.pdf", &src)
+        .await
+        .unwrap();
+    within("submit", app.submit_text("summarize", vec![path.clone()]))
+        .await
+        .unwrap();
+    let blocks = last_user_content(&server, 0);
+    assert!(images_in(&blocks).is_empty());
+    assert_eq!(
+        text_of(&blocks),
+        format!("summarize\nAttached file: {path} (20 bytes)")
+    );
+}
+
+/// The image blocks of request `i`'s tool result.
+fn tool_result_images(server: &ScriptedServer, i: usize) -> Vec<Value> {
+    let blocks = last_user_content(server, i);
+    let result = blocks
+        .iter()
+        .find(|b| b["type"] == "tool_result")
+        .unwrap_or_else(|| panic!("no tool result in {blocks:?}"));
+    result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "image")
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn read_tool_shrinks_large_image() {
+    let d = dirs();
+    let server = model(Some(("read", json!({"path": "/files/big.png"})))).await;
+    let app = started(&d, &server, false).await;
+    let png = noisy_png(1300, 1300);
+    assert!(png.len() > 5_000_000, "{} bytes", png.len());
+    std::fs::write(d.data.join("vfs/files/big.png"), &png).unwrap();
+    within("submit", app.submit_text("look at big.png", vec![]))
+        .await
+        .unwrap();
+    let images = tool_result_images(&server, 1);
+    assert_eq!(images.len(), 1);
+    let data = images[0]["source"]["data"].as_str().unwrap();
+    assert!(data.len() <= 4_718_592, "{} bytes of base64", data.len());
+    let (mime, img) = image_of(&images[0]);
+    assert_eq!(mime, "image/jpeg");
+    assert!(img.width() <= 2000 && img.height() <= 2000);
+}
+
+#[tokio::test]
+async fn tool_results_fitted() {
+    let d = dirs();
+    let server = model(Some(("debug_image", json!({"path": "/files/shot.png"})))).await;
+    let app = started(&d, &server, true).await;
+    std::fs::write(
+        d.data.join("vfs/files/shot.png"),
+        png_of(RgbImage::from_pixel(3000, 3000, Rgb([10, 200, 30]))),
+    )
+    .unwrap();
+    within("submit", app.submit_text("take a screenshot", vec![]))
+        .await
+        .unwrap();
+    let images = tool_result_images(&server, 1);
+    assert_eq!(images.len(), 1);
+    let (mime, img) = image_of(&images[0]);
+    assert_eq!(mime, "image/png");
+    assert_eq!(img.dimensions(), (2000, 2000));
+}
+
+#[tokio::test]
+async fn bad_attachment_paths_refused() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    std::fs::write(d.data.join("vfs/files/x"), "x").unwrap();
+    let src = stage(&d, b"ok");
+    let good = app
+        .import_attachment("shared", "ok.txt", &src)
+        .await
+        .unwrap();
+    for bad in [
+        "/files/x".to_string(),
+        "/inbox/../files/x".to_string(),
+        format!("{good}-missing"),
+    ] {
+        let res = within("submit", app.submit_text("hi", vec![bad.clone()])).await;
+        assert!(matches!(res, Err(AppError::Invalid(_))), "{bad}: {res:?}");
+    }
+    let res = within("submit", app.submit_text("hi", vec![good.clone(); 9])).await;
+    assert!(matches!(res, Err(AppError::LimitExceeded(_))), "{res:?}");
+    assert!(server.requests().is_empty(), "nothing was submitted");
+}
+
+#[tokio::test]
+async fn oversize_import_refused() {
+    let d = dirs();
+    let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
+    let src = stage(&d, b"");
+    std::fs::File::options()
+        .write(true)
+        .open(&src)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let res = app.import_attachment("attachments", "big.bin", &src).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    assert!(src.exists(), "left for the caller to delete");
+    assert!(
+        !d.data.join("vfs/inbox/attachments").exists()
+            || tree(&d.data.join("vfs/inbox/attachments")).len() <= 1
+    );
+}
+
+#[tokio::test]
+async fn import_refuses_outside_staging() {
+    let d = dirs();
+    let app = app_with(&d, test_config(&d.data, "http://127.0.0.1:9"));
+    std::fs::create_dir_all(d.data.join("db")).unwrap();
+    let harness_db = d.data.join("db/harness.db");
+    std::fs::write(&harness_db, "db").unwrap();
+    let link = d.staging.join("att-link");
+    std::os::unix::fs::symlink(&harness_db, &link).unwrap();
+    std::fs::create_dir_all(d.staging.join("sub")).unwrap();
+    let nested = d.staging.join("sub/att1");
+    std::fs::write(&nested, "nested").unwrap();
+    let dotted = d.staging.join("sub/../att2");
+    std::fs::write(d.staging.join("att2"), "dotted").unwrap();
+    for src in [&harness_db, &link, &nested, &dotted, &d.staging] {
+        let res = app.import_attachment("shared", "x", src).await;
+        assert!(matches!(res, Err(AppError::Invalid(_))), "{src:?}: {res:?}");
+    }
+    assert_eq!(std::fs::read(&harness_db).unwrap(), b"db");
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(nested.exists() && d.staging.join("att2").exists());
+    let inbox = d.data.join("vfs/inbox/shared");
+    assert!(!inbox.exists() || tree(&inbox).len() <= 1, "nothing moved");
+}

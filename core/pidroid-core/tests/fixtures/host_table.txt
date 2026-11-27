@@ -6,6 +6,7 @@ fetch_abort
 fetch_open
 fetch_read
 html_text
+image_prepare
 sql_all
 sql_begin
 sql_close

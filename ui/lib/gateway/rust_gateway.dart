@@ -41,7 +41,12 @@ class RustGateway implements Gateway {
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override
-  Future<UiSubmit> submit(String text) => api.submit(text: text);
+  Future<UiSubmit> submit(String text, {List<String> attachments = const []}) =>
+      api.submit(text: text, attachments: attachments);
+
+  @override
+  Future<String> importAttachment(String kind, String name, String path) =>
+      api.importAttachment(kind: kind, name: name, src: path);
 
   @override
   Future<UiStatus> setProviderKey(String key) => api.setProviderKey(key: key);

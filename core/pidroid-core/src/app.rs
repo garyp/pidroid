@@ -68,6 +68,10 @@ pub struct AppConfig {
     /// How often the plan is applied again while it runs the service (renewing the wakelock
     /// and moving the heartbeat alarm).
     pub tick: Duration,
+    /// Where Kotlin stages attachments and shared files (`<cache>/attachments-staging`, F3):
+    /// [`App::import_attachment`] takes files directly inside it and nothing else. `None` (the
+    /// default) refuses every import.
+    pub attachments_staging: Option<std::path::PathBuf>,
     /// Test-only: each boot waits for this gate before [`Agent::start`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
@@ -80,6 +84,7 @@ impl AppConfig {
             agent,
             platform,
             tick: TICK,
+            attachments_staging: None,
             #[cfg(feature = "test-hooks")]
             debug_boot_gate: None,
         }
@@ -136,6 +141,9 @@ pub enum AppError {
     /// A file of the user's configuration could not be read or written.
     #[error("io: {0}")]
     Io(String),
+    /// An argument from the UI is over a cap (too many attachments).
+    #[error("LimitExceeded: {0}")]
+    LimitExceeded(String),
 }
 
 impl AppError {
@@ -330,11 +338,21 @@ impl App {
     /// [`App::open_conversation`] asked for; root before any push) and waits until it is
     /// answered or that conversation parks.
     pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
+        self.submit_with(text, request_id, &[]).await
+    }
+
+    /// [`App::submit`] with `attachments` (VFS paths, checked by the caller).
+    pub(crate) async fn submit_with(
+        &self,
+        text: &str,
+        request_id: &str,
+        attachments: &[String],
+    ) -> Result<SubmitOutcome, AppError> {
         let target = self.submit_target();
         let slot = self.agent.read().await;
         Ok(self
             .running(&slot)?
-            .submit(text, request_id, target.as_deref())
+            .submit_with(text, request_id, target.as_deref(), attachments)
             .await?)
     }
 

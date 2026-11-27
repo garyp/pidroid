@@ -61,9 +61,27 @@ Future<void> setConversationMeta({
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
-/// Submits composer text and waits until it is answered or parks.
-Future<UiSubmit> submit({required String text}) =>
-    RustLib.instance.api.crateUiApiSubmit(text: text);
+/// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
+/// most 8) and waits until it is answered or parks.
+Future<UiSubmit> submit({
+  required String text,
+  required List<String> attachments,
+}) =>
+    RustLib.instance.api.crateUiApiSubmit(text: text, attachments: attachments);
+
+/// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
+/// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` or
+/// `shared`. Returns its VFS path, which [`submit`] takes. A refusal moves nothing: the caller
+/// deletes `src`.
+Future<String> importAttachment({
+  required String kind,
+  required String name,
+  required String src,
+}) => RustLib.instance.api.crateUiApiImportAttachment(
+  kind: kind,
+  name: name,
+  src: src,
+);
 
 /// Stores the provider key (booting the agent when it is not running).
 Future<UiStatus> setProviderKey({required String key}) =>

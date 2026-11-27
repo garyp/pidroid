@@ -1,7 +1,8 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation and any number of other
 // ownerless conversations on the configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
-// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device` and
-// `conversation-meta` built-ins (installed with `installBuiltin`, which stamps their tool results). The UI feed
+// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device`,
+// `conversation-meta` and `attachments` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// and upstream's `fit-images` extension right after `approvals` (plan 1d Task 11). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
@@ -10,8 +11,10 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing in the whole Harness can run until a signal arrives (`resume`). Whether one
 // submission's turn is parked is read from its own conversation's `pi.live` instead (`isParked`, F11).
-import { AssistantEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, LiveState, Report, UsageState, Wake } from "@earendil-works/pi-durable";
+import { AssistantEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
+import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -21,7 +24,10 @@ import type { SqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
 import { hostCall } from "./host.ts";
 import { hostSqliteDatabase } from "./storage.ts";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
-import { vfsEnv } from "./vfs-env.ts";
+import { DEFAULT_CWD, VfsExecutionEnv, vfsEnv } from "./vfs-env.ts";
+import { hostImageProcessor } from "./image-processor.ts";
+import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, userContent } from "./builtins/attachments/index.ts";
+import attachmentsPkg from "./builtins/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
@@ -72,6 +78,8 @@ export type BootConfig = {
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
+  /** Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`). */
+  debugTools?: boolean;
   /**
    * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent, malformed or
    * not listed: the most recently updated listed conversation, or root.
@@ -85,6 +93,8 @@ let harness: Harness | undefined;
 let root: Conversation | undefined;
 /** What every ownerless conversation is created with: the root conversation's model and working directory. */
 let agentOptions: AgentChange | undefined;
+/** The Harness's models (the attachments' image limits come from the configured model). */
+let bootModels: ReturnType<typeof createModels> | undefined;
 /** The UI feed's window (test-only bounds; Durable's default otherwise). */
 let feedWindow: ConversationWindow | undefined;
 /** Span store in `telemetry.db` (spec §7.11); closed after the Harness in `close()`. */
@@ -174,6 +184,9 @@ export async function boot(cfg: BootConfig): Promise<string> {
   const registry = createRegistry();
   // First, so no other extension's hook sees a call before the gate does.
   installBuiltin(registry, "approvals", approvalsPkg.version, Approvals);
+  // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
+  // (pi-durable README "Tools", `dist/images/fit.d.ts`), whichever tool made them.
+  registry.install(createFitImagesExtension(hostImageProcessor));
   installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
   installBuiltin(registry, "docs", docsPkg.version, Docs);
@@ -183,6 +196,8 @@ export async function boot(cfg: BootConfig): Promise<string> {
   installBuiltin(registry, "web-fetch", webFetchPkg.version, WebFetch);
   installBuiltin(registry, "device", devicePkg.version, Device);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
+  installBuiltin(registry, "attachments", attachmentsPkg.version, Attachments);
+  if (cfg.debugTools === true) registry.install(DebugTools);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
@@ -204,6 +219,7 @@ export async function boot(cfg: BootConfig): Promise<string> {
   }
   telemetry = { store: tel, db: telDb };
   settings = s;
+  bootModels = models;
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
@@ -336,9 +352,6 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
   return undefined;
 }
 
-/** Most attachments per submission (Task 11 adds them). */
-const MAX_ATTACHMENTS = 0;
-
 /**
  * Submits user input to listed conversation `conversationId` (default: root), idempotent per `requestId` there:
  * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
@@ -357,12 +370,23 @@ export async function submit(
 ): Promise<SubmitOutcome> {
   const { harness } = booted();
   if (typeof text !== "string") throw new Error("invalid: text must be a string");
-  if ((attachments?.length ?? 0) > MAX_ATTACHMENTS) throw new Error("invalid: attachments are not supported yet");
+  const paths = attachments ?? [];
+  if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) throw new Error("invalid: attachments must be paths");
+  if (paths.length > MAX_ATTACHMENTS) throw new Error(`LimitExceeded: at most ${MAX_ATTACHMENTS} attachments`);
   const conversation = await conversationFor(conversationId ?? undefined);
+  // Fitted before the commit (it reads files and prepares images), as example 47 fits before it submits.
+  let content: UserInput = text;
+  let entry: InputEntry | undefined;
+  if (paths.length > 0) {
+    const ref = agentOptions?.model;
+    const model = ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
+    content = await userContent(text, paths, model, new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
+    entry = { kind: USER_INPUT_KIND, data: { attachments: [...paths] } };
+  }
   const id = await harness.commit(async tx => {
     // Documents may be written before and after the admission; table writes may not come before it.
     await touch(tx, String(conversation.id), text);
-    return conversation.admit(tx, { type: "input", content: text, requestId });
+    return conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
   }, BACKGROUND_CONTEXT);
   const submission = await harness.submission(id, BACKGROUND_CONTEXT);
   if (!submission) throw new Error(`Unanswered: submission ${String(id)} is gone`);
@@ -431,7 +455,7 @@ export async function transcript(conversationId?: string): Promise<TranscriptLin
   do {
     const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
-      if (UserEntry.is(e)) {
+      if (UserEntry.is(e) || e.kind === USER_INPUT_KIND) {
         out.push({ role: "user", text: textOf(e) });
       } else if (AssistantEntry.is(e)) {
         const m = e.model?.[0];
@@ -563,6 +587,7 @@ export async function close(): Promise<void> {
   harness = undefined;
   root = undefined;
   agentOptions = undefined;
+  bootModels = undefined;
   feedWindow = undefined;
   bindHarness(undefined);
   armWakeTimer(undefined);
@@ -576,3 +601,33 @@ export async function close(): Promise<void> {
     if (tel) await tel.store.close().finally(() => tel.db.close());
   }
 }
+
+/** Standard base64 of `bytes`, 8 KiB at a time (as pi-durable's `toBase64`, which its package does not export). */
+function base64Of(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 8192) parts.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+  return btoa(parts.join(""));
+}
+
+/**
+ * Test-only (`BootConfig.debugTools`): `debug_image {path}` returns the VFS file at `path` as one image block, as it
+ * is, as a screenshot tool would; the `fit-images` extension fits it.
+ */
+const DebugTools = defineExtension({
+  name: "debug-tools",
+  tools: [
+    defineTool({
+      name: "debug_image",
+      description: "Test-only: a file as an image block, unfitted.",
+      parameters: obj({ path: str() }),
+      execute: async (args, api, context) => {
+        const env = api.env;
+        if (!env) throw new Error("no environment");
+        const bytes = await env.readBinaryFile(args.path, context);
+        if (!bytes.ok) throw new Error(bytes.error.message);
+        const mimeType = imageTypeOf(args.path) ?? "image/png";
+        return { output: [{ type: "image", data: base64Of(bytes.value), mimeType }] };
+      },
+    }),
+  ],
+});

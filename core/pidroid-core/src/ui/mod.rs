@@ -5,6 +5,7 @@
 pub mod api;
 frb_hidden! {
     mod app;
+    pub(crate) mod attachments;
     pub mod conversation;
     mod inbox;
 }
