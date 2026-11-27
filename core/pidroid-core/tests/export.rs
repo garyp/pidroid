@@ -1000,3 +1000,83 @@ async fn db_named_directory_refused() {
         matches!(e, ExportError::UnsafeArchive(_))
     });
 }
+
+/// Plan 1d Task 6: the user's instructions (`config/instructions.md`, outside the VFS) are
+/// exported and restored with the rest of the user's data. An archive whose instructions are
+/// over the 32 KiB cap is refused.
+#[tokio::test]
+async fn export_includes_instructions() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let text = "Answer in French. 7d2a";
+    std::fs::write(root.join("config/instructions.md"), text).unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert_eq!(summary.files, 0, "the instructions are not VFS files");
+    within("close", agent.close()).await.unwrap();
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p.starts_with("config"))
+        .collect();
+    assert_eq!(
+        archived,
+        vec![
+            ("config".to_string(), tar::EntryType::Directory, vec![]),
+            (
+                "config/instructions.md".to_string(),
+                tar::EntryType::Regular,
+                text.as_bytes().to_vec()
+            ),
+        ]
+    );
+
+    let dest = tmp.path().join("restored");
+    std::fs::create_dir_all(dest.join("config")).unwrap();
+    std::fs::write(dest.join("config/instructions.md"), "replaced").unwrap();
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.join("config/instructions.md")).unwrap(),
+        text
+    );
+
+    let before = snapshot(&dest);
+    let big = tmp.path().join("big.age");
+    rebuild(
+        &out,
+        &big,
+        |p, d| {
+            Some(if p == "config/instructions.md" {
+                vec![b'a'; 32 * 1024 + 1]
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "big instructions",
+        &dest,
+        &before,
+        restore(&dest, &big),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+    let mut h = raw_header("config/other.md", tar::EntryType::Regular, 1, None);
+    h.set_mode(0o644);
+    h.set_cksum();
+    let other = tmp.path().join("other.age");
+    rebuild(&out, &other, |_, d| Some(d), &[(h, b"x".to_vec())]);
+    assert_untouched(
+        "config/other.md",
+        &dest,
+        &before,
+        restore(&dest, &other),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}

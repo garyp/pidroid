@@ -8,6 +8,7 @@
 //! policy/policy.db     a backup-API snapshot of the policy database
 //! vfs/files/**         regular files and directories; symlinks are skipped
 //! vfs/extensions/**
+//! config/instructions.md   the user's instructions, when set (at most 32 KiB)
 //! ```
 //!
 //! `keys/` (the device key and `secrets.sealed`), `vfs/workspace` and `vfs/inbox` are never
@@ -46,8 +47,8 @@ use walkdir::WalkDir;
 use crate::broker::capability::Defaults;
 use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
-    roll_back_restore, sync_dir, DataDir, DataDirError, EXPORT_STAGING_PREFIX, REPLACED,
-    REPLACED_DONE, RESTORE_STAGING, SWAPPED,
+    roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
+    INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING, SWAPPED,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
@@ -309,6 +310,22 @@ fn write_archive(
             files += 1;
             append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
         })?;
+    }
+    // The user's instructions: replaced atomically, so the file opened is one whole version. One
+    // over the cap (changed outside PiDroid) is left out, since a restore would refuse it.
+    let path = root.join(INSTRUCTIONS);
+    match File::open(&path) {
+        Ok(f) => {
+            let len = f.metadata().map_err(io_err(&path))?.len();
+            append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
+            if len <= MAX_INSTRUCTIONS_BYTES as u64 {
+                append(&mut tar, INSTRUCTIONS, Some((f, len))).map_err(&tar_err)?;
+            } else {
+                log::warn!(target: "pidroid::export", "instructions over the cap ({len} bytes) not exported");
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&path)(e)),
     }
     let stream = tar.into_inner().map_err(&tar_err)?;
     let mut writer = stream.finish().map_err(&tar_err)?;
@@ -736,10 +753,15 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
         // A directory named like a database would slip past the database checks.
         ["db", ..] => is_dir != rel.ends_with(".db"),
         ["vfs", "files" | "extensions", ..] => true,
+        [CONFIG] => is_dir,
+        ["config", "instructions.md"] => !is_dir,
         _ => false,
     };
     if !allowed {
         return unsafe_("outside the archive's roots");
+    }
+    if rel == INSTRUCTIONS && header.size().map_err(read_err)? > MAX_INSTRUCTIONS_BYTES as u64 {
+        return unsafe_("instructions over 32 KiB");
     }
     Ok((rel, is_dir))
 }

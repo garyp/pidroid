@@ -76,4 +76,10 @@ class RustGateway implements Gateway {
 
   @override
   Future<void> removeSecret(String name) => api.removeSecret(name: name);
+
+  @override
+  Future<String> instructions() => api.instructions();
+
+  @override
+  Future<void> setInstructions(String text) => api.setInstructions(text: text);
 }

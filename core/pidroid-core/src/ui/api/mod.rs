@@ -382,6 +382,16 @@ pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
 }
 
+/// The user's standing instructions (`""` when none are set).
+pub async fn instructions() -> Result<String, UiError> {
+    run(|app| async move { app.instructions().await }).await
+}
+
+/// Replaces the user's standing instructions; over 32 KiB of UTF-8 is `invalid`.
+pub async fn set_instructions(text: String) -> Result<(), UiError> {
+    run(|app| async move { app.set_instructions(&text).await }).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

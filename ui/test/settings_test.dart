@@ -8,6 +8,7 @@ import 'package:pidroid/settings/budget_page.dart';
 import 'package:pidroid/settings/diagnostics_page.dart';
 import 'package:pidroid/settings/folders_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
+import 'package:pidroid/settings/instructions_page.dart';
 import 'package:pidroid/settings/key_page.dart';
 import 'package:pidroid/settings/activity_page.dart';
 import 'package:pidroid/settings/secrets_page.dart';
@@ -166,6 +167,48 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('setBudgetLimits(5, null)'));
+  });
+
+  testWidgets('instructions_roundtrip', (tester) async {
+    final gateway = FakeGateway()..nextInstructions = 'Answer in French.';
+    await pumpPage(tester, InstructionsPage(gateway: gateway));
+    expect(gateway.calls, ['instructions']);
+    final field = find.byType(TextField);
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'Answer in French.',
+    );
+    await tester.enterText(field, 'Answer in German.');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setInstructions(Answer in German.)'));
+    expect(find.text('Instructions saved.'), findsOneWidget);
+    // 33 KiB pasted: refused before it reaches Rust.
+    final saves = gateway.calls.length;
+    await tester.enterText(field, 'a' * (33 * 1024));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Too long (at most 32 KiB).'), findsOneWidget);
+    expect(gateway.calls.length, saves);
+    // The cap counts UTF-8 bytes: 11,000 three-byte characters are over it.
+    await tester.enterText(field, '€' * 11000);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Too long (at most 32 KiB).'), findsOneWidget);
+    expect(gateway.calls.length, saves);
+  });
+
+  testWidgets('instructions_load_error_blocks_save', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['instructions'] = const UiError(
+        code: 'failed',
+        message: 'io: reading the instructions: denied',
+      );
+    await pumpPage(tester, InstructionsPage(gateway: gateway));
+    expect(find.text('io: reading the instructions: denied'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['instructions']);
   });
 
   testWidgets('remove_secret_confirms', (tester) async {
@@ -418,6 +461,7 @@ void main() {
       'Activity',
       'Budgets',
       'Secrets',
+      'Instructions',
       'Folders',
       'Backup',
       'Diagnostics',

@@ -38,4 +38,11 @@ abstract interface class Gateway {
   Future<void> setBudgetLimits({int? requests, int? bytes});
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
+
+  /// The user's standing instructions (`""` when none are set).
+  Future<String> instructions();
+
+  /// Replaces the user's standing instructions. Throws [UiError] (`invalid`: over 32 KiB of
+  /// UTF-8).
+  Future<void> setInstructions(String text);
 }

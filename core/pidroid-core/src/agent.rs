@@ -1073,6 +1073,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         ui_conversation_fn(settings.ui_window.clone()),
     );
     host.insert(
+        "user_instructions_get".into(),
+        user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
+    );
+    host.insert(
         "surface_update".into(),
         surface_update_fn(
             settings.broker.clone(),
@@ -1198,6 +1202,32 @@ fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn
                 *last = Some(Arc::new(push));
             });
             Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `user_instructions_get` `{}` -> `{text}`: the user's standing instructions
+/// (`<data>/config/instructions.md`, `""` when absent; [`crate::datadir::read_instructions`]),
+/// read on every request by the `user-instructions` built-in's section. Read-only: there is
+/// no host function that writes them, and no VFS path reaches `config/` (F1). Only the trusted
+/// Settings page changes them ([`crate::app::App::set_instructions`]). Any other fields are
+/// ignored (`ext`, `call`).
+fn user_instructions_get_fn(root: PathBuf) -> HostFn {
+    json_host_fn(move |json: String| {
+        let root = root.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad user_instructions_get arguments: {e}"))?;
+            if !v.is_object() {
+                return Err("BadHandle: user_instructions_get takes an object".to_string());
+            }
+            let text = tokio::task::spawn_blocking(move || {
+                crate::datadir::read_instructions(&root)
+            })
+            .await
+            .map_err(|e| format!("BadHandle: user_instructions_get panicked: {e}"))?
+            .map_err(|e| format!("BadHandle: the instructions are unreadable: {e}"))?;
+            Ok(json!({ "text": text }).to_string())
         }
     })
 }

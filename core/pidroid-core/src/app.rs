@@ -133,6 +133,9 @@ pub enum AppError {
     /// The provider key cannot be removed, only replaced (`set_provider_key`).
     #[error("{0}")]
     ProviderKey(String),
+    /// A file of the user's configuration could not be read or written.
+    #[error("io: {0}")]
+    Io(String),
 }
 
 impl AppError {

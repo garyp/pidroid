@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use crate::agent::SubmitOutcome;
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, NoticeGrant};
+use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
@@ -336,6 +337,35 @@ impl App {
             .remove(name)
             .map_err(crate::agent::AgentError::from)?;
         Ok(())
+    }
+
+    /// The user's standing instructions (`<data>/config/instructions.md`); `""` when none are
+    /// set. Works whether or not the agent runs.
+    pub async fn instructions(&self) -> Result<String, AppError> {
+        let root = self.cfg.agent.data_dir.clone();
+        tokio::task::spawn_blocking(move || read_instructions(&root))
+            .await
+            .map_err(|e| AppError::Io(format!("reading the instructions: {e}")))?
+            .map_err(|e| AppError::Io(format!("reading the instructions: {e}")))
+    }
+
+    /// Replaces the user's standing instructions with `text`, atomically (F1: only this trusted
+    /// path writes them; the runtime reads them on its next request). Over
+    /// [`MAX_INSTRUCTIONS_BYTES`] (32 KiB of UTF-8) is [`AppError::Invalid`] and changes
+    /// nothing. Works whether or not the agent runs.
+    pub async fn set_instructions(&self, text: &str) -> Result<(), AppError> {
+        if text.len() > MAX_INSTRUCTIONS_BYTES {
+            return Err(AppError::Invalid(format!(
+                "the instructions are {} bytes, over the 32 KiB cap",
+                text.len()
+            )));
+        }
+        let root = self.cfg.agent.data_dir.clone();
+        let text = text.to_owned();
+        tokio::task::spawn_blocking(move || write_instructions(&root, &text))
+            .await
+            .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))?
+            .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))
     }
 
     /// Spawns the task that recomputes the Inbox on every change of the running agent's

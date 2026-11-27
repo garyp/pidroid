@@ -16,6 +16,7 @@ sql_run
 sql_run_counted
 surface_update
 ui_conversation
+user_instructions_get
 vfs_canonical
 vfs_exists
 vfs_flush

@@ -12,6 +12,7 @@ import 'budget_page.dart';
 import 'diagnostics_page.dart';
 import 'folders_page.dart';
 import 'grants_page.dart';
+import 'instructions_page.dart';
 import 'key_page.dart';
 import 'secrets_page.dart';
 
@@ -57,6 +58,12 @@ class SettingsPage extends StatelessWidget {
         'Secrets',
         'Keys that tools may use',
         (_) => SecretsPage(gateway: gateway),
+      ),
+      (
+        Icons.edit_note,
+        'Instructions',
+        'Standing instructions for PiDroid',
+        (_) => InstructionsPage(gateway: gateway),
       ),
       (
         Icons.folder_outlined,

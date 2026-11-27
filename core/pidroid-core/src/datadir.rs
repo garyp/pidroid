@@ -8,6 +8,8 @@
 //! <root>/vfs/{files,inbox,workspace,extensions}/
 //! <root>/vfs/resources/           the bundled resources, unpacked at start (crate::resources);
 //!                                 read-only to the runtime, never exported or restored
+//! <root>/config/instructions.md  the user's standing instructions; outside the VFS, written only
+//!                                 by the trusted Settings page (F1), exported and restored
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! ```
@@ -20,6 +22,7 @@
 //! committed (see [`roll_back_restore`]).
 
 use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{flock, FlockOperation};
@@ -38,9 +41,10 @@ pub(crate) const REPLACED_DONE: &str = ".replaced-done";
 /// Prefix of an export's snapshot directory (`.export-<random>`).
 pub(crate) const EXPORT_STAGING_PREFIX: &str = ".export-";
 /// The directories a restore replaces, relative to the root; `keys/` is never among them.
-pub(crate) const SWAPPED: [&str; 6] = [
+pub(crate) const SWAPPED: [&str; 7] = [
     "db",
     "policy",
+    "config",
     "vfs/files",
     "vfs/extensions",
     "vfs/workspace",
@@ -85,7 +89,7 @@ impl DataDir {
         }
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };
-        let mut dirs = vec![dir.db_dir(), dir.policy_dir()];
+        let mut dirs = vec![dir.db_dir(), dir.policy_dir(), dir.config_dir()];
         dirs.extend(VFS_MOUNTS.iter().map(|m| dir.vfs_root().join(m)));
         for d in dirs {
             std::fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
@@ -124,9 +128,53 @@ impl DataDir {
         self.keys_dir().join(crate::secrets::SECRETS_FILE)
     }
 
+    /// The user's configuration, outside the VFS (`instructions.md`).
+    pub fn config_dir(&self) -> PathBuf {
+        self.root.join(CONFIG)
+    }
+
     fn policy_dir(&self) -> PathBuf {
         self.root.join("policy")
     }
+}
+
+/// The user's configuration directory, relative to the root.
+pub(crate) const CONFIG: &str = "config";
+/// The user's instructions, relative to the root.
+pub(crate) const INSTRUCTIONS: &str = "config/instructions.md";
+/// The most UTF-8 bytes of user instructions [`write_instructions`] accepts (32 KiB).
+pub const MAX_INSTRUCTIONS_BYTES: usize = 32 * 1024;
+
+/// Reads the user's instructions under the data directory `root`: `""` when the file is
+/// absent. At most twice [`MAX_INSTRUCTIONS_BYTES`] are read (a longer file, which only a
+/// change outside PiDroid can make, is cut by the section anyway); bytes that are not UTF-8
+/// become U+FFFD.
+pub fn read_instructions(root: &Path) -> io::Result<String> {
+    let f = match File::open(root.join(INSTRUCTIONS)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    f.take(2 * MAX_INSTRUCTIONS_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+}
+
+/// Replaces the user's instructions under the data directory `root` with `text` atomically
+/// (a synced temporary file in `config/`, renamed over the old one, then the directory
+/// synced). The caller checks the length ([`MAX_INSTRUCTIONS_BYTES`]).
+pub fn write_instructions(root: &Path, text: &str) -> io::Result<()> {
+    let dir = root.join(CONFIG);
+    std::fs::create_dir_all(&dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".instructions-")
+        .tempfile_in(&dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(root.join(INSTRUCTIONS)).map_err(|e| e.error)?;
+    sync_dir(&dir)
 }
 
 /// Undoes a restore interrupted before it committed, then removes what any restore or export
@@ -190,7 +238,26 @@ mod tests {
         assert_eq!(again.root(), root);
         assert_eq!(again.policy_db(), root.join("policy/policy.db"));
         assert!(root.join("db").is_dir() && root.join("vfs/inbox").is_dir());
+        assert_eq!(again.config_dir(), root.join("config"));
+        assert!(root.join("config").is_dir());
         assert!(!again.keys_dir().exists());
         assert_eq!(again.secrets_file(), root.join("keys/secrets.sealed"));
+    }
+
+    #[test]
+    fn instructions_read_and_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(read_instructions(root).unwrap(), "");
+        write_instructions(root, "one").unwrap();
+        write_instructions(root, "two").unwrap();
+        assert_eq!(read_instructions(root).unwrap(), "two");
+        let names: Vec<_> = std::fs::read_dir(root.join(CONFIG))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["instructions.md"], "no temporary file left");
+        std::fs::write(root.join(INSTRUCTIONS), b"a\xffb").unwrap();
+        assert_eq!(read_instructions(root).unwrap(), "a\u{FFFD}b");
     }
 }

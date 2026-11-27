@@ -90,6 +90,13 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
+/// The user's standing instructions (`""` when none are set).
+Future<String> instructions() => RustLib.instance.api.crateUiApiInstructions();
+
+/// Replaces the user's standing instructions; over 32 KiB of UTF-8 is `invalid`.
+Future<void> setInstructions({required String text}) =>
+    RustLib.instance.api.crateUiApiSetInstructions(text: text);
+
 /// A refused or failed call.
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
