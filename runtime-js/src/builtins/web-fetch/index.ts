@@ -44,6 +44,8 @@ export const MAX_HTML_BYTES = 512 * 1024;
 export const HTML_CUT = "[HTML cut at 512 KiB]";
 /** The note after text converted from a page nested deeper than Rust's `html_text::MAX_DEPTH`. */
 export const NESTING_CUT = "[HTML nested too deeply; the deeper tags were dropped]";
+/** The note after text converted from a page whose conversion ran out of time (Rust's `TOKENIZE_TIME`). */
+export const TIME_CUT = "[page cut: conversion time limit reached]";
 /** Error texts are cut to this many characters. */
 const MAX_ERROR_CHARS = 1024;
 
@@ -237,13 +239,14 @@ const webFetch = defineTool({
         out.push(new TextDecoder().decode(body.data.subarray(0, MAX_OUTPUT_BYTES), { stream: true }));
       } else {
         // Rust converts off the QuickJS thread and returns no more than the budget can hold.
-        const converted = await hostCall<{ text: string; cut: boolean; nestingCut: boolean }>("html_text", {
+        const converted = await hostCall<{ text: string; cut: boolean; nestingCut: boolean; timeCut: boolean }>("html_text", {
           html: body.data.subarray(0, MAX_HTML_BYTES),
           maxBytes: MAX_OUTPUT_BYTES,
         });
         out.push(converted.text);
         if (converted.cut) out.cut = true;
         if (converted.nestingCut) notes.push(NESTING_CUT);
+        if (converted.timeCut) notes.push(TIME_CUT);
         if (body.bytes > MAX_HTML_BYTES) notes.push(HTML_CUT);
       }
     }

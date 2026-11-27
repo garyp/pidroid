@@ -371,15 +371,16 @@ async fn html_conversion_bounded() {
 /// depth), misnested `<b><i>` and distinct `<b a=N>` floods (formatting-element reconstruction),
 /// a table flood, a 1 MiB attribute, 40 KB tag names, 130-character names 256 deep then text (the
 /// JS converter's review probe), a `<hr>` flood, a `<` flood, and (second review) a tag with
-/// ~100k attributes, deep quotes and lists around `pre` line breaks, and `<script/>`. Each
-/// answers promptly, within the output budget, with no runtime restart.
+/// ~100k attributes, deep quotes and lists around `pre` line breaks, and `<script/>`, and (third
+/// review) the same attribute flood behind tags `limit_tags` misreads, which the tokenizing
+/// deadline cuts. Each answers promptly, within the output budget, with no runtime restart.
 #[tokio::test]
 async fn hostile_html_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let k = 512 * 1024;
     let fill = |s: &str| s.repeat(k / s.len());
-    let attrs = || {
-        let mut x = String::from("<div ");
+    let attrs_after = |prefix: &str| {
+        let mut x = String::from(prefix);
         let mut i = 0u32;
         while x.len() < k - 10 {
             for d in [1, 26, 676, 17576] {
@@ -390,6 +391,7 @@ async fn hostile_html_bounded() {
         }
         x
     };
+    let attrs = || attrs_after("<div ");
     let bodies = [
         "<div>".repeat(100_000) + "deep",
         "<ol><li>".repeat(100_000) + "deep",
@@ -414,6 +416,11 @@ async fn hostile_html_bounded() {
         "<ol><li>".repeat(63) + "<pre>" + &fill("a\n"),
         // Review 2: a self-closing `<script/>` still has content, which is dropped.
         format!("<script/>{}</script><p>shown", "secret ".repeat(1000)),
+        // Review 3: tags `limit_tags` misreads, so the flood reaches the tokenizer, which stops
+        // at its deadline: an `=` starting an unquoted value, a tag in a comment, in raw text.
+        attrs_after(r#"<a b= ="x><div c=">" "#) + ">x",
+        attrs_after(r#"<!-- <a b=" --><div c=">" "#) + ">x",
+        attrs_after(r#"<script><a b="</script><div c=">" "#) + ">x",
     ];
     let n = bodies.len();
     let calls: Vec<String> = (0..n)
@@ -426,9 +433,9 @@ async fn hostile_html_bounded() {
         .collect();
     let model = model(&calls).await;
     // Routes need `'static` paths.
-    const PATHS: [&str; 16] = [
+    const PATHS: [&str; 19] = [
         "/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10", "/11", "/12", "/13",
-        "/14", "/15",
+        "/14", "/15", "/16", "/17", "/18",
     ];
     let routes = bodies
         .iter()
@@ -438,7 +445,8 @@ async fn hostile_html_bounded() {
     let pages = ScriptedServer::start(routes).await;
     let agent = start(config(dir.path(), &model, &pages)).await;
     allow_always(&agent, PAGE);
-    let results = answered(&agent, n, Duration::from_secs(30)).await;
+    // Per page: the conversion stops at its 1.5 s deadline, plus a debug build's html2text.
+    let results = answered(&agent, n, Duration::from_secs(20)).await;
     for (i, r) in results.iter().enumerate() {
         assert!(
             r.starts_with(&format!("HTTP 200 {PAGE}/{i} (text/html)")),
@@ -481,6 +489,13 @@ async fn hostile_html_bounded() {
         "{:?}",
         tail(&results[15])
     );
+    for (i, r) in results.iter().enumerate().skip(16) {
+        assert!(
+            r.contains("[page cut: conversion time limit reached]"),
+            "{i}: {:?}",
+            tail(r)
+        );
+    }
     assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }

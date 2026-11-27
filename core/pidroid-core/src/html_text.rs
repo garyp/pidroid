@@ -29,7 +29,11 @@
 //!
 //! Before the tokenizer, [`limit_tags`] cuts every tag to [`MAX_TAG_BYTES`]: html5ever checks
 //! each attribute against the tag's earlier ones, quadratic in the attributes of one tag (one
-//! `<div` with 100k attributes took 6 s in a release build).
+//! `<div` with 100k attributes took 6 s in a release build). It does not follow the tokenizer's
+//! states (a tag in a comment or raw text, an `=` that starts an unquoted value), so the tokenizer
+//! itself is also bounded: it is fed [`TOKENIZE_CHUNK`] bytes at a time and stopped after
+//! [`TOKENIZE_TIME`]; the page before that point is converted and `timeCut` says so. Only
+//! pathological pages reach that limit, so only their output depends on the device's speed.
 //!
 //! The tree builder only ever closes elements implicitly (a `p` before a block, an `li` before an
 //! `li`), never opens one, so its stack stays at most `MAX_DEPTH` deep and every scan is bounded.
@@ -43,13 +47,15 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `html_text` | `{html: {$buf}, maxBytes}` | `{text, cut, nestingCut}` |
+//! | `html_text` | `{html: {$buf}, maxBytes}` | `{text, cut, nestingCut, timeCut}` |
 //!
 //! `cut` is true when the text was longer than `maxBytes` (cut at a character boundary);
-//! `nestingCut` when tags deeper than [`MAX_DEPTH`] were dropped.
+//! `nestingCut` when tags deeper than [`MAX_DEPTH`] were dropped; `timeCut` when tokenizing ran
+//! out of [`TOKENIZE_TIME`] and only the page before that point was converted.
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use html2text::render::{TaggedLine, TextDecorator};
@@ -78,14 +84,24 @@ pub const MAX_TAG_BYTES: usize = 2048;
 /// The deepest nesting of elements html2text prefixes every line of (`blockquote`, `ul`, `ol`,
 /// `li`): each level repeats its prefix on every line, so their depth multiplies the output.
 pub const MAX_PREFIX_DEPTH: usize = 16;
+/// The wall time tokenizing one page may take. [`limit_tags`] bounds the tokenizer's quadratic
+/// attribute check for tags it can see, but it does not follow the tokenizer's states (a tag
+/// inside a comment or raw text, an `=` that starts an unquoted value), so the tokenizer is fed
+/// [`TOKENIZE_CHUNK`] bytes at a time and stopped once this is spent. Only pathological pages
+/// get near it, so only their output depends on the device's speed.
+pub const TOKENIZE_TIME: Duration = Duration::from_millis(1500);
+/// Bytes fed to the tokenizer between deadline checks; one chunk of the worst attribute flood
+/// costs at most about 85 ms in a release build on a desktop (150 ms at 4 KiB).
+pub const TOKENIZE_CHUNK: usize = 2048;
 /// The render width: wide enough that text is practically never wrapped.
 const WIDTH: usize = 10_000;
 
 /// `html` (UTF-8, lossy; at most [`MAX_HTML_BYTES`] used) as plain text, and whether tags nested
 /// deeper than [`MAX_DEPTH`] were dropped.
-pub fn html_to_text(html: &[u8]) -> (String, bool) {
+pub fn html_to_text(html: &[u8]) -> Converted {
+    let deadline = Instant::now() + TOKENIZE_TIME;
     let html = String::from_utf8_lossy(&html[..html.len().min(MAX_HTML_BYTES)]);
-    let (html, nesting_cut) = outline(&limit_tags(&html));
+    let (html, nesting_cut, time_cut) = outline_until(&limit_tags(&html), deadline);
     let config = html2text::config::with_decorator(WebDecorator::default())
         .allow_width_overflow()
         .no_table_borders()
@@ -95,7 +111,22 @@ pub fn html_to_text(html: &[u8]) -> (String, bool) {
         Ok(t) => collapse(&t),
         Err(e) => format!("[HTML could not be converted: {e}]"),
     };
-    (text, nesting_cut)
+    Converted {
+        text,
+        nesting_cut,
+        time_cut,
+    }
+}
+
+/// A converted page.
+#[derive(Debug)]
+pub struct Converted {
+    pub text: String,
+    /// Tags nested deeper than [`MAX_DEPTH`] (or prefixing containers deeper than
+    /// [`MAX_PREFIX_DEPTH`]) were dropped.
+    pub nesting_cut: bool,
+    /// Tokenizing ran out of [`TOKENIZE_TIME`]: only the page before that point was converted.
+    pub time_cut: bool,
 }
 
 /// What the outline does with an element.
@@ -407,21 +438,41 @@ impl TokenSink for OutlineSink {
 /// `html` rewritten as a small, well-nested document (see the module docs), and whether tags
 /// nested deeper than [`MAX_DEPTH`] were dropped.
 pub fn outline(html: &str) -> (String, bool) {
+    let (out, nesting_cut, _) = outline_until(html, Instant::now() + Duration::from_secs(3600));
+    (out, nesting_cut)
+}
+
+/// [`outline`], tokenizing [`TOKENIZE_CHUNK`] bytes at a time until `deadline`; past it, the
+/// rest of the page is dropped (the third value says so).
+pub fn outline_until(html: &str, deadline: Instant) -> (String, bool, bool) {
     let sink = OutlineSink(RefCell::new(Outline {
         out: String::with_capacity(html.len().min(MAX_HTML_BYTES) + 64),
         ..Outline::default()
     }));
     let tok = Tokenizer::new(sink, TokenizerOpts::default());
     let input = BufferQueue::default();
-    input.push_back(StrTendril::from_slice(html));
-    // The sink never returns `Script`, so one feed reads everything.
-    let _ = tok.feed(&input);
+    let mut rest = html;
+    let mut time_cut = false;
+    while !rest.is_empty() {
+        if Instant::now() >= deadline {
+            time_cut = true;
+            break;
+        }
+        let mut at = rest.len().min(TOKENIZE_CHUNK);
+        while !rest.is_char_boundary(at) {
+            at += 1;
+        }
+        input.push_back(StrTendril::from_slice(&rest[..at]));
+        rest = &rest[at..];
+        // The sink never returns `Script`, so each feed reads the whole chunk.
+        let _ = tok.feed(&input);
+    }
     tok.end();
     let mut o = tok.sink.0.into_inner();
     while !o.stack.is_empty() {
         o.close_top();
     }
-    (o.out, o.nesting_cut)
+    (o.out, o.nesting_cut, time_cut)
 }
 
 /// `text` with trailing spaces trimmed from each line, runs of blank lines reduced to one, and
@@ -474,11 +525,16 @@ pub fn host_fns() -> HostTable {
                 return Err("BadHandle: html_text: no such buffer".to_string());
             }
             let html = std::mem::take(&mut bufs[idx as usize]);
-            let (text, nesting_cut) = tokio::task::spawn_blocking(move || html_to_text(&html))
+            let c = tokio::task::spawn_blocking(move || html_to_text(&html))
                 .await
                 .map_err(|e| format!("BadHandle: html_text panicked: {e}"))?;
-            let (text, cut) = cut_to(text, max);
-            let reply = json!({ "text": text, "cut": cut, "nestingCut": nesting_cut });
+            let (text, cut) = cut_to(c.text, max);
+            let reply = json!({
+                "text": text,
+                "cut": cut,
+                "nestingCut": c.nesting_cut,
+                "timeCut": c.time_cut,
+            });
             Ok(Message::json(reply.to_string()))
         }
         .boxed()
@@ -581,7 +637,11 @@ mod tests {
 
     #[test]
     fn converts_plainly() {
-        let (t, cut) = html_to_text(
+        let Converted {
+            text: t,
+            nesting_cut: cut,
+            ..
+        } = html_to_text(
             b"<html><head><title>T</title><style>p{color:red}</style><script>x()</script></head>\
               <body><h1>Hi &amp; bye</h1><p>One</p><p>Two<br>Three</p><p>A &amp; B &#x27;C&#x27;</p>\
               <img src=x.png alt=pic><a href=\"https://e.x/\">link</a> <a href=\"#top\">top</a></body></html>",
@@ -592,7 +652,7 @@ mod tests {
         );
         assert!(!cut);
         let long = "word ".repeat(100);
-        let (t, _) = html_to_text(format!("<p>{long}</p>").as_bytes());
+        let t = html_to_text(format!("<p>{long}</p>").as_bytes()).text;
         assert_eq!(t, long.trim_end());
     }
 
@@ -632,7 +692,7 @@ mod tests {
 
     #[test]
     fn self_closing_raw_text_dropped() {
-        let (t, _) = html_to_text(b"<script/>secret()</script><style/>p{}</style><p>shown");
+        let t = html_to_text(b"<script/>secret()</script><style/>p{}</style><p>shown").text;
         assert_eq!(t, "shown");
     }
 
@@ -644,8 +704,8 @@ mod tests {
     fn hostile_pages_bounded() {
         let k = 512 * 1024;
         let fill = |s: &str| s.repeat(k / s.len());
-        let attrs = |close: bool| {
-            let mut x = String::from("<div ");
+        let attrs_after = |prefix: &str, close: bool| {
+            let mut x = String::from(prefix);
             let mut i = 0u32;
             while x.len() < k - 10 {
                 for d in [1, 26, 676, 17576] {
@@ -659,6 +719,22 @@ mod tests {
             }
             x
         };
+        let attrs = |close: bool| attrs_after("<div ", close);
+        // Second review: tags `limit_tags` misreads (an `=` that starts an unquoted value, a tag
+        // inside a comment, a tag inside raw text) so the attribute flood reaches the tokenizer;
+        // the tokenizing deadline stops them.
+        let escapes = [
+            attrs_after(r#"<a b= ="x><div c=">" "#, true),
+            attrs_after(r#"<!-- <a b=" --><div c=">" "#, true),
+            attrs_after(r#"<script><a b="</script><div c=">" "#, true),
+        ];
+        for (i, page) in escapes.iter().enumerate() {
+            let started = std::time::Instant::now();
+            let c = html_to_text(page.as_bytes());
+            let took = started.elapsed();
+            assert!(took < TOKENIZE_TIME + Duration::from_secs(3), "escape {i} took {took:?}");
+            assert!(c.time_cut, "escape {i}");
+        }
         let pages = [
             attrs(true),
             attrs(false),
@@ -674,10 +750,10 @@ mod tests {
         ];
         for (i, page) in pages.iter().enumerate() {
             let started = std::time::Instant::now();
-            let (text, _) = html_to_text(page.as_bytes());
+            let c = html_to_text(page.as_bytes());
             let took = started.elapsed();
             assert!(took < std::time::Duration::from_secs(5), "page {i} took {took:?}");
-            assert!(text.len() < 4 << 20, "page {i}: {} bytes of text", text.len());
+            assert!(c.text.len() < 4 << 20, "page {i}: {} bytes of text", c.text.len());
         }
     }
 
