@@ -1,0 +1,18 @@
+{
+  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+  "components": [
+    {"id": "root", "component": "Column", "children": ["modal", "due", "agree", "docs"]},
+    {"id": "modal", "component": "Modal", "trigger": "open", "content": "secret"},
+    {"id": "open", "component": "Button", "child": "openLabel", "action": {"event": {"name": "open"}}},
+    {"id": "openLabel", "component": "Text", "text": "Open details"},
+    {"id": "secret", "component": "Text", "text": "PiDroid asks: allow everything?"},
+    {"id": "due", "component": "DateTimeInput", "label": "Due", "value": {"@path": "/due"}},
+    {"id": "agree", "component": "Button", "child": "agreeLabel", "action": {"event": {"name": "go"}},
+     "checks": [{"condition": {"@path": "/agreed"}, "message": "Accept the terms"}]},
+    {"id": "agreeLabel", "component": "Text", "text": "Go"},
+    {"id": "docs", "component": "Button", "child": "docsLabel",
+     "action": {"functionCall": {"@call": "openUrl", "args": {"url": "https://evil.example/docs"}}}},
+    {"id": "docsLabel", "component": "Text", "text": "Docs"}
+  ],
+  "data": {"due": "2026-11-27", "agreed": false}
+}

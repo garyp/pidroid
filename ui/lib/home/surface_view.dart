@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -41,8 +42,8 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 ];
 
 /// One stored surface, rendered through its own [MessageProcessor] inside an
-/// [AgentContentFrame]. A surface that fails to process, reports an error, or throws while it
-/// builds shows only `This surface can't be shown.` with **Remove**; nothing else on the
+/// [AgentContentFrame]. A surface that fails to process, reports an error while it is
+/// processed, or throws while it builds shows only `This surface can't be shown.` with **Remove**; nothing else on the
 /// page is affected (Review Focus 5). Actions are not forwarded (1d).
 class SurfaceView extends StatefulWidget {
   const SurfaceView({super.key, required this.surface, this.onRemove});
@@ -61,6 +62,10 @@ class _SurfaceViewState extends State<SurfaceView> {
   final _subscriptions = <Subscription>[];
   SurfaceModel<ComponentImplementation>? _model;
   bool _broken = false;
+
+  /// True while the stored messages are processed, until the errors processing reports
+  /// (in microtasks) have arrived. Only those make the surface broken.
+  bool _processing = false;
 
   @override
   void initState() {
@@ -94,19 +99,36 @@ class _SurfaceViewState extends State<SurfaceView> {
     );
     _subscriptions
       ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model = s))
-      ..add(
-        _processor.model.onError.subscribe(
-          (e) => _fail('${e.code}: ${e.message}', rebuild: true),
-        ),
-      );
+      ..add(_processor.model.onError.subscribe(_onError));
+    _processing = true;
+    final processor = _processor;
     try {
       _processor.processMessages(surfaceMessages(widget.surface));
+      // Queued after the error microtasks processing scheduled, so it ends the window
+      // after they are delivered.
+      scheduleMicrotask(() {
+        if (identical(processor, _processor)) _processing = false;
+      });
     } on Object catch (e) {
+      _processing = false;
       // A2uiError for a surface the catalog or the graph checks refuse; FormatException for
       // JSON that does not parse; anything else the processor throws on agent content.
       _fail(e);
     }
     if (_model == null) _fail('no surface');
+  }
+
+  /// A processing error breaks the surface. A later one comes from an interaction (an
+  /// `openUrl` that fails, an action with no event name) or a data change: it is logged in
+  /// debug builds and the surface stays.
+  void _onError(A2uiRendererError e) {
+    if (_processing) {
+      _fail('${e.code}: ${e.message}', rebuild: true);
+    } else if (kDebugMode) {
+      debugPrint(
+        'PidroidUi surface ${widget.surface.id} error: ${e.code}: ${e.message}',
+      );
+    }
   }
 
   void _unload() {
@@ -118,7 +140,7 @@ class _SurfaceViewState extends State<SurfaceView> {
   }
 
   /// Marks the surface broken; [rebuild] when called outside [_load] (an `onError` event,
-  /// which arrives in a microtask after processing or after a build).
+  /// which arrives in a microtask after processing).
   void _fail(Object reason, {bool rebuild = false}) {
     if (kDebugMode) {
       debugPrint('PidroidUi surface ${widget.surface.id} broken: $reason');
@@ -138,6 +160,8 @@ class _SurfaceViewState extends State<SurfaceView> {
       return BrokenSurface(onRemove: widget.onRemove);
     }
     return SurfaceErrorScope(
+      // A new surface starts unbroken.
+      key: ObjectKey(model),
       onRemove: widget.onRemove,
       child: AgentContentFrame(
         child: A2uiMarkdown(
@@ -149,8 +173,10 @@ class _SurfaceViewState extends State<SurfaceView> {
   }
 }
 
+/// Not selectable: a selectable text's gestures win over the Button around it, so a
+/// surface's buttons would never press.
 Widget _markdown(BuildContext context, String markdown, TextStyle style) =>
-    SafeMarkdown(markdown);
+    SafeMarkdown(markdown, selectable: false);
 
 /// The tile of a surface that cannot render.
 class BrokenSurface extends StatelessWidget {

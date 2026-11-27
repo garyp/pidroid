@@ -40,7 +40,14 @@ void main() {
     expect(catalog.id, BasicCatalog.v1_0Id);
     expect(catalog.functions.keys, unorderedEquals(basic.functions.keys));
     expect(catalog.protocolVersion, basic.protocolVersion);
-    for (final name in ['Image', 'Video', 'AudioPlayer']) {
+    for (final name in [
+      'Image',
+      'Video',
+      'AudioPlayer',
+      'Modal',
+      'DateTimeInput',
+      'Button',
+    ]) {
       final mine = catalog.components[name]!;
       final theirs = basic.components[name]!;
       expect(mine, isNot(same(theirs)));
