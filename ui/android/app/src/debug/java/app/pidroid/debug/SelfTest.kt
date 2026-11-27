@@ -78,6 +78,7 @@ object SelfTest {
             "storage_conformance" to ::storageConformance,
             "env_conformance" to ::envConformance,
             "turn_against_mock" to ::turnAgainstMock,
+            "resources_unpack" to ::resourcesUnpack,
         ),
         // `all` runs suites in this order. A test that ends its process continues at the
         // next start (resumePending), which then runs the tests after it.
@@ -370,6 +371,16 @@ object SelfTest {
         check(last.getString(0) == "assistant" && last.getString(1) == "Hello there.") {
             "last transcript entry: $last"
         }
+    }
+
+    /**
+     * A first-start unpack of the bundled `/resources` archive into a scratch directory (plan 1d
+     * Task 4, E2); logs `resources_unpack_ms=<n>` for the plan's measurement.
+     */
+    private fun resourcesUnpack(ctx: Ctx) {
+        val out = call("resourcesUnpack", JSONObject().put("dir", ctx.freshDir("resources").path))
+        check(out.getBoolean("unpacked") && out.getBoolean("readme")) { "resourcesUnpack: $out" }
+        Log.i(TAG, "resources_unpack_ms=${out.getLong("ms")}")
     }
 
     /** Stores the dummy key (the mock must be up) and checks the agent runs. */

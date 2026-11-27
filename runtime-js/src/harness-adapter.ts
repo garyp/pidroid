@@ -1,6 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
-// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools` and
-// `request-grant` built-ins (installed with `installBuiltin`, which stamps their tool results).
+// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools`,
+// `request-grant` and `docs` built-ins (installed with `installBuiltin`, which stamps their tool results).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
@@ -21,10 +21,12 @@ import { vfsEnv } from "./vfs-env.ts";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
+import { Docs } from "./builtins/docs/index.ts";
 import { installBuiltin } from "./builtins/install.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
+import docsPkg from "./builtins/docs/package.json";
 import { bindHarness } from "./approvals.ts";
 import { entriesBeforeIn, startUiFeed, stopUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
@@ -138,6 +140,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   installBuiltin(registry, "approvals", approvalsPkg.version, Approvals);
   installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
+  installBuiltin(registry, "docs", docsPkg.version, Docs);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

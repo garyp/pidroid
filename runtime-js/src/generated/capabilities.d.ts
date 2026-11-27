@@ -8,7 +8,7 @@ export type CapabilityRequest =
 /**
  * A VFS mount.
  */
-export type Mount = "/files" | "/inbox" | "/workspace" | "/extensions" | "/shared";
+export type Mount = "/files" | "/inbox" | "/workspace" | "/extensions" | "/shared" | "/resources";
 /**
  * A file access.
  */

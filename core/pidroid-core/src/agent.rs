@@ -58,6 +58,7 @@ use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, Sec
 use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
+use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
@@ -453,6 +454,7 @@ impl Agent {
         }
         cfg.provider.binding()?;
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
+        install_bundled_resources(&data_dir).await;
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
         let name = &cfg.provider.provider;
@@ -1014,6 +1016,26 @@ impl Parts {
     #[cfg(feature = "test-hooks")]
     fn last_restart_took(&self) -> Duration {
         self.restart_took.unwrap_or_default()
+    }
+}
+
+/// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
+/// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
+/// the next start tries again (the stamp is written last).
+async fn install_bundled_resources(data_dir: &DataDir) {
+    let t0 = Instant::now();
+    let vfs_root = data_dir.vfs_root();
+    let res = tokio::task::spawn_blocking(move || install_resources(&vfs_root))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    match res {
+        Ok(true) => log::info!(
+            target: "pidroid::agent",
+            "resources unpacked in {} ms",
+            t0.elapsed().as_millis()
+        ),
+        Ok(false) => {}
+        Err(e) => log::error!(target: "pidroid::agent", "cannot unpack resources: {e}"),
     }
 }
 

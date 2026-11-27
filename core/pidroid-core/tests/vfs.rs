@@ -291,10 +291,11 @@ async fn root_lists_mounts() {
         })
         .collect();
     got.sort();
-    let mut want: Vec<(String, String, String)> = ["extensions", "files", "inbox", "workspace"]
-        .iter()
-        .map(|m| (m.to_string(), format!("/{m}"), "directory".to_string()))
-        .collect();
+    let mut want: Vec<(String, String, String)> =
+        ["extensions", "files", "inbox", "resources", "workspace"]
+            .iter()
+            .map(|m| (m.to_string(), format!("/{m}"), "directory".to_string()))
+            .collect();
     want.sort();
     assert_eq!(got, want);
     assert_eq!(

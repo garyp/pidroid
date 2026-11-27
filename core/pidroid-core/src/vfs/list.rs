@@ -233,7 +233,7 @@ pub(super) fn list_files(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let (hidden, gitignore) = (a.hidden.unwrap_or(true), a.gitignore.unwrap_or(true));
     let exclude = a.exclude.unwrap_or_default();
     if is_root(&a.at.path)? {
-        // The four mounts carry separate grants; callers fall back to their own walk.
+        // The mounts carry separate grants; callers fall back to their own walk.
         return Err(FsError::new(
             "not_supported",
             "listFiles of / is not supported; list a mount",

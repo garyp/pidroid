@@ -14,11 +14,12 @@ const MAX_SEGMENT_BYTES: usize = 255;
 
 /// The mounts with a directory under `<data>/vfs`. `/shared` is served by a
 /// [`SharedFs`](super::SharedFs) provider instead.
-pub(crate) const DISK_MOUNTS: [Mount; 4] = [
+pub(crate) const DISK_MOUNTS: [Mount; 5] = [
     Mount::Files,
     Mount::Inbox,
     Mount::Workspace,
     Mount::Extensions,
+    Mount::Resources,
 ];
 
 /// Resolves `vfs_path` lexically into its normalized form (`/` for the root).

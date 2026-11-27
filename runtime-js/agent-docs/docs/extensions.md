@@ -1,0 +1,379 @@
+> Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+
+> PiDroid can write extensions. Installing them arrives in Phase 2: until then, write an extension as files the user can review, and say that it cannot be enabled yet.
+
+# Extensions
+
+Extensions are TypeScript modules that extend PiDroid's behavior. They are standard Pi Durable extensions: they call `defineExtension` from `@earendil-works/pi-durable` and can register tools the model calls, add sections to the system prompt, hook into the harness's own tasks, and keep their own state.
+
+An extension runs inside PiDroid's JavaScript engine, next to the harness and every other extension. It can read the conversation, rewrite Durable state and call any `pidroid:*` module. What it cannot do is reach the device without the core: every file, network, device and model access is a host call that PiDroid's Rust core checks against the user's grants (see [Declaring capabilities](#declaring-capabilities)).
+
+**Key capabilities:**
+- **Custom tools** - Tools the model can call, defined with `defineTool()`
+- **Prompt sections** - Text added to the system prompt before each request, with `section()`
+- **Hooks** - Block, rewrite or park tool calls, adjust requests, review answers, run work after a run, with `hook()`
+- **Durable state** - Typed documents committed with the conversation, with `defineDoc()`
+- **Tasks that wait** - Tools and tasks that park on a signal or a deadline without holding a process
+- **Device and surfaces** - Share files, post notifications, and refresh surfaces pinned to Home, through `pidroid:*` modules
+- **Tool views** - How the app shows each of your tools' calls
+
+**Example use cases:**
+- Permission gates (ask before a risky call)
+- A todo list or plan the model keeps per conversation
+- A reviewer that checks an answer before it stands
+- Work after a run (tidy files, refresh a pinned surface)
+- Tools that wait for a person or a slow job
+- Device integrations (share a result, notify when done)
+
+See [Examples Reference](#examples-reference) for working implementations.
+
+## Table of Contents
+
+- [Quick Start](#quick-start)
+- [Extension Locations](#extension-locations)
+- [Available Imports](#available-imports)
+  - [Tool parameter schemas](#tool-parameter-schemas)
+- [Writing an Extension](#writing-an-extension)
+- [Events](#events)
+- [ExtensionContext](#extensioncontext)
+- [ExtensionAPI Methods](#extensionapi-methods)
+- [State Management](#state-management)
+- [Custom Tools](#custom-tools)
+  - [Declaring capabilities](#declaring-capabilities)
+  - [Model calls](#model-calls)
+  - [Tools that park](#tools-that-park)
+  - [Calling Other Tools](#calling-other-tools)
+- [Custom UI](#custom-ui)
+- [Error Handling](#error-handling)
+- [Examples Reference](#examples-reference)
+
+## Quick Start
+
+```typescript
+import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+
+export const Greeter = defineExtension({
+  name: "greeter",
+  tools: [
+    defineTool({
+      name: "greet",
+      description: "Greet someone by name",
+      parameters: obj({ name: str({ description: "Name to greet" }) }),
+      execute: async (args) => ({ output: [{ type: "text", text: `Hello, ${args.name}!` }] }),
+    }),
+  ],
+  sections: [section("greeting", () => "Greet the user by name when they introduce themselves.")],
+});
+```
+
+The extension's `package.json` names it and its entry:
+
+```json
+{
+  "name": "greeter",
+  "version": "1.0.0",
+  "pidroid": { "extensions": ["./index.ts"] }
+}
+```
+
+## Extension Locations
+
+An extension is a directory with a `package.json` and its TypeScript files. Installed extensions will live under `/extensions/<name>/`, which only PiDroid's trusted settings can change; the runtime cannot read or write it. Installing, enabling, versions and rollback arrive in Phase 2, through Settings.
+
+`package.json` is standard, with a `"pidroid"` key:
+
+| Field | Purpose |
+|---|---|
+| `name` | The extension's name, the same as `defineExtension({ name })`: lowercase letters, digits and hyphens |
+| `version` | Its version; every tool result of the extension is stamped with name and version, which picks its tool view |
+| `pidroid.extensions` | Entry paths, each exporting one `defineExtension` |
+| `pidroid.capabilities` | What each tool's calls use, with concrete parameters (see [Declaring capabilities](#declaring-capabilities)) |
+| `pidroid.toolViews` | How the app shows each tool's calls (see [Custom UI](#custom-ui)) |
+| `pidroid.test` | The test entry, run when the bundled harness changes |
+
+`description`, `type`, `exports` and `dependencies` are allowed and ignored. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API.
+
+## Available Imports
+
+| Package | Purpose |
+|---|---|
+| `@earendil-works/pi-durable` | `defineExtension`, `defineTool`, `section`, `hook`, `defineDoc`, `defineSignal`, `defineTask`, and the task tokens `ToolTask`, `GenerationTask` |
+| `@earendil-works/pi-durable/tools` | The upstream `read`, `write` and `edit` tools (and their factories) |
+| `@earendil-works/pi-schema` | JSON Schema builders for tool parameters (`obj`, `str`, `num`, `bool`, `arr`, `opt`, `oneOf`, ...) |
+| `@earendil-works/pi-ai` | Model and message types, used through `api.models` |
+| `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes |
+| `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
+| `pidroid:device` | Share a file or text through Android's share sheet; post a notification |
+
+The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
+
+There are no Node built-ins (`fs`, `path`, `child_process`, `process`, ...), no shell and no WebAssembly. Files go through the call's environment (`api.env`, or the upstream file tools), the network through the global `fetch`, and the device through the `pidroid:*` modules. Each extension gets its own instance of every `pidroid:*` module, tagged with its name for the audit log.
+
+`pidroid:surface`:
+
+```typescript
+import { update } from "pidroid:surface";
+
+// Sets `value` at JSON Pointer `path` in the data of every pinned surface with A2UI id `surfaceId`
+// (only those pinned from `conversationId`, when given). Resolves with how many changed.
+await update("weather", "/today", { high: 21 }, { conversationId: api.conversationId }, context);
+```
+
+`pidroid:device`:
+
+```typescript
+import { notify, share } from "pidroid:device";
+
+await share({ path: "/files/report.pdf" }, context);        // or { text, title? }
+await notify({ title: "Backup done", text: "12 files copied." }, context);
+```
+
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool: the core then counts the approval the user gave that call.
+
+### Tool parameter schemas
+
+Tool parameters are JSON Schema, built with `@earendil-works/pi-schema`. `defineTool()` types `args` from `parameters`, and the harness coerces and validates the model's arguments before `execute()`:
+
+```typescript
+import { arr, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+
+const parameters = obj({
+  query: str({ description: "What to look for" }),
+  limit: opt(num({ description: "At most this many results" })),
+  sort: opt(oneOf(["newest", "oldest"])),
+  tags: opt(arr(str())),
+});
+```
+
+## Writing an Extension
+
+An extension is a value, not a factory: `defineExtension()` returns it, and the entry module exports it.
+
+```typescript
+import { defineExtension } from "@earendil-works/pi-durable";
+
+export const MyExtension = defineExtension({
+  name: "my-extension",
+  tools: [/* defineTool(...) */],
+  sections: [/* section(...) */],
+  hooks: [/* hook(ToolTask, {...}) */],
+  wraps: [/* wrapTool(...) or wrapSection(...) */],
+  tasks: [/* defineTask(...) your hooks ask for */],
+});
+```
+
+Every conversation selects every installed extension, in install order. PiDroid's built-ins are installed first, and the approvals gate before everything else, so no other hook sees a call the user has not approved. Nothing in the registry is stored: conversations store extension names, so a conversation picks the extension up again when it is reinstalled.
+
+Keep module code free of side effects: define tools and documents at load time, and do work only in `execute()`, hooks and tasks, which run as durable tasks that survive the app being stopped.
+
+## Events
+
+Pi Durable has no event bus. An extension observes and adjusts the harness's built-in tasks through hooks, in the conversations that select it:
+
+```typescript
+import { GenerationTask, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
+
+export const Guard = defineExtension({
+  name: "guard",
+  hooks: [
+    hook(ToolTask, {
+      beforeTool: (call) => (call.name === "write" && String(call.arguments.path).endsWith(".env") ? { block: "Not here" } : undefined),
+    }),
+    hook(GenerationTask, {
+      onYield: (answer) => (looksUnfinished(answer) ? { kind: "continue", continue: "Keep going." } : undefined),
+    }),
+  ],
+});
+```
+
+- **Generation** (`GenerationTask`): `beforeRequest` (replace the messages of one request), `beforeProviderRequest` (replace the provider request body), `afterResponse`, `onYield` (`{ kind: "continue", continue }` sends the agent back; `{ kind: "tasks", tasks }` runs tasks that decide whether the answer stands), `afterTools` (tasks to run before the round ends) and `afterRun` (tasks to run after the run answered).
+- **Tools** (`ToolTask`): `beforeTool` (`{ block }`, `{ arguments }` to rewrite them, or `{ sleep: { signals?, until? } }` to park the call before it runs) and `afterTool` (replace the result; it also sees the error results the harness writes itself, told apart by their diagnostic code).
+- **Compaction** (`CompactionTask`): `beforeCompact`.
+
+Tasks for `onYield`, `afterTools` and `afterRun` are built with `hookTask(task, input)` from your own `defineTask()` tasks. A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call. Only tool calls ask the user for a capability: one missing in a hook or a task fails it (see [Declaring capabilities](#declaring-capabilities)).
+
+## ExtensionContext
+
+Durable has no single context object. Each kind of code gets its own `api`, plus a `Context` (from `@earendil-works/chord/context`) to pass on to every async call:
+
+- **Tools** get `ToolExecutionApi`: `taskId`, `conversationId`, `callId`, `env` (the conversation's files), `models`, `agent(context)` (the resolved model, tools, `cwd`), `now()`, `output()` (streamed output), `details()` (UI data), `commit()` (write documents), `memo()` (values that survive a rerun), `snapshot()` (read documents), `readSignal()`, `executeTool()`, `createTask()`, `conversation()`, and `wake`/`checkpoint` after a park.
+- **Hooks** get `HookApi`: `taskId`, `conversationId`, `models`, `memo()`, `readSignal()`, `now()`, `snapshot()`, `entry()` and `entries()` (the conversation's raw history).
+- **Sections** get a `PromptInput`: `conversationId`, `agent`, `env`, `shown` (the sections already in effect) and `read` (document reads).
+
+Use `api.now()`, not `Date.now()`, for times a rerun compares against. Do not keep state in module variables: the engine is restarted when it misbehaves, and conversations resume from storage.
+
+## ExtensionAPI Methods
+
+Everything is a function of `@earendil-works/pi-durable`:
+
+| Function | Purpose |
+|---|---|
+| `defineExtension({ name, tools?, sections?, hooks?, wraps?, tasks?, namespace? })` | The extension |
+| `defineTool({ name, description, parameters, execute, replay?, cancel?, callers?, deferred?, outputLimits?, structuredOutputSchema? })` | A tool |
+| `section(key, render, { tag? })` | A system prompt section, rendered before each request as `<key>…</key>`; `undefined` omits it |
+| `hook(task, handlers)` | Hooks of a built-in task |
+| `hookTask(task, input)` | A task a hook asks for |
+| `wrapTool(tool, wrapper)` / `wrapSection(key, wrapper)` | Decorate whichever tool or section of that name won |
+| `defineDoc({ kind, version, scope, history, fork, initial, checkpointWhen })` | A typed document |
+| `defineSignal({ name, version, schema })` | A typed signal a task can sleep on |
+| `defineTask(...)` | A durable task of your own |
+| `defineEntry(...)` | A typed transcript entry |
+
+A section should return the same text while nothing it shows changes: only changed sections are sent again, which keeps the provider's prompt cache warm. A section that renders the current time on every request defeats that.
+
+## State Management
+
+Extension state lives in Pi Durable documents, committed with the conversation, so it survives restarts and follows forks. Define the document, write it in a commit, and read it where it is needed; a missing document is its default:
+
+```typescript
+import { defineDoc, defineExtension, defineTool, section } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+
+const Todos = defineDoc<{ items: string[] }>({
+  kind: "todo.items",
+  version: 1,
+  scope: "conversation", // or "session", shared by every conversation
+  history: "latest",
+  fork: "current", // what a fork starts with: "initial", "current", or "asOf"
+  initial: () => ({ items: [] }),
+  checkpointWhen: () => false,
+});
+
+export const Todo = defineExtension({
+  name: "todo",
+  tools: [
+    defineTool({
+      name: "todo_add",
+      description: "Add an item to the todo list",
+      parameters: obj({ item: str() }),
+      execute: async (args, api, context) => {
+        await api.commit(async (tx) => {
+          (await tx.doc(Todos, api.conversationId)).items.push(args.item);
+        }, context);
+        return { output: [{ type: "text", text: `added ${args.item}` }] };
+      },
+    }),
+  ],
+  sections: [
+    section("todos", async (input, context) => {
+      const todos = await input.read.snapshot(Todos, input.conversationId, context);
+      return todos === undefined || todos.items.length === 0 ? undefined : todos.items.join("\n");
+    }),
+  ],
+});
+```
+
+Bump `version` when a document's shape changes, and start from `initial()`: PiDroid keeps no migrations.
+
+## Custom Tools
+
+```typescript
+defineTool({
+  name: "word_count",
+  description: "Count the words of a text file",
+  parameters: obj({ path: str({ description: "File path" }) }),
+  replay: "safe", // may rerun after a restart; default "unsafe"
+  execute: async (args, api, context) => {
+    const text = await readText(api.env!, args.path, context); // your helper over the environment
+    const words = text.split(/\s+/).filter(Boolean).length;
+    await api.details({ path: args.path, words }, context); // for the app
+    return { output: [{ type: "text", text: `${words} words` }] }; // for the model
+  },
+});
+```
+
+- **Results** have three channels: `output` for the model, `details` for the app (persisted, never sent to the model), and `structuredOutput` for tools that call this one. `isError: true` marks a failure the model should see; a throw does the same with the error's message.
+- **Running output:** `api.output()` streams text, which becomes the result when `execute()` returns no `output`. `api.details()` updates the app's row while the call runs.
+- **Replay:** each call is a durable task whose intent is committed before `execute()` runs. If the app is stopped mid-call, a `replay: "safe"` tool runs again; any other gets an `interrupted` error result. A tool with effects outside the conversation (sharing, sending) stays `"unsafe"`, or memoizes an idempotency key with `api.memo()` first.
+- **Same names:** a later extension's tool with the same name replaces an earlier one; `wrapTool()` decorates whichever won.
+- **Limits:** `outputLimits` bounds what the model sees; keep `details` small (the app caps it).
+
+### Declaring capabilities
+
+Every side effect of a tool is a host call that the core checks against the user's grants. Declaring what a tool's calls use lets PiDroid ask the user *before* the call runs, on a card that shows the concrete parameters:
+
+1. Each tool declares the capabilities it needs, in the `pidroid.capabilities` field of the extension's `package.json`, with concrete parameters: method and URL for `net`, path and operation for `fs`, operation and arguments for `device`.
+2. The approvals gate (a `beforeTool` hook installed before every extension) asks the core whether these are covered, before `execute()` runs.
+3. If the user must be asked, the call parks on a Durable signal. Only the core delivers it, after the user answers on the trusted approval card.
+4. The answer creates a grant for exactly the parameters on the card, once, for an hour, or always.
+5. The core matches every later host call against the grants themselves; the gate is only flow control.
+6. On wake, Durable runs the hooks again, then `execute()` once.
+7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings.
+
+Declarations are lists of capability requests per tool. A string `{args.<key>}` is replaced by that argument of the call:
+
+```json
+"pidroid": {
+  "capabilities": {
+    "save_page": [
+      { "kind": "net", "origin": "https://example.com", "method": "GET", "url": "{args.url}" },
+      { "kind": "fs", "mount": "/files", "op": "write", "path": "{args.path}" }
+    ],
+    "share_file": [{ "kind": "device", "op": "share", "args": { "path": "{args.path}" } }]
+  }
+}
+```
+
+The capability requests and their defaults:
+
+| Request | Capability | Default |
+|---|---|---|
+| `{ kind: "fs", mount, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; anything else denied |
+| `{ kind: "net", origin, method?, url? }` | `net:<origin>` | ask |
+| `{ kind: "device", op, args? }` | `device:<op>` | `share`, `intents.open` ask; `notify.post` allow |
+| `{ kind: "surface" }` | `surface:write` | allow |
+| `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider |
+
+A denied call ends `CapabilityDenied: <why>: <capability>`; tell the user, do not retry it. Declarations are intent, not enforcement: they decide when the user is asked, and the core still checks each host call.
+
+### Model calls
+
+Tools and hooks call models through `api.models` (pi-ai's `Models`). The core applies the `model:<provider>` capability, the user's budget and the API key on every request; the key never enters the engine. Use the conversation's model unless the task needs another:
+
+```typescript
+execute: async (args, api, context) => {
+  const agent = await api.agent(context);
+  const model = agent.model && api.models.getModel(agent.model.provider, agent.model.modelId);
+  if (!model) return { output: [{ type: "text", text: "no model configured" }], isError: true };
+  const reply = await api.models.completeSimple(model, {
+    systemPrompt: "Summarize in one sentence.",
+    messages: [{ role: "user", content: args.text, timestamp: api.now() }],
+  });
+  const text = reply.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+  return { output: [{ type: "text", text }], usage: reply.usage };
+},
+```
+
+Return the call's `usage` in the result, so it counts toward the conversation's usage.
+
+### Tools that park
+
+A tool that waits for the outside world (a person, a slow job) returns a park instead of a result: `{ kind: "sleep", signals?, until?, checkpoint? }`, or `{ kind: "wait", on, policy, checkpoint? }` for tasks the call owns. The call then holds no process, which matters on a phone: Android stops the app, and the park survives. Once woken, `execute()` runs again with the same arguments, `api.wake` saying why and `api.checkpoint` holding what it parked with. See Pi Durable's README, "Tools that park".
+
+### Calling Other Tools
+
+`api.executeTool(name, args, context)` runs another tool as a nested call: it is validated, passes the same gate (its capabilities are checked, but a nested call that needs the user fails with `CapabilityRequired` instead of parking), and returns its result to your tool instead of the transcript.
+
+## Custom UI
+
+An extension cannot ship Flutter code; the app draws everything. An extension shapes what the user sees in three ways:
+
+- **Tool views:** in `package.json`, `pidroid.toolViews` says how each tool's rows look. A view is `{ displayName, icon, summary, components? }`. `icon` is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`. `summary` is a one-line pattern with `{args.<key>}` and `{details.<key>}` placeholders (top-level strings and numbers; a missing key renders empty; cut to 120 characters). `components`, optional, is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ args, details, output, status }`. Rendering is a pure function of these: no extension code runs to draw a row. Without a view, a row shows the tool name, an argument summary, its status and output.
+- **Generated UI:** the model draws interactive UI with the `render_ui` tool; read the `a2ui` skill first (`/resources/skills/a2ui/SKILL.md`). The user can pin a surface to Home.
+- **Pinned surfaces:** `pidroid:surface`'s `update()` refreshes the data of surfaces pinned from a conversation; it cannot create or change their components.
+
+Approval cards are drawn by the app from the core's data, with a frame no extension can produce. An extension cannot draw or answer one.
+
+## Error Handling
+
+- A tool that throws, or returns `isError: true`, gives the model an error result; the run goes on.
+- A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call.
+- A throwing commit callback rolls that commit back.
+- Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (ask with `request_grant`), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
+- An engine that runs out of memory or time is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
+
+## Examples Reference
+
+- `/resources/examples/extensions/ask-before-sharing.ts`: a PiDroid tool that shares a file through `pidroid:device`, with its capability declared so the user approves each share, and a tool view.
+- `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its `defineExtension`. Some examples use Node APIs; replace them with the APIs available here as needed.

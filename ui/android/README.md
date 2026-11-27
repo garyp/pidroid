@@ -396,7 +396,8 @@ through both.
 
 Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_extension`,
 `storage_conformance` (33 passed), `env_conformance` (Durable's `ExecutionEnv` suite, the exec
-cases the only expected failures) and `turn_against_mock`.
+cases the only expected failures), `turn_against_mock` and `resources_unpack` (a first-start unpack of the
+bundled `/resources` archive into a scratch directory; logs `resources_unpack_ms=<n>`).
 
 Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,

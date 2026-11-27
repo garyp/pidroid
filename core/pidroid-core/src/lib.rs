@@ -32,6 +32,7 @@ frb_hidden! {
     #[cfg(target_os = "android")]
     mod jni;
     pub mod policy;
+    pub mod resources;
     pub mod runtime;
     pub mod secrets;
     pub mod shims;

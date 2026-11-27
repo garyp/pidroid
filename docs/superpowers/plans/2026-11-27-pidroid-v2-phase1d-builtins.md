@@ -1408,7 +1408,10 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R6 (`/resources` mount, `fs:/resources:read` allow; owner-approved).**
   - One read-only mount holds the bundled docs, examples, skills and package sources (`.map` files excluded).
   - It is embedded as a gzip tar, because native libraries are stored uncompressed in the APK, and unpacked only when its digest changes.
-  - Measured 2026-11-27: about 7.2 MB uncompressed; Task 4 records the APK delta and the unpack time here: *(filled by Task 4)*.
+  - Measured 2026-11-27: about 7.2 MB uncompressed; Task 4 records the APK delta and the unpack time here:
+    - `dist/resources/`: 1,450 files, 7,548,891 bytes; `OUT_DIR/resources.tar.gz` 1,787,169 bytes (gzip level 9).
+    - Release APK (x86_64 only, as `scripts/test.sh` builds it): 57,484,525 bytes at 7bde33f (built in a `git worktree`, E3), 59,427,013 bytes after: +1,942,488 bytes (`libpidroid_core.so` +1,942,488). The archive is embedded in each ABI's library, so a two-ABI APK grows about twice that (about 3.9 MB), under the 5 MB limit.
+    - First-start unpack on the run.cloud emulator (API 36, x86_64; `scripts/emulator-selftest.sh core`): `resources_unpack_ms=71`.
   - *Cost: a larger APK and a one-off unpack after each update.*
 - **1d-R7 (no model picker).** v1 has one configured model; the picker arrives with a second model (Phase 3 or the custom-provider follow-up). *Cost: spec §7.6's "visible model picker" waits.*
 - **1d-R8 (height cap, not a label).** Agent boxes are capped at `min(560 dp, 60 %)` with inner scrolling, so a box's border is always on screen before actions are forwarded. *Cost: tall surfaces scroll inside their box.*

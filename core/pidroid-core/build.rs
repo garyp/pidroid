@@ -1,9 +1,39 @@
 use std::path::Path;
 
+#[path = "src/resources_pack.rs"]
+mod resources_pack;
+
 fn main() {
     let source = embed_bundle();
     compile_bundle(&source);
     generate_wire_types();
+    embed_resources();
+}
+
+/// Packs `runtime-js/dist/resources` (the `/resources` mount, assembled by
+/// `runtime-js/scripts/resources.mjs`) into the deterministic gzip tar `OUT_DIR/resources.tar.gz`
+/// that `resources::RESOURCES_TGZ` embeds, and sets `PIDROID_RESOURCES_SHA256` to its SHA-256
+/// (`resources::RESOURCES_SHA256`). Cargo reruns this when anything under the directory changes.
+fn embed_resources() {
+    use sha2::{Digest, Sha256};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime-js/dist/resources");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if !dir.join("README.md").is_file() {
+        panic!(
+            "{} is missing or incomplete: run `npm run build` in runtime-js first",
+            dir.display()
+        );
+    }
+    let archive =
+        resources_pack::pack_dir(&dir).unwrap_or_else(|e| panic!("packing {}: {e}", dir.display()));
+    let digest: String = Sha256::digest(&archive)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let out = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("resources.tar.gz");
+    std::fs::write(&out, &archive).expect("write resources.tar.gz");
+    println!("cargo:rustc-env=PIDROID_RESOURCES_SHA256={digest}");
 }
 
 /// Copies `runtime-js/dist/agent.mjs` into `OUT_DIR` after checking it is a complete bundle

@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkBuiltins, pidroidModules } from "./build-plugin.mjs";
+import { buildResources } from "./scripts/resources.mjs";
 
 const conformance = process.argv.includes("--conformance");
 const name = conformance ? "conformance" : "agent";
@@ -19,10 +20,10 @@ const shims = Object.fromEntries(
   }),
 );
 
-// Each built-in's directory, package.json `name` and extension `name` agree, or the build fails.
-await checkBuiltins("src/builtins");
-
 fs.mkdirSync("dist", { recursive: true });
+
+// The step order is fixed (plan 1d, P8): first the A2UI artifacts and the skills (dist/skills.json), then
+// dist/resources/ (which holds the skills' files), then the bundle, whose `docs` built-in imports dist/skills.json.
 
 // The A2UI catalog for the Flutter catalog test: `pidroidCatalog()` itself, bundled for Node, so the document and the
 // runtime's catalog cannot drift.
@@ -45,6 +46,24 @@ fs.mkdirSync("dist", { recursive: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
+// The generated skills: `{ name, description, files }`, written to /resources/skills/<name>/ (Task 5 adds `a2ui`).
+const skills = [];
+fs.writeFileSync(
+  "dist/skills.json",
+  JSON.stringify(
+    skills.map(s => ({ name: s.name, description: s.description, location: `/resources/skills/${s.name}/SKILL.md` })),
+    null,
+    2,
+  ) + "\n",
+);
+
+// The read-only `/resources` mount; core/pidroid-core/build.rs packs it.
+const resources = await buildResources({ out: "dist/resources", skills });
+console.log(`dist/resources: ${resources.files} files, ${resources.bytes} bytes`);
+
+// Each built-in's directory, package.json `name` and extension `name` agree, or the build fails.
+await checkBuiltins("src/builtins");
+
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
   ...(conformance

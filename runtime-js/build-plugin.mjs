@@ -76,9 +76,14 @@ export function pidroidModules({ roots }) {
   };
 }
 
-/** Whether `v` looks like an extension (`defineExtension`): a named object with tools or hooks. */
+/** Whether `v` looks like an extension (`defineExtension`): a named object with tools, hooks or sections. */
 function isExtension(v) {
-  return v !== null && typeof v === "object" && typeof v.name === "string" && (Array.isArray(v.tools) || Array.isArray(v.hooks));
+  return (
+    v !== null &&
+    typeof v === "object" &&
+    typeof v.name === "string" &&
+    (Array.isArray(v.tools) || Array.isArray(v.hooks) || Array.isArray(v.sections))
+  );
 }
 
 /**

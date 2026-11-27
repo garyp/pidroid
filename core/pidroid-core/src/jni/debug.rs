@@ -112,6 +112,7 @@ struct VfsArgs {
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
+        "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),
         "storageConformance" => {
             let a: StorageArgs = parse(op, args)?;
@@ -141,6 +142,23 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
     }
+}
+
+/// A first-start unpack of the bundled resources (plan 1d Task 4, E2): empties `dir`, then
+/// runs [`install_resources`](crate::resources::install_resources) with `dir` as the VFS root
+/// and times it. Returns `{"ms", "unpacked", "readme"}` (whether `resources/README.md` exists).
+fn resources_unpack(dir: &Path) -> Result<Value, String> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let t0 = std::time::Instant::now();
+    let unpacked = crate::resources::install_resources(dir).map_err(|e| e.to_string())?;
+    let ms = t0.elapsed().as_millis() as u64;
+    let readme = dir.join("resources/README.md").is_file();
+    Ok(json!({ "ms": ms, "unpacked": unpacked, "readme": readme }))
 }
 
 /// Opens (or creates) a key file in `dir` wrapped by the probe alias, seals a value, opens

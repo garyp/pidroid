@@ -6,6 +6,8 @@
 //! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
+//! <root>/vfs/resources/           the bundled resources, unpacked at start (crate::resources);
+//!                                 read-only to the runtime, never exported or restored
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! ```

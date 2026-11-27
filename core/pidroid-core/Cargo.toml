@@ -40,6 +40,7 @@ zeroize = { workspace = true }
 notify = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }
+flate2 = { workspace = true }
 tempfile = { workspace = true }
 unicode-general-category = { workspace = true }
 rustix = { workspace = true }
@@ -57,6 +58,10 @@ rquickjs = { workspace = true }
 typify = { workspace = true }
 schemars = { workspace = true }
 serde_json = { workspace = true }
+# Packs and hashes the resources archive (build.rs, src/resources_pack.rs).
+tar = { workspace = true }
+flate2 = { workspace = true }
+sha2 = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # rquickjs ships no pregenerated bindings for Android targets; generate them with the NDK's
@@ -159,4 +164,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "pidroid_surface"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "resources"
 required-features = ["test-hooks"]

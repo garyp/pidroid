@@ -1,0 +1,38 @@
+> Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+
+# PiDroid
+
+PiDroid is an AI assistant for Android, built on Pi Durable, a minimal, extensible agent harness.
+
+Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
+
+The user talks to PiDroid in the app: Home shows surfaces they pinned, Inbox shows approvals and notices, and each conversation shows its turns with tool calls as rows and generated UI inline. Work keeps going while the app is in the background, and a turn that waits for the user (an approval) holds no process until they answer.
+
+## Getting started
+
+PiDroid runs on the phone. There is no terminal, no shell and no Node.js: your code and the harness run in an embedded JavaScript engine (QuickJS), and everything outside it goes through PiDroid's Rust core.
+
+Files live in a virtual file system with these mounts:
+
+| Mount | Contents | Access |
+|---|---|---|
+| `/workspace` | your working directory (the default `cwd`) | read and write |
+| `/files` | the user's files | read; writing asks the user |
+| `/inbox` | attachments and files shared into PiDroid | read only |
+| `/shared` | folders the user picked in Android's file picker | asks the user |
+| `/extensions` | installed extensions | no access |
+| `/resources` | this documentation, examples, skills and package sources | read only |
+
+Network requests go through the core too. Every side effect is a capability (`fs:/files:write`, `net:https://example.com`, `device:share`, ...) that the core checks against the user's grants. Some are allowed by default; others ask: the call waits while the user answers an approval card, and the user decides whether the answer holds once, for an hour, or always. A call the user denies, or one that is never allowed, fails with `CapabilityDenied`. A capability missing inside a tool fails with `CapabilityRequired: <capability>`; ask for it with the `request_grant` tool, then try again. See [How PiDroid works](docs/how-pi-works.md#trust-and-permissions).
+
+The user sets the model and its API key in Settings. The key never reaches the JavaScript engine: requests carry a placeholder that the core replaces on the way out.
+
+## Development
+
+PiDroid's extensions are TypeScript modules that call `defineExtension` from `@earendil-works/pi-durable`. Read [docs/extensions.md](docs/extensions.md) before writing one, and the package sources under `/resources/src/<package>/` for the exact API: each has its `README.md`, its `.d.ts` types and its compiled `.js`.
+
+Installing an extension the user or the agent wrote arrives in Phase 2; until then, write extensions as files the user can review.
+
+## License
+
+MIT. PiDroid's documentation is adapted from pi-coding-agent's (see /resources/LICENSE-pi-coding-agent.md); the Pi Durable examples carry their own `LICENSE`.

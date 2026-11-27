@@ -86,6 +86,9 @@ fn default_modes_match_spec() {
     assert_eq!(mode(fs(Mount::Inbox, FsOp::Write)), Deny);
     assert_eq!(mode(fs(Mount::Extensions, FsOp::Read)), Deny);
     assert_eq!(mode(fs(Mount::Extensions, FsOp::Write)), Deny);
+    // The bundled resources (plan 1d Task 4, owner-approved): read allowed, anything else denied.
+    assert_eq!(mode(fs(Mount::Resources, FsOp::Read)), Allow);
+    assert_eq!(mode(fs(Mount::Resources, FsOp::Write)), Deny);
     assert_eq!(
         mode(Capability::Model {
             provider: "openai".into()

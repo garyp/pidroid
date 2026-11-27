@@ -1,4 +1,5 @@
-//! The VFS (spec §7.4): four mounts under `<data>/vfs/`, `/shared` over a [`SharedFs`]
+//! The VFS (spec §7.4): five mounts under `<data>/vfs/` (`/resources` read-only, unpacked by
+//! [`crate::resources`]), `/shared` over a [`SharedFs`]
 //! provider ([`shared`]), canonical paths and fs grants.
 //!
 //! Every host function takes absolute VFS paths (JS resolves `cwd` first) and returns Durable's
@@ -121,7 +122,7 @@ impl FsError {
 
 /// Where a resolved path points.
 pub(crate) enum At {
-    /// On disk, under one of the four disk mounts.
+    /// On disk, under one of the five disk mounts.
     Disk(PathBuf),
     /// In `/shared`, served by the provider.
     Shared(SharedAt),

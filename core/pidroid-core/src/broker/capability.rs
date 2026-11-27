@@ -27,6 +27,9 @@ pub enum Mount {
     /// The user's picked document trees (spec §7.4), served by a
     /// [`SharedFs`](crate::vfs::SharedFs) provider; nothing of it is on disk under `<data>`.
     Shared,
+    /// The bundled docs, examples, skills and package sources, unpacked from the core's
+    /// embedded archive ([`crate::resources`]); read-only.
+    Resources,
 }
 
 impl Mount {
@@ -37,6 +40,7 @@ impl Mount {
             Self::Workspace => "/workspace",
             Self::Extensions => "/extensions",
             Self::Shared => "/shared",
+            Self::Resources => "/resources",
         }
     }
 
@@ -47,6 +51,7 @@ impl Mount {
             Self::Workspace,
             Self::Extensions,
             Self::Shared,
+            Self::Resources,
         ]
         .into_iter()
         .find(|m| m.as_str() == s)
@@ -387,6 +392,7 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                     wire::Mount::Workspace => Mount::Workspace,
                     wire::Mount::Extensions => Mount::Extensions,
                     wire::Mount::Shared => Mount::Shared,
+                    wire::Mount::Resources => Mount::Resources,
                 };
                 let op = match op {
                     wire::FsOp::Read => FsOp::Read,
@@ -477,11 +483,14 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
     use Mode::*;
     match cap {
         Capability::Fs { mount, op } => match (mount, op) {
-            (Mount::Workspace, _) | (Mount::Files, FsOp::Read) | (Mount::Inbox, FsOp::Read) => {
-                Allow
-            }
+            (Mount::Workspace, _)
+            | (Mount::Files, FsOp::Read)
+            | (Mount::Inbox, FsOp::Read)
+            | (Mount::Resources, FsOp::Read) => Allow,
             (Mount::Files, FsOp::Write) | (Mount::Shared, _) => Ask,
-            (Mount::Inbox, FsOp::Write) | (Mount::Extensions, _) => Deny,
+            (Mount::Inbox, FsOp::Write) | (Mount::Extensions, _) | (Mount::Resources, FsOp::Write) => {
+                Deny
+            }
         },
         Capability::Net { .. } => Ask,
         // Toward the secret's own origins only; the placeholder rule enforces that.

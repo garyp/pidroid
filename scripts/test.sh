@@ -6,10 +6,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "== runtime-js =="
 cd "$ROOT/runtime-js"
 npm ci
-npm run typecheck
-npm test
+# Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
 npm run build
 npm run build:conformance
+npm run typecheck
+npm test
 npm run intl-audit
 
 echo "== core: no test hooks =="
