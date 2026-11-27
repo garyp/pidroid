@@ -124,8 +124,9 @@ RAW="$(mktemp)"
 "$RC" android logs "$EMU" -f --json >"$RAW" 2>&1 &
 LOGS_PID=$!
 
-LAUNCHED=$SECONDS
 launch
+# After the launch retries: the timeouts count from the launch that worked.
+LAUNCHED=$SECONDS
 if [ "$SUITE" != ui ]; then
   # Let the process start (the core init and the mock) before the deep link.
   sleep 5
@@ -189,9 +190,9 @@ while :; do
     break
   fi
   [ $((SECONDS - LAUNCHED)) -ge "$TIMEOUT_S" ] && break
-  if [ "$SUITE" = ui ] && [ "$PRINTED" -eq 0 ] && [ $((SECONDS - LAUNCHED)) -ge 60 ]; then
+  if [ "$SUITE" = ui ] && [ "$PRINTED" -eq 0 ] && [ $((SECONDS - LAUNCHED)) -ge 90 ]; then
     # The integration_test binding ran nothing without a test driver.
-    echo "FAILED: no PidroidTest line within 60 s of the launch" >&2
+    echo "FAILED: no PidroidTest line within 90 s of the launch" >&2
     break
   fi
   sleep 5

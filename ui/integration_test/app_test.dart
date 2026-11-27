@@ -13,6 +13,7 @@ import 'dart:convert';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/tool_row.dart';
@@ -30,26 +31,52 @@ const _expected = 6;
 var _passed = 0;
 var _failed = 0;
 
+/// The tests in order, and how long each body ran.
+final _names = <String>[];
+final _ms = <String, int>{};
+
+/// How many of [_names] [_report] has logged.
+var _reported = 0;
+
 /// Logs one 1b self-test line (tag `flutter`, `PidroidTest <line>`).
 void _log(String line) => debugPrint('PidroidTest $line');
 
-/// [body] as a test that logs `PASS <name> (<ms> ms)` or `FAIL <name>: <error>`. An exception
-/// the framework caught while the body ran (a build or layout error) fails it too.
+/// Logs `PASS <name> (<ms> ms)` or `FAIL <name>: <error>` for each test the framework has
+/// finished, in order, from the binding's results: those are recorded after the framework's
+/// own post-test checks (pending timers, leftover exceptions, invariants), so a test the
+/// framework fails counts as failed even when its body returned. Called before each test and
+/// once all have run; a test that never got a result is logged as failed at the end.
+void _report(IntegrationTestWidgetsFlutterBinding binding, {bool end = false}) {
+  while (_reported < _names.length) {
+    final name = _names[_reported];
+    final result = binding.results[name];
+    if (result == null && !end) return;
+    _reported++;
+    if (result is Failure || result == null) {
+      _failed++;
+      var text = result is Failure ? '${result.details}' : 'no result';
+      text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (text.length > 500) text = '${text.substring(0, 500)}…';
+      _log('FAIL $name: $text');
+    } else {
+      _passed++;
+      _log('PASS $name (${_ms[name] ?? 0} ms)');
+    }
+  }
+}
+
+/// [body] as a test that [_report] logs once the framework has judged it. An exception the
+/// framework caught while the body ran (a build or layout error) fails it too.
 void pidroidTest(String name, Future<void> Function(WidgetTester) body) {
+  _names.add(name);
   testWidgets(name, (tester) async {
     final watch = Stopwatch()..start();
     try {
       await body(tester);
       final caught = tester.takeException();
       if (caught != null) throw StateError('framework exception: $caught');
-      _passed++;
-      _log('PASS $name (${watch.elapsedMilliseconds} ms)');
-    } catch (e) {
-      _failed++;
-      var text = '$e'.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (text.length > 500) text = '${text.substring(0, 500)}…';
-      _log('FAIL $name: $text');
-      rethrow;
+    } finally {
+      _ms[name] = watch.elapsedMilliseconds;
     }
   });
 }
@@ -121,14 +148,14 @@ Future<void> back(WidgetTester tester) async {
 }
 
 void main() {
-  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // Opens libpidroid_core.so, which the process already loaded (the JNI init installed the App).
   setUpAll(() async => RustLib.init());
-  tearDownAll(
-    () => _log(
-      'SELFTEST DONE passed=$_passed failed=$_failed expected=$_expected',
-    ),
-  );
+  setUp(() => _report(binding));
+  tearDownAll(() {
+    _report(binding, end: true);
+    _log('SELFTEST DONE passed=$_passed failed=$_failed expected=$_expected');
+  });
 
   pidroidTest('set_key_boots', (tester) async {
     await startApp(tester);

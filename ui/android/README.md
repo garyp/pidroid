@@ -15,9 +15,8 @@ namespace `app.pidroid`.
   `RustLib.init()` opens the already loaded `libpidroid_core.so` and calls into that `App`. Each
   frb call runs on the core runtime. A new Flutter engine (a recreate) attaches to the same
   core; nothing in Kotlin is per engine except the `app.pidroid/host` channel.
-- Plan 1c moves the 1b screen's functions into Flutter: Task 5 shows the status only; the key
-  field, "Pick folder", export and restore return in Tasks 8 and 9 (the checklist items below
-  that use them wait for those tasks).
+- Plan 1c moves the 1b screen's functions into Flutter: the key field, folders, export and
+  restore are in Settings (Tasks 8 and 9), and the approval notifications in `notify/`.
 - Debug build only: `pidroid-debug://recreate` recreates `MainActivity` (a new engine; the core
   is initialized once per process). Rotation does not recreate it (`configChanges`).
 - The frb output (`ui/lib/src/rust/**`, `core/pidroid-core/src/frb_generated.rs`) is committed.
@@ -119,8 +118,9 @@ npx runcloud android delete <id>                                   # always: bil
 ```
 
 Logcat tags: `Pidroid` (Kotlin), `pidroid` (Rust), `flutter` (Dart; lines start `PidroidUi `).
-A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped data key),
-`core status=missing_key` (no provider key stored yet) and `PidroidUi status=missing_key`.
+A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped data key) and
+`core status=missing_key` (no provider key stored yet); the debug build also logs
+`PidroidUi status=missing_key` (the release build's Dart logs no status).
 
 ## Process start
 
@@ -128,8 +128,9 @@ A fresh install logs `keys/secret.key format=1 kind=1` (the Keystore-wrapped dat
 
 1. sets `TMPDIR` to the app's cache directory, before anything loads the library;
 2. in the `:restore` process, stops there (Task 10);
-3. otherwise calls `Core.init`: `DebugHooks.beforeInit` (debug: starts the mock), the user-Stop
-   check (`UserStop.checkAtStart`, below), then `Native.init` on the main thread. Init opens `filesDir/pidroid/keys/secret.key` with one
+3. otherwise calls `Core.init`: `ApprovalNotifier.register` (the foreground/background
+   observer for approval notifications), `DebugHooks.beforeInit` (debug: starts the mock), the
+   user-Stop check (`UserStop.checkAtStart`, below), then `Native.init` on the main thread. Init opens `filesDir/pidroid/keys/secret.key` with one
    Keystore call (alias `pidroid-secrets-wrap-v1`; the first run creates the Keystore key and a
    fresh data key) and returns while the agent boots in the background.
 
@@ -272,8 +273,8 @@ adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests:
     on a real screen (light and dark); the NavigationBar's Inbox badge counts pending
     approvals; with the keyboard open the composer sits above it (`adjustResize` insets) and
     the NavigationBar does not cover it.
-18. **Init failure text:** clear the app's Keystore key but keep its data (Settings → Security
-    → clear credentials, or uninstall with `adb uninstall -k`, reinstall): Chat shows
+18. **Init failure text:** remove the app's Keystore key but keep its data:
+    `adb uninstall -k app.pidroid.dev`, then reinstall the same APK (`adb install`). Chat shows
     `PiDroid: failed` with the init failure reason from Rust (the real frb `UiError`).
 19. **Folders:** Settings → Folders → **Add folder** a real folder: it lists as
     `/shared/<name>`; the agent can read in it without asking, a write in it asks, listing
@@ -311,7 +312,9 @@ adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests:
       (`adb shell am kill app.pidroid.dev` after the notification is posted; the receiver
       waits up to 8 s for the core);
     - re-posts after going to the background again, or of a swiped notification, are silent
-      (no second sound or vibration).
+      (no second sound or vibration);
+    - with more than five approvals pending, only the oldest five have a notification each and
+      one more reads "N more approvals waiting" (no actions); tapping it opens the Inbox.
 26. **Real-key turn from the Flutter composer:** on the device build, Settings → Provider key,
     paste a real key, then send a turn from the composer: Chat streams the answer.
 27. **Text selection on agent text (accepted residual, 1c):** selecting agent-seeded text (a

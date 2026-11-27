@@ -65,7 +65,17 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   # dev-dependency plugins (integration_test) that release builds leave off the classpath; this
   # rewrites it without them. The debug APK then registers no integration_test plugin, which
   # only the `ui` test build uses (scripts/emulator-selftest.sh runs `pub get` again).
+  # Flutter's Android migrators may rewrite tracked files in ui/android (Task 10 found
+  # gradle.properties edited): the committed state must be what they leave. Compared before and
+  # after, so edits not yet committed do not fail the run.
+  android_diff() { git -C "$ROOT" diff -- ui/android | sha256sum; }
+  before_android="$(android_diff)"
   (cd "$ROOT/ui" && flutter build apk --release --config-only)
+  if [ "$(android_diff)" != "$before_android" ]; then
+    git -C "$ROOT" diff --stat -- ui/android >&2
+    echo "FAIL: flutter build apk --config-only changed tracked files in ui/android: commit what it wants or pin the setting" >&2
+    exit 1
+  fi
   cd "$ROOT/ui/android"
   ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease

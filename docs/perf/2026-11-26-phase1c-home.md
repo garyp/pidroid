@@ -8,8 +8,12 @@ so the time runs from the process start to Home on screen. That includes `Native
 Flutter engine start, `RustLib.init`, the read-only `surfaces.db` read and the first frame. Each
 run takes the first `home_ms=` its process logs, which is the only one.
 
-These are measurements, not tests. The target is spec §4's **1 s to Home**, and it is checked on
-the owner's Pixel. Emulator numbers are indicative only.
+These are measurements, not tests. Home's target is spec §4's **1 s to Home**, and it is
+checked on the owner's Pixel. (The 300 ms figure elsewhere is plan 1b's guideline for the core
+and agent boot, not Home's target.) Emulator numbers are indicative only.
+
+**Every counted cold start ran with the agent paused** (a user Stop: see "Agent state"
+below), so these numbers time Home without an agent booting beside it.
 
 ## Results
 
@@ -42,7 +46,7 @@ the owner's Pixel. Emulator numbers are indicative only.
 
 ## Against the target
 
-Both emulator sessions are under 1 s: the medians are 311 ms and 511 ms, and the worst run is
+With the agent paused, both emulator sessions are under Home's 1 s target: the medians are 311 ms and 511 ms, and the worst run is
 554 ms. The Pixel numbers decide, and they are pending (checklist item 14: empty, then with
 three surfaces restored from a debug-made backup).
 
