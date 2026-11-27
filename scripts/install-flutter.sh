@@ -34,31 +34,41 @@ if [ ! -x "$FLUTTER_ROOT/bin/flutter" ]; then
   echo "== extracting =="
   rm -rf "$DIR/extract"
   mkdir "$DIR/extract"
-  tar -xJf "$DIR/$ARCHIVE" -C "$DIR/extract"
+  # --no-same-owner: as root, tar would keep the archive's owner (uid 1000), and git then
+  # refuses the checkout as "dubious ownership".
+  tar --no-same-owner -xJf "$DIR/$ARCHIVE" -C "$DIR/extract"
   mv "$DIR/extract/flutter" "$FLUTTER_ROOT"
   rmdir "$DIR/extract"
   rm -f "$DIR/$ARCHIVE"
 fi
 
+# An install extracted before --no-same-owner (as root) is owned by the archive's uid: give it
+# to this user rather than adding a safe.directory to the user's git config. Only root can
+# have extracted it so, and only root can chown it back.
+if [ "$(stat -c %u "$FLUTTER_ROOT")" != "$(id -u)" ]; then
+  echo "== $FLUTTER_ROOT is owned by uid $(stat -c %u "$FLUTTER_ROOT"); taking ownership =="
+  chown -R "$(id -u):$(id -g)" "$FLUTTER_ROOT"
+fi
+
 export FLUTTER_ROOT PATH="$FLUTTER_ROOT/bin:$PATH"
-# The archive is a git checkout owned by whoever extracted it; tell git it is safe either way.
-git config --global --get-all safe.directory | grep -qxF "$FLUTTER_ROOT" ||
-  git config --global --add safe.directory "$FLUTTER_ROOT"
 
 flutter config --no-analytics --android-sdk "$ANDROID_HOME" >/dev/null
 dart --disable-analytics >/dev/null 2>&1 || true
-if ! flutter --version | tee /dev/stderr | grep -q "^Flutter $VERSION "; then
+# Captured first: `grep -q` exits at its match, and the writer's SIGPIPE fails the pipeline.
+version_out="$(flutter --version)"
+echo "$version_out"
+if ! grep "^Flutter $VERSION " <<<"$version_out" >/dev/null; then
   echo "FAIL: flutter --version does not report $VERSION" >&2
   exit 1
 fi
 flutter precache --android
 
-if ! flutter_rust_bridge_codegen --version 2>/dev/null | grep -qF "$FRB_VERSION"; then
+if ! grep -F "$FRB_VERSION" <<<"$(flutter_rust_bridge_codegen --version 2>/dev/null)" >/dev/null; then
   cargo install flutter_rust_bridge_codegen --version "$FRB_VERSION" --locked
 fi
 flutter_rust_bridge_codegen --version
 # The codegen reads the crate through cargo-expand and would install the newest one, unpinned.
-if ! cargo expand --version 2>/dev/null | grep -qF "$CARGO_EXPAND_VERSION"; then
+if ! grep -F "$CARGO_EXPAND_VERSION" <<<"$(cargo expand --version 2>/dev/null)" >/dev/null; then
   cargo install cargo-expand --version "$CARGO_EXPAND_VERSION" --locked
 fi
 

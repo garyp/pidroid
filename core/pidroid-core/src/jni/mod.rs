@@ -125,6 +125,7 @@ fn init(
         log::error!("core init failed: {e}");
         log::info!("core status=failed");
         let out = no_core_json(Some(&e));
+        crate::ui::api::set_init_failure(e.clone());
         *last_error = Some(e);
         out
     };

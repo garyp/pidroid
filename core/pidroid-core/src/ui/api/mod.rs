@@ -10,7 +10,7 @@ pub mod approval;
 pub mod types;
 
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use flutter_rust_bridge::frb;
 use tokio::sync::watch;
@@ -111,10 +111,24 @@ pub fn attach(app: Arc<App>, rt: tokio::runtime::Handle) {
     }
 }
 
+/// Why the last JNI `init` installed no core; every call reports it while none is attached.
+static INIT_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records why the JNI `init` failed, so the UI shows the reason rather than a bare "not
+/// initialized".
+#[frb(ignore)]
+pub fn set_init_failure(reason: String) {
+    *INIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+}
+
 fn attached() -> Result<&'static Attached, UiError> {
-    ATTACHED
-        .get()
-        .ok_or_else(|| UiError::new("not_running", "PiDroid's core is not initialized"))
+    ATTACHED.get().ok_or_else(|| {
+        let reason = INIT_FAILURE.lock().unwrap_or_else(|e| e.into_inner());
+        match reason.as_deref() {
+            Some(r) => UiError::new("not_running", format!("PiDroid's core did not start: {r}")),
+            None => UiError::new("not_running", "PiDroid's core is not initialized"),
+        }
+    })
 }
 
 /// Runs `f`'s future on the core runtime and awaits it there.
@@ -367,5 +381,21 @@ mod tests {
         let other = AppError::Broker(BrokerError::UnknownApproval("a2".into()));
         let shown = other.to_string();
         assert_eq!(code(other), ("failed".into(), shown));
+    }
+
+    #[test]
+    fn ui_status_reports_init_failure() {
+        // No test attaches a core, so every call reports why there is none.
+        let e = ui_status().unwrap_err();
+        assert_eq!(e.code, "not_running");
+        set_init_failure("keys/secret.key: unwrap failed".into());
+        let e = ui_status().unwrap_err();
+        assert_eq!(
+            (e.code.as_str(), e.message.as_str()),
+            (
+                "not_running",
+                "PiDroid's core did not start: keys/secret.key: unwrap failed"
+            )
+        );
     }
 }

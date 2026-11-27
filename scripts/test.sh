@@ -20,6 +20,12 @@ echo "== core: workspace with test hooks =="
 cargo test --workspace --features pidroid-core/test-hooks
 
 if command -v flutter >/dev/null; then
+  for tool in flutter_rust_bridge_codegen cargo-expand; do
+    if ! command -v "$tool" >/dev/null; then
+      echo "FAIL: Flutter is installed but $tool is missing: run scripts/install-flutter.sh" >&2
+      exit 1
+    fi
+  done
   echo "== ui: format, analyze, test =="
   cd "$ROOT/ui"
   flutter pub get
