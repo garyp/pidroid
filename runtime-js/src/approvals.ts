@@ -40,20 +40,32 @@ export function declarationOf(tool: string): Declaration | undefined {
 
 const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared", "/resources"] as const;
 
+/** `fs:<mount>:<op>` on the absolute VFS `path`; nothing outside every mount (the host call fails on its own). */
+function fsRequest(op: "read" | "write", path: string): CapabilityRequestJson[] {
+  const mount = MOUNTS.find(m => path === m || path.startsWith(`${m}/`));
+  return mount ? [{ kind: "fs", mount, op, path }] : [];
+}
+
 /** `fs:<mount>:<op>` for the call's `path` argument, resolved as the upstream tool resolves it. */
 function fsPath(op: "read" | "write"): Declare {
-  return (args, cwd) => {
-    if (typeof args.path !== "string") return [];
-    const path = resolveToolPath(args.path, cwd);
-    const mount = MOUNTS.find(m => path === m || path.startsWith(`${m}/`));
-    // Outside every mount the host call fails on its own.
-    return mount ? [{ kind: "fs", mount, op, path }] : [];
-  };
+  return (args, cwd) => (typeof args.path === "string" ? fsRequest(op, resolveToolPath(args.path, cwd)) : []);
+}
+
+/**
+ * As `fsPath`, but a missing or empty `path` declares the conversation's cwd: the fs-search tools then search it
+ * (upstream: `resolveToCwd(path || ".", cwd)`).
+ */
+function fsPathOrCwd(op: "read" | "write"): Declare {
+  return (args, cwd) => fsRequest(op, resolveToolPath(typeof args.path === "string" && args.path !== "" ? args.path : ".", cwd));
 }
 
 declareCapabilities("read", fsPath("read"));
 declareCapabilities("write", fsPath("write"));
 declareCapabilities("edit", fsPath("write"));
+// The fs-search built-in (Task 7): reads under `path`, or under the cwd without one.
+declareCapabilities("grep", fsPathOrCwd("read"));
+declareCapabilities("find", fsPathOrCwd("read"));
+declareCapabilities("ls", fsPathOrCwd("read"));
 // `request_grant` declares the capability it asks for, as given: Rust validates it (P5), so a value that is not a
 // capability request is refused there, never dropped here (an empty declaration would let the call run).
 declareCapabilities(
