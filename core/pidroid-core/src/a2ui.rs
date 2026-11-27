@@ -26,6 +26,13 @@ pub const COMMON_TYPES_JSON: &str =
 const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 /// Longest validation reason kept, in characters (a reason may quote the instance).
 const MAX_REASON_CHARS: usize = 300;
+/// Longest data-update pointer, in bytes.
+pub const MAX_POINTER_BYTES: usize = 1024;
+/// Most segments in a data-update pointer.
+pub const MAX_POINTER_SEGMENTS: usize = 32;
+/// Most nesting levels a pointer's segments plus its value's own depth may add (serde_json
+/// reads at most 128 levels back, and the stored data must stay readable).
+pub const MAX_UPDATE_DEPTH: usize = 64;
 /// Path segments the renderer refuses (web_core's `DataModel`): they would reach a JS
 /// object's prototype.
 const FORBIDDEN_SEGMENTS: [&str; 3] = ["__proto__", "constructor", "prototype"];
@@ -167,12 +174,30 @@ pub fn apply_pointer(data: &mut Value, pointer: &str, value: Value) -> Result<()
         *data = value;
         return Ok(());
     }
+    if pointer.len() > MAX_POINTER_BYTES {
+        return Err(format!(
+            "path of {} bytes; at most {MAX_POINTER_BYTES}",
+            pointer.len()
+        ));
+    }
     let Some(rest) = pointer.strip_prefix('/') else {
         return Err(format!(
             "path {:?} is not a JSON Pointer (it must start with \"/\")",
             cut(pointer)
         ));
     };
+    let count = rest.split('/').count();
+    if count > MAX_POINTER_SEGMENTS {
+        return Err(format!(
+            "path of {count} segments; at most {MAX_POINTER_SEGMENTS}"
+        ));
+    }
+    let depth = count + depth(&value);
+    if depth > MAX_UPDATE_DEPTH {
+        return Err(format!(
+            "path and value nest {depth} levels deep; at most {MAX_UPDATE_DEPTH}"
+        ));
+    }
     let segments = rest
         .split('/')
         .map(|s| unescape(s).ok_or_else(|| format!("path {:?} has a bad segment {s:?}", cut(pointer))))
@@ -240,6 +265,16 @@ fn walk(
         _ => return Err(through(last)),
     }
     Ok(())
+}
+
+/// How many levels of arrays and objects `v` nests (0 for a scalar). `v` came from serde_json,
+/// so it is at most 128 levels deep and the recursion is bounded.
+fn depth(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+        Value::Object(m) => 1 + m.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// An array index segment: decimal digits, no leading zero, at most `len` (which appends).
@@ -314,6 +349,28 @@ mod tests {
             assert!(apply_pointer(&mut d2, bad, json!(1)).is_err(), "{bad}");
             assert_eq!(d2, before, "{bad}");
         }
+    }
+
+    #[test]
+    fn apply_pointer_bounds() {
+        let mut d = json!({});
+        let t = std::time::Instant::now();
+        let huge = "/a".repeat(512 * 1024);
+        let e = apply_pointer(&mut d, &huge, json!(1)).unwrap_err();
+        assert!(e.contains("bytes"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        let deep = "/a".repeat(MAX_POINTER_SEGMENTS + 1);
+        let e = apply_pointer(&mut d, &deep, json!(1)).unwrap_err();
+        assert!(e.contains("segments"), "{e}");
+        apply_pointer(&mut d, &"/a".repeat(MAX_POINTER_SEGMENTS), json!(1)).unwrap();
+        let mut value = json!(1);
+        for _ in 0..40 {
+            value = json!([value]);
+        }
+        let mut d = json!({});
+        let e = apply_pointer(&mut d, &"/a".repeat(30), value).unwrap_err();
+        assert!(e.contains("levels deep"), "{e}");
+        assert_eq!(d, json!({}));
     }
 
     #[test]

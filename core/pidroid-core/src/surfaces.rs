@@ -242,6 +242,12 @@ impl SurfaceStore {
                 .map_err(|e| SurfaceError::Invalid(format!("surface {id} data: {e}")))?;
             apply_pointer(&mut data, pointer, value.clone()).map_err(SurfaceError::Invalid)?;
             let data = data.to_string();
+            // Stored data must stay readable (serde_json reads at most 128 levels back).
+            if let Err(e) = serde_json::from_str::<Value>(&data) {
+                return Err(SurfaceError::Invalid(format!(
+                    "the update would make surface {id} data unreadable: {e}"
+                )));
+            }
             let size = components.len() + data.len();
             if size > MAX_SURFACE_BYTES {
                 return Err(SurfaceError::TooLarge(format!(

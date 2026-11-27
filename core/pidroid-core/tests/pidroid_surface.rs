@@ -283,6 +283,26 @@ async fn surface_update_bad_pointer_refused() {
         .await;
         assert_code(res, "invalid");
     }
+    // Pointers too long, with too many segments, or nesting too deep with their value
+    // (Review: a deep `walk` could overflow the stack or store data serde cannot read back).
+    let mut deep = json!(1);
+    for _ in 0..40 {
+        deep = json!([deep]);
+    }
+    let started = std::time::Instant::now();
+    for (path, value) in [
+        ("/a".repeat(512 * 1024), json!(1)),
+        ("/a".repeat(33), json!(1)),
+        ("/a".repeat(30), deep),
+    ] {
+        let res = update(
+            &app,
+            json!({"ext": "t", "surfaceId": "weather", "path": path, "value": value}),
+        )
+        .await;
+        assert_code(res, "invalid");
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
     // A bad surface id or conversation id, or no value, is refused too.
     for args in [
         json!({"ext": "t", "surfaceId": "no spaces", "path": "/t", "value": 2}),

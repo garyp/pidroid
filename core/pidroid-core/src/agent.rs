@@ -1293,14 +1293,25 @@ struct SurfaceUpdateArgs {
 /// when none matches. A bad id or pointer is `invalid`; a value over 64 KiB, or a surface that
 /// would pass its pin cap, `LimitExceeded`. It can change only pinned data: pinning,
 /// components and unpinning stay the user's.
+///
+/// Without `conversationId` every pin with the key changes: Rust has no map from a tool call
+/// (`call`) to its conversation yet, so it cannot scope by the caller itself (left for Task 16,
+/// which frames actions per conversation).
 fn surface_update_fn(
     broker: Arc<Broker>,
     surfaces: Arc<SurfaceStore>,
     clock: Arc<dyn Clock>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
-        let res = surface_update(&broker, &surfaces, clock.now_ms(), &json).map(|v| v.to_string());
-        async move { res }
+        let (broker, surfaces, now_ms) = (broker.clone(), surfaces.clone(), clock.now_ms());
+        async move {
+            // SQLite work off the runtime's async threads, like the other storage calls.
+            tokio::task::spawn_blocking(move || {
+                surface_update(&broker, &surfaces, now_ms, &json).map(|v| v.to_string())
+            })
+            .await
+            .map_err(|e| format!("SqlError: surface_update panicked: {e}"))?
+        }
     })
 }
 
