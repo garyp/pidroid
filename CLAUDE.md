@@ -37,6 +37,8 @@
 
 ## Check upstream before building (owner, 2026-11-27)
 
+- Use the latest published upstream docs and code (check the current version first), not only the
+  pinned version or memory: these libraries change fast. Note when a newer version changes the answer.
 - Before designing or building anything that integrates with Pi Durable, pi-ai, A2UI, Flutter,
   flutter_rust_bridge or Android, read the upstream docs, types and examples for that area and
   use the upstream capability, recommended pattern or example if one exists. Don't rely on
