@@ -41,6 +41,8 @@ object ApprovalNotifier {
     private const val THROTTLE_MS = 250L
     /** The content intent's request code: distinct from the agent service's (0). */
     private const val OPEN_REQUEST = 1
+    /** The group of silent re-posts; it has no summary, so its members never alert. */
+    private const val SILENT_GROUP = "approvals-silent"
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -51,6 +53,12 @@ object ApprovalNotifier {
     @Volatile
     private var app: Context? = null
     private val scheduled = AtomicBoolean(false)
+
+    /**
+     * Approval ids whose notification already alerted once: a re-post (after a background
+     * switch, or of one the user swiped away) is silent. Pruned to the current list.
+     */
+    private val alerted = mutableSetOf<String>()
     private val registered = AtomicBoolean(false)
 
     private val flush = Runnable {
@@ -95,8 +103,8 @@ object ApprovalNotifier {
 
     /**
      * Makes the shade match [json]: in the [foreground], no approval notification at all;
-     * otherwise those whose approval left the list are cancelled and new ones posted (already
-     * shown ones are left alone, so nothing alerts twice).
+     * otherwise those whose approval left the list are cancelled and missing ones posted
+     * (shown ones are left alone). Each approval alerts once: a re-post is silent.
      */
     fun post(ctx: Context, json: String, foreground: Boolean) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -111,6 +119,7 @@ object ApprovalNotifier {
         }
         val ids = if (foreground) emptySet() else list.map { it.getString("id") }.toSet()
         for (s in shown) if (s.tag !in ids) nm.cancel(s.tag, NOTIFICATION_ID)
+        synchronized(alerted) { alerted.retainAll(list.map { it.getString("id") }.toSet()) }
         if (foreground || list.isEmpty()) return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -120,7 +129,9 @@ object ApprovalNotifier {
         val already = shown.map { it.tag }.toSet()
         for (a in list) {
             val id = a.getString("id")
-            if (id !in already) nm.notify(id, NOTIFICATION_ID, build(ctx, a))
+            if (id in already) continue
+            val silent = synchronized(alerted) { !alerted.add(id) }
+            nm.notify(id, NOTIFICATION_ID, build(ctx, a, silent))
         }
     }
 
@@ -129,8 +140,17 @@ object ApprovalNotifier {
         ctx.getSystemService(NotificationManager::class.java).cancel(id, NOTIFICATION_ID)
     }
 
-    /** The notification for approval [a] (`{"id","tool","title","text","onceAllowed"}`). */
-    fun build(ctx: Context, a: JSONObject): Notification {
+    /** Whether approval [id]'s notification has alerted (its re-posts are silent). */
+    fun hasAlerted(id: String): Boolean = synchronized(alerted) { id in alerted }
+
+    /** The lock screen's version: no tool, parameter or other runtime-chosen text. */
+    const val PUBLIC_TITLE = "PiDroid needs your approval"
+
+    /**
+     * The notification for approval [a] (`{"id","tool","title","text","onceAllowed"}`);
+     * [silent] for a re-post of one that already alerted.
+     */
+    fun build(ctx: Context, a: JSONObject, silent: Boolean = false): Notification {
         val id = a.getString("id")
         val title = a.getString("title")
         val text = a.getString("text")
@@ -146,7 +166,7 @@ object ApprovalNotifier {
         // The lock screen shows only this; the request itself needs an unlock.
         val public = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("PiDroid asks for permission")
+            .setContentTitle(PUBLIC_TITLE)
             .build()
         val b = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
@@ -158,6 +178,11 @@ object ApprovalNotifier {
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
+        if (silent) {
+            // What NotificationCompat's setSilent does: a group child that only a summary
+            // (never posted) may alert for.
+            b.setGroup(SILENT_GROUP).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+        }
         if (a.optBoolean("onceAllowed")) b.addAction(answerAction(ctx, id, allow = true))
         b.addAction(answerAction(ctx, id, allow = false))
         return b.build()

@@ -767,6 +767,12 @@ object SelfTest {
         }
         val open = n.contentIntent
         check(open != null && open.isImmutable && open.isActivity) { "content intent $open" }
+        // The lock screen shows the public version only: no tool name or parameters.
+        check(n.visibility == Notification.VISIBILITY_PRIVATE) { "visibility ${n.visibility}" }
+        val public = n.publicVersion
+        val publicTitle = public?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+        check(publicTitle == "PiDroid needs your approval") { "public title $publicTitle" }
+        check(public?.extras?.getCharSequence(Notification.EXTRA_TEXT) == null) { "public text ${public?.extras?.getCharSequence(Notification.EXTRA_TEXT)}" }
 
         val grant = ApprovalNotifier.build(ctx.context, approvalJson("apr_grant", onceAllowed = false))
         val only = grant.actions.orEmpty().toList()
@@ -794,6 +800,11 @@ object SelfTest {
         val approval = pending.getJSONObject(0)
         check(approval.getString("tool") == "write") { "pending: $approval" }
         val id = approval.getString("id")
+        // An answer that arrives while the device is locked (a listener firing the
+        // PendingIntent without the unlock prompt) is refused and leaves the approval pending.
+        check(!ApprovalReceiver.answer(ctx.context, id, allow = true, locked = true)) { "answered while locked" }
+        Thread.sleep(500)
+        check(pendingIds() == listOf(id)) { "after the locked answer: ${pendingIds()}" }
         ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, id, allow = true))
         waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
         var text: String? = null
@@ -834,9 +845,25 @@ object SelfTest {
             check(shownApprovals(ctx).isEmpty()) { "shown in the foreground: ${shownApprovals(ctx)}" }
             ApprovalNotifier.post(ctx.context, json, foreground = false)
             waitFor(5_000, "one notification per approval in the background") { shownApprovals(ctx) == ids.toSet() }
+            check(ids.all { ApprovalNotifier.hasAlerted(it) }) { "not marked as alerted" }
+            // Swiped away, then re-posted (say after a background switch): shown again, silently.
+            ctx.context.getSystemService(NotificationManager::class.java).cancel("apr_bg_1", 1)
+            waitFor(5_000, "apr_bg_1 gone after the swipe") { "apr_bg_1" !in shownApprovals(ctx) }
+            ApprovalNotifier.post(ctx.context, json, foreground = false)
+            waitFor(5_000, "apr_bg_1 re-posted") { shownApprovals(ctx) == ids.toSet() }
+            val reposted = ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+                .first { it.tag == "apr_bg_1" }.notification
+            check(reposted.groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY) {
+                "the re-post alerts again (group alert ${reposted.groupAlertBehavior})"
+            }
+            val first = ApprovalNotifier.build(ctx.context, approvalJson("apr_x"))
+            check(first.groupAlertBehavior == Notification.GROUP_ALERT_ALL && first.group == null) { "a first post is silent" }
             // One approval left the list: its notification goes, the other stays.
             ApprovalNotifier.post(ctx.context, JSONArray(listOf(approvalJson("apr_bg_2"))).toString(), foreground = false)
             waitFor(5_000, "only apr_bg_2 after apr_bg_1 left the list") { shownApprovals(ctx) == setOf("apr_bg_2") }
+            check(!ApprovalNotifier.hasAlerted("apr_bg_1") && ApprovalNotifier.hasAlerted("apr_bg_2")) {
+                "the alerted set was not pruned to the list"
+            }
         } finally {
             ApprovalNotifier.post(ctx.context, "[]", foreground = false)
         }
