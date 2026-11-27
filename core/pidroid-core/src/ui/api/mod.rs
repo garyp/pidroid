@@ -3,16 +3,20 @@
 //! Global Constraints, frb).
 //!
 //! The JNI `init` owns the [`App`] and the core's tokio runtime and hands both to [`attach`]
-//! once. Every async function here runs its body on that runtime and awaits the join handle,
-//! so frb's own executor never runs core code. Each `watch_*` spawns [`pump`] there.
+//! once. frb runs every async function here on that runtime: [`FLUTTER_RUST_BRIDGE_HANDLER`]
+//! is frb's documented custom handler (frb's default one with its async runtime replaced by
+//! [`CoreAsyncRuntime`]), so frb starts no tokio runtime of its own. Each `watch_*` spawns
+//! [`pump`] there.
 
 pub mod approval;
 pub mod types;
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use flutter_rust_bridge::frb;
+use flutter_rust_bridge::for_generated::SimpleThreadPool;
+use flutter_rust_bridge::handler::{NoOpErrorListener, SimpleExecutor, SimpleHandler};
+use flutter_rust_bridge::{frb, BaseAsyncRuntime, JoinHandle};
 use tokio::sync::watch;
 
 use crate::agent::SubmitOutcome;
@@ -134,18 +138,74 @@ fn attached() -> Result<&'static Attached, UiError> {
     })
 }
 
-/// Runs `f`'s future on the core runtime and awaits it there.
+/// frb's handler (frb docs, "Customize handler"; the codegen uses this one in place of
+/// `frb_generated_default_handler!()`): frb's default handler and thread pool, with its async
+/// runtime replaced by [`CoreAsyncRuntime`].
+#[frb(ignore)]
+pub static FLUTTER_RUST_BRIDGE_HANDLER: LazyLock<
+    SimpleHandler<
+        SimpleExecutor<NoOpErrorListener, SimpleThreadPool, CoreAsyncRuntime>,
+        NoOpErrorListener,
+    >,
+> = LazyLock::new(|| {
+    // As frb's default handler checks.
+    assert_eq!(
+        crate::frb_generated::FLUTTER_RUST_BRIDGE_CODEGEN_VERSION,
+        flutter_rust_bridge::for_generated::FLUTTER_RUST_BRIDGE_RUNTIME_VERSION,
+        "flutter_rust_bridge's codegen and runtime versions differ",
+    );
+    SimpleHandler::new(
+        SimpleExecutor::new(
+            NoOpErrorListener,
+            SimpleThreadPool::default(),
+            CoreAsyncRuntime,
+        ),
+        NoOpErrorListener,
+    )
+});
+
+/// frb's async runtime (`BaseAsyncRuntime`, frb docs "Asynchronous Rust"): the core runtime
+/// [`attach`] installed. Before that (or when the JNI `init` failed) a one-worker runtime,
+/// built on first use, where every call only reports `not_running`.
+#[frb(ignore)]
+pub struct CoreAsyncRuntime;
+
+impl BaseAsyncRuntime for CoreAsyncRuntime {
+    fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        spawn_on(ATTACHED.get().map(|core| &core.rt), future)
+    }
+}
+
+/// Spawns `future` on `core`, or on the fallback runtime when there is none.
+fn spawn_on<F>(core: Option<&tokio::runtime::Handle>, future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    static FALLBACK: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("pidroid-frb-fallback")
+            .build()
+            .expect("the frb fallback runtime")
+    });
+    match core {
+        Some(rt) => rt.spawn(future),
+        None => FALLBACK.spawn(future),
+    }
+}
+
+/// Runs `f`'s future (already on the core runtime: [`CoreAsyncRuntime`]).
 async fn run<T, Fut>(f: impl FnOnce(Arc<App>) -> Fut) -> Result<T, UiError>
 where
-    Fut: Future<Output = Result<T, AppError>> + Send + 'static,
-    T: Send + 'static,
+    Fut: Future<Output = Result<T, AppError>>,
 {
     let core = attached()?;
-    core.rt
-        .spawn(f(core.app.clone()))
-        .await
-        .map_err(|e| UiError::new("failed", format!("core task: {e}")))?
-        .map_err(UiError::from)
+    f(core.app.clone()).await.map_err(UiError::from)
 }
 
 /// Sends `rx`'s current value, then each change (`watch` coalesces), until `send` returns
@@ -396,6 +456,27 @@ mod tests {
             code(AppError::Export(crate::export::ExportError::BadPassphrase)),
             ("failed".into(), "The passphrase is wrong.".into())
         );
+    }
+
+    #[test]
+    fn frb_async_runs_on_the_core_runtime() {
+        let core = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("pidroid-tokio")
+            .build()
+            .unwrap();
+        let name = || async { std::thread::current().name().map(str::to_owned) };
+        let on_core = spawn_on(Some(core.handle()), name());
+        assert_eq!(
+            core.block_on(on_core).unwrap().as_deref(),
+            Some("pidroid-tokio")
+        );
+        // No core attached (no test attaches one): the fallback runtime, and the call reports
+        // `not_running` from there.
+        let fallback = CoreAsyncRuntime.spawn(async move { (name().await, ui_status().is_err()) });
+        let (thread, refused) = core.block_on(fallback).unwrap();
+        assert_eq!(thread.as_deref(), Some("pidroid-frb-fallback"));
+        assert!(refused);
     }
 
     #[test]

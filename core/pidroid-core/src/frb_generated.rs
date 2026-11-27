@@ -43,7 +43,7 @@ pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -905811723;
 
 // Section: executor
 
-flutter_rust_bridge::frb_generated_default_handler!();
+pub use crate::ui::api::FLUTTER_RUST_BRIDGE_HANDLER;
 
 // Section: wire_funcs
 
