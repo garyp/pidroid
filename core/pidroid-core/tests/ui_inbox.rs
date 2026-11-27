@@ -1,0 +1,423 @@
+//! The Inbox and the settings data on `App` (plan 1c Task 4): pending approvals and notices,
+//! answers from the trusted UI, the platform's approval list, grants from a notice, and the
+//! grants, activity, budget and secrets screens.
+
+mod common;
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{config_without_key, test_config, TEST_KEY};
+use pidroid_core::agent::{AgentConfig, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
+use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec, Target};
+use pidroid_core::policy::{NoticeKind, PolicyStore};
+use pidroid_core::runtime::Message;
+use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
+use pidroid_core::vfs::DirSharedFs;
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
+use test_support::{ScriptedServer, Step};
+use tokio::sync::watch;
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
+const HELLO_TEXT: &str = "Hello there.";
+const HOUR_MS: i64 = 3_600_000;
+
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+/// Request 0 gets `first`, every later request the hello fixture.
+async fn server(first: &str) -> ScriptedServer {
+    ScriptedServer::start(vec![("/v1/messages", vec![script(first), script(HELLO)])]).await
+}
+
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+/// A running app with `cfg`, and its platform.
+async fn running_with(cfg: AgentConfig) -> (Arc<App>, Arc<RecordingPlatform>) {
+    let platform = RecordingPlatform::new();
+    let app = App::new(AppConfig::new(cfg, platform.clone()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    (app, platform)
+}
+
+async fn running(dir: &Path, server: &ScriptedServer) -> (Arc<App>, Arc<RecordingPlatform>) {
+    running_with(test_config(dir, &server.origin())).await
+}
+
+/// Waits (at most 10 s) until `rx`'s value satisfies `ok`, and returns it.
+async fn until<T: std::fmt::Debug + Clone>(
+    what: &str,
+    rx: &mut watch::Receiver<T>,
+    ok: impl Fn(&T) -> bool,
+) -> T {
+    let res = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|v| ok(v)))
+        .await
+        .map(|r| r.map(|v| v.clone()));
+    match res {
+        Ok(Ok(v)) => v,
+        _ => panic!("{what}: not seen within 10 s; last {:?}", *rx.borrow()),
+    }
+}
+
+/// Waits (at most 10 s) until `f` holds.
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let ok = tokio::time::timeout(Duration::from_secs(10), async {
+        while !f() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(ok.is_ok(), "{what}: not within 10 s");
+}
+
+async fn one_approval(app: &App) -> Arc<UiInbox> {
+    let mut inbox = app.watch_inbox();
+    until("one approval", &mut inbox, |i: &Arc<UiInbox>| {
+        i.approvals.len() == 1
+    })
+    .await
+}
+
+/// Parks the tool-write fixture's call and returns its approval's id.
+async fn park(app: &App) -> String {
+    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    one_approval(app).await.approvals[0].id.clone()
+}
+
+async fn tool_results(app: &App) -> Vec<String> {
+    app.with_agent(async |a| {
+        let out = a
+            .debug_call("agent", "debugToolResults", "[]")
+            .await
+            .unwrap();
+        serde_json::from_str::<Vec<String>>(&out).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn inbox_shows_pending_then_clears() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = running(dir.path(), &server).await;
+    let outcome = within("submit", app.submit_text("write it")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let inbox = one_approval(&app).await;
+    let a = &inbox.approvals[0];
+    assert_eq!(a.tool, "write");
+    assert_eq!(a.capability, "fs:/files:write");
+    assert_eq!(a.fields[0].name, "path");
+    assert_eq!(a.fields[0].value, "/files/notes.md");
+    assert_eq!(a.description, "Write files at /files/notes.md");
+    assert!(a.once_allowed);
+    assert!(a.id.starts_with("apr_"));
+
+    within(
+        "answer",
+        app.answer_approval(&a.id, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    let mut rx = app.watch_inbox();
+    until("empty inbox", &mut rx, |i: &Arc<UiInbox>| {
+        i.approvals.is_empty()
+    })
+    .await;
+    let notes = dir.path().join("vfs/files/notes.md");
+    eventually("the file", || notes.exists()).await;
+    let mut conv = app.watch_conversation();
+    until("the answer", &mut conv, |c| {
+        c.items
+            .last()
+            .is_some_and(|i| i.kind == UiItemKind::Assistant && i.text == HELLO_TEXT)
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review Focus 4: the same approval answered twice at once runs the tool once.
+#[tokio::test]
+async fn answer_twice_runs_once() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = running(dir.path(), &server).await;
+    let id = park(&app).await;
+    let allow = ApprovalAnswer::Allow(GrantScope::Once);
+    let (a, b) = within(
+        "answers",
+        futures::future::join(
+            app.answer_approval(&id, allow),
+            app.answer_approval(&id, allow),
+        ),
+    )
+    .await;
+    let (ok, err) = match (a, b) {
+        (Ok(()), e) | (e, Ok(())) => ((), e),
+        other => panic!("neither answer won: {other:?}"),
+    };
+    let () = ok;
+    assert!(
+        matches!(err, Err(AppError::Broker(BrokerError::AlreadyAnswered(ref x))) if *x == id),
+        "{err:?}"
+    );
+    let mut conv = app.watch_conversation();
+    until("the answer", &mut conv, |c| {
+        c.items.iter().any(|i| i.text == HELLO_TEXT)
+    })
+    .await;
+    let results = tool_results(&app).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn platform_gets_approvals() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_WRITE), script(HELLO), script(TOOL_WRITE)],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform) = running(dir.path(), &server).await;
+    let last = || platform.approvals.lock().unwrap().last().cloned();
+    let id = park(&app).await;
+    eventually("[[id]]", || last() == Some(vec![id.clone()])).await;
+
+    app.answer_approval(&id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    eventually("[] after the answer", || last() == Some(vec![])).await;
+    let mut conv = app.watch_conversation();
+    until("the answer", &mut conv, |c| {
+        c.items.iter().any(|i| i.text == HELLO_TEXT)
+    })
+    .await;
+    // The grant was a lease on that call: the next turn's write asks again.
+    let id2 = park(&app).await;
+    assert_ne!(id2, id);
+    eventually("[[id2]]", || last() == Some(vec![id2.clone()])).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(last(), Some(vec![]));
+    assert!(app.watch_inbox().borrow().approvals.is_empty());
+}
+
+/// Provokes a `CapabilityRequired` notice: a host write with no lease or grant.
+async fn provoke_notice(app: &App, path: &str) {
+    let msg = Message {
+        json: json!({"path": path, "data": {"$buf": 0}, "append": false}).to_string(),
+        bufs: vec![b"x".to_vec()],
+    };
+    let out = app
+        .with_agent(async |a| a.debug_host_call("vfs_write", msg).await.unwrap())
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    let m = v["error"]["message"].as_str().unwrap_or_default();
+    assert!(m.starts_with("CapabilityRequired"), "{v}");
+}
+
+#[tokio::test]
+async fn notice_grant() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = running(dir.path(), &server).await;
+    provoke_notice(&app, "/files/x").await;
+    let mut rx = app.watch_inbox();
+    let inbox = until("the notice", &mut rx, |i: &Arc<UiInbox>| {
+        !i.notices.is_empty()
+    })
+    .await;
+    let n = &inbox.notices[0];
+    assert_eq!(n.kind, "CapabilityRequired");
+    assert_eq!(n.title, "Permission needed");
+    assert_eq!(n.capability.as_deref(), Some("fs:/files:write"));
+    assert!(n.body.contains("\"fs:/files:write\""), "{}", n.body);
+
+    let res = app.grant_from_notice(n.id, GrantScope::Once).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+
+    let before = app.grants().await.unwrap().len();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let gid = app
+        .grant_from_notice(n.id, GrantScope::OneHour)
+        .await
+        .unwrap();
+    let grants = app.grants().await.unwrap();
+    assert_eq!(grants.len(), before + 1);
+    let g = grants.iter().find(|g| g.id == gid).unwrap();
+    assert_eq!(g.capability, "fs:/files:write");
+    assert_eq!(g.target, "any");
+    assert_eq!(g.mode, "allow");
+    assert_eq!(g.scope, "1h");
+    let exp = g.expires_ms.unwrap();
+    assert!((exp - (now + HOUR_MS)).abs() < 60_000, "{exp} vs {now}");
+    until("the notice gone", &mut rx, |i: &Arc<UiInbox>| {
+        i.notices.iter().all(|x| x.id != n.id)
+    })
+    .await;
+    // The grant now covers the write.
+    let msg = Message {
+        json: json!({"path": "/files/x", "data": {"$buf": 0}, "append": false}).to_string(),
+        bufs: vec![b"x".to_vec()],
+    };
+    let out = app
+        .with_agent(async |a| a.debug_host_call("vfs_write", msg).await.unwrap())
+        .await
+        .unwrap();
+    assert!(!out.json.contains("error"), "{}", out.json);
+
+    // A notice of another kind grants nothing.
+    let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    let warn = store
+        .add_notice(
+            NoticeKind::BudgetWarning,
+            json!({"metric": "requests", "cap": 1000, "day": "2026-11-26"}),
+        )
+        .unwrap();
+    drop(store);
+    let res = app.grant_from_notice(warn, GrantScope::Always).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    let res = app.grant_from_notice(999_999, GrantScope::Always).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn settings_roundtrip() {
+    let server = server(TOOL_WRITE).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p) = running(dir.path(), &server).await;
+    let gid = app
+        .grant(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Workspace,
+                op: FsOp::Write,
+            },
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .await
+        .unwrap();
+    let grants = app.grants().await.unwrap();
+    let g = grants.iter().find(|g| g.id == gid).expect("listed");
+    assert_eq!(g.capability, "fs:/workspace:write");
+    assert_eq!((g.mode.as_str(), g.scope.as_str()), ("allow", "always"));
+    assert_eq!(g.expires_ms, None);
+    app.revoke_grant(gid).await.unwrap();
+    assert!(app.grants().await.unwrap().iter().all(|g| g.id != gid));
+
+    app.set_budget_limits(Some(5), None).await.unwrap();
+    let b = app.budget().await.unwrap();
+    assert_eq!(b.limit_requests, Some(5));
+    assert_eq!(b.limit_bytes, None);
+    assert!(
+        serde_json::from_str::<Value>(&b.usage_json).is_ok(),
+        "{}",
+        b.usage_json
+    );
+    assert_eq!(b.day.len(), 10);
+
+    let secrets = app.secrets().await.unwrap();
+    let s = secrets
+        .iter()
+        .find(|s| s.name == "anthropic")
+        .expect("anthropic");
+    assert_eq!(s.origins, ["https://api.anthropic.com"]);
+    assert_eq!(s.header, "x-api-key");
+    assert!(!format!("{secrets:?}").contains(TEST_KEY));
+
+    let id = park(&app).await;
+    app.answer_approval(&id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    let rows = app.activity(50).await.unwrap();
+    assert!(rows.len() <= 50);
+    assert!(rows.windows(2).all(|w| w[0].id > w[1].id), "newest first");
+    let answered = rows
+        .iter()
+        .find(|r| r.kind == "ApprovalAnswered")
+        .expect("ApprovalAnswered");
+    let detail: Value = serde_json::from_str(&answered.detail_json).unwrap();
+    assert_eq!(detail["id"], json!(id));
+    assert_eq!(detail["decision"], json!("deny"));
+
+    app.remove_secret("anthropic").await.unwrap();
+    assert!(app
+        .secrets()
+        .await
+        .unwrap()
+        .iter()
+        .all(|s| s.name != "anthropic"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Picked `/shared` trees grant read on their own prefix only: listing `/shared` asks, and the
+/// card shows it like any other fs request.
+#[tokio::test]
+async fn shared_listing_asks() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let fs = Arc::new(DirSharedFs::new());
+    fs.add_tree("t", tree.path().to_path_buf());
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.shared = Some(fs);
+    let (app, _p) = running_with(cfg).await;
+    app.add_shared_tree("t").await.unwrap();
+    let req = json!({"kind": "fs", "mount": "/shared", "op": "read", "path": "/shared"});
+    let verdict = app
+        .with_agent(async |a| common::gate(a, "t1", json!([req])).await)
+        .await
+        .unwrap();
+    assert_eq!(verdict["verdict"], "ask", "{verdict}");
+    let inbox = one_approval(&app).await;
+    let a = &inbox.approvals[0];
+    assert_eq!(a.task_id, "t1");
+    assert_eq!(a.capability, "fs:/shared:read");
+    assert_eq!(a.fields[0].name, "path");
+    assert_eq!(a.fields[0].value, "/shared");
+    assert_eq!(a.id, verdict["approvalId"].as_str().unwrap());
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn status_watch_follows() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = config_without_key(dir.path(), &server.origin());
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    let mut status = app.watch_status();
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    assert_eq!(*status.borrow_and_update(), AppStatus::MissingKey);
+    let set = within("key", app.set_provider_key(TEST_KEY)).await.unwrap();
+    assert_eq!(set, AppStatus::Running);
+    until("running", &mut status, |s| *s == AppStatus::Running).await;
+    assert_eq!(app.status(), AppStatus::Running);
+    within("shutdown", app.shutdown()).await.unwrap();
+    until("paused", &mut status, |s| *s == AppStatus::Paused).await;
+}

@@ -27,6 +27,9 @@ pub const MAX_UI_JSON: usize = 64 * 1024;
 pub const MAX_PUSH_ENTRIES: usize = 200;
 /// Most entries the app holds; the oldest drop past it.
 pub const MAX_HELD: usize = 1_000;
+/// Most bytes the held entries may take, counted once per entry ([`FeedEntry::held_bytes`]):
+/// the oldest drop past it.
+pub const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 /// Entries one "Load earlier" asks for.
 pub const EARLIER_PAGE: usize = 50;
 /// Most live tool slots in one push; more is refused `LimitExceeded`.
@@ -284,7 +287,63 @@ fn json_text(v: &Value) -> Option<String> {
     (!v.is_null()).then(|| v.to_string())
 }
 
+/// The length of `v` as JSON text, without building it; 0 for `Null`.
+fn json_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    if v.is_null() {
+        return 0;
+    }
+    let mut n = Count(0);
+    serde_json::to_writer(&mut n, v).map_or(0, |()| n.0)
+}
+
 impl FeedEntry {
+    /// What this entry counts against [`MAX_HELD_BYTES`]: its id, texts, tool-call ids, names
+    /// and arguments, and result details (JSON as text).
+    pub(crate) fn held_bytes(&self) -> usize {
+        match self {
+            Self::User { id, text, .. } => id.len() + text.len(),
+            Self::Assistant {
+                id,
+                text,
+                tool_calls,
+                error,
+                ..
+            } => {
+                id.len()
+                    + text.len()
+                    + error.as_ref().map_or(0, String::len)
+                    + tool_calls
+                        .iter()
+                        .map(|c| c.id.len() + c.name.len() + json_len(&c.args))
+                        .sum::<usize>()
+            }
+            Self::ToolResult {
+                id,
+                call_id,
+                name,
+                text,
+                details,
+                ..
+            } => {
+                id.len()
+                    + call_id.len()
+                    + name.len()
+                    + text.len()
+                    + details.as_ref().map_or(0, json_len)
+            }
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::User { id, .. } | Self::Assistant { id, .. } | Self::ToolResult { id, .. } => id,
@@ -404,12 +463,18 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
     }
 }
 
-/// The entries the app holds (at most [`MAX_HELD`], oldest first), whether older ones exist,
-/// and a revision that grows on every change. Outlives agent restarts in the process.
+/// The entries the app holds (at most [`MAX_HELD`] taking at most [`MAX_HELD_BYTES`], oldest
+/// first), whether older ones exist, and a revision that grows on every change. Outlives agent
+/// restarts in the process.
 #[derive(Debug, Default)]
 pub(crate) struct ConvHolder {
     entries: Vec<FeedEntry>,
     ids: HashSet<String>,
+    /// The held entries' [`FeedEntry::held_bytes`], summed.
+    bytes: usize,
+    /// The last page fit none of its entries in [`MAX_HELD_BYTES`]: no page can add more until
+    /// the held entries are replaced.
+    pages_full: bool,
     has_earlier: bool,
     rev: i64,
 }
@@ -447,6 +512,7 @@ impl ConvHolder {
         let mut added = false;
         for e in entries.into_iter().skip(start) {
             if self.ids.insert(e.id().to_owned()) {
+                self.bytes += e.held_bytes();
                 self.entries.push(e);
                 added = true;
             }
@@ -459,8 +525,8 @@ impl ConvHolder {
     }
 
     /// Puts a page of older entries (oldest first) before the held ones; `more`: older ones
-    /// still exist. Past [`MAX_HELD`] only the newest of the page that fit are kept. Returns
-    /// whether entries were added.
+    /// still exist. Past [`MAX_HELD`] or [`MAX_HELD_BYTES`] only the newest of the page that
+    /// fit are kept. Returns whether entries were added.
     pub fn prepend_page(&mut self, entries: Vec<FeedEntry>, more: bool) -> bool {
         let mut seen = HashSet::new();
         let page: Vec<FeedEntry> = entries
@@ -468,18 +534,36 @@ impl ConvHolder {
             .filter(|e| !self.ids.contains(e.id()) && seen.insert(e.id().to_owned()))
             .collect();
         let room = MAX_HELD.saturating_sub(self.entries.len());
-        let skip = page.len().saturating_sub(room);
+        let mut byte_room = MAX_HELD_BYTES.saturating_sub(self.bytes);
+        // The newest of the page that fit both budgets.
+        let fit = page
+            .iter()
+            .rev()
+            .take(room)
+            .take_while(|e| {
+                let b = e.held_bytes();
+                let fits = b <= byte_room;
+                if fits {
+                    byte_room -= b;
+                }
+                fits
+            })
+            .count();
+        let skip = page.len() - fit;
         let has_earlier = more || skip > 0;
         let added = page.len() > skip;
         if !added {
-            if self.has_earlier != has_earlier {
+            let full = skip > 0;
+            if self.has_earlier != has_earlier || self.pages_full != full {
                 self.has_earlier = has_earlier;
+                self.pages_full = full;
                 self.rev += 1;
             }
             return false;
         }
         let kept: Vec<FeedEntry> = page.into_iter().skip(skip).collect();
         self.ids.extend(kept.iter().map(|e| e.id().to_owned()));
+        self.bytes += kept.iter().map(FeedEntry::held_bytes).sum::<usize>();
         self.entries.splice(0..0, kept);
         self.has_earlier = has_earlier;
         self.rev += 1;
@@ -497,9 +581,14 @@ impl ConvHolder {
     }
 
     /// Whether [`ConvHolder::prepend_page`] could add anything: earlier entries exist, an
-    /// entry is held to page back from, and the held entries are under [`MAX_HELD`].
+    /// entry is held to page back from, the held entries are under [`MAX_HELD`] and
+    /// [`MAX_HELD_BYTES`], and the last page was not refused for want of bytes.
     pub fn can_load_earlier(&self) -> bool {
-        self.has_earlier && !self.entries.is_empty() && self.entries.len() < MAX_HELD
+        self.has_earlier
+            && !self.entries.is_empty()
+            && self.entries.len() < MAX_HELD
+            && self.bytes < MAX_HELD_BYTES
+            && !self.pages_full
     }
 
     /// Replaces the held entries with `entries` (duplicate ids dropped).
@@ -509,20 +598,33 @@ impl ConvHolder {
             .into_iter()
             .filter(|e| self.ids.insert(e.id().to_owned()))
             .collect();
+        self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
+        self.pages_full = false;
         self.has_earlier = has_earlier;
         self.drop_oldest();
         self.rev += 1;
     }
 
-    /// Past [`MAX_HELD`], drops the oldest entries and marks earlier ones.
+    /// Past [`MAX_HELD`] entries or [`MAX_HELD_BYTES`], drops the oldest entries until under
+    /// both, and marks earlier ones.
     fn drop_oldest(&mut self) {
-        if self.entries.len() > MAX_HELD {
-            let n = self.entries.len() - MAX_HELD;
-            for e in self.entries.drain(..n) {
-                self.ids.remove(e.id());
-            }
-            self.has_earlier = true;
+        let mut n = self.entries.len().saturating_sub(MAX_HELD);
+        let mut bytes = self.bytes;
+        for e in &self.entries[..n] {
+            bytes -= e.held_bytes();
         }
+        while bytes > MAX_HELD_BYTES && n < self.entries.len() {
+            bytes -= self.entries[n].held_bytes();
+            n += 1;
+        }
+        if n == 0 {
+            return;
+        }
+        for e in self.entries.drain(..n) {
+            self.ids.remove(e.id());
+        }
+        self.bytes = bytes;
+        self.has_earlier = true;
     }
 
     /// The items: one per user and assistant entry, each tool call a [`UiItemKind::Tool`] item
@@ -748,6 +850,52 @@ mod tests {
         assert_eq!(snap.items.len(), MAX_HELD);
         // A full page is refused once the cap is reached: nothing fits.
         assert!(!h.prepend_page(vec![user(0, "t")], false));
+        assert!(h.has_earlier());
+    }
+
+    /// Entries of `MAX_UI_TEXT` bytes each: past [`MAX_HELD_BYTES`] the oldest drop, and a
+    /// page prepends only what fits.
+    #[test]
+    fn held_bytes_drop_oldest() {
+        let big = "x".repeat(MAX_UI_TEXT);
+        let per = user(0, &big).held_bytes();
+        let fit = MAX_HELD_BYTES / per;
+        assert!(fit < MAX_HELD, "the byte budget binds first");
+        let mut h = ConvHolder::default();
+        let total = fit as u32 + 20;
+        let all: Vec<u32> = (1..=total).collect();
+        for (i, chunk) in all.chunks(100).enumerate() {
+            let before = (i > 0).then(|| (i * 100).to_string());
+            let window = chunk.iter().map(|&n| user(n, &big)).collect();
+            assert!(h.merge_window(before, window));
+        }
+        assert_eq!(h.entries.len(), fit);
+        assert!(h.bytes <= MAX_HELD_BYTES);
+        assert_eq!(
+            h.bytes,
+            h.entries.iter().map(FeedEntry::held_bytes).sum::<usize>()
+        );
+        assert_eq!(h.entries.last().unwrap().id(), total.to_string());
+        assert_eq!(
+            h.oldest(),
+            Some((total - fit as u32 + 1).to_string().as_str())
+        );
+        assert!(h.snapshot().has_earlier);
+        // No room for another big entry: a page adds nothing, and nothing more loads.
+        assert!(!h.prepend_page(vec![user(1, &big)], true));
+        assert!(h.has_earlier());
+        assert!(!h.can_load_earlier());
+        assert!(!h.snapshot().can_load_earlier);
+        // Room for one small entry: only the page's newest that fits is kept.
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            Some("10".into()),
+            (11..11 + fit as u32 - 1).map(|n| user(n, &big)).collect(),
+        );
+        assert!(h.can_load_earlier());
+        assert!(h.prepend_page(vec![user(8, &big), user(9, &big), user(10, &big)], false));
+        assert_eq!(h.oldest(), Some("10"));
+        assert!(h.bytes <= MAX_HELD_BYTES);
         assert!(h.has_earlier());
     }
 

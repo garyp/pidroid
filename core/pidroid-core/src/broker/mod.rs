@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use serde_json::json;
+use tokio::sync::watch;
 
 pub(crate) use approvals::Deliver;
 pub use approvals::{
@@ -24,8 +25,8 @@ use capability::{default_mode, CapabilityRequest, Defaults, Mode, Params};
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
-pub(crate) use grants::validate_spec;
 use grants::Leases;
+pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
@@ -71,6 +72,8 @@ pub struct Broker {
     policy: Arc<PolicyStore>,
     defaults: Defaults,
     clock: Arc<dyn Clock>,
+    /// Bumped when an approval is created, answered or cancelled ([`Broker::subscribe`]).
+    changes: watch::Sender<u64>,
 }
 
 impl Broker {
@@ -79,7 +82,19 @@ impl Broker {
             policy,
             defaults,
             clock,
+            changes: watch::Sender::new(0),
         })
+    }
+
+    /// A counter bumped whenever the pending approvals change: an approval is created,
+    /// answered or cancelled. The value means nothing; read [`Broker::pending`] on a change.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Bumps the [`Broker::subscribe`] counter.
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// The mode that applies to `req` now, for a host call of tool call `call` (a task id),

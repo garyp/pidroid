@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::agent::WakeState;
+use crate::broker::PendingApproval;
 
 /// A sleep due this soon (ms) keeps the service running instead of parking on an alarm.
 pub const GRACE_MS: u64 = 120_000;
@@ -75,6 +76,14 @@ pub trait Platform: Send + Sync {
     /// armed without stopping a service the alarm started, so a crash before the boot settles
     /// is still recovered.
     fn backstop(&self, at_ms: u64);
+
+    /// The pending approvals changed to `pending` (oldest first): Android shows one
+    /// notification per approval while the app is in the background and cancels the rest.
+    /// Empty once the agent stops running. Called with each new list, never twice in a row
+    /// with the same ids.
+    fn approvals(&self, pending: &[PendingApproval]) {
+        let _ = pending;
+    }
 }
 
 /// Test-only: a [`Platform`] that records every plan applied.
@@ -84,6 +93,8 @@ pub struct RecordingPlatform {
     pub plans: Mutex<Vec<WakePlan>>,
     /// Every [`Platform::backstop`] time.
     pub backstops: Mutex<Vec<u64>>,
+    /// The approval ids of every [`Platform::approvals`] call.
+    pub approvals: Mutex<Vec<Vec<String>>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -101,5 +112,10 @@ impl Platform for RecordingPlatform {
 
     fn backstop(&self, at_ms: u64) {
         self.backstops.lock().unwrap().push(at_ms);
+    }
+
+    fn approvals(&self, pending: &[PendingApproval]) {
+        let ids = pending.iter().map(|p| p.id.0.clone()).collect();
+        self.approvals.lock().unwrap().push(ids);
     }
 }

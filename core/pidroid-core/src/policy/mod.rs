@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection};
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::DataDir;
@@ -99,6 +100,8 @@ pub struct Notice {
 
 pub struct PolicyStore {
     conn: Mutex<Connection>,
+    /// Bumped when a notice is added or dismissed ([`PolicyStore::subscribe_notices`]).
+    notice_changes: watch::Sender<u64>,
     /// The data directory's lock, held while any handle on this store (a broker, grant admin,
     /// approval channel or model budget) lives, so a restore cannot swap `policy/` under it.
     /// Declared last so it is dropped after `conn`.
@@ -112,6 +115,7 @@ impl PolicyStore {
         let conn = Self::open_conn(&data_dir.policy_db())?;
         Ok(Arc::new(Self {
             conn: Mutex::new(conn),
+            notice_changes: watch::Sender::new(0),
             _data_dir: Some(data_dir),
         }))
     }
@@ -122,6 +126,7 @@ impl PolicyStore {
     pub fn open(path: &Path) -> Result<Arc<Self>, PolicyError> {
         Ok(Arc::new(Self {
             conn: Mutex::new(Self::open_conn(path)?),
+            notice_changes: watch::Sender::new(0),
             _data_dir: None,
         }))
     }
@@ -172,14 +177,29 @@ impl PolicyStore {
         .collect()
     }
 
+    /// A counter bumped whenever the undismissed notices change: one is added or dismissed.
+    /// The value means nothing; read [`PolicyStore::notices`] on a change.
+    pub fn subscribe_notices(&self) -> watch::Receiver<u64> {
+        self.notice_changes.subscribe()
+    }
+
+    fn notices_changed(&self) {
+        self.notice_changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// Adds a notice and returns its id.
     pub fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
-        let c = self.lock();
-        c.execute(
-            "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) VALUES (?1, ?2, NULL, ?3)",
-            params![now_ms(), kind.as_str(), detail.to_string()],
-        )?;
-        Ok(c.last_insert_rowid())
+        let id = {
+            let c = self.lock();
+            c.execute(
+                "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                 VALUES (?1, ?2, NULL, ?3)",
+                params![now_ms(), kind.as_str(), detail.to_string()],
+            )?;
+            c.last_insert_rowid()
+        };
+        self.notices_changed();
+        Ok(id)
     }
 
     /// Adds a notice unless one of the same `kind` and `key` was already added on
@@ -195,13 +215,19 @@ impl PolicyStore {
         // JSON-encoded, so no choice of `key` can collide with another kind or day.
         let dedupe =
             serde_json::to_string(&(kind.as_str(), key, local_day)).expect("strings serialize");
-        let c = self.lock();
-        let added = c.execute(
-            "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
-             VALUES (?1, ?2, ?3, ?4)",
-            params![now_ms(), kind.as_str(), dedupe, detail.to_string()],
-        )?;
-        Ok((added == 1).then(|| c.last_insert_rowid()))
+        let id = {
+            let c = self.lock();
+            let added = c.execute(
+                "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![now_ms(), kind.as_str(), dedupe, detail.to_string()],
+            )?;
+            (added == 1).then(|| c.last_insert_rowid())
+        };
+        if id.is_some() {
+            self.notices_changed();
+        }
+        Ok(id)
     }
 
     /// Undismissed notices, newest first.
@@ -233,8 +259,13 @@ impl PolicyStore {
 
     /// Dismisses notice `id`. Dismissing an unknown or already dismissed notice does nothing.
     pub fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError> {
-        self.lock()
-            .execute("UPDATE notices SET dismissed = 1 WHERE id = ?1", [id])?;
+        let n = self.lock().execute(
+            "UPDATE notices SET dismissed = 1 WHERE id = ?1 AND dismissed = 0",
+            [id],
+        )?;
+        if n > 0 {
+            self.notices_changed();
+        }
         Ok(())
     }
 

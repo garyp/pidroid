@@ -1,0 +1,185 @@
+//! The Inbox (spec §7.6): pending approvals and notices, with every text written here in Rust.
+//!
+//! Approval cards come only from `policy.db`'s pending approvals ([`PendingApproval`]); what
+//! the runtime reports about a parked call (its slot's task id) may position a card in the
+//! UI, never fill it.
+
+use crate::broker::capability::{card_fields, Params};
+use crate::broker::{Grant, PendingApproval, Target};
+use crate::policy::{Notice, NoticeKind};
+use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
+
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// The notice's `(title, body)`.
+pub(crate) fn notice_text(n: &Notice) -> (String, String) {
+    match n.kind {
+        NoticeKind::CapabilityRequired => (
+            "Permission needed".into(),
+            format!(
+                "Something PiDroid ran in the background needed \"{}\". Allow it here, or dismiss.",
+                notice_capability(n).unwrap_or_default()
+            ),
+        ),
+        NoticeKind::BudgetWarning => {
+            let metric = n.detail["metric"]
+                .as_str()
+                .filter(|m| matches!(*m, "requests" | "bytes"));
+            let body = match (metric, n.detail["cap"].as_u64()) {
+                (Some(metric), Some(cap)) => {
+                    format!("Model {metric} use passed 80% of today's limit ({cap}).")
+                }
+                _ => "Model use passed 80% of today's limit.".into(),
+            };
+            ("Model use at 80% of today's limit".into(), body)
+        }
+        NoticeKind::BudgetCap => (
+            "Today's model limit is reached".into(),
+            "Model requests are refused until midnight. Raise the limit in Settings → Budgets."
+                .into(),
+        ),
+        NoticeKind::StorageTerminal => (
+            "Storage failed".into(),
+            "PiDroid stopped after storage failed 3 times. Export a backup in Settings → Backup, \
+             then restart the app."
+                .into(),
+        ),
+    }
+}
+
+/// A `CapabilityRequired` notice's capability, as the broker stored it.
+pub(crate) fn notice_capability(n: &Notice) -> Option<String> {
+    match n.kind {
+        NoticeKind::CapabilityRequired => n.detail["capability"].as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+pub(crate) fn notice_view(n: &Notice) -> UiNotice {
+    let (title, body) = notice_text(n);
+    UiNotice {
+        id: n.id,
+        at_ms: to_i64(n.at_ms),
+        kind: n.kind.as_str().into(),
+        title,
+        body,
+        capability: notice_capability(n),
+    }
+}
+
+/// The trusted card for `p`.
+pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
+    UiApproval {
+        id: p.id.0.clone(),
+        task_id: p.task_id.clone(),
+        tool: p.tool.clone(),
+        capability: p.request.capability().to_string(),
+        fields: card_fields(&p.request)
+            .into_iter()
+            .map(|(name, value)| UiField {
+                name: name.into(),
+                value,
+            })
+            .collect(),
+        description: p.description.clone(),
+        agent_says: p.agent_says.clone(),
+        created_ms: to_i64(p.created_ms),
+        once_allowed: p.once_allowed,
+    }
+}
+
+/// What a grant's target covers, as text.
+fn target_text(t: &Target) -> String {
+    match t {
+        Target::Any => "any".into(),
+        Target::FsPrefix(p) => format!("{p} and below"),
+        Target::Exact(Params::None) => "any".into(),
+        Target::Exact(Params::Fs { path }) => path.clone(),
+        Target::Exact(Params::Net { method, url }) => format!("{method} {url}"),
+        Target::Exact(Params::Device { args }) => args.to_string(),
+    }
+}
+
+pub(crate) fn grant_view(g: &Grant) -> UiGrant {
+    UiGrant {
+        id: g.id,
+        capability: g.capability.to_string(),
+        target: target_text(&g.target),
+        mode: crate::broker::mode_str(g.mode).into(),
+        scope: g.scope.as_str().into(),
+        expires_ms: g.expires_ms.map(to_i64),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn notice(kind: NoticeKind, detail: Value) -> Notice {
+        Notice {
+            id: 1,
+            at_ms: 5,
+            kind,
+            detail,
+        }
+    }
+
+    #[test]
+    fn budget_warning_text() {
+        let n = notice(
+            NoticeKind::BudgetWarning,
+            json!({"metric": "requests", "cap": 1000, "day": "2026-11-26"}),
+        );
+        let (title, body) = notice_text(&n);
+        assert_eq!(title, "Model use at 80% of today's limit");
+        assert_eq!(
+            body,
+            "Model requests use passed 80% of today's limit (1000)."
+        );
+        let odd = notice(
+            NoticeKind::BudgetWarning,
+            json!({"metric": "x\u{202e}", "cap": 1}),
+        );
+        assert_eq!(
+            notice_text(&odd).1,
+            "Model use passed 80% of today's limit."
+        );
+    }
+
+    #[test]
+    fn notice_copy() {
+        let n = notice(
+            NoticeKind::CapabilityRequired,
+            json!({"capability": "fs:/files:write"}),
+        );
+        let v = notice_view(&n);
+        assert_eq!(v.title, "Permission needed");
+        assert_eq!(
+            v.body,
+            "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here, \
+             or dismiss."
+        );
+        assert_eq!(v.capability.as_deref(), Some("fs:/files:write"));
+        assert_eq!(v.kind, "CapabilityRequired");
+        let cap = notice_text(&notice(NoticeKind::BudgetCap, json!({})));
+        assert_eq!(cap.0, "Today's model limit is reached");
+        assert_eq!(
+            cap.1,
+            "Model requests are refused until midnight. Raise the limit in Settings → Budgets."
+        );
+        let st = notice_text(&notice(NoticeKind::StorageTerminal, json!({})));
+        assert_eq!(st.0, "Storage failed");
+        assert_eq!(
+            st.1,
+            "PiDroid stopped after storage failed 3 times. Export a backup in Settings → \
+             Backup, then restart the app."
+        );
+        assert_eq!(
+            notice_view(&notice(NoticeKind::BudgetCap, json!({}))).capability,
+            None
+        );
+    }
+}

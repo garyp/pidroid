@@ -2,15 +2,26 @@
 //! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
 //! merged and published for the UI, and the UI's composer.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
 use crate::agent::SubmitOutcome;
-use crate::app::{App, AppError};
+use crate::app::{App, AppError, AppStatus};
+use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
+use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, GrantSpec, Target};
+use crate::gateway::BudgetLimits;
+use crate::policy::NoticeKind;
 use crate::surfaces::read_home;
-use crate::ui::api::types::{UiConversation, UiLive, UiSurface, UiSurfaceInput};
+use crate::ui::api::types::{
+    UiAudit, UiBudget, UiConversation, UiGrant, UiInbox, UiLive, UiSecret, UiSurface,
+    UiSurfaceInput,
+};
 use crate::ui::conversation::{live_from, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE};
+use crate::ui::inbox::{approval_view, grant_view, notice_capability, notice_view};
+
+/// Most audit rows [`App::activity`] returns.
+pub const MAX_ACTIVITY: usize = 1_000;
 
 const LOG: &str = "pidroid::ui";
 
@@ -169,5 +180,236 @@ impl App {
             s
         });
         self.submit(text, &id).await
+    }
+}
+
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+impl App {
+    /// The Inbox: pending approvals and notices while the agent runs; empty otherwise.
+    pub fn watch_inbox(&self) -> watch::Receiver<Arc<UiInbox>> {
+        self.inbox.subscribe()
+    }
+
+    /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
+    /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
+    /// (the UI treats it as done).
+    pub async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        Ok(agent
+            .approvals()
+            .answer(&ApprovalId(id.to_owned()), answer)
+            .await?)
+    }
+
+    /// Dismisses Inbox notice `id`.
+    pub async fn dismiss_notice(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.dismiss_notice(id)?)
+    }
+
+    /// Grants a `CapabilityRequired` notice's capability (read from the stored notice) for
+    /// `scope` over every use (`Target::Any`, ruling 1c-R13), then dismisses the notice.
+    /// Returns the grant's id. `Once` is refused: only an approval mints a lease.
+    pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
+        if scope == GrantScope::Once {
+            return Err(AppError::Invalid(
+                "a notice grant lasts 1 hour or always".into(),
+            ));
+        }
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let notice = agent
+            .notices()?
+            .into_iter()
+            .find(|n| n.id == id)
+            .ok_or_else(|| AppError::Invalid(format!("no notice {id}")))?;
+        if notice.kind != NoticeKind::CapabilityRequired {
+            return Err(AppError::Invalid(format!(
+                "notice {id} grants nothing ({})",
+                notice.kind.as_str()
+            )));
+        }
+        let name = notice_capability(&notice)
+            .ok_or_else(|| AppError::Invalid(format!("notice {id} names no capability")))?;
+        let capability = match parse_capability(&name) {
+            Ok(ParsedCapability::Capability(c)) => c,
+            _ => return Err(AppError::Invalid(format!("notice {id}: bad capability"))),
+        };
+        let grant = agent.grants().set(GrantSpec {
+            capability,
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope,
+        })?;
+        agent.dismiss_notice(id)?;
+        Ok(grant)
+    }
+
+    /// The grants in force (consumed and expired ones left out), oldest first.
+    pub async fn grants(&self) -> Result<Vec<UiGrant>, AppError> {
+        let now = self.cfg.agent.clock.now_ms();
+        let slot = self.agent.read().await;
+        let grants = self.running(&slot)?.grants().list()?;
+        Ok(grants
+            .iter()
+            .filter(|g| !g.consumed && g.expires_ms.is_none_or(|e| e > now))
+            .map(grant_view)
+            .collect())
+    }
+
+    /// Removes grant `id` (an unknown id: nothing happens).
+    pub async fn revoke_grant(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.grants().revoke(id)?)
+    }
+
+    /// The newest `limit` (at most [`MAX_ACTIVITY`]) audit rows, newest first.
+    pub async fn activity(&self, limit: usize) -> Result<Vec<UiAudit>, AppError> {
+        let slot = self.agent.read().await;
+        let rows = self.running(&slot)?.audit_tail(limit.min(MAX_ACTIVITY))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| UiAudit {
+                id: r.id,
+                at_ms: to_i64(r.at_ms),
+                kind: r.kind,
+                detail_json: r.detail.to_string(),
+            })
+            .collect())
+    }
+
+    /// Today's model use, its limits and the session's spend.
+    pub async fn budget(&self) -> Result<UiBudget, AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let status = agent.budget().status();
+        let usage = agent.usage().await?;
+        Ok(UiBudget {
+            day: status.day,
+            requests: to_i64(status.requests),
+            bytes: to_i64(status.bytes),
+            limit_requests: status.limits.daily_requests.map(to_i64),
+            limit_bytes: status.limits.daily_bytes.map(to_i64),
+            usage_json: usage.to_string(),
+        })
+    }
+
+    /// Sets the daily model limits (`None`: no limit); they apply from the next request.
+    pub async fn set_budget_limits(
+        &self,
+        requests: Option<u64>,
+        bytes: Option<u64>,
+    ) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        self.running(&slot)?.budget().set_limits(BudgetLimits {
+            daily_requests: requests,
+            daily_bytes: bytes,
+        })?;
+        Ok(())
+    }
+
+    /// The sealed secrets' bindings, by name. Never their values.
+    pub async fn secrets(&self) -> Result<Vec<UiSecret>, AppError> {
+        let slot = self.agent.read().await;
+        let list = self
+            .running(&slot)?
+            .secrets()
+            .list()
+            .map_err(crate::agent::AgentError::from)?;
+        Ok(list
+            .into_iter()
+            .map(|b| UiSecret {
+                name: b.name,
+                origins: b.origins,
+                header: b.header,
+            })
+            .collect())
+    }
+
+    /// Removes secret `name`; egress stops using it from its next hop.
+    pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        self.running(&slot)?
+            .secrets()
+            .remove(name)
+            .map_err(crate::agent::AgentError::from)?;
+        Ok(())
+    }
+
+    /// Spawns the task that recomputes the Inbox on every change of the running agent's
+    /// approvals or notices. It ends once the agent's broker and policy store are gone.
+    pub(crate) fn spawn_inbox(
+        &self,
+        mut approvals: watch::Receiver<u64>,
+        mut notices: watch::Receiver<u64>,
+    ) {
+        let app: Weak<App> = self.me.clone();
+        tokio::spawn(async move {
+            loop {
+                approvals.borrow_and_update();
+                notices.borrow_and_update();
+                let Some(a) = app.upgrade() else { return };
+                a.refresh_inbox().await;
+                drop(a);
+                tokio::select! {
+                    r = approvals.changed() => if r.is_err() { return },
+                    r = notices.changed() => if r.is_err() { return },
+                }
+            }
+        });
+    }
+
+    /// Reads the Inbox from the running agent and publishes it, telling the platform when the
+    /// pending approvals changed. Does nothing unless the agent runs (leaving `Running`
+    /// publishes an empty Inbox, [`App::clear_inbox`]); a read error keeps the last Inbox.
+    async fn refresh_inbox(&self) {
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref() else { return };
+        let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.status() != AppStatus::Running {
+            return;
+        }
+        let read = agent
+            .approvals()
+            .pending()
+            .and_then(|p| Ok((p, agent.notices()?)));
+        let (pending, notices) = match read {
+            Ok(r) => r,
+            Err(e) => {
+                log::error!(target: LOG, "reading the Inbox: {e}");
+                return;
+            }
+        };
+        let inbox = UiInbox {
+            approvals: pending.iter().map(approval_view).collect(),
+            notices: notices.iter().map(notice_view).collect(),
+        };
+        self.inbox.send_replace(Arc::new(inbox));
+        let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
+        if last.as_ref() != Some(&ids) {
+            self.cfg.platform.approvals(&pending);
+            *last = Some(ids);
+        }
+    }
+
+    /// Publishes an empty Inbox and tells the platform no approval is pending (the agent left
+    /// `Running`).
+    pub(crate) fn clear_inbox(&self) {
+        let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.inbox.send_if_modified(|cur| {
+            let empty = cur.approvals.is_empty() && cur.notices.is_empty();
+            if !empty {
+                *cur = Arc::new(UiInbox::default());
+            }
+            !empty
+        });
+        if last.as_ref().is_none_or(|ids| !ids.is_empty()) {
+            self.cfg.platform.approvals(&[]);
+            *last = Some(Vec::new());
+        }
     }
 }

@@ -245,6 +245,9 @@ impl Broker {
                 }
             }
             Outcome::Asked { first, created } => {
+                if !created.is_empty() {
+                    self.changed();
+                }
                 for (id, capability) in created {
                     self.policy.record(AuditEvent {
                         ext: None,
@@ -313,6 +316,7 @@ impl Broker {
                 allow,
             }))
         })??;
+        self.changed();
         self.policy.record(AuditEvent {
             ext: None,
             kind: AuditKind::ApprovalAnswered {
@@ -499,7 +503,7 @@ impl Broker {
     /// delivered. Returns how many approvals it cancelled.
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
         let now = self.clock.now_ms();
-        self.policy.with_tx(|tx| {
+        let cancelled = self.policy.with_tx(|tx| {
             tx.execute(
                 "UPDATE grants SET consumed = 1 WHERE scope = 'once' AND consumed = 0 \
                  AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
@@ -510,7 +514,11 @@ impl Broker {
                  WHERE task_id = ?1 AND answer IS NULL",
                 params![task_id, now as i64],
             )?)
-        })
+        })?;
+        if cancelled > 0 {
+            self.changed();
+        }
+        Ok(cancelled)
     }
 
     /// The `broker_check` verdict as JSON: `allow`, `deny` (with the capability and the

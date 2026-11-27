@@ -5,5 +5,6 @@
 pub mod api;
 mod app;
 pub mod conversation;
+mod inbox;
 
 pub(crate) use app::ConvFeed;

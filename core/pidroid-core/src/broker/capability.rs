@@ -541,42 +541,61 @@ fn templates() -> &'static [(String, String)] {
     })
 }
 
-/// The approval-card text: the variant's schema template (of its `" | "`-separated
-/// alternatives, the first whose fields are all given) with each `{field}` filled in, first
-/// letter capitalized.
-pub fn card_description(req: &CapabilityRequest) -> String {
-    let (kind, fields): (&str, Vec<(&str, &str)>) = match (&req.capability, &req.params) {
+/// The approval card's fields for `req`, in card order: `net` gives its origin first, then the
+/// method and URL of the use; `fs` gives the path (the mount when the use names none), the op
+/// and the mount; every other kind its capability's own fields.
+pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
+    match (&req.capability, &req.params) {
         (Capability::Fs { mount, op }, params) => {
             let path = match params {
-                Params::Fs { path } => path.as_str(),
-                _ => mount.as_str(),
+                Params::Fs { path } => path.clone(),
+                _ => mount.as_str().to_owned(),
             };
-            (
-                "fs",
-                vec![
-                    ("mount", mount.as_str()),
-                    ("op", op.as_str()),
-                    ("path", path),
-                ],
-            )
+            vec![
+                ("path", path),
+                ("op", op.as_str().to_owned()),
+                ("mount", mount.as_str().to_owned()),
+            ]
         }
         (Capability::Net { origin }, params) => {
-            let mut f = vec![("origin", origin.as_str())];
+            let mut f = vec![("origin", origin.clone())];
             if let Params::Net { method, url } = params {
-                f.extend([("method", method.as_str()), ("url", url.as_str())]);
+                f.extend([("method", method.clone()), ("url", url.clone())]);
             }
-            ("net", f)
+            f
         }
-        (Capability::Secret { name }, _) => ("secret", vec![("name", name.as_str())]),
-        (Capability::Db { namespace }, _) => ("db", vec![("namespace", namespace.as_str())]),
-        (Capability::Surface, _) => ("surface", vec![]),
-        (Capability::Device { op }, _) => ("device", vec![("op", op.as_str())]),
-        (Capability::Model { provider }, _) => ("model", vec![("provider", provider.as_str())]),
-        (Capability::Mcp { server, tool }, _) => (
-            "mcp",
-            vec![("server", server.as_str()), ("tool", tool.as_str())],
-        ),
-    };
+        (Capability::Secret { name }, _) => vec![("name", name.clone())],
+        (Capability::Db { namespace }, _) => vec![("namespace", namespace.clone())],
+        (Capability::Surface, _) => vec![],
+        (Capability::Device { op }, _) => vec![("op", op.as_str().to_owned())],
+        (Capability::Model { provider }, _) => vec![("provider", provider.clone())],
+        (Capability::Mcp { server, tool }, _) => {
+            vec![("server", server.clone()), ("tool", tool.clone())]
+        }
+    }
+}
+
+/// The schema `kind` of `c`'s request variant.
+fn kind_of(c: &Capability) -> &'static str {
+    match c {
+        Capability::Fs { .. } => "fs",
+        Capability::Net { .. } => "net",
+        Capability::Secret { .. } => "secret",
+        Capability::Db { .. } => "db",
+        Capability::Surface => "surface",
+        Capability::Device { .. } => "device",
+        Capability::Model { .. } => "model",
+        Capability::Mcp { .. } => "mcp",
+    }
+}
+
+/// The approval-card text: the variant's schema template (of its `" | "`-separated
+/// alternatives, the first whose fields are all given) with each `{field}` of [`card_fields`]
+/// filled in, first letter capitalized.
+pub fn card_description(req: &CapabilityRequest) -> String {
+    let kind = kind_of(&req.capability);
+    let owned = card_fields(req);
+    let fields: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
     let templates = templates()
         .iter()
         .find(|(k, _)| k == kind)

@@ -52,7 +52,7 @@ use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target}
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
-use crate::ui::api::types::UiSurface;
+use crate::ui::api::types::{UiInbox, UiSurface};
 use crate::ui::ConvFeed;
 use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
 
@@ -154,9 +154,17 @@ pub struct App {
     /// The conversation feed ([`App::watch_conversation`], [`App::watch_live`]); outlives
     /// agent restarts.
     pub(crate) feed: Arc<ConvFeed>,
+    /// The Inbox ([`App::watch_inbox`]): recomputed on every approval or notice change while
+    /// the agent runs, empty otherwise.
+    pub(crate) inbox: watch::Sender<Arc<UiInbox>>,
+    /// Held across each Inbox publish; holds the approval ids last given to
+    /// [`Platform::approvals`].
+    pub(crate) inbox_lock: Mutex<Option<Vec<String>>>,
+    /// This app, for the tasks it spawns from `&self`.
+    pub(crate) me: Weak<App>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
-    status: Mutex<AppStatus>,
+    status: watch::Sender<AppStatus>,
     paused: AtomicBool,
     last_plan: Mutex<Option<WakePlan>>,
     boot_ms: Mutex<Option<f64>>,
@@ -180,14 +188,17 @@ pub struct App {
 
 impl App {
     pub fn new(cfg: AppConfig) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             cfg,
             agent: RwLock::new(None),
             home: watch::Sender::new(Arc::new(Vec::new())),
             home_lock: Mutex::new(()),
             feed: Arc::new(ConvFeed::default()),
+            inbox: watch::Sender::new(Arc::new(UiInbox::default())),
+            inbox_lock: Mutex::new(None),
+            me: me.clone(),
             wake: Mutex::new(None),
-            status: Mutex::new(AppStatus::Paused),
+            status: watch::Sender::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
             last_plan: Mutex::new(None),
             boot_ms: Mutex::new(None),
@@ -255,7 +266,12 @@ impl App {
     }
 
     pub fn status(&self) -> AppStatus {
-        self.status.lock().unwrap().clone()
+        self.status.borrow().clone()
+    }
+
+    /// The status, as it changes.
+    pub fn watch_status(&self) -> watch::Receiver<AppStatus> {
+        self.status.subscribe()
     }
 
     /// The plan applied last.
@@ -448,12 +464,20 @@ impl App {
         if !matches!(status, AppStatus::Starting | AppStatus::Running) {
             self.unsettled.store(false, Ordering::SeqCst);
         }
-        let mut cur = self.status.lock().unwrap();
-        if *cur != status {
+        let running = status == AppStatus::Running;
+        let changed = self.status.send_if_modified(|cur| {
+            if *cur == status {
+                return false;
+            }
             log::info!(target: LOG, "core status={}", status.name());
             *cur = status;
-            drop(cur);
+            true
+        });
+        if changed {
             self.kick.send_replace(());
+            if !running {
+                self.clear_inbox();
+            }
         }
     }
 
@@ -477,11 +501,13 @@ impl App {
         }
         let t0 = Instant::now();
         let started = Agent::start(self.cfg.agent.clone()).await;
+        let mut inbox_changes = None;
         *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);
         let status = match started {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
                 self.feed.forward(agent.ui_window());
+                inbox_changes = Some((agent.broker_changes(), agent.notice_changes()));
                 *self.agent.write().await = Some(agent);
                 // The started agent may have created the store, or a restore replaced it.
                 self.reload_home();
@@ -494,6 +520,9 @@ impl App {
             }
         };
         self.set_status(status.clone());
+        if let Some((approvals, notices)) = inbox_changes {
+            self.spawn_inbox(approvals, notices);
+        }
         self.reapply().await;
         status
     }

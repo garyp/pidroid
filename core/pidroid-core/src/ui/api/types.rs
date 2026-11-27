@@ -1,5 +1,6 @@
 //! The UI's value types.
 
+use crate::broker::GrantScope;
 use crate::surfaces::{StoredSurface, SurfaceInput};
 
 /// A surface pinned to Home, in Home order.
@@ -90,8 +91,8 @@ pub struct UiConversation {
     /// Older entries exist that are not held.
     pub has_earlier: bool,
     /// [`crate::app::App::load_earlier`] can add entries: `has_earlier`, an entry is held to
-    /// page back from, and fewer than `MAX_HELD` are held. The UI shows "Load earlier" only
-    /// while this is set.
+    /// page back from, fewer than `MAX_HELD` are held, and they take less than `MAX_HELD_BYTES`
+    /// with room for the last page tried. The UI shows "Load earlier" only while this is set.
     pub can_load_earlier: bool,
 }
 
@@ -125,4 +126,115 @@ pub struct UiLive {
     /// Why the newest run ended without an answer (`"<reason>: <detail>"`).
     pub failure: Option<String>,
     pub slots: Vec<UiSlot>,
+}
+
+/// One named field of an approval card, in card order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiField {
+    pub name: String,
+    pub value: String,
+}
+
+/// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending
+/// approvals (never from what the runtime reports); every text is Rust's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiApproval {
+    pub id: String,
+    pub task_id: String,
+    pub tool: String,
+    /// The capability's name, e.g. `fs:/files:write`.
+    pub capability: String,
+    /// The request's fields: `net` gives its origin first.
+    pub fields: Vec<UiField>,
+    /// Rust-generated text from the capability schema.
+    pub description: String,
+    /// The agent's explanation, shown apart under "The agent says".
+    pub agent_says: Option<String>,
+    pub created_ms: i64,
+    /// Whether "Allow once" is an answer this card takes.
+    pub once_allowed: bool,
+}
+
+/// An undismissed Inbox notice, with its text written in Rust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiNotice {
+    pub id: i64,
+    pub at_ms: i64,
+    /// `CapabilityRequired`, `BudgetWarning`, `BudgetCap` or `StorageTerminal`.
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    /// A `CapabilityRequired` notice's capability, which the notice can grant.
+    pub capability: Option<String>,
+}
+
+/// The Inbox: pending approvals (oldest first) and notices (newest first).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiInbox {
+    pub approvals: Vec<UiApproval>,
+    pub notices: Vec<UiNotice>,
+}
+
+/// How long an answer or a grant lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiScope {
+    Once,
+    OneHour,
+    Always,
+}
+
+impl From<UiScope> for GrantScope {
+    fn from(s: UiScope) -> Self {
+        match s {
+            UiScope::Once => GrantScope::Once,
+            UiScope::OneHour => GrantScope::OneHour,
+            UiScope::Always => GrantScope::Always,
+        }
+    }
+}
+
+/// A stored grant, for Settings → Permissions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiGrant {
+    pub id: i64,
+    pub capability: String,
+    /// What it covers, as text: `any`, `<path> and below`, or the exact use.
+    pub target: String,
+    /// `allow` or `deny`.
+    pub mode: String,
+    /// `once`, `1h` or `always`.
+    pub scope: String,
+    pub expires_ms: Option<i64>,
+}
+
+/// One audit row, for Settings → Activity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAudit {
+    pub id: i64,
+    pub at_ms: i64,
+    /// The audit kind, e.g. `ApprovalAnswered`.
+    pub kind: String,
+    /// The kind's fields as a JSON object.
+    pub detail_json: String,
+}
+
+/// Today's model budget, for Settings → Budgets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiBudget {
+    /// The local date, `YYYY-MM-DD`.
+    pub day: String,
+    pub requests: i64,
+    pub bytes: i64,
+    pub limit_requests: Option<i64>,
+    pub limit_bytes: Option<i64>,
+    /// The session's spend as the runtime reports it (`harness.usage()`), as JSON.
+    pub usage_json: String,
+}
+
+/// A sealed secret's binding, for Settings → Secrets. Never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSecret {
+    pub name: String,
+    pub origins: Vec<String>,
+    pub header: String,
 }

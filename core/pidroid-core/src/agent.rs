@@ -55,7 +55,7 @@ use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
-use crate::policy::{Notice, PolicyError, PolicyStore};
+use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
 use crate::runtime::{
     json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
@@ -661,9 +661,30 @@ impl Agent {
         self.call("usage", json!([])).await
     }
 
-    /// The Inbox notices (refusals, budgets), oldest first.
+    /// The Inbox notices (refusals, budgets), newest first.
     pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
         self.settings.policy.notices()
+    }
+
+    /// [`Broker::subscribe`]: bumped when the pending approvals change. The sender ends with
+    /// the agent's broker.
+    pub(crate) fn broker_changes(&self) -> watch::Receiver<u64> {
+        self.settings.broker.subscribe()
+    }
+
+    /// [`PolicyStore::subscribe_notices`]: bumped when a notice is added or dismissed.
+    pub(crate) fn notice_changes(&self) -> watch::Receiver<u64> {
+        self.settings.policy.subscribe_notices()
+    }
+
+    /// The newest `limit` audit rows, newest first.
+    pub(crate) fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
+        self.settings.policy.audit_tail(limit)
+    }
+
+    /// Dismisses Inbox notice `id` (an unknown or dismissed one: nothing happens).
+    pub(crate) fn dismiss_notice(&self, id: i64) -> Result<(), PolicyError> {
+        self.settings.policy.dismiss_notice(id)
     }
 
     /// The sealed secrets (core-only, like grants). A change applies to egress from its next

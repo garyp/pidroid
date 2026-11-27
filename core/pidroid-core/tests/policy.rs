@@ -162,3 +162,32 @@ fn notices_roundtrip() {
     }
     assert_eq!(store.notices().unwrap().len(), 3);
 }
+
+/// Adding a notice (not a same-day duplicate) and dismissing one bump the notice counter.
+#[test]
+fn notice_changes_bump() {
+    let (_d, s) = store();
+    let mut rx = s.subscribe_notices();
+    rx.borrow_and_update();
+    let id = s
+        .add_notice(NoticeKind::StorageTerminal, json!({}))
+        .unwrap();
+    assert!(rx.has_changed().unwrap());
+    rx.borrow_and_update();
+    let day = "2026-11-26";
+    s.add_notice_once_per_day(NoticeKind::BudgetCap, "cap", day, json!({}))
+        .unwrap()
+        .unwrap();
+    assert!(rx.has_changed().unwrap());
+    rx.borrow_and_update();
+    assert!(s
+        .add_notice_once_per_day(NoticeKind::BudgetCap, "cap", day, json!({}))
+        .unwrap()
+        .is_none());
+    assert!(!rx.has_changed().unwrap());
+    s.dismiss_notice(id).unwrap();
+    assert!(rx.has_changed().unwrap());
+    rx.borrow_and_update();
+    s.dismiss_notice(id).unwrap();
+    assert!(!rx.has_changed().unwrap());
+}

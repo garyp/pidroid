@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 use pidroid_core::broker::capability::{
-    Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
+    card_fields, Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
 };
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
@@ -1074,4 +1074,93 @@ proptest! {
         prop_assert!(!target.covers(&sibling), "covers sibling {:?}", sibling);
         prop_assert!(target.covers(&child), "misses child {:?}", child);
     }
+}
+
+fn fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
+    card_fields(req)
+}
+
+#[test]
+fn card_fields_net_origin_first() {
+    let req = CapabilityRequest::new(
+        Capability::Net {
+            origin: "https://api.example.com".into(),
+        },
+        Params::Net {
+            method: "POST".into(),
+            url: "https://api.example.com/v1/x?q=1".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fields(&req),
+        [
+            ("origin", "https://api.example.com".to_string()),
+            ("method", "POST".to_string()),
+            ("url", "https://api.example.com/v1/x?q=1".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn card_fields_fs() {
+    let req = CapabilityRequest::new(
+        Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write,
+        },
+        Params::Fs {
+            path: "/files/notes.md".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fields(&req),
+        [
+            ("path", "/files/notes.md".to_string()),
+            ("op", "write".to_string()),
+            ("mount", "/files".to_string()),
+        ]
+    );
+}
+
+/// Creating, answering and cancelling approvals each bump the broker's change counter.
+#[test]
+fn subscribe_bumps_on_approval_changes() {
+    let f = fixture();
+    let mut rx = f.broker.subscribe();
+    rx.borrow_and_update();
+    let req = CapabilityRequest::new(
+        Capability::Fs {
+            mount: Mount::Files,
+            op: FsOp::Write,
+        },
+        Params::Fs {
+            path: "/files/a".into(),
+        },
+    )
+    .unwrap();
+    let GateVerdict::Ask { approval_id } = f
+        .broker
+        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .unwrap()
+    else {
+        panic!("expected ask")
+    };
+    assert!(rx.has_changed().unwrap());
+    rx.borrow_and_update();
+    // The same gate again creates nothing.
+    f.broker
+        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .unwrap();
+    assert!(!rx.has_changed().unwrap());
+    f.broker
+        .answer(&approval_id, ApprovalAnswer::Deny(GrantScope::Once))
+        .unwrap();
+    assert!(rx.has_changed().unwrap());
+    rx.borrow_and_update();
+    f.broker.gate("t2", "write", &[req], None, false).unwrap();
+    rx.borrow_and_update();
+    assert_eq!(f.broker.cancel_task("t2").unwrap(), 1);
+    assert!(rx.has_changed().unwrap());
 }
