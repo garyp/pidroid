@@ -746,7 +746,7 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
 
 /// fsyncs every file and directory under `dir`, `dir` included, children before their
 /// directory.
-fn sync_tree(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for e in WalkDir::new(dir).follow_links(false).contents_first(true) {
         let e = e?;
         if e.file_type().is_dir() {

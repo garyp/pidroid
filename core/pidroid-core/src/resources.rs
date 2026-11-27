@@ -27,7 +27,9 @@ const STAMP: &str = ".sha256";
 
 /// Unpacks [`RESOURCES_TGZ`] into `<vfs_root>/resources` (through `resources.tmp`, then a swap)
 /// unless `<vfs_root>/resources/.sha256` already holds [`RESOURCES_SHA256`]; returns whether it
-/// unpacked. A tree left by an interrupted install is replaced: the stamp is written last.
+/// unpacked. A tree left by an interrupted install is replaced: the unpacked tree is synced,
+/// then the stamp is written last. Failing to delete the replaced tree afterwards is only
+/// logged (`Ok(true)`); the next start removes it.
 pub fn install_resources(vfs_root: &Path) -> std::io::Result<bool> {
     install(vfs_root, RESOURCES_TGZ, RESOURCES_SHA256)
 }
@@ -45,6 +47,9 @@ fn install(vfs_root: &Path, archive: &[u8], sha256: &str) -> std::io::Result<boo
     }
     std::fs::create_dir_all(&tmp)?;
     unpack(archive, &tmp)?;
+    // Every unpacked file and directory reaches the disk before the stamp that vouches for them,
+    // so a power loss cannot leave short files behind a matching stamp.
+    crate::export::sync_tree(&tmp)?;
     let mut stamp = std::fs::File::create(tmp.join(STAMP))?;
     stamp.write_all(sha256.as_bytes())?;
     stamp.sync_all()?;
@@ -52,11 +57,17 @@ fn install(vfs_root: &Path, archive: &[u8], sha256: &str) -> std::io::Result<boo
         std::fs::rename(&dir, &old)?;
     }
     std::fs::rename(&tmp, &dir)?;
-    std::fs::remove_dir_all(&old).or_else(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err(e),
-    })?;
     crate::datadir::sync_dir(vfs_root)?;
+    // The new tree is in place; a leftover old one is only wasted space, removed at the next start.
+    match std::fs::remove_dir_all(&old) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!(
+            target: "pidroid::resources",
+            "resources installed, but {} could not be removed: {e}",
+            old.display()
+        ),
+    }
     Ok(true)
 }
 

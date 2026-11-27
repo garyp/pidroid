@@ -61,8 +61,10 @@ Defaults:
 | `surface:write` | allow |
 | `device:share`, `device:intents.open` | ask |
 | `device:notify.post` | allow |
-| `model:<provider>` | allow for the configured provider |
+| `model:<provider>` | allow for the configured provider; other providers denied |
+| `secret:<name>:inject` | allow, toward that secret's own origins only |
+| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow) |
 
-Anything not in the table is denied. A tool declares the capabilities a call needs; before the call runs, a gate asks the core, and a call that needs the user parks on an approval card showing exactly those parameters. The user's answer creates a grant that holds once, for an hour, or always. The core then checks every host call against the grants, whatever the gate decided.
+File access not listed (writing `/inbox` or `/resources`, anything in `/extensions`) is denied, and a denial by default is final: no card can grant it. A tool declares the capabilities a call needs; before the call runs, a gate asks the core, and a call that needs the user parks on an approval card showing exactly those parameters. The user's answer creates a grant that holds once, for an hour, or always. The core then checks every host call against the grants, whatever the gate decided.
 
 A capability missing inside a running tool is not asked for: the call fails with `CapabilityRequired: <capability>`. Ask for it with the `request_grant` tool, which shows the user a card, then retry. API keys never enter the engine; requests carry placeholders that the core fills in on the way to the key's own origins.

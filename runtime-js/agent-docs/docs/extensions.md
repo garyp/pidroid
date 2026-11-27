@@ -301,7 +301,7 @@ Every side effect of a tool is a host call that the core checks against the user
 6. On wake, Durable runs the hooks again, then `execute()` once.
 7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings.
 
-Declarations are lists of capability requests per tool. A string `{args.<key>}` is replaced by that argument of the call:
+Declarations are lists of capability requests per tool. A string `{args.<key>}` is replaced by that argument of the call. This `pidroid.capabilities` format is provisional until installing extensions arrives in Phase 2:
 
 ```json
 "pidroid": {
@@ -319,11 +319,13 @@ The capability requests and their defaults:
 
 | Request | Capability | Default |
 |---|---|---|
-| `{ kind: "fs", mount, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; anything else denied |
+| `{ kind: "fs", mount, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/inbox` write, `/resources` write and `/extensions` denied |
 | `{ kind: "net", origin, method?, url? }` | `net:<origin>` | ask |
 | `{ kind: "device", op, args? }` | `device:<op>` | `share`, `intents.open` ask; `notify.post` allow |
 | `{ kind: "surface" }` | `surface:write` | allow |
-| `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider |
+| `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider; other providers denied |
+| `{ kind: "secret", name }` | `secret:<name>:inject` | allow, toward that secret's own origins only |
+| `{ kind: "mcp", server, tool }` | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow) |
 
 A denied call ends `CapabilityDenied: <why>: <capability>`; tell the user, do not retry it. Declarations are intent, not enforcement: they decide when the user is asked, and the core still checks each host call.
 

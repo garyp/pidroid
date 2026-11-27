@@ -1035,7 +1035,7 @@ async fn install_bundled_resources(data_dir: &DataDir) {
             t0.elapsed().as_millis()
         ),
         Ok(false) => {}
-        Err(e) => log::error!(target: "pidroid::agent", "cannot unpack resources: {e}"),
+        Err(e) => log::error!(target: "pidroid::agent", "cannot install the bundled resources: {e}"),
     }
 }
 

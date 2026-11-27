@@ -48,8 +48,6 @@ PiDroid adds each skill’s name, description, and path to the system prompt, in
 
 When a task matches, the model reads `SKILL.md` with the `read` tool and follows its instructions. This keeps detailed guidance out of context until it is needed. Resolve the skill's relative paths against its directory (the parent of `SKILL.md`), and use absolute paths in tool calls.
 
-Set `disable-model-invocation: true` in frontmatter when a skill should not be offered to the model automatically.
-
 <a id="choose-where-it-loads"></a>
 
 ## Add it to PiDroid
@@ -70,13 +68,10 @@ The Agent Skills specification defines these fields:
 | `compatibility` | Environment requirements |
 | `metadata` | Additional key-value metadata |
 | `allowed-tools` | Experimental pre-approved tool list |
-| `disable-model-invocation` | Hide the skill from automatic model selection |
 
 Names use lowercase letters, numbers, and hyphens, with no leading, trailing, or consecutive hyphens. They can contain at most 64 characters; descriptions can contain at most 1024.
 
 Matching the declared name to the parent directory is the portable choice, since other Agent Skills implementations may require it.
-
-Malformed `SKILL.md` files and declared skills without descriptions are not loaded. Name collisions keep the first discovered skill.
 
 ## Validate and share a skill
 
