@@ -424,3 +424,34 @@ async fn result_blobs_capped_and_json_ops_refuse_buffers() {
         assert!(err.starts_with("BadHandle:"), "{name}: {err}");
     }
 }
+
+/// Plan 1d Task 1: no plain name reaches a `pidroid:db` file (`<dir>/ext/<namespace>.db`).
+#[tokio::test]
+async fn ext_names_not_openable_by_name() {
+    let db = Db::new();
+    std::fs::create_dir_all(db.path("ext")).unwrap();
+    for name in ["ext", "ext/notes.db", "ext.db/notes.db", "../ext/notes.db"] {
+        assert_code(
+            db.call("sql_open", json!({ "name": name })).await,
+            "BadHandle",
+        );
+    }
+    // The plain name opens the top-level file, never the namespaced one.
+    let h = db.open("notes.db").await;
+    db.call("sql_exec", json!({"handle": h, "sql": "CREATE TABLE t(x)"}))
+        .await
+        .unwrap();
+    assert!(exists(&db.path("notes.db")));
+    assert!(!exists(&db.path("ext/notes.db")));
+}
+
+/// A host without a broker cannot authorize `db:<namespace>`: it refuses every namespace.
+#[tokio::test]
+async fn namespace_without_broker_refused() {
+    let db = Db::new();
+    let res = db
+        .call("sql_open", json!({"namespace": "notes", "ext": "t"}))
+        .await;
+    assert_code(res, "CapabilityDenied");
+    assert!(!exists(&db.path("ext/notes.db")));
+}

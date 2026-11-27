@@ -124,8 +124,14 @@ class HostSqliteDatabase implements SqliteDatabase {
   }
 }
 
-/** Opens `name` (`^[a-z0-9_-]{1,64}\.db$`) in the host's database directory. */
-export async function hostSqliteDatabase(name: string): Promise<SqliteDatabase> {
-  const { handle } = await hostCall<{ handle: Handle }>("sql_open", { name });
+/**
+ * Which database `sql_open` opens: `name` (`^[a-z0-9_-]{1,64}\.db$`) in the host's database directory, or the
+ * `pidroid:db` database of `namespace` (`^[a-z0-9_-]{1,64}$`), which Rust checks against `db:<namespace>` for
+ * extension `ext` and tool call `call`.
+ */
+export type OpenTarget = { name: string } | { namespace: string; ext: string; call?: string };
+
+export async function hostSqliteDatabase(target: OpenTarget): Promise<SqliteDatabase> {
+  const { handle } = await hostCall<{ handle: Handle }>("sql_open", target);
   return new HostSqliteDatabase(handle);
 }

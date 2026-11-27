@@ -156,3 +156,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ui_inbox"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "pidroid_db"
+required-features = ["test-hooks"]

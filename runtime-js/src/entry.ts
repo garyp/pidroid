@@ -15,6 +15,7 @@ export {
   usage,
   close,
   debugToolResults,
+  debugToolDetails,
   debugAbort,
   debugHangClose,
   settingsForTest,

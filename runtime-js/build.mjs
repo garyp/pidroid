@@ -1,9 +1,11 @@
 // Bundles the Pi harness into one Node-free ESM file for QuickJS.
 // Aliased Node built-ins (see src/node-shims): fs, fs/promises, child_process, crypto, os, path, readline, stream, util
 // (each also reachable as node:<name>). Shims: load-time calls are no-ops, all else throws.
+// `pidroid:*` modules resolve per built-in extension (build-plugin.mjs).
 import { build } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
+import { pidroidModules } from "./build-plugin.mjs";
 
 const conformance = process.argv.includes("--conformance");
 const name = conformance ? "conformance" : "agent";
@@ -29,5 +31,6 @@ const result = await build({
   conditions: ["import", "default"],
   metafile: true,
   alias: shims,
+  plugins: [pidroidModules({ roots: ["src/builtins"] })],
 });
 fs.writeFileSync(`dist/${name}.meta.json`, JSON.stringify(result.metafile));

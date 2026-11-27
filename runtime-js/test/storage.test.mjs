@@ -33,7 +33,7 @@ function fakeHost(fail = new Set()) {
 
 test("transaction commits and queues other calls behind it", async () => {
   const calls = fakeHost();
-  const db = await hostSqliteDatabase("a.db");
+  const db = await hostSqliteDatabase({ name: "a.db" });
   const tx = db.transaction(async t => { await t.run("INSERT 1", 1n); await t.run("INSERT 2"); return 5; });
   const other = db.exec("OTHER");
   assert.equal(await tx, 5);
@@ -45,7 +45,7 @@ test("transaction commits and queues other calls behind it", async () => {
 
 test("a rejected callback rolls back and rejects with its error; the handle dies", async () => {
   const calls = fakeHost();
-  const db = await hostSqliteDatabase("a.db");
+  const db = await hostSqliteDatabase({ name: "a.db" });
   let handle;
   const boom = new Error("boom");
   await assert.rejects(db.transaction(async t => { handle = t; throw boom; }), e => e === boom);
@@ -55,14 +55,14 @@ test("a rejected callback rolls back and rejects with its error; the handle dies
 
 test("a failed rollback rejects with AggregateError", async () => {
   fakeHost(new Set(["sql_rollback"]));
-  const db = await hostSqliteDatabase("a.db");
+  const db = await hostSqliteDatabase({ name: "a.db" });
   const boom = new Error("boom");
   await assert.rejects(db.transaction(async () => { throw boom; }), e => e instanceof AggregateError && e.errors[0] === boom && /rollback failed/.test(e.errors[1].message));
 });
 
 test("rows decode bigint and bytes; close is idempotent and ends the database", async () => {
   const calls = fakeHost();
-  const db = await hostSqliteDatabase("a.db");
+  const db = await hostSqliteDatabase({ name: "a.db" });
   assert.deepEqual(await db.get("SELECT"), { n: 2n ** 60n, b: new Uint8Array([0, 255]) });
   await db.close();
   await db.close();
@@ -89,7 +89,7 @@ test("assertions mirror Jest matchers", async () => {
 
 test("blob parameters cross as attached buffers", async () => {
   const calls = fakeHost();
-  const db = await hostSqliteDatabase("a.db");
+  const db = await hostSqliteDatabase({ name: "a.db" });
   const blob = new Uint8Array([1, 2, 3]);
   await db.run("INSERT", blob, 5);
   const [name, args, bufs] = calls[1];

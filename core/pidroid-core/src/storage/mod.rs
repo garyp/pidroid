@@ -10,7 +10,7 @@
 //!
 //! | Function | Arguments | Result |
 //! |---|---|---|
-//! | `sql_open` | `{name}` | `{handle}` |
+//! | `sql_open` | `{name}` or `{namespace, ext, call?}` | `{handle}` |
 //! | `sql_exec` | `{handle, sql}` | `{}` |
 //! | `sql_run` | `{handle, sql, params}` | `{}` |
 //! | `sql_run_counted` | `{handle, sql, params}` | `{changes}` |
@@ -34,6 +34,15 @@
 //! handler that fails a host call's statement with `SqlError: interrupted` once it has run for
 //! [`STATEMENT_WALL_LIMIT`].
 //!
+//! `pidroid:db` (spec §7.7): `sql_open {namespace, ext, call?}` opens `<dir>/ext/<namespace>.db`
+//! (`^[a-z0-9_-]{1,64}$`, quota 256 MiB) once the broker given by [`SqliteHost::with_broker`]
+//! authorizes `db:<namespace>` for tool call `call`. `ext` names the extension in the audit log
+//! (left out unless it matches the namespace pattern) and decides nothing. A host without a
+//! broker refuses every namespace; giving both `name` and `namespace` is `BadHandle`. The check
+//! runs at `sql_open` only: a grant revoked later does not close a database already open
+//! (`db:` is advisory, spec §7.3). No plain `name` reaches the `ext` directory (a name has no
+//! `/`).
+//!
 //! Every `SqlDenied` is recorded in the audit log. The names `policy.db` (the trusted
 //! [`PolicyStore`](crate::policy::PolicyStore)) and `surfaces.db` (the trusted
 //! [`SurfaceStore`](crate::surfaces::SurfaceStore)) are reserved and refused with `BadHandle`.
@@ -55,6 +64,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::boundary::{self, Bufs};
+use crate::broker::capability::{Capability, CapabilityRequest, Params};
+use crate::broker::Broker;
 use crate::datadir::DataDir;
 use crate::diag::Diag;
 use crate::host_args::{self, lenient, present};
@@ -67,6 +78,10 @@ const MAX_SQL_LENGTH: i32 = 1024 * 1024;
 const MAX_VALUE_LENGTH: i32 = 16 * 1024 * 1024;
 /// How long a statement waits for another connection's lock on the same file.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The subdirectory of the database directory that holds the `pidroid:db` databases.
+const EXT_DIR: &str = "ext";
+/// The size quota of every `pidroid:db` database.
+const EXT_QUOTA_BYTES: u64 = 256 << 20;
 /// The trusted stores' file names, which no facade may open.
 const RESERVED_NAMES: [&str; 2] = ["policy.db", crate::surfaces::SURFACES_DB];
 /// Prepared statements cached per connection (as chord's Node adapter does).
@@ -101,6 +116,9 @@ pub enum StorageError {
     SqlError(String),
     #[error("BadHandle: {0}")]
     BadHandle(String),
+    /// The broker refused `db:<namespace>`: `CapabilityDenied: …` or `CapabilityRequired: …`.
+    #[error("{0}")]
+    Capability(String),
     /// A result's blobs would exceed [`MAX_CALL_BYTES`](crate::runtime::MAX_CALL_BYTES).
     #[error("{0}")]
     LimitExceeded(#[from] boundary::LimitExceeded),
@@ -145,6 +163,8 @@ pub struct SqliteHost {
     audit: Arc<dyn AuditSink>,
     /// Told each commit's outcome.
     diag: Option<Arc<Diag>>,
+    /// Authorizes `db:<namespace>` for `pidroid:db` opens; without one, they are refused.
+    broker: Option<Arc<Broker>>,
     tuning: Mutex<Tuning>,
     /// The data directory's lock, held until the last owner of these connections is gone.
     /// Declared last so it is dropped after `conns`.
@@ -161,6 +181,7 @@ impl SqliteHost {
             next_handle: AtomicU64::new(1),
             audit,
             diag: None,
+            broker: None,
             tuning: Mutex::new(Tuning {
                 statement_limit: STATEMENT_WALL_LIMIT,
                 quotas: HashMap::new(),
@@ -173,6 +194,14 @@ impl SqliteHost {
     pub fn with_diag(self, diag: Arc<Diag>) -> Self {
         Self {
             diag: Some(diag),
+            ..self
+        }
+    }
+
+    /// This host, authorizing `pidroid:db` opens (`db:<namespace>`) with `broker`.
+    pub fn with_broker(self, broker: Arc<Broker>) -> Self {
+        Self {
+            broker: Some(broker),
             ..self
         }
     }
@@ -344,33 +373,64 @@ impl SqliteHost {
     }
 
     fn open(&self, args: &Value) -> Result<Value, StorageError> {
-        // Not an object: no name, refused below like any invalid one.
-        let name = host_args::parse::<OpenArgs>(args).map_or_else(|_| String::new(), |a| a.name);
-        let name = name.as_str();
-        if !valid_name(name) || RESERVED_NAMES.contains(&name) {
-            return Err(StorageError::BadHandle(format!(
-                "invalid database name {name:?}"
-            )));
-        }
-        std::fs::create_dir_all(&self.dir).map_err(|e| {
+        // `name` is the database's name in the audit log, the diag and the test quotas.
+        let (dir, file, name, default_quota) = match open_target(args)? {
+            OpenTarget::Name(file) => {
+                let quota = quota_bytes(&file);
+                (self.dir.clone(), file.clone(), file, quota)
+            }
+            OpenTarget::Namespace {
+                namespace,
+                ext,
+                call,
+            } => {
+                self.authorize_namespace(&namespace, ext.as_deref(), call.as_deref())?;
+                let file = format!("{namespace}.db");
+                let name = format!("{EXT_DIR}/{file}");
+                (self.dir.join(EXT_DIR), file, name, EXT_QUOTA_BYTES)
+            }
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| {
             StorageError::SqlError(format!("cannot create database directory: {e}"))
         })?;
         let (quota, statement_limit) = {
             let t = self.tuning();
-            let quota = t
-                .quotas
-                .get(name)
-                .copied()
-                .unwrap_or_else(|| quota_bytes(name));
+            let quota = t.quotas.get(&name).copied().unwrap_or(default_quota);
             (quota, t.statement_limit)
         };
-        let conn = open_locked_down(&self.dir.join(name), name, quota, statement_limit)?;
+        let conn = open_locked_down(&dir.join(&file), &name, quota, statement_limit)?;
         let handle = self.next_handle.fetch_add(1, Ordering::Relaxed);
         self.conns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(handle, Arc::new(Mutex::new(conn)));
         Ok(json!({ "handle": handle }))
+    }
+
+    /// `db:<namespace>` through the broker, for extension `ext` (audit only) and tool call
+    /// `call`. Without a broker, nothing can be authorized: refused.
+    fn authorize_namespace(
+        &self,
+        namespace: &str,
+        ext: Option<&str>,
+        call: Option<&str>,
+    ) -> Result<(), StorageError> {
+        let Some(broker) = &self.broker else {
+            return Err(StorageError::Capability(format!(
+                "CapabilityDenied: db:{namespace} (no broker)"
+            )));
+        };
+        let req = CapabilityRequest::new(
+            Capability::Db {
+                namespace: namespace.to_string(),
+            },
+            Params::None,
+        )
+        .map_err(|e| StorageError::BadHandle(e.to_string()))?;
+        broker
+            .authorize(&req, ext, call)
+            .map(|_| ())
+            .map_err(|e| StorageError::Capability(e.to_string()))
     }
 
     /// `COMMIT`, with its outcome reported to the diag if it watches this database. An injected
@@ -506,12 +566,61 @@ fn open_locked_down(
 
 /// `^[a-z0-9_-]{1,64}\.db$`
 fn valid_name(name: &str) -> bool {
-    name.strip_suffix(".db").is_some_and(|stem| {
-        (1..=64).contains(&stem.len())
-            && stem
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    })
+    name.strip_suffix(".db").is_some_and(valid_namespace)
+}
+
+/// `^[a-z0-9_-]{1,64}$`
+fn valid_namespace(stem: &str) -> bool {
+    (1..=64).contains(&stem.len())
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// What `sql_open` opens.
+enum OpenTarget {
+    /// A valid, unreserved file name in the database directory.
+    Name(String),
+    /// A valid `pidroid:db` namespace, for extension `ext` and tool call `call`.
+    Namespace {
+        namespace: String,
+        ext: Option<String>,
+        call: Option<String>,
+    },
+}
+
+/// Validates `sql_open`'s arguments: `{name}` or `{namespace, ext, call?}`. Anything else,
+/// including both `name` and `namespace` or arguments that are not an object, is `BadHandle`.
+fn open_target(args: &Value) -> Result<OpenTarget, StorageError> {
+    let has = |key: &str| args.get(key).is_some();
+    if has("namespace") {
+        if has("name") {
+            return Err(StorageError::BadHandle(
+                "give a database name or a namespace, not both".into(),
+            ));
+        }
+        let a = host_args::parse::<NamespaceArgs>(args).unwrap_or_default();
+        if !valid_namespace(&a.namespace) {
+            return Err(StorageError::BadHandle(format!(
+                "invalid database namespace {:?}",
+                a.namespace
+            )));
+        }
+        return Ok(OpenTarget::Namespace {
+            namespace: a.namespace,
+            // Only for the audit log; an implausible name is left out rather than recorded.
+            ext: a.ext.filter(|e| valid_namespace(e)),
+            call: a.call,
+        });
+    }
+    // Not an object: no name, refused below like any invalid one.
+    let name = host_args::parse::<OpenArgs>(args).map_or_else(|_| String::new(), |a| a.name);
+    if !valid_name(&name) || RESERVED_NAMES.contains(&name.as_str()) {
+        return Err(StorageError::BadHandle(format!(
+            "invalid database name {name:?}"
+        )));
+    }
+    Ok(OpenTarget::Name(name))
 }
 
 fn lock(conn: &Conn) -> MutexGuard<'_, Db> {
@@ -554,6 +663,18 @@ fn bad_args(e: serde_json::Error) -> StorageError {
 struct OpenArgs {
     #[serde(default, deserialize_with = "lenient")]
     name: String,
+}
+
+/// `{namespace, ext, call?}` of `sql_open`; a wrong-typed field counts as absent (and an absent
+/// namespace is the invalid empty one).
+#[derive(Deserialize, Default)]
+struct NamespaceArgs {
+    #[serde(default, deserialize_with = "lenient")]
+    namespace: String,
+    #[serde(default, deserialize_with = "lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    call: Option<String>,
 }
 
 fn handle_arg(args: &Value) -> Result<u64, StorageError> {

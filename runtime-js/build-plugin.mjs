@@ -1,0 +1,74 @@
+// The `pidroid:*` modules (spec §7.2, §7.7): each built-in extension gets its own instance.
+// `pidroid:<m>` imported from `<root>/<ext>/**` resolves to a virtual module, one per (module, extension), whose
+// exports are `bind("<ext>")` of `src/pidroid/<m>.ts`. Importing one from anywhere else fails the build, naming the file.
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The sources of the `pidroid:*` modules. */
+const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src", "pidroid");
+
+/** Each module's exports: the keys of what its `bind(ext)` returns (declared for `tsc` in src/pidroid/modules.d.ts). */
+export const PIDROID_MODULES = {
+  db: ["ext", "open"],
+};
+
+/** `^[a-z0-9-]{1,64}$`: the extension names (directory names under a root). */
+const EXT_NAME = /^[a-z0-9-]{1,64}$/;
+
+/** The extension `importer` belongs to: the first directory under one of `roots`, or `undefined`. */
+function extensionOf(importer, roots) {
+  if (!path.isAbsolute(importer)) return undefined;
+  for (const root of roots) {
+    const rel = path.relative(root, importer);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    const parts = rel.split(path.sep);
+    // A file directly in the root belongs to no extension.
+    if (parts.length < 2) continue;
+    return EXT_NAME.test(parts[0]) ? parts[0] : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The esbuild plugin. `roots` are the directories whose subdirectories are built-in extensions (relative to the
+ * working directory, or absolute); `build.mjs` passes `["src/builtins"]`.
+ */
+export function pidroidModules({ roots }) {
+  const absRoots = roots.map(r => path.resolve(r));
+  return {
+    name: "pidroid-modules",
+    setup(build) {
+      build.onResolve({ filter: /^pidroid:/ }, args => {
+        const module = args.path.slice("pidroid:".length);
+        const where = args.importer || "(entry point)";
+        if (!Object.hasOwn(PIDROID_MODULES, module)) {
+          return { errors: [{ text: `unknown module ${args.path}, imported from ${where}` }] };
+        }
+        const ext = extensionOf(args.importer, absRoots);
+        if (ext === undefined) {
+          return {
+            errors: [
+              {
+                text:
+                  `${args.path} imported from ${where}: only a built-in extension ` +
+                  `(a file under ${roots.map(r => `${r}/<ext>/`).join(" or ")}) may import pidroid:* modules`,
+              },
+            ],
+          };
+        }
+        return { path: `${args.path}@${ext}`, namespace: "pidroid-virtual", pluginData: { ext, module } };
+      });
+      build.onLoad({ filter: /.*/, namespace: "pidroid-virtual" }, args => {
+        const { ext, module } = args.pluginData;
+        const source = path.join(PIDROID_DIR, `${module}.ts`);
+        return {
+          contents:
+            `import { bind } from ${JSON.stringify(source)};\n` +
+            `export const { ${PIDROID_MODULES[module].join(", ")} } = bind(${JSON.stringify(ext)});\n`,
+          loader: "ts",
+          resolveDir: PIDROID_DIR,
+        };
+      });
+    },
+  };
+}

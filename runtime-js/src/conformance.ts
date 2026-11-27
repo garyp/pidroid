@@ -154,7 +154,7 @@ export const assertions: StorageConformanceAssertions = {
 };
 
 async function withStorage(use: (storage: SqliteStorage) => Promise<void>): Promise<void> {
-  const db = await hostSqliteDatabase(`case-${crypto.randomUUID()}.db`);
+  const db = await hostSqliteDatabase({ name: `case-${crypto.randomUUID()}.db` });
   const s = await SqliteStorage.open(db);
   try {
     await use(s);

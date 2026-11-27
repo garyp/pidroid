@@ -1,0 +1,50 @@
+// Installing a built-in extension (spec §7.6): every tool result of a built-in carries the extension's name and
+// version in its details, `"_pidroid": {"ext", "ver"}`, which the UI uses to pick the tool's view. The stamp is added
+// last, so a tool cannot set another extension's.
+import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
+
+export type JsonObject = { [key: string]: JsonValue };
+
+/**
+ * `details` with the stamp: an object gets `_pidroid` added (replacing any it had); any other value is kept as
+ * `value`; absent details become the stamp alone.
+ */
+export function stampDetails(details: unknown, ext: string, ver: string): JsonObject {
+  const stamp = { _pidroid: { ext, ver } };
+  if (details === undefined) return stamp;
+  if (details !== null && typeof details === "object" && !Array.isArray(details)) {
+    return { ...(details as JsonObject), ...stamp };
+  }
+  return { value: details as JsonValue, ...stamp };
+}
+
+/** `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. */
+function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
+  return {
+    ...tool,
+    execute: async (args, api, context) => {
+      // Whether this run reported details: the last report (already stamped) is the result's details then.
+      let reported = false;
+      const stampedApi: ToolExecutionApi = {
+        ...api,
+        details: (value, ctx) => {
+          reported = true;
+          return api.details(stampDetails(value, ext, ver), ctx);
+        },
+      };
+      const result = await tool.execute(args, stampedApi, context);
+      if (result.sleep !== undefined || result.wait !== undefined) return result;
+      if (result.details !== undefined) return { ...result, details: stampDetails(result.details, ext, ver) };
+      // A run resumed after a park that reports nothing now loses details reported before the park; built-ins
+      // report details in their result.
+      return reported ? result : { ...result, details: stampDetails(undefined, ext, ver) };
+    },
+  };
+}
+
+/** Installs built-in `extension` (named `ext`) at `version`, with every tool stamped. */
+export function installBuiltin(registry: Registry, ext: string, version: string, extension: Extension): void {
+  if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
+  registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
+}
