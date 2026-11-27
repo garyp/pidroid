@@ -34,3 +34,11 @@
   Android standard (e.g. Okio, Retrofit, OkHttp).
 - **Flutter/Dart and Rust:** don't reinvent the wheel; use a widely used third-party package
   when it provides what we need. Ask the owner before adding a lesser-known one.
+
+## Check upstream before building (owner, 2026-11-27)
+
+- Before designing or building anything that integrates with Pi Durable, pi-ai, A2UI, Flutter,
+  flutter_rust_bridge or Android, read the upstream docs, types and examples for that area and
+  use the upstream capability, recommended pattern or example if one exists. Don't rely on
+  memory of how a library works; cite the upstream file or page in the plan or report.
+- Only build something custom when upstream has nothing suitable, and say why in the plan.
