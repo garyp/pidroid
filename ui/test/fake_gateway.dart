@@ -37,8 +37,12 @@ class FakeGateway implements Gateway {
   /// When set, every Future method throws it.
   UiError? failWith;
 
+  /// When set, every Future method waits for it after recording the call.
+  Completer<void>? hold;
+
   Future<T> _call<T>(String call, T value) async {
     calls.add(call);
+    if (hold case final h?) await h.future;
     if (failWith != null) throw failWith!;
     return value;
   }

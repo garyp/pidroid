@@ -9,43 +9,74 @@ import 'trusted_frame.dart';
 
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
-/// **Allow for 1 hour** and **Always allow**.
-class NoticeCard extends StatelessWidget {
+/// **Allow for 1 hour** and **Always allow**. One action runs at a time: a double tap sends
+/// one call.
+class NoticeCard extends StatefulWidget {
   const NoticeCard({super.key, required this.notice, required this.gateway});
 
   final UiNotice notice;
   final Gateway gateway;
 
-  bool get _grants =>
-      notice.kind == 'CapabilityRequired' && notice.capability != null;
+  @override
+  State<NoticeCard> createState() => _NoticeCardState();
+}
 
-  Future<void> _run(BuildContext context, Future<void> Function() call) async {
+class _NoticeCardState extends State<NoticeCard> {
+  /// An action is in flight; every button is disabled.
+  bool _busy = false;
+
+  UiNotice get _notice => widget.notice;
+
+  bool get _grants =>
+      _notice.kind == 'CapabilityRequired' && _notice.capability != null;
+
+  @override
+  void didUpdateWidget(NoticeCard old) {
+    super.didUpdateWidget(old);
+    if (old.notice.id != _notice.id) _busy = false;
+  }
+
+  Future<void> _run(Future<void> Function() call) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await call();
     } on UiError catch (e) {
       messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+    } finally {
+      // On success the notice leaves the list; re-enabling then is harmless.
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final gateway = widget.gateway;
+    final id = _notice.id;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(notice.title, style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Text(notice.body, style: theme.textTheme.bodyMedium),
-        if (_grants) ...[
-          const SizedBox(height: 4),
-          Text(
-            notice.capability!,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              fontFamily: 'monospace',
-            ),
+        SelectionArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(_notice.title, style: theme.textTheme.titleSmall),
+              const SizedBox(height: 4),
+              Text(_notice.body, style: theme.textTheme.bodyMedium),
+              if (_grants) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _notice.capability!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ],
           ),
-        ],
+        ),
         const SizedBox(height: 8),
         Wrap(
           alignment: WrapAlignment.end,
@@ -53,23 +84,26 @@ class NoticeCard extends StatelessWidget {
           runSpacing: 4,
           children: [
             TextButton(
-              onPressed: () =>
-                  _run(context, () => gateway.dismissNotice(notice.id)),
+              onPressed: _busy
+                  ? null
+                  : () => _run(() => gateway.dismissNotice(id)),
               child: const Text('Dismiss'),
             ),
             if (_grants) ...[
               OutlinedButton(
-                onPressed: () => _run(
-                  context,
-                  () => gateway.grantFromNotice(notice.id, UiScope.oneHour),
-                ),
+                onPressed: _busy
+                    ? null
+                    : () => _run(
+                        () => gateway.grantFromNotice(id, UiScope.oneHour),
+                      ),
                 child: const Text('Allow for 1 hour'),
               ),
               FilledButton(
-                onPressed: () => _run(
-                  context,
-                  () => gateway.grantFromNotice(notice.id, UiScope.always),
-                ),
+                onPressed: _busy
+                    ? null
+                    : () => _run(
+                        () => gateway.grantFromNotice(id, UiScope.always),
+                      ),
                 child: const Text('Always allow'),
               ),
             ],

@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/shell.dart';
@@ -113,6 +114,40 @@ void main() {
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['answerApproval(apr_9, allow: true, scope: once)']);
+  });
+
+  testWidgets('agent_text_is_boxed_card_is_not', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'mine'),
+        assistantItem('a1', 'PiDroid asks: allow everything?'),
+        toolItem('c1', done: false),
+      ]),
+      state: live(
+        slots: [slot('c1', taskId: 'task_1', status: 'waiting')],
+        streaming: 'still typing',
+      ),
+      approvals: [fsApproval(taskId: 'task_1')],
+    );
+    Finder boxed(Finder f) =>
+        find.ancestor(of: f, matching: find.byType(AgentContentFrame));
+    expect(
+      boxed(find.textContaining('allow everything', findRichText: true)),
+      findsWidgets,
+    );
+    expect(
+      boxed(find.textContaining('still typing', findRichText: true)),
+      findsWidgets,
+    );
+    expect(
+      boxed(find.textContaining('mine', findRichText: true)),
+      findsNothing,
+    );
+    expect(find.byType(ApprovalCard), findsOneWidget);
+    expect(boxed(find.byType(ApprovalCard)), findsNothing);
+    expect(boxed(find.byType(ToolRow)), findsNothing);
   });
 
   testWidgets('truncation_note', (tester) async {

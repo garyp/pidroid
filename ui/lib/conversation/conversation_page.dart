@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../safe_markdown.dart';
 import '../src/rust/ui/api.dart';
@@ -204,21 +205,25 @@ class _Assistant extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (text.isNotEmpty) SafeMarkdown(text),
-        if (error case final error?)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: SelectableText(
-              error,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
+    // The agent's words sit in the agent box, like Home's surfaces: anything outside one is
+    // PiDroid's own.
+    return AgentContentFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (text.isNotEmpty) SafeMarkdown(text),
+          if (error case final error?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: SelectableText(
+                error,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
               ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
 }

@@ -92,26 +92,37 @@ class _ApprovalCardState extends State<ApprovalCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Tool: ${a.tool}', style: body),
-          const SizedBox(height: 4),
-          Text(a.capability, style: body?.copyWith(fontFamily: 'monospace')),
-          for (final (i, f) in a.fields.indexed) ...[
-            const SizedBox(height: 8),
-            Text(f.name, style: label),
-            SelectableText(
-              f.value,
-              style: net && i == 0 && f.name == 'origin'
-                  ? body?.copyWith(fontWeight: FontWeight.bold)
-                  : body,
+          // Every text is selectable: the field values on their own, the rest through here.
+          SelectionArea(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Tool: ${a.tool}', style: body),
+                const SizedBox(height: 4),
+                Text(
+                  a.capability,
+                  style: body?.copyWith(fontFamily: 'monospace'),
+                ),
+                for (final (i, f) in a.fields.indexed) ...[
+                  const SizedBox(height: 8),
+                  Text(f.name, style: label),
+                  SelectableText(
+                    f.value,
+                    style: net && i == 0 && f.name == 'origin'
+                        ? body?.copyWith(fontWeight: FontWeight.bold)
+                        : body,
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Text(a.description, style: body),
+                if (a.agentSays case final says?) ...[
+                  const SizedBox(height: 12),
+                  Text('The agent says', style: label),
+                  Text(says, style: body),
+                ],
+              ],
             ),
-          ],
-          const SizedBox(height: 12),
-          Text(a.description, style: body),
-          if (a.agentSays case final says?) ...[
-            const SizedBox(height: 12),
-            Text('The agent says', style: label),
-            Text(says, style: body),
-          ],
+          ),
           const SizedBox(height: 16),
           SegmentedButton<UiScope>(
             segments: [

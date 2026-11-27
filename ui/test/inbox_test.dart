@@ -1,6 +1,9 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
@@ -119,6 +122,44 @@ void main() {
     await tester.tap(find.text('Allow for 1 hour'));
     await tester.pumpAndSettle();
     expect(gateway.calls.last, 'grantFromNotice(7, oneHour)');
+  });
+
+  testWidgets('notice_double_tap_grants_once', (tester) async {
+    final gateway = FakeGateway()..hold = Completer<void>();
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(approvals: [], notices: [_required]),
+    );
+    await tester.tap(find.text('Always allow'));
+    await tester.tap(find.text('Always allow'));
+    await tester.pump();
+    expect(gateway.calls, ['grantFromNotice(7, always)']);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Always allow'),
+          )
+          .onPressed,
+      isNull,
+    );
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['grantFromNotice(7, always)']);
+  });
+
+  testWidgets('cards_outside_agent_box', (tester) async {
+    await pumpInbox(
+      tester,
+      FakeGateway(),
+      UiInbox(approvals: [fsApproval()], notices: const [_required]),
+    );
+    for (final f in [find.byType(ApprovalCard), find.byType(NoticeCard)]) {
+      expect(
+        find.ancestor(of: f, matching: find.byType(AgentContentFrame)),
+        findsNothing,
+      );
+    }
   });
 
   testWidgets('empty_inbox_text', (tester) async {
