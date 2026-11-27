@@ -5,10 +5,14 @@
 mod common;
 
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::test_config;
-use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
+use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
+use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::vfs::DirSharedFs;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -70,9 +74,13 @@ async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
 
 /// Starts an agent on `dir`, waiting for an earlier one's lock to go.
 async fn start(dir: &Path, server: &ScriptedServer) -> Agent {
+    start_with(test_config(dir, &server.origin())).await
+}
+
+async fn start_with(cfg: AgentConfig) -> Agent {
     within("start", async {
         loop {
-            match Agent::start(test_config(dir, &server.origin())).await {
+            match Agent::start(cfg.clone()).await {
                 Err(AgentError::DataDirLocked) => {
                     tokio::time::sleep(Duration::from_millis(20)).await
                 }
@@ -181,12 +189,35 @@ async fn limit_note() {
     assert_eq!(details["truncated"], true);
 }
 
+/// `/shared` asks like any other fs read (1c-R10): a picked tree grants read on its own prefix
+/// only (as `App::add_shared_tree`), so a grep of `/shared` parks on a card. Approved, grep
+/// walks the provider's tree with `listDir` (it has no `listFiles`).
 #[tokio::test]
 async fn shared_listing_asks() {
     let dir = tempfile::tempdir().unwrap();
-    let call = tool_call_sse("grep", &json!({"pattern": "x", "path": "/shared"}));
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tree.path().join("sub")).unwrap();
+    std::fs::write(tree.path().join("a.txt"), "needle\n").unwrap();
+    std::fs::write(tree.path().join("sub/b.txt"), "hay\nneedle\n").unwrap();
+    let fs = Arc::new(DirSharedFs::new());
+    fs.add_tree("t", tree.path().to_path_buf());
+    let call = tool_call_sse("grep", &json!({"pattern": "needle", "path": "/shared"}));
     let server = server(&call).await;
-    let agent = start(dir.path(), &server).await;
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.shared = Some(fs);
+    let agent = start_with(cfg).await;
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Shared,
+                op: FsOp::Read,
+            },
+            target: Target::FsPrefix("/shared/t".into()),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
     let outcome = within("submit", agent.submit("search shared", "r1"))
         .await
         .unwrap();
@@ -203,22 +234,79 @@ async fn shared_listing_asks() {
         "{:?}",
         pending[0]
     );
+    agent
+        .approvals()
+        .answer(&pending[0].id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "/shared/t/a.txt:1: needle\n/shared/t/sub/b.txt:2: needle"
+    );
     within("close", agent.close()).await.unwrap();
 }
 
+/// F15: patterns that backtrack exponentially (or quadratically) under a backtracking engine
+/// answer promptly, with no CPU-budget trip and no runtime restart: matching runs in Rust's
+/// linear-time `regex`.
 #[tokio::test]
 async fn backtracking_pattern_bounded() {
     let dir = tempfile::tempdir().unwrap();
-    // 1 MiB: a million `a`s and a `b` on one line, the classic catastrophic case for `(a+)+$`.
-    let mut big = vec![b'a'; 1024 * 1024 - 1];
-    big.push(b'b');
-    put(dir.path(), "/files/big.txt", &big);
-    let call = tool_call_sse("grep", &json!({"pattern": "(a+)+$", "path": "/files"}));
-    // `one_call` fails if the runtime trips its CPU budget (the turn would not answer).
-    let (text, _) = one_call(dir.path(), &call).await;
-    // The line was cut to 500 characters before matching: the `b` is gone, so it matches.
-    assert_eq!(
-        text,
-        format!("/files/big.txt:1: {}... [truncated]", "a".repeat(500))
+    // `(a+)+$` on 30 `a`s then `b`: about 2^30 steps for a backtracking engine.
+    put(
+        dir.path(),
+        "/files/evil.txt",
+        format!("{}b\n", "a".repeat(30)).as_bytes(),
     );
+    // `.*x.*y.*z` over 1 MiB of 499-character lines that never hold a `z`.
+    let line = format!("{}y\n", "x".repeat(498));
+    put(
+        dir.path(),
+        "/files/big.txt",
+        line.repeat(1024 * 1024 / line.len()).as_bytes(),
+    );
+    let calls = [
+        tool_call_sse(
+            "grep",
+            &json!({"pattern": "(a+)+$", "path": "/files/evil.txt"}),
+        ),
+        tool_call_sse(
+            "grep",
+            &json!({"pattern": ".*x.*y.*z", "path": "/files/big.txt"}),
+        ),
+    ];
+    let scripts = calls
+        .iter()
+        .flat_map(|c| [script(c), script(HELLO)])
+        .collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let agent = start(dir.path(), &server).await;
+    for (i, id) in ["r1", "r2"].into_iter().enumerate() {
+        let started = Instant::now();
+        let outcome = within("submit", agent.submit("search", id)).await.unwrap();
+        assert_eq!(outcome, SubmitOutcome::Answered, "call {i}");
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "call {i} took {:?}",
+            started.elapsed()
+        );
+    }
+    let results = tool_results(&agent).await;
+    assert_eq!(results, vec!["No matches found", "No matches found"]);
+    // Neither call tripped the CPU budget: the runtime was never replaced.
+    assert!(!agent.debug_runtime_restarted().await);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A pattern the `regex` crate refuses is an error result the model can repair.
+#[tokio::test]
+async fn invalid_pattern_is_error() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "/files/a.txt", b"x\n");
+    let call = tool_call_sse("grep", &json!({"pattern": "(", "path": "/files"}));
+    let (text, _) = one_call(dir.path(), &call).await;
+    assert!(text.contains("Invalid regex:"), "{text}");
 }

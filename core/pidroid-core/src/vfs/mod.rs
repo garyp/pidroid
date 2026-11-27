@@ -11,7 +11,7 @@
 //!
 //! | Function | Capability |
 //! |---|---|
-//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
+//! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
 //! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
 //! | `vfs_temp` | `fs:/workspace:write` |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
@@ -20,6 +20,7 @@
 //! lists the mounts as synthetic directories (`/shared` only with a provider; without one it
 //! does not exist); `vfs_list_files` there is `not_supported`.
 
+pub mod grep;
 mod list;
 mod ops;
 pub(crate) mod path;
@@ -231,6 +232,7 @@ impl Vfs {
         add("vfs_info", ops::info);
         add("vfs_list", ops::list);
         add("vfs_list_files", list::list_files);
+        add("vfs_grep_file", grep::grep_file);
         add("vfs_truncate", ops::truncate);
         add("vfs_flush", ops::flush);
         add("vfs_rename", ops::rename);

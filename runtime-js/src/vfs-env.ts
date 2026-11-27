@@ -345,6 +345,25 @@ class VfsWatcher implements FileWatcher {
   }
 }
 
+/** `vfs_grep_file` options: at most `maxMatches` (1–1,000) matches, `context` lines (≤ 100) around each. */
+export type GrepFileOptions = {
+  pattern: string;
+  ignoreCase?: boolean;
+  literal?: boolean;
+  context?: number;
+  maxMatches: number;
+  /** Most UTF-8 bytes of line text returned (at most 64 KiB); lines past it are counted, not returned. */
+  maxBytes?: number;
+};
+
+/** One line `vfs_grep_file` returns: 1-based, a match or context, `cut` when it was cut to 500 characters. */
+export type GrepFileLine = { line: number; text: string; match: boolean; cut: boolean };
+
+/** What `vfs_grep_file` found: skipped, or the lines, the match count, whether more matches follow, and whether lines past `maxBytes` were left out. */
+export type GrepFileResult =
+  | { skipped: "large" | "binary" }
+  | { lines: GrepFileLine[]; matches: number; more: boolean; bytesCut: boolean };
+
 export class VfsExecutionEnv implements ExecutionEnv {
   readonly id = "pidroid-vfs";
   cwd: string;
@@ -490,6 +509,15 @@ export class VfsExecutionEnv implements ExecutionEnv {
   async listFiles(path: string, options: ListFilesOptions | undefined, context: Context): Promise<Result<FileListing, FileError>> {
     const p = this.resolve(path);
     return this.host<FileListing>("vfs_list_files", { ...options, path: p }, context, p);
+  }
+
+  /**
+   * Searches one file in Rust (`vfs_grep_file`, the fs-search built-in's `grep`): the `regex` crate runs the
+   * agent's pattern in linear time, on lines cut to 500 characters; files over 1 MiB and binary files are skipped.
+   */
+  async grepFile(path: string, options: GrepFileOptions, context: Context): Promise<Result<GrepFileResult, FileError>> {
+    const p = this.resolve(path);
+    return this.host<GrepFileResult>("vfs_grep_file", { ...options, path: p }, context, p);
   }
 
   async openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {

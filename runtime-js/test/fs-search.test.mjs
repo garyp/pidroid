@@ -104,34 +104,20 @@ test("glob_cases", () => {
   assert.equal(m.globMatcher("*.ts")(".hidden/x.ts"), true);
 });
 
-test("grep_context_and_cut", () => {
-  const long = "x".repeat(1990) + "needle";
-  const text = ["one", "two needle", "three", long, "five", ""].join("\n");
-  const hits = m.grepText(text, /needle/, 1);
-  assert.deepEqual(
-    hits.map(h => [h.line, h.match]),
-    [[1, false], [2, true], [3, false]],
-  );
-  // "needle" at the end of the long line was cut off before matching, so line 4 is no match.
-  // The 2,000-character line is cut to 500 before the regex runs, so "needle" at its end is gone.
-  const cut = m.grepText(long, /x/, 0);
-  assert.equal(cut.length, 1);
-  assert.equal(cut[0].text.length, 500);
-  assert.equal(cut[0].cut, true);
-  assert.equal(m.grepText(long, /needle/, 0).length, 0);
-  // CRLF: only the terminator is stripped.
-  assert.deepEqual(m.grepText("a\r\nb\r\n", /a/, 0), [{ line: 1, text: "a", match: true, cut: false }]);
-  // Overlapping context windows are merged, each line once.
-  assert.deepEqual(m.grepText("a\nb\na\n", /a/, 1).map(h => h.line), [1, 2, 3]);
-});
-
-test("literal_escapes", () => {
-  const lit = m.compilePattern("a.b", { literal: true });
-  assert.equal(lit.test("axb"), false);
-  assert.equal(lit.test("a.b"), true);
-  assert.equal(m.compilePattern("a.b", {}).test("axb"), true);
-  assert.equal(m.compilePattern("NEEDLE", { ignoreCase: true }).test("a needle"), true);
-  assert.throws(() => m.compilePattern("(", {}), /Invalid regex/);
+// grep_context_and_cut and literal_escapes run in Rust, where matching moved (core/pidroid-core/src/vfs/grep.rs unit
+// tests): the line cut, context, literal patterns and the limit. Here, the output buffer.
+test("output_buffer", () => {
+  const out = new m.OutputBuffer();
+  const line = "x".repeat(99);
+  for (let i = 0; i < 1000; i++) out.push(line);
+  assert.equal(out.cut, true);
+  const text = out.text([m.limitLine(100)]);
+  assert.ok(m.utf8Length(text) <= 50 * 1024, `${m.utf8Length(text)}`);
+  assert.ok(text.endsWith(`${m.BYTES_LINE}\n[limit of 100 reached; narrow the search]`));
+  const many = new m.OutputBuffer();
+  for (let i = 0; i < 5000; i++) many.push("y");
+  assert.ok(many.text(["[note]"]).split("\n").length <= 2000);
+  assert.equal(m.utf8Length("aé😀"), 1 + 2 + 4);
 });
 
 /** A fake ExecutionEnv over `files` (path → text) under `/files`. */
@@ -166,6 +152,25 @@ function fakeEnv(files) {
         .map(q => ({ path: q.slice(d.length + 1), kind: info(q).kind }));
       return ok({ entries, truncated: false });
     },
+    // A stand-in for Rust's `vfs_grep_file` (no context, no cut): enough for the tool's walk and formatting.
+    async grepFile(p, o) {
+      const text = files[abs(p)];
+      if (text.includes("\0")) return ok({ skipped: "binary" });
+      const re = new RegExp(o.literal ? o.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : o.pattern, o.ignoreCase ? "i" : "");
+      const lines = [];
+      let matches = 0;
+      let more = false;
+      text.split("\n").forEach((t, i) => {
+        if (!re.test(t)) return;
+        if (matches === o.maxMatches) more = true;
+        else {
+          matches++;
+          const cut = t.length > 500;
+          lines.push({ line: i + 1, text: cut ? t.slice(0, 500) : t, match: true, cut });
+        }
+      });
+      return ok({ lines, matches, more, bytesCut: false });
+    },
     async openBinaryReader(p) {
       const bytes = enc.encode(files[abs(p)]);
       return ok({
@@ -191,8 +196,8 @@ const run = async (name, args, env) => {
 test("grep_output_and_limit", async () => {
   const many = Array.from({ length: 150 }, () => "needle").join("\n");
   const env = fakeEnv({ "/files/notes/a.md": "x\nneedle here\ny", "/files/b.txt": many, "/files/bin.dat": "needle\0" });
-  const one = await run("grep", { pattern: "needle", path: "/files/notes", context: 1 }, env);
-  assert.equal(one.text, "/files/notes/a.md-1- x\n/files/notes/a.md:2: needle here\n/files/notes/a.md-3- y");
+  const one = await run("grep", { pattern: "needle", path: "/files/notes" }, env);
+  assert.equal(one.text, "/files/notes/a.md:2: needle here");
   assert.deepEqual(one.details, { matches: 1, files: 1, truncated: false });
   const all = await run("grep", { pattern: "needle", path: "/files" }, env);
   const lines = all.text.split("\n");
@@ -223,6 +228,16 @@ test("find_and_ls", async () => {
   assert.equal((await run("ls", { path: "src", limit: 1 }, env)).text, "deep/\n[limit of 1 reached; narrow the search]");
   await assert.rejects(run("ls", { path: "/files/nope" }, env), /Path not found: \/files\/nope/);
   await assert.rejects(run("ls", { path: "/files/a.md" }, env), /Not a directory: \/files\/a.md/);
+});
+
+test("walk_fallback", async () => {
+  // Where listFiles is not_supported (/shared), the tools walk with listDir.
+  const env = fakeEnv({ "/files/t/a.txt": "needle", "/files/t/sub/b.txt": "needle", "/files/t/.git/c.txt": "needle" });
+  env.listFiles = async p => ({ ok: false, error: Object.assign(new Error(`${p}: not supported`), { code: "not_supported" }) });
+  const found = await run("find", { pattern: "*.txt" }, env);
+  assert.equal(found.text, "t/a.txt\nt/sub/b.txt");
+  const hits = await run("grep", { pattern: "needle", path: "/files/t" }, env);
+  assert.equal(hits.text, "/files/t/a.txt:1: needle\n/files/t/sub/b.txt:1: needle");
 });
 
 test("tool views", () => {

@@ -876,6 +876,12 @@ impl Agent {
             .await
     }
 
+    /// Test-only: whether the runtime was ever replaced (poisoned by a limit and restarted).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_runtime_restarted(&self) -> bool {
+        self.parts.read().await.restart_took.is_some()
+    }
+
     /// Test-only: discards the runtime by tripping its CPU budget (`while (true) {}`) and
     /// waits until a fresh one has booted. Returns the time from the trip to the reboot
     /// completing. Calls in flight get [`AgentError::RuntimeRestarted`].
