@@ -33,8 +33,6 @@
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
-//! Extensions' own model requests (`pidroid:model`) go through the same egress and budget; their
-//! host function `model_check` checks `model:<provider>` first, advisorily (`model_check_fn`).
 //!
 //! Storage recovery (spec §7.4, see [`crate::diag`]): when Durable reports `storage_failed`, the
 //! agent is [`AgentState::Recovering`] and a background task rebuilds its parts as above after
@@ -1054,10 +1052,6 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         ui_conversation_fn(settings.ui_window.clone()),
     );
     host.insert(
-        "model_check".into(),
-        model_check_fn(settings.broker.clone(), settings.provider.clone()),
-    );
-    host.insert(
         "surface_update".into(),
         surface_update_fn(
             settings.broker.clone(),
@@ -1185,87 +1179,6 @@ fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn
             Ok("{}".to_string())
         }
     })
-}
-
-/// Fewest output tokens a `pidroid:model` request may ask for.
-pub const MIN_MODEL_MAX_TOKENS: u64 = 1;
-/// Most output tokens a `pidroid:model` request may ask for (proposal).
-pub const MAX_MODEL_MAX_TOKENS: u64 = 4_096;
-/// Output tokens of a `pidroid:model` request that names none (proposal).
-pub const DEFAULT_MODEL_MAX_TOKENS: u64 = 1_024;
-
-/// Arguments of `model_check`; a wrong-typed `ext` or `call` counts as absent.
-#[derive(serde::Deserialize)]
-struct ModelCheckArgs {
-    provider: String,
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    ext: Option<String>,
-    #[serde(default, deserialize_with = "crate::host_args::lenient")]
-    call: Option<String>,
-    #[serde(default, rename = "maxTokens")]
-    max_tokens: Option<Value>,
-}
-
-/// Host function `model_check` `{provider, ext, call?, maxTokens?}` ->
-/// `{provider, modelId, maxTokens}`, called by `pidroid:model` before each request: authorizes
-/// `model:<provider>` for extension `ext` (audit only, kept when it is an extension name) and
-/// tool call `call`. Any provider but the configured one is `CapabilityDenied` (default deny,
-/// which no grant opens). `maxTokens` must be an integer in
-/// [`MIN_MODEL_MAX_TOKENS`]..=[`MAX_MODEL_MAX_TOKENS`] (else `invalid`); absent, it is
-/// [`DEFAULT_MODEL_MAX_TOKENS`]. The result names the configured model.
-///
-/// The check is advisory: egress lets the whole runtime reach the provider's origin
-/// (`model:<provider>`, spec §7.3 "no per-extension enforcement"), so JS could skip it. What
-/// binds every request, checked or not, is egress's [`ModelBudget`] and its key placeholder.
-fn model_check_fn(broker: Arc<Broker>, provider: ProviderConfig) -> HostFn {
-    json_host_fn(move |json: String| {
-        let res = model_check(&broker, &provider, &json).map(|v| v.to_string());
-        async move { res }
-    })
-}
-
-fn model_check(broker: &Broker, provider: &ProviderConfig, json: &str) -> Result<Value, String> {
-    use crate::broker::capability::{Capability, CapabilityRequest, Params};
-    let v: Value = serde_json::from_str(json)
-        .map_err(|e| format!("BadHandle: bad model_check arguments: {e}"))?;
-    let args: ModelCheckArgs = crate::host_args::parse(&v)
-        .map_err(|e| format!("BadHandle: bad model_check arguments: {e}"))?;
-    let max_tokens = match &args.max_tokens {
-        None | Some(Value::Null) => DEFAULT_MODEL_MAX_TOKENS,
-        Some(n) => n
-            .as_u64()
-            .filter(|n| (MIN_MODEL_MAX_TOKENS..=MAX_MODEL_MAX_TOKENS).contains(n))
-            .ok_or_else(|| {
-                format!(
-                    "invalid: maxTokens must be an integer from {MIN_MODEL_MAX_TOKENS} to \
-                     {MAX_MODEL_MAX_TOKENS}, not {n}"
-                )
-            })?,
-    };
-    let req = CapabilityRequest::new(
-        Capability::Model {
-            provider: args.provider.clone(),
-        },
-        Params::None,
-    )
-    .map_err(|e| format!("invalid: {e}"))?;
-    let ext = args.ext.as_deref().filter(|e| valid_ext_name(e));
-    broker
-        .authorize(&req, ext, args.call.as_deref())
-        .map_err(|e| e.to_string())?;
-    // Only the configured provider is allowed by default, and no grant opens another; this
-    // guards against a broker built with other defaults.
-    if args.provider != provider.provider {
-        return Err(format!(
-            "CapabilityDenied: model:{} is not configured",
-            args.provider
-        ));
-    }
-    Ok(json!({
-        "provider": provider.provider,
-        "modelId": provider.model_id,
-        "maxTokens": max_tokens,
-    }))
 }
 
 /// Arguments of `surface_update`; a wrong-typed `ext` or `call` counts as absent.

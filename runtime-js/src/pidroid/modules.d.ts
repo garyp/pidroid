@@ -5,11 +5,6 @@ declare module "pidroid:db" {
   export const ext: Db["ext"];
   export const open: Db["open"];
 }
-declare module "pidroid:model" {
-  type Model = ReturnType<typeof import("./model.ts").bind>;
-  export const ext: Model["ext"];
-  export const complete: Model["complete"];
-}
 declare module "pidroid:surface" {
   type Surface = ReturnType<typeof import("./surface.ts").bind>;
   export const ext: Surface["ext"];

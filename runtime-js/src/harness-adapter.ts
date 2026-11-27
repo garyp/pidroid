@@ -1,7 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
 // provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools` and
-// `request-grant` built-ins (installed with `installBuiltin`, which stamps their tool results). The booted `models` and
-// provider are kept for `pidroid:model` (`bindModels`).
+// `request-grant` built-ins (installed with `installBuiltin`, which stamps their tool results).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
@@ -27,7 +26,6 @@ import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
 import { bindHarness } from "./approvals.ts";
-import { bindModels } from "./pidroid/model.ts";
 import { entriesBeforeIn, startUiFeed, stopUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
@@ -169,8 +167,6 @@ export async function boot(cfg: BootConfig): Promise<void> {
   });
   harness = h;
   bindHarness(h);
-  // `pidroid:model` requests go to the same provider and models, with the same placeholder auth.
-  bindModels({ models, provider: cfg.provider });
   await startUiFeed(
     root,
     cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin },
@@ -371,7 +367,6 @@ export async function close(): Promise<void> {
   harness = undefined;
   root = undefined;
   bindHarness(undefined);
-  bindModels(undefined);
   armWakeTimer(undefined);
   const tel = telemetry;
   telemetry = undefined;
