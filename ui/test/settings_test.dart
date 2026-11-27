@@ -183,6 +183,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('setInstructions(Answer in German.)'));
     expect(find.text('Instructions saved.'), findsOneWidget);
+    // Editing again clears it: it described the text as saved.
+    await tester.enterText(field, 'Answer in German, please.');
+    await tester.pump();
+    expect(find.text('Instructions saved.'), findsNothing);
     // 33 KiB pasted: refused before it reaches Rust.
     final saves = gateway.calls.length;
     await tester.enterText(field, 'a' * (33 * 1024));
@@ -202,13 +206,35 @@ void main() {
     final gateway = FakeGateway()
       ..failOn['instructions'] = const UiError(
         code: 'failed',
-        message: 'io: reading the instructions: denied',
+        message: 'PiDroid could not read or save this setting. Try again.',
       );
     await pumpPage(tester, InstructionsPage(gateway: gateway));
-    expect(find.text('io: reading the instructions: denied'), findsOneWidget);
+    expect(
+      find.text('PiDroid could not read or save this setting. Try again.'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['instructions']);
+    // Retry loads again; once it succeeds, the text is shown and Save works.
+    gateway.failOn.remove('instructions');
+    gateway.nextInstructions = 'Answer in French.';
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['instructions', 'instructions']);
+    expect(find.text('Retry'), findsNothing);
+    expect(
+      find.text('PiDroid could not read or save this setting. Try again.'),
+      findsNothing,
+    );
+    final field = find.byType(TextField);
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'Answer in French.',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'setInstructions(Answer in French.)');
   });
 
   testWidgets('remove_secret_confirms', (tester) async {

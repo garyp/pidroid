@@ -145,6 +145,7 @@ impl AppError {
         match self {
             Self::Export(e) => e.user_message(),
             Self::NotRunning(_) => "PiDroid is not running. Open it and try again.".into(),
+            Self::Io(_) => "PiDroid could not read or save this setting. Try again.".into(),
             e => e.to_string(),
         }
     }

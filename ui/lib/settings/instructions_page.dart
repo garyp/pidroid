@@ -28,6 +28,10 @@ class _InstructionsPageState extends State<InstructionsPage> {
   final _text = TextEditingController();
   bool _loaded = false;
   bool _busy = false;
+  bool _loading = true;
+
+  /// Why the last load failed; shown with **Retry**.
+  String? _loadError;
   String? _error;
   String? _saved;
 
@@ -43,6 +47,7 @@ class _InstructionsPageState extends State<InstructionsPage> {
     super.dispose();
   }
 
+  /// Loads the stored text; [_loading] is set by the caller ([initState], [_retry]).
   Future<void> _load() async {
     try {
       final text = await widget.gateway.instructions();
@@ -52,8 +57,19 @@ class _InstructionsPageState extends State<InstructionsPage> {
         _loaded = true;
       });
     } on UiError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) setState(() => _loadError = e.message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
+  }
+
+  void _retry() {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+    _load();
   }
 
   Future<void> _save() async {
@@ -95,6 +111,10 @@ class _InstructionsPageState extends State<InstructionsPage> {
         TextField(
           controller: _text,
           enabled: _loaded,
+          // "Saved" describes the text as it was saved, not as it is being edited.
+          onChanged: (_) {
+            if (_saved != null) setState(() => _saved = null);
+          },
           // Long text scrolls inside the field, keeping Save in view.
           minLines: 8,
           maxLines: 16,
@@ -112,6 +132,16 @@ class _InstructionsPageState extends State<InstructionsPage> {
             child: const Text('Save'),
           ),
         ),
+        if (_loadError case final error?) ...[
+          ErrorLine(error),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton(
+              onPressed: _loading ? null : _retry,
+              child: const Text('Retry'),
+            ),
+          ),
+        ],
         if (_saved case final saved?) Text(saved),
         if (_error case final error?) ErrorLine(error),
       ],

@@ -1080,3 +1080,85 @@ async fn export_includes_instructions() {
         |e| matches!(e, ExportError::UnsafeArchive(_)),
     );
 }
+
+/// Task 6 review I1: tar honours a PAX `size` record over the header's size, so the cap on
+/// `config/instructions.md` must check the size unpacking writes. A header saying 0 bytes
+/// with a PAX record saying 40,000 is refused.
+#[tokio::test]
+async fn pax_size_instructions_refused() {
+    let src = source().await;
+    let root = src.root();
+    let before = snapshot(&root);
+    let mut b = tar::Builder::new(Vec::new());
+    for (path, t, data) in entries(&decrypt(&src.archive())) {
+        let mut h = raw_header(&path, t, data.len() as u64, None);
+        h.set_mode(if t.is_dir() { 0o755 } else { 0o644 });
+        h.set_cksum();
+        b.append(&h, &data[..]).unwrap();
+    }
+    let mut dir = raw_header("config", tar::EntryType::Directory, 0, None);
+    dir.set_mode(0o755);
+    dir.set_cksum();
+    b.append(&dir, &[][..]).unwrap();
+    // "14 size=40000\n" is 14 bytes long, its own length included.
+    let record = b"14 size=40000\n";
+    let pax = raw_header("pax", tar::EntryType::XHeader, record.len() as u64, None);
+    b.append(&pax, &record[..]).unwrap();
+    let file = raw_header("config/instructions.md", tar::EntryType::Regular, 0, None);
+    let body = vec![b'a'; 40_000];
+    let raw = b.get_mut();
+    raw.extend_from_slice(file.as_bytes());
+    raw.extend_from_slice(&body);
+    raw.resize(raw.len().div_ceil(512) * 512, 0);
+    let tar_bytes = b.into_inner().unwrap();
+    // The archive really is read as a 40,000-byte file.
+    let read: Vec<_> = entries(&tar_bytes)
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/instructions.md")
+        .map(|(_, _, d)| d.len())
+        .collect();
+    assert_eq!(read, vec![40_000]);
+    let out = src.tmp.path().join("pax.age");
+    encrypt(&tar_bytes, &out);
+    assert_untouched(
+        "PAX size",
+        &root,
+        &before,
+        restore(&root, &out),
+        |e| matches!(e, ExportError::UnsafeArchive(m) if m.contains("over 32 KiB")),
+    );
+}
+
+/// Task 6 review M2: an instructions file over the cap (changed outside PiDroid) is exported
+/// cut to 32 KiB on a character boundary, as the agent sees it, and the archive restores.
+#[tokio::test]
+async fn oversized_instructions_exported_cut() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    // One byte, then three-byte characters: 32 KiB falls inside one.
+    let text = format!("x{}", "€".repeat(12_000));
+    std::fs::write(root.join("config/instructions.md"), &text).unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let kept = format!("x{}", "€".repeat((32 * 1024 - 1) / 3));
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/instructions.md")
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(archived, vec![kept.as_bytes().to_vec()]);
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.join("config/instructions.md")).unwrap(),
+        kept
+    );
+}

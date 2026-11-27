@@ -446,6 +446,13 @@ mod tests {
         );
         assert_eq!(code(AppError::Invalid("x".into())).0, "invalid");
         assert_eq!(
+            code(AppError::Io("saving the instructions: EACCES".into())),
+            (
+                "failed".into(),
+                "PiDroid could not read or save this setting. Try again.".into()
+            )
+        );
+        assert_eq!(
             code(AppError::ProviderKey(
                 "\"anthropic\" is the provider key".into()
             ))

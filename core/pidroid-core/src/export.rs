@@ -311,20 +311,17 @@ fn write_archive(
             append(&mut tar, rel, Some((f, len))).map_err(&tar_err)
         })?;
     }
-    // The user's instructions: replaced atomically, so the file opened is one whole version. One
-    // over the cap (changed outside PiDroid) is left out, since a restore would refuse it.
+    // The user's instructions: replaced atomically, so the file read is one whole version. One
+    // over the cap (changed outside PiDroid) is exported cut, as the agent sees it and as a
+    // restore accepts it.
     let path = root.join(INSTRUCTIONS);
-    match File::open(&path) {
-        Ok(f) => {
-            let len = f.metadata().map_err(io_err(&path))?.len();
+    match exported_instructions(&path) {
+        Ok(Some(bytes)) => {
             append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
-            if len <= MAX_INSTRUCTIONS_BYTES as u64 {
-                append(&mut tar, INSTRUCTIONS, Some((f, len))).map_err(&tar_err)?;
-            } else {
-                log::warn!(target: "pidroid::export", "instructions over the cap ({len} bytes) not exported");
-            }
+            let len = bytes.len() as u64;
+            append(&mut tar, INSTRUCTIONS, Some((&bytes[..], len))).map_err(&tar_err)?;
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(None) => {}
         Err(e) => return Err(io_err(&path)(e)),
     }
     let stream = tar.into_inner().map_err(&tar_err)?;
@@ -338,6 +335,34 @@ fn write_archive(
         files,
         bytes,
     })
+}
+
+/// The bytes to archive for the instructions file at `path`: `None` when it is absent, the
+/// file as is up to [`MAX_INSTRUCTIONS_BYTES`], or else its text (invalid UTF-8 replaced) cut
+/// on a character boundary to at most that many bytes, with a warning logged.
+fn exported_instructions(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    f.take(2 * MAX_INSTRUCTIONS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() <= MAX_INSTRUCTIONS_BYTES {
+        return Ok(Some(bytes));
+    }
+    log::warn!(
+        target: "pidroid::export",
+        "instructions over the cap (at least {} bytes) exported cut to 32 KiB",
+        bytes.len()
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    let mut end = MAX_INSTRUCTIONS_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(Some(text.as_bytes()[..end].to_vec()))
 }
 
 /// Appends a directory (`data` is `None`) or a regular file of exactly `len` bytes, with fixed
@@ -607,7 +632,9 @@ fn stage(
     for entry in tar.entries().map_err(read_err)? {
         let mut entry = entry.map_err(read_err)?;
         let path = entry.path().map_err(read_err)?.into_owned();
-        let (rel, is_dir) = check_entry(&path, entry.header())?;
+        // `entry.path()` and `entry.size()` are what `unpack_in` writes: they honour GNU long
+        // names and PAX `path` and `size` records, which the raw header fields do not.
+        let (rel, is_dir) = check_entry(&path, entry.header(), entry.size())?;
         if !is_dir && rel.starts_with("vfs/") {
             files += 1;
         } else if !is_dir && rel.ends_with(".db") {
@@ -719,8 +746,16 @@ impl Read for HashingReader {
 }
 
 /// Checks one archive entry against the unpacking rules and returns its path (`/`-joined)
-/// and whether it is a directory.
-fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), ExportError> {
+/// and whether it is a directory. `path` and `size` are the entry's own (`Entry::path`,
+/// `Entry::size`), never the raw header's: tar 0.4.46 lets a PAX record override both
+/// (`archive.rs` `next_entry_raw`, `entry.rs` `path`). The other fields checked here are read
+/// from the header as unpacking reads them: the entry type, and the mode (a PAX record
+/// changes only size, path, link path, uid and gid, and ownership is not restored).
+fn check_entry(
+    path: &Path,
+    header: &tar::Header,
+    size: u64,
+) -> Result<(String, bool), ExportError> {
     let unsafe_ = |why: &str| Err(ExportError::UnsafeArchive(format!("{path:?}: {why}")));
     // Only regular files and directories. There is no size cap: neither age nor tar
     // compresses, so the unpacked bytes never exceed the archive's. A cap must come back if
@@ -760,7 +795,7 @@ fn check_entry(path: &Path, header: &tar::Header) -> Result<(String, bool), Expo
     if !allowed {
         return unsafe_("outside the archive's roots");
     }
-    if rel == INSTRUCTIONS && header.size().map_err(read_err)? > MAX_INSTRUCTIONS_BYTES as u64 {
+    if rel == INSTRUCTIONS && size > MAX_INSTRUCTIONS_BYTES as u64 {
         return unsafe_("instructions over 32 KiB");
     }
     Ok((rel, is_dir))
