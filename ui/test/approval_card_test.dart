@@ -60,8 +60,17 @@ void main() {
       findsOneWidget,
     );
     expect(inCard(find.text('The agent says')), findsOneWidget);
+    final says = inCard(
+      find.text('I am saving the meeting notes you dictated.'),
+    );
+    expect(says, findsOneWidget);
+    // Set apart as the agent's words: italic, in its own inset.
+    expect(tester.widget<Text>(says).style?.fontStyle, FontStyle.italic);
     expect(
-      inCard(find.text('I am saving the meeting notes you dictated.')),
+      find.ancestor(
+        of: says,
+        matching: find.byKey(const ValueKey('agent-says')),
+      ),
       findsOneWidget,
     );
     // The agent's text comes after Rust's description.

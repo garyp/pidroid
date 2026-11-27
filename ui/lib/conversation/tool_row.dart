@@ -2,11 +2,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../agent_frame.dart';
 import 'overlay.dart';
 
 /// A tool call as the spec's fallback row (spec §7.6): a status icon, the tool's name and a
 /// one-line argument summary; the text output (monospace, selectable) and the raw `details`
-/// are collapsed under it.
+/// are collapsed under it. All but the status icon and the expand button is runtime-reported
+/// and sits in an [AgentContentFrame].
 class ToolRow extends StatefulWidget {
   const ToolRow({super.key, required this.row});
 
@@ -59,66 +61,85 @@ class _ToolRowState extends State<ToolRow> {
       _ => (Icons.schedule, 'Pending', scheme.onSurfaceVariant),
     };
     final canExpand = output.isNotEmpty || details != null;
+    // The status icon and the expand button are PiDroid's; everything else is what the
+    // runtime reported, so it sits in the agent box.
     return Card.outlined(
       margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 4, 8),
-        child: Column(
+        padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Tooltip(
-                  message: tip,
-                  child: Icon(icon, size: 20, color: color),
-                ),
-                const SizedBox(width: 8),
-                Text(name, style: theme.textTheme.titleSmall),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    summary,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Tooltip(
+                message: tip,
+                child: Icon(icon, size: 20, color: color),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: AgentContentFrame(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              summary,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (truncated > 0)
+                        Text(
+                          '$truncated bytes not shown',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      if (_expanded) ...[
+                        if (output.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: SelectableText(output, style: mono),
+                          ),
+                        if (details != null) ...[
+                          const SizedBox(height: 8),
+                          Text('Details', style: theme.textTheme.labelMedium),
+                          SelectableText(details, style: mono),
+                        ],
+                      ],
+                    ],
                   ),
                 ),
-                if (canExpand)
-                  IconButton(
-                    tooltip: _expanded ? 'Hide output' : 'Show output',
-                    icon: Icon(
-                      _expanded ? Icons.expand_less : Icons.expand_more,
-                    ),
-                    onPressed: () => setState(() => _expanded = !_expanded),
-                  )
-                else
-                  const SizedBox(height: 48),
-              ],
-            ),
-            if (truncated > 0)
-              Text(
-                '$truncated bytes not shown',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
               ),
-            if (_expanded) ...[
-              if (output.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4, right: 8),
-                  child: SelectableText(output, style: mono),
-                ),
-              if (details != null) ...[
-                const SizedBox(height: 8),
-                Text('Details', style: theme.textTheme.labelMedium),
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: SelectableText(details, style: mono),
-                ),
-              ],
-            ],
+            ),
+            if (canExpand)
+              IconButton(
+                tooltip: _expanded ? 'Hide output' : 'Show output',
+                icon: Icon(_expanded ? Icons.expand_less : Icons.expand_more),
+                onPressed: () => setState(() => _expanded = !_expanded),
+              )
+            else
+              const SizedBox(width: 48, height: 48),
           ],
         ),
       ),

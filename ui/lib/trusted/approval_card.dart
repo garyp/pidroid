@@ -118,7 +118,25 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 if (a.agentSays case final says?) ...[
                   const SizedBox(height: 12),
                   Text('The agent says', style: label),
-                  Text(says, style: body),
+                  const SizedBox(height: 4),
+                  // The agent's own words: a quote-style italic inset, apart from Rust's text
+                  // above (still plain text).
+                  DecoratedBox(
+                    key: const ValueKey('agent-says'),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      border: BorderDirectional(
+                        start: BorderSide(color: scheme.outline, width: 3),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                      child: Text(
+                        says,
+                        style: body?.copyWith(fontStyle: FontStyle.italic),
+                      ),
+                    ),
+                  ),
                 ],
               ],
             ),

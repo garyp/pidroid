@@ -6,7 +6,8 @@ import 'package:flutter/material.dart';
 class Composer extends StatefulWidget {
   const Composer({super.key, required this.onSend});
 
-  /// Sends the text. If it throws, the text is put back (the caller shows the error).
+  /// Sends the text; the future may last as long as the turn. If it throws, the text is put
+  /// back unless something new was typed meanwhile (the caller shows the error).
   final Future<void> Function(String) onSend;
 
   @override

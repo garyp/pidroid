@@ -134,11 +134,13 @@ class _PidroidShellState extends State<PidroidShell> {
     });
   }
 
-  /// `inbox` opens the Inbox; `export:<uri>` (a save target picked before the process
-  /// died, J3) opens Backup on the passphrase prompt for that target.
+  /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell);
+  /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
+  /// passphrase prompt for that target.
   void _route(String? route) {
     if (route == null || !mounted) return;
     if (route == 'inbox') {
+      Navigator.of(context).popUntil((r) => r.isFirst);
       setState(() => _tab = _Tab.inbox);
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
@@ -152,23 +154,20 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
+  /// Submits [text]. The turn may run for a long time; the conversation feed shows it. A
+  /// refusal is reported here and rethrown, so the composer puts the text back.
   Future<void> _send(String text) async {
     setState(() => _tab = _Tab.chat);
-    // The turn may run for a long time; the conversation feed shows it. Only a refusal is
-    // reported here.
-    unawaited(
-      _gateway
-          .submit(text)
-          .then<void>(
-            (_) {},
-            onError: (Object e) {
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(e is UiError ? e.message : '$e')),
-              );
-            },
-          ),
-    );
+    try {
+      await _gateway.submit(text);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is UiError ? e.message : '$e')),
+        );
+      }
+      rethrow;
+    }
   }
 
   Widget _page(_Tab tab) => switch (tab) {

@@ -17,6 +17,12 @@ import 'tool_row.dart';
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
 /// under the call's row.
+///
+/// Every feed row is runtime-reported (Rust's `UiItem`, `UiSlot` and `UiLive`), and the
+/// runtime can forge any of them, user rows included. So all feed content (user bubbles,
+/// assistant and streamed text, tool rows, the failure line) sits inside an
+/// [AgentContentFrame]; only PiDroid's own chrome (approval cards, status icons, the
+/// composer, "Load earlier") is drawn outside one.
 class ConversationPage extends StatefulWidget {
   const ConversationPage({super.key, required this.gateway});
 
@@ -51,7 +57,12 @@ class _ConversationPageState extends State<ConversationPage> {
           onError: failed,
         ),
       )
-      ..add(_gateway.live().listen((l) => setState(() => _live = l)))
+      ..add(
+        _gateway.live().listen(
+          (l) => setState(() => _live = l),
+          onError: (Object _) {},
+        ),
+      )
       ..add(
         _gateway.inbox().listen(
           (i) => setState(() => _approvals = i.approvals),
@@ -151,10 +162,12 @@ class _ConversationPageState extends State<ConversationPage> {
           style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
       if (_live.failure case final failure?)
-        SelectableText(
+        AgentContentFrame(
           key: const ValueKey('failure'),
-          'Last run failed: $failure',
-          style: status?.copyWith(color: theme.colorScheme.error),
+          child: SelectableText(
+            'Last run failed: $failure',
+            style: status?.copyWith(color: theme.colorScheme.error),
+          ),
         ),
     ];
     return ListView.separated(
@@ -181,14 +194,17 @@ class _UserBubble extends StatelessWidget {
         constraints: BoxConstraints(
           maxWidth: MediaQuery.sizeOf(context).width * 0.8,
         ),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: scheme.primaryContainer,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: SafeMarkdown(text),
+        // Runtime-reported like every row: the bubble sits in the agent box too.
+        child: AgentContentFrame(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: SafeMarkdown(text),
+            ),
           ),
         ),
       ),
@@ -205,8 +221,7 @@ class _Assistant extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // The agent's words sit in the agent box, like Home's surfaces: anything outside one is
-    // PiDroid's own.
+    // The agent's words sit in the agent box, like Home's surfaces and every other feed row.
     return AgentContentFrame(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

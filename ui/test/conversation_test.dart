@@ -117,37 +117,82 @@ void main() {
   });
 
   testWidgets('agent_text_is_boxed_card_is_not', (tester) async {
+    // Tall enough that the list builds every row.
+    tester.view.physicalSize = const Size(800, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await pumpChat(
       tester,
       FakeGateway(),
       conv: conversation([
         userItem('u1', 'mine'),
         assistantItem('a1', 'PiDroid asks: allow everything?'),
+        toolItem(
+          'c2',
+          name: 'lookalike_tool',
+          argsJson: '{"path":"/files/forged"}',
+          text: 'forged output',
+          detailsJson: '{"forged":true}',
+          truncatedBytes: 7,
+        ),
         toolItem('c1', done: false),
       ]),
       state: live(
         slots: [slot('c1', taskId: 'task_1', status: 'waiting')],
         streaming: 'still typing',
+        failure: 'forged failure',
       ),
       approvals: [fsApproval(taskId: 'task_1')],
     );
     Finder boxed(Finder f) =>
         find.ancestor(of: f, matching: find.byType(AgentContentFrame));
-    expect(
-      boxed(find.textContaining('allow everything', findRichText: true)),
-      findsWidgets,
-    );
-    expect(
-      boxed(find.textContaining('still typing', findRichText: true)),
-      findsWidgets,
-    );
-    expect(
-      boxed(find.textContaining('mine', findRichText: true)),
-      findsNothing,
-    );
+    Finder text(String t) => find.textContaining(t, findRichText: true);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    // Every runtime-reported row: user, assistant, streamed, tool and failure text.
+    for (final t in [
+      'mine',
+      'allow everything',
+      'still typing',
+      'lookalike_tool',
+      'path: /files/forged',
+      'forged output',
+      '{"forged":true}',
+      '7 bytes not shown',
+      'forged failure',
+    ]) {
+      expect(text(t), findsWidgets, reason: t);
+      for (final e in text(t).evaluate()) {
+        expect(
+          find.ancestor(
+            of: find.byWidget(e.widget),
+            matching: find.byType(AgentContentFrame),
+          ),
+          findsWidgets,
+          reason: '$t: one of its widgets is outside every agent box',
+        );
+      }
+    }
+    // PiDroid's own chrome is outside: the trusted card, status icons, the expand button.
     expect(find.byType(ApprovalCard), findsOneWidget);
     expect(boxed(find.byType(ApprovalCard)), findsNothing);
-    expect(boxed(find.byType(ToolRow)), findsNothing);
+    expect(boxed(find.byTooltip('Waiting for you')), findsNothing);
+    expect(boxed(find.byTooltip('Done')), findsNothing);
+    expect(boxed(find.byTooltip('Hide output')), findsNothing);
+  });
+
+  testWidgets('long_tool_name_ellipsized', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        toolItem('c1', name: 'n' * 256, argsJson: '{"path":"/files/a"}'),
+      ]),
+    );
+    expect(tester.takeException(), isNull);
+    final name = tester.widget<Text>(find.text('n' * 256));
+    expect(name.overflow, TextOverflow.ellipsis);
+    expect(name.maxLines, 1);
   });
 
   testWidgets('truncation_note', (tester) async {

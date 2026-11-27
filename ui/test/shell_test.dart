@@ -104,4 +104,48 @@ void main() {
     expect(bar.selectedIndex, 1);
     expect(host.pendingRoute, isNull);
   });
+
+  testWidgets('inbox_route_closes_open_pages', (tester) async {
+    final host = FakeHost();
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.pump();
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    await tester.tap(find.text('Provider key'));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationBar), findsNothing);
+    host.routeController.add('inbox');
+    await tester.pumpAndSettle();
+    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+    expect(bar.selectedIndex, 1);
+    expect(find.text('Provider API key'), findsNothing);
+  });
+
+  testWidgets('refused_submit_restores_text', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['submit'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'hello there');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('submit(hello there)'));
+    expect(find.text('PiDroid is not running.'), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, 'hello there');
+  });
+
+  testWidgets('answered_submit_keeps_composer_empty', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.text, isEmpty);
+  });
 }
