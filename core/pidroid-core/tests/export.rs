@@ -916,6 +916,8 @@ async fn export_includes_surfaces() {
         catalog_id: BASIC_CATALOG_V1.into(),
         components_json: r#"[{"id":"root","component":"Text","text":"hi"}]"#.into(),
         data_json: "{}".into(),
+        surface_key: "hello".into(),
+        conversation_id: Some("c1".into()),
     };
     let id = agent.surfaces().pin(&pinned, 1_000).unwrap();
     let out = tmp.path().join("out.age");
@@ -935,9 +937,11 @@ async fn export_includes_surfaces() {
     assert_eq!(home[0].components_json, pinned.components_json);
     assert_eq!(home[0].data_json, pinned.data_json);
     assert_eq!(home[0].updated_ms, 1_000);
+    assert_eq!(home[0].surface_key, "hello");
+    assert_eq!(home[0].conversation_id.as_deref(), Some("c1"));
 }
 
-/// An archive whose `surfaces.db` is not this build's version 1 or schema is refused up front,
+/// An archive whose `surfaces.db` is not this build's version 2 or schema is refused up front,
 /// instead of restoring a directory the next start refuses.
 #[tokio::test]
 async fn surfaces_other_schema_refused() {
@@ -945,7 +949,8 @@ async fn surfaces_other_schema_refused() {
     let root = src.root();
     let before = snapshot(&root);
     for (what, sql) in [
-        ("version 2", "PRAGMA user_version = 2;"),
+        ("version 1", "PRAGMA user_version = 1;"),
+        ("version 3", "PRAGMA user_version = 3;"),
         (
             "extra trigger",
             "CREATE TRIGGER t AFTER DELETE ON surfaces BEGIN SELECT 1; END;",
@@ -953,11 +958,11 @@ async fn surfaces_other_schema_refused() {
         (
             "51 rows",
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 51) \
-             INSERT INTO surfaces SELECT 'srf_' || i, i, 'c', '[]', '{}', 0 FROM n;",
+             INSERT INTO surfaces SELECT 'srf_' || i, i, 'c', '[]', '{}', 0, 'k', NULL FROM n;",
         ),
         (
             "oversized row",
-            "INSERT INTO surfaces VALUES ('srf_big', 1, 'c', hex(zeroblob(131073)), '{}', 0);",
+            "INSERT INTO surfaces VALUES ('srf_big', 1, 'c', hex(zeroblob(131073)), '{}', 0, 'k', NULL);",
         ),
     ] {
         let out = src.tmp.path().join("surfaces.age");

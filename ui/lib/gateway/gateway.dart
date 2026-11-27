@@ -17,6 +17,11 @@ abstract interface class Gateway {
   Future<bool> loadEarlier();
   Future<UiSubmit> submit(String text);
   Future<UiStatus> setProviderKey(String key);
+
+  /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`
+  /// it comes from (`pidroid:surface` data updates address it by this), and
+  /// `input.conversationId` the conversation, when known. Throws [UiError] (`invalid`: not the
+  /// catalog, a component its schema refuses, a bad key; `limit`; `not_running`).
   Future<String> pinSurface(UiSurfaceInput input);
   Future<void> unpinSurface(String id);
   Future<void> answerApproval(

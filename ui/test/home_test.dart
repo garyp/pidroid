@@ -95,6 +95,7 @@ void main() {
       componentsJson:
           '[{"id":"root","component":"Column","children":["gone"]}]',
       dataJson: '{}',
+      surfaceKey: 'main',
     );
     await pumpHome(tester, FakeGateway(), [surface]);
     expect(find.text(_broken), findsOneWidget);
@@ -106,6 +107,7 @@ void main() {
       catalogId: fixtureSurface('hello').catalogId,
       componentsJson: '[{"id":',
       dataJson: '{}',
+      surfaceKey: 'main',
     );
     await pumpHome(tester, FakeGateway(), [surface, fixtureSurface('hello')]);
     expect(find.text(_broken), findsOneWidget);

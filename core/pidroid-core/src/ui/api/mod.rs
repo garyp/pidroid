@@ -88,7 +88,7 @@ impl From<AppError> for UiError {
             AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
             AppError::Invalid(_)
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
-            AppError::Surface(SurfaceError::Full) => "limit",
+            AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_)) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             _ => "failed",
         };

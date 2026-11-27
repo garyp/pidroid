@@ -10,3 +10,8 @@ declare module "pidroid:model" {
   export const ext: Model["ext"];
   export const complete: Model["complete"];
 }
+declare module "pidroid:surface" {
+  type Surface = ReturnType<typeof import("./surface.ts").bind>;
+  export const ext: Surface["ext"];
+  export const update: Surface["update"];
+}

@@ -15,6 +15,7 @@ sql_open
 sql_rollback
 sql_run
 sql_run_counted
+surface_update
 ui_conversation
 vfs_canonical
 vfs_exists

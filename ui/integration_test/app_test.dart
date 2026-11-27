@@ -185,6 +185,7 @@ void main() {
         catalogId: fixture['catalogId']! as String,
         componentsJson: jsonEncode(fixture['components']),
         dataJson: jsonEncode(fixture['data']),
+        surfaceKey: 'hello',
       ),
     );
     await waitFor(

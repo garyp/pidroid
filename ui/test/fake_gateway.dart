@@ -95,8 +95,10 @@ class FakeGateway implements Gateway {
   );
 
   @override
-  Future<String> pinSurface(UiSurfaceInput input) =>
-      _call('pinSurface(${input.catalogId})', nextPinId);
+  Future<String> pinSurface(UiSurfaceInput input) => _call(
+    'pinSurface(${input.surfaceKey}, ${input.conversationId})',
+    nextPinId,
+  );
 
   @override
   Future<void> unpinSurface(String id) => _call('unpinSurface($id)', null);

@@ -51,6 +51,8 @@ fn surface(text: &str) -> UiSurfaceInput {
         catalog_id: BASIC_CATALOG_V1.into(),
         components_json: components.to_string(),
         data_json: r#"{"n":1}"#.into(),
+        surface_key: "main".into(),
+        conversation_id: None,
     }
 }
 
@@ -126,12 +128,14 @@ async fn pin_checks() {
         ),
         (
             "no root",
-            comps(r#"[{"id":"a","component":"Text"}]"#),
+            comps(r#"[{"id":"a","component":"Text","text":"a"}]"#),
             r#"no component has id "root""#,
         ),
         (
             "duplicate ids",
-            comps(r#"[{"id":"root","component":"Column"},{"id":"root","component":"Text"}]"#),
+            comps(
+                r#"[{"id":"root","component":"Column","children":[]},{"id":"root","component":"Text","text":"a"}]"#,
+            ),
             r#"duplicate component id "root""#,
         ),
         (
@@ -156,11 +160,36 @@ async fn pin_checks() {
         ),
         (
             "entry not an object",
-            comps(r#"[{"id":"root","component":"Text"}, "x"]"#),
+            comps(r#"[{"id":"root","component":"Text","text":"a"}, "x"]"#),
             "component 1 is not an object",
         ),
         ("data an array", data("[]"), "data is not a JSON object"),
         ("data not JSON", data("{"), "data is not a JSON object"),
+        (
+            "catalog schema",
+            comps(r#"[{"id":"root","component":"Text"}]"#),
+            r#"component "root" (Text)"#,
+        ),
+        (
+            "not in the catalog",
+            comps(r#"[{"id":"root","component":"Chart","data":[1,2]}]"#),
+            r#""Chart" is not in the catalog"#,
+        ),
+        (
+            "bad surface key",
+            with(&|s| s.surface_key = "no spaces".into()),
+            "surface key",
+        ),
+        (
+            "empty surface key",
+            with(&|s| s.surface_key = String::new()),
+            "surface key",
+        ),
+        (
+            "bad conversation id",
+            with(&|s| s.conversation_id = Some("../x".into())),
+            "conversation id",
+        ),
         (
             "too big",
             with(&|s| s.components_json = big.clone()),
@@ -180,6 +209,30 @@ async fn pin_checks() {
     let exact = with(&|s| s.components_json = sized_components(MAX_SURFACE_BYTES, &s.data_json));
     let exact_id = app.pin_surface(exact).await.unwrap();
     assert_eq!(home_ids(&app), [id, exact_id]);
+}
+
+#[tokio::test]
+async fn pin_keeps_key_and_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let mut a = surface("a");
+    a.surface_key = "weather_2-x".into();
+    a.conversation_id = Some("conv-1_A".into());
+    let a_id = app.pin_surface(a).await.unwrap();
+    let b_id = app.pin_surface(surface("b")).await.unwrap();
+    let home = app.watch_home().borrow().clone();
+    assert_eq!(home[0].id, a_id);
+    assert_eq!(home[0].surface_key, "weather_2-x");
+    assert_eq!(home[0].conversation_id.as_deref(), Some("conv-1_A"));
+    assert_eq!(home[1].id, b_id);
+    assert_eq!(home[1].surface_key, "main");
+    assert_eq!(home[1].conversation_id, None);
+    // Read back from the file, before any agent starts.
+    within("shutdown", app.shutdown()).await.unwrap();
+    let rows = read_home(&dir.path().join("db")).unwrap();
+    assert_eq!(rows[0].surface_key, "weather_2-x");
+    assert_eq!(rows[0].conversation_id.as_deref(), Some("conv-1_A"));
+    assert_eq!(rows[1].conversation_id, None);
 }
 
 #[tokio::test]
@@ -234,12 +287,16 @@ async fn old_version_refused() {
     std::fs::create_dir_all(&db).unwrap();
     rusqlite::Connection::open(db.join(SURFACES_DB))
         .unwrap()
-        .pragma_update(None, "user_version", 2)
+        .pragma_update(None, "user_version", 1)
         .unwrap();
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     let status = within("start", app.start(false)).await;
     match status {
-        AppStatus::Failed(text) => assert!(text.contains("delete the data directory"), "{text}"),
+        AppStatus::Failed(text) => {
+            assert!(text.contains("delete the data directory"), "{text}");
+            assert!(text.contains("version 2"), "{text}");
+            assert!(text.contains("version 1"), "{text}");
+        }
         other => panic!("expected Failed, got {other:?}"),
     }
     assert!(app.watch_home().borrow().is_empty());
@@ -269,13 +326,13 @@ fn read_home_is_bounded() {
     let c = rusqlite::Connection::open(dir.path().join(SURFACES_DB)).unwrap();
     let big = "x".repeat(MAX_SURFACE_BYTES);
     c.execute(
-        "INSERT INTO surfaces VALUES ('srf_big', 0, 'c', ?1, '{}', 0)",
+        "INSERT INTO surfaces VALUES ('srf_big', 0, 'c', ?1, '{}', 0, 'k', NULL)",
         [&big],
     )
     .unwrap();
     for i in 1..=MAX_SURFACES + 5 {
         c.execute(
-            "INSERT INTO surfaces VALUES (?1, ?2, 'c', '[]', '{}', 0)",
+            "INSERT INTO surfaces VALUES (?1, ?2, 'c', '[]', '{}', 0, 'k', NULL)",
             rusqlite::params![format!("srf_{i}"), i as i64],
         )
         .unwrap();

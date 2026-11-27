@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:a2ui_core/a2ui_core.dart';
 import 'package:a2ui_flutter/basic_catalog.dart';
 // ignore: deprecated_member_use
@@ -29,6 +32,28 @@ void main() {
       expect(find.byType(Image), findsNothing);
       expect(find.text("This surface can't be shown."), findsNothing);
     });
+  });
+
+  // The catalog Rust checks surfaces against (`runtime-js/dist/a2ui-catalog.json`, written by
+  // `npm run build` from the runtime's `pidroidCatalog()`) is the one this renderer draws.
+  test('renderer_matches_catalog', () {
+    final file = File('../runtime-js/dist/a2ui-catalog.json');
+    expect(
+      file.existsSync(),
+      isTrue,
+      reason: 'run `npm run build` in runtime-js first',
+    );
+    final doc = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    final catalog = pidroidCatalog();
+    expect(doc[r'$id'], catalog.id);
+    expect(
+      (doc['components']! as Map<String, Object?>).keys,
+      unorderedEquals(catalog.components.keys),
+    );
+    expect(
+      (doc['functions']! as Map<String, Object?>).keys,
+      unorderedEquals(catalog.functions.keys),
+    );
   });
 
   test('catalog_keeps_basic_components', () {

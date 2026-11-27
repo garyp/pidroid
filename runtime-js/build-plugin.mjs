@@ -14,6 +14,7 @@ const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src
 export const PIDROID_MODULES = {
   db: ["ext", "open"],
   model: ["ext", "complete"],
+  surface: ["ext", "update"],
 };
 
 /** `^[a-z0-9-]{1,64}$`: the extension names (directory names under a root). */

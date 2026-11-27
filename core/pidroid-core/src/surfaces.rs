@@ -6,13 +6,16 @@
 //! read with a fresh read-only connection ([`read_home`]), also before any agent starts, so it
 //! renders without the runtime. A missing file is an empty Home.
 //!
-//! In 1c only the trusted UI writes it ([`SurfaceStore::pin`] checks shape and size; catalog
-//! schema validation arrives with the untrusted writer in 1d).
+//! Only the trusted UI pins and unpins ([`SurfaceStore::pin`] checks the catalog, shape, size
+//! and every component against its catalog schema, [`crate::a2ui::validate_components`]). The
+//! runtime can only refresh pinned data, through `pidroid:surface`
+//! ([`SurfaceStore::update_data`]): addressed by the A2UI `surfaceId` a surface was pinned from
+//! (its `surface_key`), scoped to the pin's conversation when the caller names one (F12),
+//! capped, all or nothing. Every write ticks [`SurfaceStore::changes`], which Home follows.
 //!
-//! One schema, tagged `PRAGMA user_version = 1` ([`SURFACES_VERSION`]); there is no migration
+//! One schema, tagged `PRAGMA user_version = 2` ([`SURFACES_VERSION`]); there is no migration
 //! before release, so any other stored version is refused with [`SurfaceError::Version`].
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -20,11 +23,14 @@ use std::time::Duration;
 use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
+use tokio::sync::watch;
+
+use crate::a2ui::{apply_pointer, validate_components};
 
 /// The store's file name, in the data directory's `db/`.
 pub const SURFACES_DB: &str = "surfaces.db";
 /// The one schema version this build reads and writes.
-pub const SURFACES_VERSION: i64 = 1;
+pub const SURFACES_VERSION: i64 = 2;
 /// The only A2UI catalog accepted in 1c (`BasicCatalog.v1_0Id`).
 pub const BASIC_CATALOG_V1: &str =
     "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
@@ -32,6 +38,10 @@ pub const BASIC_CATALOG_V1: &str =
 pub const MAX_SURFACES: usize = 50;
 /// Largest `components_json` plus `data_json`, in bytes.
 pub const MAX_SURFACE_BYTES: usize = 256 * 1024;
+/// Largest `value` of one data update, as JSON, in bytes (proposal).
+pub const MAX_UPDATE_VALUE_BYTES: usize = 64 * 1024;
+/// Longest surface key or conversation id (`^[A-Za-z0-9_-]{1,64}$`).
+pub const MAX_KEY_LEN: usize = 64;
 
 /// A row's components plus data, in bytes (as stored; `CAST` counts bytes, not characters).
 const SIZE: &str = "length(CAST(components AS BLOB)) + length(CAST(data AS BLOB))";
@@ -45,7 +55,9 @@ const SCHEMA: &str = r#"
         catalog_id TEXT NOT NULL,
         components TEXT NOT NULL,
         data TEXT NOT NULL,
-        updated_ms INTEGER NOT NULL
+        updated_ms INTEGER NOT NULL,
+        surface_key TEXT NOT NULL,
+        conversation_id TEXT
     );
 "#;
 
@@ -55,10 +67,14 @@ pub enum SurfaceError {
     Invalid(String),
     #[error("LimitExceeded: at most {MAX_SURFACES} pinned surfaces")]
     Full,
+    /// A data update over [`MAX_UPDATE_VALUE_BYTES`], or one that would take a surface over
+    /// [`MAX_SURFACE_BYTES`].
+    #[error("LimitExceeded: {0}")]
+    TooLarge(String),
     #[error("no surface {0}")]
     NotFound(String),
     #[error(
-        "surfaces.db has version {0}, but this build reads only version 1: delete the data directory"
+        "surfaces.db has version {0}, but this build reads only version {SURFACES_VERSION}: delete the data directory"
     )]
     Version(i64),
     #[error("sqlite: {0}")]
@@ -79,6 +95,11 @@ pub struct SurfaceInput {
     pub components_json: String,
     /// A JSON object: the surface's data model.
     pub data_json: String,
+    /// The A2UI `surfaceId` the surface was pinned from (`^[A-Za-z0-9_-]{1,64}$`); data
+    /// updates address it by this.
+    pub surface_key: String,
+    /// The conversation it was pinned from (same pattern), if known.
+    pub conversation_id: Option<String>,
 }
 
 /// A pinned surface, as stored.
@@ -90,15 +111,19 @@ pub struct StoredSurface {
     pub components_json: String,
     pub data_json: String,
     pub updated_ms: i64,
+    pub surface_key: String,
+    pub conversation_id: Option<String>,
 }
 
 /// The read-write connection, owned by the running [`crate::agent::Agent`].
 pub struct SurfaceStore {
     conn: Mutex<Connection>,
+    /// Bumped after every committed write ([`SurfaceStore::changes`]).
+    changes: watch::Sender<u64>,
 }
 
 impl SurfaceStore {
-    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at version 1 if needed; any
+    /// Opens `db_dir/surfaces.db`, creating it (and `db_dir`) at version 2 if needed; any
     /// other stored version is [`SurfaceError::Version`] and the file is left untouched.
     pub fn open(db_dir: &Path) -> Result<Self, SurfaceError> {
         std::fs::create_dir_all(db_dir)
@@ -125,7 +150,17 @@ impl SurfaceStore {
         c.execute_batch("PRAGMA synchronous=NORMAL")?;
         Ok(Self {
             conn: Mutex::new(c),
+            changes: watch::Sender::new(0),
         })
+    }
+
+    /// Ticks after every committed pin, unpin or data update (the value counts them).
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Checks `s` (module doc) and pins it last on Home; returns its new id.
@@ -142,19 +177,89 @@ impl SurfaceStore {
             return Err(SurfaceError::Full);
         }
         tx.execute(
-            "INSERT INTO surfaces(id, position, catalog_id, components, data, updated_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO surfaces(id, position, catalog_id, components, data, updated_ms, \
+             surface_key, conversation_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 last.unwrap_or(0) + 1,
                 s.catalog_id,
                 s.components_json,
                 s.data_json,
-                i64::try_from(now_ms).unwrap_or(i64::MAX),
+                ms(now_ms),
+                s.surface_key,
+                s.conversation_id,
             ],
         )?;
         tx.commit()?;
+        drop(c);
+        self.changed();
         Ok(id)
+    }
+
+    /// Sets `value` at JSON Pointer `pointer` ([`apply_pointer`]: A2UI `updateDataModel`
+    /// semantics) in the data of every surface pinned with key `surface_key` and, when
+    /// `conversation_id` is given, from that conversation (F12). Returns how many changed (0
+    /// when none matches). All or nothing: a bad key or pointer is [`SurfaceError::Invalid`];
+    /// a `value` over [`MAX_UPDATE_VALUE_BYTES`], or a result that would take any of them over
+    /// [`MAX_SURFACE_BYTES`], is [`SurfaceError::TooLarge`]; either way nothing changes.
+    pub fn update_data(
+        &self,
+        surface_key: &str,
+        conversation_id: Option<&str>,
+        pointer: &str,
+        value: Value,
+        now_ms: u64,
+    ) -> Result<usize, SurfaceError> {
+        check_key("surface key", surface_key)?;
+        if let Some(c) = conversation_id {
+            check_key("conversation id", c)?;
+        }
+        let size = serde_json::to_string(&value)
+            .map_err(|e| SurfaceError::Invalid(e.to_string()))?
+            .len();
+        if size > MAX_UPDATE_VALUE_BYTES {
+            return Err(SurfaceError::TooLarge(format!(
+                "a {size}-byte value; one update carries at most {MAX_UPDATE_VALUE_BYTES}"
+            )));
+        }
+        // The pointer is checked even when no surface matches.
+        apply_pointer(&mut Value::Object(Default::default()), pointer, value.clone())
+            .map_err(SurfaceError::Invalid)?;
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT id, components, data FROM surfaces \
+                 WHERE surface_key = ?1 AND (?2 IS NULL OR conversation_id = ?2)",
+            )?;
+            let rows = stmt.query_map(params![surface_key, conversation_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, components, data) in &rows {
+            let mut data: Value = serde_json::from_str(data)
+                .map_err(|e| SurfaceError::Invalid(format!("surface {id} data: {e}")))?;
+            apply_pointer(&mut data, pointer, value.clone()).map_err(SurfaceError::Invalid)?;
+            let data = data.to_string();
+            let size = components.len() + data.len();
+            if size > MAX_SURFACE_BYTES {
+                return Err(SurfaceError::TooLarge(format!(
+                    "the update would make surface {id} {size} bytes of components and data; \
+                     at most {MAX_SURFACE_BYTES}"
+                )));
+            }
+            tx.execute(
+                "UPDATE surfaces SET data = ?1, updated_ms = ?2 WHERE id = ?3",
+                params![data, ms(now_ms), id],
+            )?;
+        }
+        tx.commit()?;
+        drop(c);
+        if !rows.is_empty() {
+            self.changed();
+        }
+        Ok(rows.len())
     }
 
     /// Removes surface `id` from Home.
@@ -165,6 +270,7 @@ impl SurfaceStore {
         if n == 0 {
             return Err(SurfaceError::NotFound(id.to_owned()));
         }
+        self.changed();
         Ok(())
     }
 
@@ -195,7 +301,8 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
         other => return Err(SurfaceError::Version(other)),
     }
     let mut stmt = c.prepare(&format!(
-        "SELECT id, catalog_id, components, data, updated_ms FROM surfaces \
+        "SELECT id, catalog_id, components, data, updated_ms, surface_key, conversation_id \
+         FROM surfaces \
          WHERE {SIZE} <= ?1 ORDER BY position LIMIT ?2"
     ))?;
     let rows = stmt.query_map(
@@ -207,6 +314,8 @@ pub fn read_home(db_dir: &Path) -> Result<Vec<StoredSurface>, SurfaceError> {
                 components_json: r.get(2)?,
                 data_json: r.get(3)?,
                 updated_ms: r.get(4)?,
+                surface_key: r.get(5)?,
+                conversation_id: r.get(6)?,
             })
         },
     )?;
@@ -268,6 +377,25 @@ fn harden(c: &Connection) -> Result<(), SurfaceError> {
     Ok(())
 }
 
+fn ms(now_ms: u64) -> i64 {
+    i64::try_from(now_ms).unwrap_or(i64::MAX)
+}
+
+/// `^[A-Za-z0-9_-]{1,64}$`, else [`SurfaceError::Invalid`] naming `what`.
+fn check_key(what: &str, key: &str) -> Result<(), SurfaceError> {
+    let ok = (1..=MAX_KEY_LEN).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !ok {
+        return Err(SurfaceError::Invalid(format!(
+            "{what} {:?} is not 1 to {MAX_KEY_LEN} of A-Z, a-z, 0-9, _ and -",
+            key.chars().take(MAX_KEY_LEN + 1).collect::<String>()
+        )));
+    }
+    Ok(())
+}
+
 /// `"srf_"` and 16 random hex digits.
 fn new_id() -> Result<String, SurfaceError> {
     let mut b = [0u8; 8];
@@ -287,33 +415,20 @@ fn check(s: &SurfaceInput) -> Result<(), SurfaceError> {
             s.catalog_id
         ));
     }
+    check_key("surface key", &s.surface_key)?;
+    if let Some(c) = &s.conversation_id {
+        check_key("conversation id", c)?;
+    }
     let size = s.components_json.len() + s.data_json.len();
     if size > MAX_SURFACE_BYTES {
         return invalid(&format!(
             "{size} bytes of components and data; at most {MAX_SURFACE_BYTES}"
         ));
     }
-    let Ok(Value::Array(components)) = serde_json::from_str::<Value>(&s.components_json) else {
+    let Ok(components) = serde_json::from_str::<Value>(&s.components_json) else {
         return invalid("components is not a JSON array");
     };
-    let mut ids = HashSet::new();
-    for (i, c) in components.iter().enumerate() {
-        let Some(c) = c.as_object() else {
-            return invalid(&format!("component {i} is not an object"));
-        };
-        let Some(id) = c.get("id").and_then(Value::as_str) else {
-            return invalid(&format!("component {i} has no string id"));
-        };
-        if !c.get("component").is_some_and(Value::is_string) {
-            return invalid(&format!("component {id:?} has no string component"));
-        }
-        if !ids.insert(id) {
-            return invalid(&format!("duplicate component id {id:?}"));
-        }
-    }
-    if !ids.contains("root") {
-        return invalid("no component has id \"root\"");
-    }
+    validate_components(&components).map_err(SurfaceError::Invalid)?;
     if !matches!(serde_json::from_str(&s.data_json), Ok(Value::Object(_))) {
         return invalid("data is not a JSON object");
     }

@@ -48,6 +48,7 @@ walkdir = { workspace = true }
 form_urlencoded = { workspace = true }
 time = { workspace = true }
 flutter_rust_bridge = { workspace = true }
+jsonschema = { workspace = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
@@ -163,4 +164,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "pidroid_model"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "pidroid_surface"
 required-features = ["test-hooks"]

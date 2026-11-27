@@ -27,7 +27,9 @@
 //!
 //! The agent also opens the trusted [`SurfaceStore`] (`db/surfaces.db`, Home's pinned surfaces)
 //! once at start ([`Agent::surfaces`]); another stored version fails the start with
-//! [`AgentError::Surface`].
+//! [`AgentError::Surface`]. The runtime reaches it only through host function `surface_update`
+//! (`pidroid:surface`), which authorizes `surface:write` and refreshes pinned data
+//! ([`SurfaceStore::update_data`]).
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
@@ -367,8 +369,11 @@ struct Settings {
     /// The sealed secrets in `policy`.
     secrets: SecretStore,
     /// Home's pinned surfaces (`db/surfaces.db`), the store's one read-write connection.
-    /// Declared before `data_dir`, so it closes before the lock is released.
-    surfaces: SurfaceStore,
+    /// Declared before `data_dir`, so it closes before the lock is released. Shared with the
+    /// `surface_update` host function of every runtime.
+    surfaces: Arc<SurfaceStore>,
+    /// Wall time, for the surfaces' `updated_ms`.
+    clock: Arc<dyn Clock>,
     /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
     /// through [`Agent::secrets`].
     egress_secrets: EgressSecrets,
@@ -460,13 +465,13 @@ impl Agent {
         if !has_key {
             return Err(AgentError::MissingSecret(name.clone()));
         }
-        let surfaces = SurfaceStore::open(&data_dir.db_dir())?;
+        let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         let defaults = Defaults {
             model_providers: vec![name.clone()],
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
-        let budget = ModelBudget::new(policy.clone(), cfg.clock);
+        let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
         let settings = Settings {
             diag: Diag::new(policy.clone(), HARNESS_DB),
             policy,
@@ -474,6 +479,7 @@ impl Agent {
             budget,
             secrets,
             surfaces,
+            clock: cfg.clock,
             egress_secrets: EgressSecrets::new(bindings),
             data_dir,
             provider: cfg.provider,
@@ -1051,6 +1057,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         "model_check".into(),
         model_check_fn(settings.broker.clone(), settings.provider.clone()),
     );
+    host.insert(
+        "surface_update".into(),
+        surface_update_fn(
+            settings.broker.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
@@ -1252,6 +1266,76 @@ fn model_check(broker: &Broker, provider: &ProviderConfig, json: &str) -> Result
         "modelId": provider.model_id,
         "maxTokens": max_tokens,
     }))
+}
+
+/// Arguments of `surface_update`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct SurfaceUpdateArgs {
+    #[serde(rename = "surfaceId")]
+    surface_id: String,
+    path: String,
+    /// Required; `null` is a value (it removes an object's key).
+    #[serde(default, deserialize_with = "crate::host_args::present")]
+    value: Option<Value>,
+    #[serde(default, rename = "conversationId")]
+    conversation_id: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `surface_update` `{ext, call?, conversationId?, surfaceId, path, value}` ->
+/// `{updated}`, called by `pidroid:surface`: authorizes `surface:write` for extension `ext`
+/// (audit only) and tool call `call`, then sets `value` at JSON Pointer `path` in the data of
+/// every surface pinned from A2UI surface `surfaceId` (and from conversation `conversationId`,
+/// when given; F12), all or nothing ([`SurfaceStore::update_data`]). `updated` counts them; 0
+/// when none matches. A bad id or pointer is `invalid`; a value over 64 KiB, or a surface that
+/// would pass its pin cap, `LimitExceeded`. It can change only pinned data: pinning,
+/// components and unpinning stay the user's.
+fn surface_update_fn(
+    broker: Arc<Broker>,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let res = surface_update(&broker, &surfaces, clock.now_ms(), &json).map(|v| v.to_string());
+        async move { res }
+    })
+}
+
+fn surface_update(
+    broker: &Broker,
+    surfaces: &SurfaceStore,
+    now_ms: u64,
+    json: &str,
+) -> Result<Value, String> {
+    use crate::broker::capability::{Capability, CapabilityRequest, Params};
+    let v: Value = serde_json::from_str(json)
+        .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+    let args: SurfaceUpdateArgs = crate::host_args::parse(&v)
+        .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+    let value = args.value.ok_or("invalid: surface_update needs a value")?;
+    let req = CapabilityRequest::new(Capability::Surface, Params::None)
+        .map_err(|e| format!("invalid: {e}"))?;
+    let ext = args.ext.as_deref().filter(|e| valid_ext_name(e));
+    broker
+        .authorize(&req, ext, args.call.as_deref())
+        .map_err(|e| e.to_string())?;
+    let updated = surfaces
+        .update_data(
+            &args.surface_id,
+            args.conversation_id.as_deref(),
+            &args.path,
+            value,
+            now_ms,
+        )
+        .map_err(|e| match e {
+            SurfaceError::Invalid(why) => format!("invalid: {why}"),
+            e @ SurfaceError::TooLarge(_) => e.to_string(),
+            e => format!("SqlError: {e}"),
+        })?;
+    Ok(json!({ "updated": updated }))
 }
 
 /// `^[a-z0-9-]{1,64}$`: an extension name, as recorded in the audit.

@@ -529,11 +529,19 @@ class UiSurface {
   /// A JSON object: the surface's data model.
   final String dataJson;
 
+  /// The A2UI `surfaceId` it was pinned from; `pidroid:surface` updates address it by this.
+  final String surfaceKey;
+
+  /// The conversation it was pinned from, if known.
+  final String? conversationId;
+
   const UiSurface({
     required this.id,
     required this.catalogId,
     required this.componentsJson,
     required this.dataJson,
+    required this.surfaceKey,
+    this.conversationId,
   });
 
   @override
@@ -541,7 +549,9 @@ class UiSurface {
       id.hashCode ^
       catalogId.hashCode ^
       componentsJson.hashCode ^
-      dataJson.hashCode;
+      dataJson.hashCode ^
+      surfaceKey.hashCode ^
+      conversationId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -551,7 +561,9 @@ class UiSurface {
           id == other.id &&
           catalogId == other.catalogId &&
           componentsJson == other.componentsJson &&
-          dataJson == other.dataJson;
+          dataJson == other.dataJson &&
+          surfaceKey == other.surfaceKey &&
+          conversationId == other.conversationId;
 }
 
 /// A surface the user pins ([`crate::app::App::pin_surface`]).
@@ -560,15 +572,27 @@ class UiSurfaceInput {
   final String componentsJson;
   final String dataJson;
 
+  /// The A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`).
+  final String surfaceKey;
+
+  /// The conversation the surface comes from (same pattern), if known.
+  final String? conversationId;
+
   const UiSurfaceInput({
     required this.catalogId,
     required this.componentsJson,
     required this.dataJson,
+    required this.surfaceKey,
+    this.conversationId,
   });
 
   @override
   int get hashCode =>
-      catalogId.hashCode ^ componentsJson.hashCode ^ dataJson.hashCode;
+      catalogId.hashCode ^
+      componentsJson.hashCode ^
+      dataJson.hashCode ^
+      surfaceKey.hashCode ^
+      conversationId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -577,7 +601,9 @@ class UiSurfaceInput {
           runtimeType == other.runtimeType &&
           catalogId == other.catalogId &&
           componentsJson == other.componentsJson &&
-          dataJson == other.dataJson;
+          dataJson == other.dataJson &&
+          surfaceKey == other.surfaceKey &&
+          conversationId == other.conversationId;
 }
 
 /// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every

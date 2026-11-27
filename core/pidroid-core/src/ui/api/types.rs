@@ -12,6 +12,10 @@ pub struct UiSurface {
     pub components_json: String,
     /// A JSON object: the surface's data model.
     pub data_json: String,
+    /// The A2UI `surfaceId` it was pinned from; `pidroid:surface` updates address it by this.
+    pub surface_key: String,
+    /// The conversation it was pinned from, if known.
+    pub conversation_id: Option<String>,
 }
 
 /// A surface the user pins ([`crate::app::App::pin_surface`]).
@@ -20,6 +24,10 @@ pub struct UiSurfaceInput {
     pub catalog_id: String,
     pub components_json: String,
     pub data_json: String,
+    /// The A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`).
+    pub surface_key: String,
+    /// The conversation the surface comes from (same pattern), if known.
+    pub conversation_id: Option<String>,
 }
 
 impl From<StoredSurface> for UiSurface {
@@ -29,6 +37,8 @@ impl From<StoredSurface> for UiSurface {
             catalog_id: s.catalog_id,
             components_json: s.components_json,
             data_json: s.data_json,
+            surface_key: s.surface_key,
+            conversation_id: s.conversation_id,
         }
     }
 }
@@ -39,6 +49,8 @@ impl From<UiSurfaceInput> for SurfaceInput {
             catalog_id: s.catalog_id,
             components_json: s.components_json,
             data_json: s.data_json,
+            surface_key: s.surface_key,
+            conversation_id: s.conversation_id,
         }
     }
 }

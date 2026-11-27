@@ -1268,13 +1268,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSurface dco_decode_ui_surface(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return UiSurface(
       id: dco_decode_String(arr[0]),
       catalogId: dco_decode_String(arr[1]),
       componentsJson: dco_decode_String(arr[2]),
       dataJson: dco_decode_String(arr[3]),
+      surfaceKey: dco_decode_String(arr[4]),
+      conversationId: dco_decode_opt_String(arr[5]),
     );
   }
 
@@ -1282,12 +1284,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSurfaceInput dco_decode_ui_surface_input(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return UiSurfaceInput(
       catalogId: dco_decode_String(arr[0]),
       componentsJson: dco_decode_String(arr[1]),
       dataJson: dco_decode_String(arr[2]),
+      surfaceKey: dco_decode_String(arr[3]),
+      conversationId: dco_decode_opt_String(arr[4]),
     );
   }
 
@@ -1849,11 +1853,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_catalogId = sse_decode_String(deserializer);
     var var_componentsJson = sse_decode_String(deserializer);
     var var_dataJson = sse_decode_String(deserializer);
+    var var_surfaceKey = sse_decode_String(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
     return UiSurface(
       id: var_id,
       catalogId: var_catalogId,
       componentsJson: var_componentsJson,
       dataJson: var_dataJson,
+      surfaceKey: var_surfaceKey,
+      conversationId: var_conversationId,
     );
   }
 
@@ -1863,10 +1871,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_catalogId = sse_decode_String(deserializer);
     var var_componentsJson = sse_decode_String(deserializer);
     var var_dataJson = sse_decode_String(deserializer);
+    var var_surfaceKey = sse_decode_String(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
     return UiSurfaceInput(
       catalogId: var_catalogId,
       componentsJson: var_componentsJson,
       dataJson: var_dataJson,
+      surfaceKey: var_surfaceKey,
+      conversationId: var_conversationId,
     );
   }
 
@@ -2381,6 +2393,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.catalogId, serializer);
     sse_encode_String(self.componentsJson, serializer);
     sse_encode_String(self.dataJson, serializer);
+    sse_encode_String(self.surfaceKey, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
   }
 
   @protected
@@ -2392,6 +2406,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.catalogId, serializer);
     sse_encode_String(self.componentsJson, serializer);
     sse_encode_String(self.dataJson, serializer);
+    sse_encode_String(self.surfaceKey, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
   }
 
   @protected

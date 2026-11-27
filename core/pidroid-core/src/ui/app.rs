@@ -24,8 +24,8 @@ pub const MAX_ACTIVITY: usize = 1_000;
 const LOG: &str = "pidroid::ui";
 
 impl App {
-    /// Home: the pinned surfaces in order. [`App::start`] loads it before any boot; every pin
-    /// and unpin publishes it again.
+    /// Home: the pinned surfaces in order. [`App::start`] loads it before any boot; every pin,
+    /// unpin and data update publishes it again.
     pub fn watch_home(&self) -> watch::Receiver<Arc<Vec<UiSurface>>> {
         self.home.subscribe()
     }
@@ -339,23 +339,37 @@ impl App {
     }
 
     /// Spawns the task that recomputes the Inbox on every change of the running agent's
-    /// approvals or notices. It ends once the agent's broker and policy store are gone.
+    /// approvals or notices, and reloads Home on every change of its pinned surfaces
+    /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
+    /// updates). It ends once the agent's broker, policy store or surface store is gone.
     pub(crate) fn spawn_inbox(
         &self,
         mut approvals: watch::Receiver<u64>,
         mut notices: watch::Receiver<u64>,
+        mut surfaces: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
+            // Both at first: a change made before this task first ran is not missed.
+            let (mut inbox, mut home) = (true, true);
             loop {
-                approvals.borrow_and_update();
-                notices.borrow_and_update();
                 let Some(a) = app.upgrade() else { return };
-                a.refresh_inbox().await;
+                if inbox {
+                    approvals.borrow_and_update();
+                    notices.borrow_and_update();
+                    a.refresh_inbox().await;
+                }
+                if home {
+                    // A pin, unpin or `pidroid:surface` data update.
+                    surfaces.borrow_and_update();
+                    a.reload_home();
+                }
                 drop(a);
+                (inbox, home) = (false, false);
                 tokio::select! {
-                    r = approvals.changed() => if r.is_err() { return },
-                    r = notices.changed() => if r.is_err() { return },
+                    r = approvals.changed() => if r.is_err() { return } else { inbox = true },
+                    r = notices.changed() => if r.is_err() { return } else { inbox = true },
+                    r = surfaces.changed() => if r.is_err() { return } else { home = true },
                 }
             }
         });

@@ -1479,11 +1479,15 @@ impl SseDecode for crate::ui::api::types::UiSurface {
         let mut var_catalogId = <String>::sse_decode(deserializer);
         let mut var_componentsJson = <String>::sse_decode(deserializer);
         let mut var_dataJson = <String>::sse_decode(deserializer);
+        let mut var_surfaceKey = <String>::sse_decode(deserializer);
+        let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSurface {
             id: var_id,
             catalog_id: var_catalogId,
             components_json: var_componentsJson,
             data_json: var_dataJson,
+            surface_key: var_surfaceKey,
+            conversation_id: var_conversationId,
         };
     }
 }
@@ -1494,10 +1498,14 @@ impl SseDecode for crate::ui::api::types::UiSurfaceInput {
         let mut var_catalogId = <String>::sse_decode(deserializer);
         let mut var_componentsJson = <String>::sse_decode(deserializer);
         let mut var_dataJson = <String>::sse_decode(deserializer);
+        let mut var_surfaceKey = <String>::sse_decode(deserializer);
+        let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiSurfaceInput {
             catalog_id: var_catalogId,
             components_json: var_componentsJson,
             data_json: var_dataJson,
+            surface_key: var_surfaceKey,
+            conversation_id: var_conversationId,
         };
     }
 }
@@ -1968,6 +1976,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSurface {
             self.catalog_id.into_into_dart().into_dart(),
             self.components_json.into_into_dart().into_dart(),
             self.data_json.into_into_dart().into_dart(),
+            self.surface_key.into_into_dart().into_dart(),
+            self.conversation_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1990,6 +2000,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSurfaceInput {
             self.catalog_id.into_into_dart().into_dart(),
             self.components_json.into_into_dart().into_dart(),
             self.data_json.into_into_dart().into_dart(),
+            self.surface_key.into_into_dart().into_dart(),
+            self.conversation_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2490,6 +2502,8 @@ impl SseEncode for crate::ui::api::types::UiSurface {
         <String>::sse_encode(self.catalog_id, serializer);
         <String>::sse_encode(self.components_json, serializer);
         <String>::sse_encode(self.data_json, serializer);
+        <String>::sse_encode(self.surface_key, serializer);
+        <Option<String>>::sse_encode(self.conversation_id, serializer);
     }
 }
 
@@ -2499,6 +2513,8 @@ impl SseEncode for crate::ui::api::types::UiSurfaceInput {
         <String>::sse_encode(self.catalog_id, serializer);
         <String>::sse_encode(self.components_json, serializer);
         <String>::sse_encode(self.data_json, serializer);
+        <String>::sse_encode(self.surface_key, serializer);
+        <Option<String>>::sse_encode(self.conversation_id, serializer);
     }
 }
 

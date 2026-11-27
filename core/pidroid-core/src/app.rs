@@ -150,7 +150,8 @@ impl AppError {
 pub struct App {
     pub(crate) cfg: AppConfig,
     pub(crate) agent: RwLock<Option<Agent>>,
-    /// Home ([`App::watch_home`]): read by [`App::start`] and after every pin or unpin.
+    /// Home ([`App::watch_home`]): read by [`App::start`] and after every pin, unpin or data
+    /// update.
     pub(crate) home: watch::Sender<Arc<Vec<UiSurface>>>,
     /// Held across each Home read and its publish, so an older read never replaces a newer.
     pub(crate) home_lock: Mutex<()>,
@@ -510,7 +511,11 @@ impl App {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
                 self.feed.forward(agent.ui_window());
-                inbox_changes = Some((agent.broker_changes(), agent.notice_changes()));
+                inbox_changes = Some((
+                    agent.broker_changes(),
+                    agent.notice_changes(),
+                    agent.surfaces().changes(),
+                ));
                 *self.agent.write().await = Some(agent);
                 // The started agent may have created the store, or a restore replaced it.
                 self.reload_home();
@@ -523,8 +528,8 @@ impl App {
             }
         };
         self.set_status(status.clone());
-        if let Some((approvals, notices)) = inbox_changes {
-            self.spawn_inbox(approvals, notices);
+        if let Some((approvals, notices, surfaces)) = inbox_changes {
+            self.spawn_inbox(approvals, notices, surfaces);
         }
         self.reapply().await;
         status
