@@ -22,15 +22,15 @@
 
 ## Scope decisions (made while writing this plan)
 
-- **A2UI instructions are an on-demand skill, in Express** (owner, 2026-11-27). The system prompt only lists an `a2ui` skill. Its files are generated at build time by `@a2ui/agent`'s `SkillGenerator` from the pruned basic v1 catalog, split into smaller reference files, and read from `/resources/skills/a2ui/` when the agent wants to draw UI. `render_ui` takes one Express `<a2ui>` block (spec §7.6). Two Express base rules that name pruned components are patched with a tested text replacement (1d-R1).
-- **The pruned catalog is one committed list**, `core/schema/a2ui/pruned.json`. `build.mjs` (skill and catalog JSON), Rust (pin and update validation) and the Flutter renderer test all read it. Re-adding a component or function is a one-line change there; the owner may want some back (pending, 1d-R3).
+- **A2UI instructions are an on-demand skill, in Express** (owner, 2026-11-27). The system prompt only lists an `a2ui` skill. Its files are generated at build time by `@a2ui/agent`'s `SkillGenerator` from the pruned basic v1 catalog, split into smaller reference files, and read from `/resources/skills/a2ui/` when the agent wants to draw UI. `render_ui` takes one Express `<a2ui>` block (spec §7.6) (1d-R1).
+- **The pruned catalog is one committed list**, `core/schema/a2ui/pruned.json`. `build.mjs` (skill and catalog JSON), Rust (pin and update validation) and the Flutter renderer test all read it. After the owner's 2026-11-27 decision it is empty (`{"components": [], "functions": []}`); the mechanism stays, so pruning something later is a one-line change (1d-R3).
 - **`render_ui` calls are self-contained.** Each call creates its surfaces in full; a later call with the same `surfaceId` replaces it. The UI shows each surface at its latest call (1d-R2).
 - **Surface writes from the runtime** change only the data of pinned surfaces, addressed by the A2UI `surfaceId` they were pinned from (spec §7.4: "`surface:write` is only for extensions refreshing pinned data").
 - **The conversation list lives in `pidroid:db`** (the conversation-meta namespace), not in a Durable document: a plain table, simple to search, and a real consumer of `pidroid:db`. Titles are the first line of the first user message, cut to 60 characters (1d-R4).
-- **Device v1 (minimal):** `share` (a VFS file or text, through a FileProvider `content://` URI), `intents.open` (a URL) and `notify.post` (title and text; tapping opens that conversation). Agent notifications have no custom action buttons; approval notifications stay as 1c built them. SAF folder grants exist since 1b. When the app is in the background, Android blocks activity starts, so `share` and `open` post a notification that the user taps instead (1d-R5).
+- **Device v1 (minimal):** `share` (a VFS file or text, through a FileProvider `content://` URI), `intents.open` (an `http(s)` URL, behind `link:<origin>`, Task 15) and `notify.post` (title and text; tapping opens that conversation). Agent notifications have no custom action buttons; approval notifications stay as 1c built them. SAF folder grants exist since 1b. When the app is in the background, Android blocks activity starts, so `share` and `open` post a notification that the user taps instead (1d-R5).
 - **Attachments and share-in** go through one Rust import into `/inbox/attachments/` and `/inbox/shared/`. Kotlin resizes images first. The runtime adds image blocks for images and a path line for other files.
 - **No model picker** in the composer: v1 has one configured model (1d-R7).
-- **Media stays placeholders.** Egress-backed images, listed in 1c's "Later plans", are deferred: the pruned catalog has no `Image`, `Video` or `AudioPlayer`, so the agent is never told it can show media (1d-R3).
+- **Media and links in surfaces** (owner, 2026-11-27; Task 15): `Image`, `Video` and `AudioPlayer` load VFS paths and `http(s)` URLs only through Rust (fs grants; egress with `net:` grants, the SSRF filter and redirect checks), staged as local files in the app cache. Flutter never fetches. `openUrl` asks through the new `link:<origin>` capability. `DateTimeInput` is upstream's, picker included (1d-R3, 1d-R11).
 - **No built-in brings untrusted JS into the runtime.** web-fetch brings untrusted *content* (prompt-injection text), not code; `render_ui` compiles data. The Phase 2 entry conditions (leases bound in Rust, an awake-time cap, and the rest) stay recorded and are not implemented here.
 - **Bundled resources** (owner, 2026-11-27): one read-only mount, `/resources`, holds the adapted pi-coding-agent docs, examples, generated skills and the sources of the packages extensions import. It is built from the pinned `node_modules` at build time (Task 4).
 - **Skills and mcp-http stay in Phase 2.** Only generated built-in skills (`a2ui`) are listed in 1d; user skills and codemode are documented as Phase 2.
@@ -74,7 +74,8 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 | `render_ui` details (its wire messages) | 64 KiB (`MAX_UI_JSON`, 1c) | tool error `UI too large: …` |
 | `notify.post` | title ≤ 100 chars, text ≤ 1,000 chars; 20 per rolling hour | `invalid` / `LimitExceeded` |
 | `share` | a file ≤ 64 MiB under `/files`, `/workspace` or `/inbox`, or text ≤ 100 KB | `invalid` |
-| `intents.open` URL | ≤ 8 KiB; schemes `https`, `http`, `mailto`, `tel`, `geo` | `invalid` |
+| `intents.open` / `openUrl` URL | ≤ 8 KiB; schemes `https`, `http` only | `invalid` |
+| Staged media (Task 15) | image 16 MiB, video/audio 64 MiB; 4 stages at once; media cache 512 MiB, oldest evicted | placeholder |
 | Attachment import | ≤ 64 MiB per file; ≤ 8 attachments per submission | `invalid` / `LimitExceeded` |
 | Images sent to the model | longest side ≤ 2,000 px, ≤ 3.3 MB encoded (4.5 MB as base64, spec §5) | Kotlin re-encodes smaller; the runtime sends a path line instead |
 | User instructions | 32 KiB (UTF-8) | `invalid` on save; the section cuts at 32 KiB |
@@ -89,7 +90,9 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 | `db:<namespace>` | allow | `pidroid:db` |
 | `model:<provider>` | allow for the configured provider | `pidroid:model` |
 | `surface:write` | allow | `pidroid:surface`, `update_surface_data` |
-| `device:share`, `device:intents.open` | ask | `share`, `open_url` |
+| `device:share` | ask | `share` |
+| `link:<origin>` | **ask (new; owner, 2026-11-27)**; grants Once, 1 h or Always per origin, like `net:` | `open_url` tool, surface `openUrl` (Task 15) |
+| `device:intents.open` | ask | unused in 1d (`link:<origin>` covers http(s); other schemes Later) |
 | `device:notify.post` | allow | `notify` |
 | `net:<origin>` | ask | `web_fetch` |
 | `fs:/resources:read` | **allow (new; owner-approved 2026-11-27, 1d-R6)** | bundled docs, examples, skills and package sources; any other `fs:/resources:*` is denied ("anything not in the table is denied") |
@@ -127,7 +130,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
 These conditions are implied by the spec but untested by the tasks as first drawn. Each now has a test in the task that owns the code.
 
-1. **The model produces an enormous or malformed `render_ui` argument** (a 5 MB Express block, an unclosed `<a2ui>` tag, a pruned component). The call ends with an error result the model can repair; nothing oversized reaches the transcript or the UI. *Task 5: `render_ui_too_large_is_error`, `render_ui_rejects_pruned_component`.*
+1. **The model produces an enormous or malformed `render_ui` argument** (a 5 MB Express block, an unclosed `<a2ui>` tag, a component not in the catalog). The call ends with an error result the model can repair; nothing oversized reaches the transcript or the UI. *Task 5: `render_ui_too_large_is_error`, `render_ui_rejects_unknown_component`.*
 2. **A shared or attached file has a hostile name** (`../../policy/policy.db`, an RTL override, 300 bytes of emoji, empty). It lands inside `/inbox/…` under a safe, bounded name, and never anywhere else. *Task 11: `import_sanitizes_names`.*
 3. **`web_fetch` is redirected to another origin or to a private address.** The tool returns `CapabilityRequired: net:<other origin>` or `SsrfBlocked`, with no silent follow and no approval loop. *Task 8: `redirect_to_other_origin_is_refused`, `private_address_blocked`.*
 4. **A data update that would push a pinned surface over its cap, or that uses a bad JSON Pointer.** It is refused and Home is unchanged. *Task 3: `surface_update_over_cap_refused`, `surface_update_bad_pointer_refused`.*
@@ -248,7 +251,7 @@ export function bind(ext: string): {
 
 ```json
 // core/schema/a2ui/pruned.json — the single list of what PiDroid does not offer the agent
-{ "components": ["Image", "Video", "AudioPlayer", "DateTimeInput"], "functions": ["openUrl"] }
+{ "components": [], "functions": [] }   // emptied by the owner, 2026-11-27; names listed here are removed from the agent's catalog
 ```
 
 ```ts
@@ -288,9 +291,9 @@ export function bind(ext: string): { update(surfaceId: string, path: string, val
     - `surface_update_over_cap_refused` (Review Focus 4): a 200 KiB value on a surface already holding 100 KiB of data rejects `LimitExceeded`; the stored data is byte-identical.
     - `surface_update_bad_pointer_refused` (Review Focus 4): `path` `"t"` (no slash) and `"/"` with an array value reject `invalid`; Home unchanged.
     - `surface_write_denied`: with a capability-wide deny on `surface:write`, `CapabilityDenied`.
-  - `surfaces.rs`: `pin_checks` adds two cases: a `Text` without `text` (catalog schema) and an `Image` component (pruned) are `Invalid`; `old_version_refused` now sets version 1; `pin_keeps_key_and_conversation`.
+  - `surfaces.rs`: `pin_checks` adds two cases: a `Text` without `text` (catalog schema) and a `Chart` component (not in the catalog) are `Invalid`; `old_version_refused` now sets version 1; `pin_keeps_key_and_conversation`.
   - `a2ui.rs` unit tests: `apply_pointer_creates_parents`, `apply_pointer_root_replaces`, `apply_pointer_escapes` (`/a~1b` and `/a~0b`).
-  - `catalog_test.dart` `renderer_matches_pruned_catalog`: read `../core/schema/a2ui/pruned.json` and `../runtime-js/dist/a2ui-catalog.json`; every component in the JSON exists in `pidroidCatalog().components`; every name in `pruned.components` is absent from the JSON and present in the renderer (still a placeholder there); `openUrl` is absent from the JSON's functions.
+  - `catalog_test.dart` `renderer_matches_pruned_catalog`: read `../core/schema/a2ui/pruned.json` and `../runtime-js/dist/a2ui-catalog.json`; every component in the JSON exists in `pidroidCatalog().components`; every name in `pruned.components` is absent from the JSON and present in the renderer; every name in `pruned.functions` is absent from the JSON's functions (both lists are empty now, so this guards the mechanism).
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm run build && cd ../core && cargo test -p pidroid-core --features test-hooks --test pidroid_surface --test surfaces --lib a2ui`, then `cd ../ui && flutter test test/catalog_test.dart`. Expected: FAIL.
 - [ ] **Step 3: Implement it.**
   - `build.mjs` bundles `src/builtins/a2ui/catalog.ts` for Node with esbuild, imports it, and writes `pidroidCatalog().transformedCatalog.toJson()`; the skill in Task 5 uses the same function, so the two cannot drift. It also writes the web_core common-types document the catalog's `$ref`s name, as `dist/a2ui-common-types.json`. `scripts/test.sh` already builds runtime-js before cargo.
@@ -316,9 +319,9 @@ Pi Durable ships no agent-facing docs. This task follows pi-coding-agent 1.6.1 (
 
 - **Packages in `/resources/src/`:**
   - `@earendil-works/pi-durable`, `@earendil-works/pi-ai`, `@earendil-works/pi-schema`, `@earendil-works/chord` and `@earendil-works/pi-codemode`. The built-ins import the first four; codemode is Phase 2.
-  - `@a2ui/agent` and `@a2ui/web_core`: spec §7.7 lets extensions import `@a2ui/agent`, and its types come from `web_core`.
-- **Licenses:** the `@earendil-works` packages ship no LICENSE file; their `package.json` (kept) says MIT. The `@a2ui` ones keep their `LICENSE` (Apache-2.0).
-- **Size, measured 2026-11-27** on the pinned `node_modules` with `.map` files excluded: about 12.7 MB uncompressed. Roughly 4.6 MB of that is `web_core`, 3.5 MB chord, 1.9 MB pi-durable, 1.4 MB pi-ai and 0.9 MB `@a2ui/agent`.
+  - Not `@a2ui/agent` or `@a2ui/web_core` (owner, 2026-11-27): extensions draw UI through the a2ui built-in, `pidroid:surface` and the generated A2UI skill, not the SDK internals.
+- **Licenses:** the `@earendil-works` packages ship no LICENSE file; their `package.json` (kept) says MIT. A package that does ship a `LICENSE*` keeps it.
+- **Size, measured 2026-11-27** on the pinned `node_modules` with `.map` files excluded: about 7.2 MB uncompressed: chord 3.5 MB (with its 14 KB `src/`), pi-durable 1.9 MB, pi-ai 1.4 MB, pi-schema 0.3 MB, pi-codemode 0.2 MB, plus the docs.
 - **Embedding:** native libraries are stored uncompressed in the APK, so Rust embeds one **gzip-compressed tar** (`runtime-js/dist/resources.tar.gz`), not loose files. The bytes come from `include_bytes!`, and the archive is unpacked with the existing `tar` crate plus `flate2` (widely used; 1d-R6).
 
 **Files:**
@@ -381,7 +384,7 @@ export function skillsSection(skills: { name: string; description: string; locat
   - Main documentation: /resources/README.md
   - Additional docs: /resources/docs
   - Examples: /resources/examples (extensions)
-  - Package sources: /resources/src (Pi Durable, pi-ai, pi-schema, chord, pi-codemode, @a2ui/agent, @a2ui/web_core: README, .d.ts types and compiled .js)
+  - Package sources: /resources/src (Pi Durable, pi-ai, pi-schema, chord, pi-codemode: README, .d.ts types and compiled .js)
   - When reading PiDroid docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory
   - When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)
   - Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.
@@ -413,7 +416,7 @@ export function skillsSection(skills: { name: string; description: string; locat
     - `resources_not_exported`: `ExportSummary` lists no `vfs/resources/` entry.
     - `section_text`: the first request's system prompt contains the `docs` section above verbatim.
   - `resources.test.mjs`:
-    - `no_maps_and_licenses_kept`: `dist/resources/` has no `*.map`; each `src/<package>/package.json` exists; `src/@a2ui/agent/LICENSE` exists.
+    - `no_maps_and_licenses_kept`: `dist/resources/` has no `*.map`; each of the five `src/@earendil-works/<package>/package.json` exists; nothing under `src/@a2ui/`.
     - `examples_typecheck`: `tsc --noEmit` over `agent-docs/examples/**` with `modules.d.ts`.
     - `attribution_present`: every adapted `.md` starts with the attribution line.
     - `no_dropped_topics`: no doc mentions `keybindings`, `themes.md`, `tui.md` or `rpc`.
@@ -428,7 +431,7 @@ export function skillsSection(skills: { name: string; description: string; locat
     - record `dist/resources.tar.gz`'s size;
     - record the first-start unpack time on the emulator (`PidroidCore resources unpacked in <ms>` log line).
 
-    Write the three numbers into this plan's Rulings (1d-R6) and the commit message. Expect roughly 3–4 MB compressed. If the APK grows by more than 8 MB, stop and ask the owner before going on.
+    Write the three numbers into this plan's Rulings (1d-R6) and the commit message. Expect roughly 2 MB compressed. If the APK grows by more than 5 MB, stop and ask the owner before going on.
 - [ ] **Step 5: Commit.** Run `git add core runtime-js docs && git commit -m "feat: read-only /resources mount with adapted docs, examples, skills and package sources"`.
 
 ### Task 5: The a2ui built-in: the on-demand `a2ui` skill (Express), `render_ui`, `update_surface_data`, conformance fixtures and the `Intl` revisit
@@ -451,7 +454,7 @@ The A2UI instructions are **not** in the system prompt (owner, 2026-11-27). The 
 
 ```ts
 // builtins/a2ui/skill.ts (run by build.mjs)
-export const CORE_PATCHES: readonly (readonly [from: string, to: string])[];   // exact text below; each `from` must occur exactly once
+export const CORE_PATCHES: readonly (readonly [from: string, to: string])[];   // empty now; each `from` must occur exactly once
 export function skillFiles(): Record<string, string>;   // file name (relative to skills/a2ui/) -> contents
 // builtins/a2ui/catalog.ts, added here:
 export function compileUi(ui: string): { messages: AgentToRendererMessage[]; surfaceIds: string[] };  // Express; throws A2uiError / Error
@@ -486,12 +489,7 @@ export const A2ui: Extension;   // name "a2ui": tools render_ui and update_surfa
   Each render_ui call must create every surface it shows in full; calling it again with the same surfaceId replaces that surface. The user can pin a surface to Home; to refresh a pinned surface's data later, call update_surface_data.
   ```
 
-- **`CORE_PATCHES`** (exact; the Express base rules mention two pruned components):
-
-  | From | To |
-  |---|---|
-  | `Values for date-time inputs (e.g. in DateTimeInput) must strictly use RFC 3339` | `Values for date-time inputs must strictly use RFC 3339` |
-  | `itemTemplate = Image($url)` | `itemTemplate = Text($name)` |
+- **`CORE_PATCHES`** is empty: with nothing pruned, the Express base rules name no missing component. The mechanism stays for any later pruning. A patch is an exact `[from, to]` pair; for example, pruning `Image` again would need `["itemTemplate = Image($url)", "itemTemplate = Text($name)"]`, and pruning `DateTimeInput` would need `["Values for date-time inputs (e.g. in DateTimeInput) must strictly use RFC 3339", "Values for date-time inputs must strictly use RFC 3339"]`.
 
 - **Skills list entry:** `{name: "a2ui", description: <the frontmatter description>, location: "/resources/skills/a2ui/SKILL.md"}`.
 - **`render_ui`** parameters `{ ui: string }`, `replay: "safe"`. It parses with an Express `A2uiRequestProcessor` for the pruned catalog (`parseResponse(ui)`) and keeps only the `a2ui` parts. It errors with `No <a2ui> block found.` when there are none, and with the `A2uiError` message when parsing fails. Serialized details over 64 KiB error with `UI too large: <n> bytes (at most 65536).` The output text is `Shown: <surfaceIds joined by ", ">.` Its tool description says `Show UI. Read the a2ui skill (/resources/skills/a2ui/SKILL.md) before the first call.`
@@ -505,7 +503,8 @@ export const A2ui: Extension;   // name "a2ui": tools render_ui and update_surfa
     - `split_is_lossless`: `components.md` + `functions.md` + `guidelines.md` together equal the catalog skill's content (modulo the joining newlines), and `components.md` mentions `Modal` and the `## PiDroid` note is in `guidelines.md`.
     - `skill_matches_renderer_catalog`: every component name in `components.md`'s signatures (`• Name(`) exists in `dist/a2ui-catalog.json`, and vice versa.
     - `fixtures_compile`: each fixture's `compileUi(ui).messages` deep-equals its `messages` (`UPDATE_FIXTURES=1` rewrites them).
-    - `render_ui_rejects_pruned_component` (Review Focus 1): an `Image` block throws an error whose message names `Image`.
+    - `render_ui_rejects_unknown_component` (Review Focus 1): a block using `Chart(…)` throws an error whose message names `Chart`.
+    - `pruning_mechanism`: `skillFiles()` built with a test pruned list `{components:["Image","DateTimeInput"], functions:["openUrl"]}` and the two example patches above contains none of the three names (whole words).
     - `no_block_is_error`: plain text throws `No <a2ui> block found.`
   - `render_ui.rs` (ScriptedServer):
     - `render_ui_turn`: `anthropic_render_ui.sse` (a `render_ui` call with fixture `text`) then hello; the feed's `Tool` item `render_ui` is done, not an error; its `details_json` holds `messages` and `surfaceIds: ["main"]`.
@@ -626,7 +625,7 @@ export function htmlToText(html: string): string;   // html-to-text's convert(ht
 ```rust
 // device.rs
 pub trait Device: Send + Sync {
-    /// op: "share" {realPath, mime, name} | {text, title?}; "intents.open" {url}; "notify.post" {title, text, conversationId?}
+    /// op: "share" {realPath, mime, name} | {text, title?}; "intents.open" {url} (http(s) only; authorized as link:<origin>, Task 15); "notify.post" {title, text, conversationId?}
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;   // Ok({"shown": "activity" | "notification"})
 }
 pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String>;   // the caps in Global Constraints
@@ -866,8 +865,8 @@ class ToolViewSurface extends StatelessWidget { const ToolViewSurface({super.key
 - **Rows:**
   - A `render_ui` row whose call is the latest for each of its surfaces shows an `InlineSurface` per surface id. An older call shows the line `Replaced below` instead. A `render_ui` error row stays a fallback row.
   - Rows with a view show its `display_name`, its icon and the `renderSummary` line. Their `components` (if any) render in a `ToolViewSurface` inside an `AgentContentFrame`, in place of the collapsed output, which stays under "Details".
-- **Pin:** the **Pin to Home** button sits below the frame, in PiDroid chrome. It calls `pinSurface`, then shows the snackbar `Pinned to Home`. A pruned component (Rust refuses it) shows the error message.
-- **Height cap** (1c carry-over, before actions are forwarded in Task 15): `AgentContentFrame` constrains its child to the cap in Global Constraints and scrolls inside it. The frame's border and the trusted chrome around it stay on screen.
+- **Pin:** the **Pin to Home** button sits below the frame, in PiDroid chrome. It calls `pinSurface`, then shows the snackbar `Pinned to Home`. A component Rust refuses shows the error message.
+- **Height cap** (1c carry-over, before actions are forwarded in Task 16): `AgentContentFrame` constrains its child to the cap in Global Constraints and scrolls inside it. The frame's border and the trusted chrome around it stay on screen.
 
 - [ ] **Step 1: Write the failing tests.**
   - `a2ui_conformance_test.dart`: for each `core/schema/a2ui/fixtures/*.json`, render `messages` in an `InlineSurface`; no `BrokenSurface`; every `expectText` string is found; goldens for `form_action` and `card_icon` (`goldens/fixture_<name>.png`).
@@ -879,7 +878,99 @@ class ToolViewSurface extends StatelessWidget { const ToolViewSurface({super.key
 - [ ] **Step 4: Verify.** Run `cd ui && flutter test && flutter analyze`. Expected: PASS.
 - [ ] **Step 5: Commit.** Run `git add ui && git commit -m "feat: inline render_ui surfaces, tool views, Pin to Home and capped agent boxes"`.
 
-### Task 15: A2UI actions become turns (inline surfaces, Home and tool views)
+### Task 15: Media and links in surfaces: `Image`, `Video`, `AudioPlayer` through Rust, `openUrl` through `link:<origin>`, upstream `DateTimeInput`
+
+Owner decision (2026-11-27): media come back, but Flutter never fetches anything itself.
+
+- **Media sources:** a VFS path (`/files`, `/inbox`, `/resources`, `/shared`, `/workspace`), read by Rust under normal fs grants, or an `http(s)` URL fetched by Rust egress (`net:` grants, SSRF filter, redirects re-checked).
+- **Transport:** Rust stages each source as a file in the app cache, and Flutter shows that local file: `Image.file`, or `VideoPlayerController.file` for video and audio. a2ui_flutter's `Video` and `AudioPlayer` both use its `MediaPlayer`, built on `video_player` (already a dependency through a2ui_flutter). That player only accepts `http(s)` URLs, so PiDroid keeps a copy of it that takes a staged file (Apache-2.0 header kept). No new audio package is needed.
+- **No prompt:** media loading never asks (spec §7.3: "renderer fetches never prompt"). A refused source shows a placeholder naming the origin or path, and the broker's refusal adds the usual `CapabilityRequired` notice. From that notice, 1c's Inbox can grant the capability for 1 hour or always.
+- **`DateTimeInput`** is the upstream component, picker included (owner: a constrained component). *Checked in a2ui_flutter 0.5.0:* `_pick` shows Material's `DatePickerDialog`/`TimePickerDialog` with no agent text (no `helpText`, label or button text is passed). Only the initial date and the min/max range come from the agent. The dialog opens on the root navigator, so it covers the whole screen, trusted chrome included. Accepted per owner (1d-R11).
+- **`openUrl`**, from a surface function call, needs the new capability **`link:<origin>`**: ask by default, with grants Once, 1 h or Always per origin, like `net:`. Only `http` and `https` URLs are accepted. The trusted card shows the exact URL and that it opens in another app. On allow, Rust calls the device provider's `intents.open`, and Kotlin opens the URL with an explicit, safe `ACTION_VIEW` (`CATEGORY_BROWSABLE`, no `FLAG_GRANT_*`, a scheme check, through the background-notification fallback of Task 9).
+- **The device built-in's `open_url` tool** declares `{kind: "link", origin, url}` instead of `device:intents.open`, so both paths share one capability. `device:intents.open` stays in the schema, unused in 1d.
+
+**Files:**
+- Create: `ui/lib/media/{pidroid_image,pidroid_media_player}.dart`, `ui/lib/trusted/link_card.dart`, `core/pidroid-core/src/media.rs`, `core/pidroid-core/tests/media.rs`, `core/pidroid-core/tests/link.rs` (both `[[test]]`, test-hooks), `ui/test/media_test.dart`, `ui/test/link_card_test.dart`
+- Modify:
+  - `core/schema/capabilities.schema.json` (`LinkRequest {kind: "link", origin, url}`, card template `Open {url} in another app`; regenerate the types);
+  - `broker/capability.rs` (`Capability::Link { origin }`, default ask, card fields `origin`, `url`);
+  - `agent.rs` and `app.rs` (`AgentConfig::cache_dir`; 1b already points `TMPDIR` at the app cache, so Android passes `cacheDir` and tests a tempdir);
+  - `device.rs` and `builtins/device/index.ts` (`open_url` declares `link`; `intents.open` accepts `http(s)` only);
+  - `ui/app.rs`, `ui/api/{mod,types}.rs`;
+  - `ui/lib/catalog.dart` (Image, Video, AudioPlayer get the PiDroid builders; the `DateTimeInput` override is removed; `openUrl` is set);
+  - `ui/lib/gateway/*.dart`;
+  - `core/schema/a2ui/pruned.json` (emptied, Task 3);
+  - `builtins/a2ui/catalog.ts` (`PIDROID_NOTES`);
+  - `ui/test/catalog_test.dart`.
+
+**Interfaces:**
+- Produces:
+
+```rust
+// media.rs
+pub enum MediaKind { Image, Video, Audio }
+pub struct StagedMedia { pub path: PathBuf, pub mime: String, pub bytes: u64 }
+/// `src` is an absolute VFS path or an http(s) URL. Authorizes (no call, no lease, never parks), reads or fetches,
+/// checks the type (image/* | video/* | audio/*, by Content-Type or file extension) and the cap, and writes
+/// <cache>/media/<sha256(src)>.<ext>. A staged file younger than 10 min is reused.
+pub async fn stage(agent: &Agent, src: &str, kind: MediaKind) -> Result<StagedMedia, MediaError>;
+pub enum MediaError { Refused(String /* capability */), TooLarge, WrongType(String), Failed(String) }
+// caps (proposal): image 16 MiB, video/audio 64 MiB; at most 4 stages at once; cache ≤ 512 MiB, oldest files evicted
+```
+
+```rust
+// ui/api/types.rs
+pub struct UiMedia { pub path: String, pub mime: String }
+pub struct UiLinkCheck { pub status: String /* "opened" | "ask" | "denied" */, pub token: Option<String>, pub origin: String, pub url: String }
+impl App {
+    pub async fn media(&self, src: &str, kind: MediaKind) -> Result<UiMedia, AppError>;   // Refused -> AppError code "refused", message = the capability
+    pub async fn open_link(&self, url: &str) -> Result<UiLinkCheck, AppError>;            // http(s), ≤ 8 KiB; "ask" returns a token kept 5 min in memory
+    pub async fn answer_link(&self, token: &str, allow: bool, scope: UiScope) -> Result<(), AppError>;
+    // allow: Once opens without a grant; OneHour/Always mint an allow grant on link:<origin> (Target::Any) and open;
+    // deny with OneHour/Always mints a capability-wide deny. Answers are audited like approval answers.
+}
+```
+
+```dart
+class PidroidImage extends StatefulWidget { const PidroidImage({super.key, required this.src, required this.gateway, this.description, this.fit}); }
+// Image.file(..., cacheWidth: min(2048, 2 × the laid-out width)), so an image bomb is never decoded at full size
+class PidroidMediaPlayer extends StatefulWidget { const PidroidMediaPlayer({super.key, required this.src, required this.gateway, required this.kind, this.posterSrc}); }
+class LinkCard extends StatelessWidget { const LinkCard({super.key, required this.check, required this.onAnswer}); }   // in TrustedFrame: origin bold first line, the full URL selectable, "Opens in another app", Once / 1 hour / Always, Open / Don't open
+```
+
+- **Placeholders** (exact): `Not allowed to load media from <origin>. Allow it in the Inbox.`; `<path> is not readable.`; `Too large to show.`; `Can't show this media.`
+- **`PIDROID_NOTES`** gains (exact): `\nImage, Video and AudioPlayer take an https URL or a PiDroid file path (/files/…, /inbox/…, /resources/…, /shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; otherwise a placeholder shows.\nopenUrl asks the user before it opens an http(s) link in another app.`
+
+- [ ] **Step 1: Write the failing tests.**
+  - `media.rs`:
+    - `granted_url_staged`: with an always-grant on the mock origin, `media(url, Image)` returns a file under `<cache>/media/` with the served bytes.
+    - `ungranted_origin_no_egress` (spec §10, "surface image beacons"): with no grant, `media` is `Refused("net:<origin>")`, the mock records **no** request, no approval is created, and one `CapabilityRequired` notice exists.
+    - `vfs_path_staged_with_fs_grants`: `/files/pic.png` is staged; `/shared/t/x.png`, with no tree, is refused.
+    - `private_address_blocked`: a granted hostname resolving to `10.0.0.1` gives `Failed` with `SsrfBlocked`.
+    - `caps_and_types`: a 17 MiB image is `TooLarge`; `text/html` served as an image is `WrongType`.
+    - `cache_evicts_oldest`: with a test cap of 1 MiB, the oldest staged file is removed.
+  - `tests/link.rs` (`[[test]]`, test-hooks, with `RecordingDevice`):
+    - `ask_then_once_opens_without_grant`;
+    - `always_grant_opens_directly_next_time` (the second `open_link` returns `opened`, one device call each);
+    - `non_http_refused` (`intent://…`, `javascript:…` and `file:///…` are `Invalid`, with no device call);
+    - `expired_token_refused`;
+    - `tool_open_url_uses_link` (the `open_url` tool's card shows capability `link:<origin>` and the URL).
+  - `media_test.dart`, with a fake gateway serving a file from the test assets:
+    - `image_from_staged_file`;
+    - `refused_shows_placeholder` (the exact text);
+    - `never_fetches` (the 1c `HttpOverrides` that fails the test on any request stays green with `http` sources);
+    - `video_uses_file_controller` (the player gets a `file` data source).
+  - `link_card_test.dart`:
+    - `card_shows_full_url` (a 2,000-character URL is shown in full, with the origin bold on the first line);
+    - `once_opens` (`openUrl` from a surface `Button` calls `openLink`, and an `ask` answer shows the card inside `TrustedFrame`; **Open** with Once calls `answerLink(token, true, once)`).
+  - `catalog_test.dart` `upstream_date_time_input`: the catalog's `DateTimeInput` builder is upstream's, and tapping it opens a `DatePickerDialog`.
+  - Task 5's `a2ui.test.mjs` `media_rules_in_skill`: `guidelines.md` contains the new `PIDROID_NOTES` lines, and `components.md` lists `Image(`, `Video(`, `AudioPlayer(` and `DateTimeInput(`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test media --test link`, then `cd ../ui && flutter test test/media_test.dart test/link_card_test.dart test/catalog_test.dart`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** Regenerate frb. Rebuild runtime-js so the skill files and `dist/a2ui-catalog.json` include the media components and `openUrl`.
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add core runtime-js ui && git commit -m "feat: media in surfaces through Rust, openUrl behind link:<origin>, upstream DateTimeInput"`.
+
+### Task 16: A2UI actions become turns (inline surfaces, Home and tool views)
 
 **Files:**
 - Modify: `ui/app.rs` (`submit_action`), `ui/api/{mod,types}.rs`, `agent.rs` (`Agent::submit_action`), `harness-adapter.ts` and `entry.ts` (`submitAction`), `ui-feed.ts` (shapes `pidroid.ui-action` entries), `builtins/a2ui/index.ts` (the action input), `ui/lib/home/surface_view.dart`, `ui/lib/conversation/{inline_surface,tool_view}.dart`, `ui/lib/gateway/*.dart`
@@ -911,7 +1002,7 @@ submitAction(conversationId: string, action: { surfaceId: string; name: string; 
 - [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
 - [ ] **Step 5: Commit.** Run `git add core runtime-js ui && git commit -m "feat: A2UI actions from Home, inline surfaces and tool views start turns"`.
 
-### Task 16: Chat in Flutter: the conversation list, attachments in the composer and the composer fixes
+### Task 17: Chat in Flutter: the conversation list, attachments in the composer and the composer fixes
 
 **Files:**
 - Create: `ui/lib/conversation/conversation_list_page.dart`, `ui/test/conversation_list_test.dart`, `ui/test/composer_test.dart`
@@ -960,7 +1051,7 @@ class ConversationListPage extends StatefulWidget { const ConversationListPage({
 - [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
 - [ ] **Step 5: Commit.** Run `git add core ui && git commit -m "feat: conversation list, composer attachments and share-in; no duplicate after a failed turn"`.
 
-### Task 17: Emulator UI test, device checklist and records
+### Task 18: Emulator UI test, device checklist and records
 
 **Files:**
 - Modify: `ui/integration_test/app_test.dart`, `ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt` (scripted `render_ui` and `grep` responses: a request whose body contains `pidroid-render-ui` or `pidroid-grep` with no `tool_result` gets `anthropic_render_ui.sse` or `anthropic_tool_grep.sse`), `ui/android/app/build.gradle.kts` (the two fixtures join the debug assets), `ui/android/README.md` (owner Pixel checklist), this plan's Rulings
@@ -995,25 +1086,40 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R1 (A2UI skill, Express; owner 2026-11-27).**
   - The A2UI instructions are a skill read on demand, not a prompt section.
   - The SDK splits only into `a2ui-core` (`generateCoreSkill`, the overall rules) and one catalog skill (`generateCatalogSkill`). There is no per-component or per-group option, so the build splits the catalog skill along its own `## ` sections into `components.md`, `functions.md` and `guidelines.md`.
-  - Two Express base rules name pruned components and are patched by `CORE_PATCHES`, whose test fails if an SDK upgrade moves the text.
+  - `CORE_PATCHES` holds exact text patches for Express base rules that name pruned components; it is empty while nothing is pruned, and its test fails if an SDK upgrade moves a patched text.
   - *Cost: a UI turn spends one or more `read` calls first.*
 - **1d-R2 (self-contained `render_ui`).** Every call creates its surfaces in full; the latest call per `surfaceId` is shown, and earlier rows say `Replaced below`. Equivalent to the spec's replay in transcript order when calls are self-contained. *Cost: an update resends the whole surface.*
-- **1d-R3 (no media).** `Image`, `Video`, `AudioPlayer` and `DateTimeInput` are pruned from what the agent sees, and `openUrl` too (`core/schema/a2ui/pruned.json`); the renderer keeps its placeholders as a safety net. Egress-backed images (1c "Later plans") are deferred. *Cost: no pictures in surfaces until a later plan.*
+- **1d-R3 (media through Rust; owner 2026-11-27).**
+  - Nothing is pruned.
+  - Media load only through Rust: fs grants for VFS paths, and egress for URLs (`net:` grants, SSRF filter). They are staged as cache files that Flutter plays or shows, and a refusal never prompts.
+  - `openUrl` goes behind `link:<origin>`.
+  - *Cost: a video downloads in full (≤ 64 MiB) before it plays.*
 - **1d-R4 (conversation list in `pidroid:db`; first-line titles).** Meta is display data from the runtime, kept in the conversation-meta namespace; titles come from the first user line, not a model call. *Cost: plainer titles; a model-written title (through `pidroid:model`) is a small follow-up.*
-- **1d-R5 (device minimal).** `share`, `intents.open` and `notify.post` only; agent notifications have no action buttons; background starts become a notification the user taps. *Cost: agent-defined notification actions wait.*
+- **1d-R5 (device minimal).** `share`, `intents.open` (http(s) only, as `link:<origin>`) and `notify.post` only; agent notifications have no action buttons; background starts become a notification the user taps. *Cost: agent-defined notification actions wait.*
 - **1d-R6 (`/resources` mount, `fs:/resources:read` allow; owner-approved).**
   - One read-only mount holds the bundled docs, examples, skills and package sources (`.map` files excluded).
   - It is embedded as a gzip tar, because native libraries are stored uncompressed in the APK, and unpacked only when its digest changes.
-  - Measured 2026-11-27: about 12.7 MB uncompressed; Task 4 records the APK delta and the unpack time here: *(filled by Task 4)*.
+  - Measured 2026-11-27: about 7.2 MB uncompressed; Task 4 records the APK delta and the unpack time here: *(filled by Task 4)*.
   - *Cost: a larger APK and a one-off unpack after each update.*
 - **1d-R7 (no model picker).** v1 has one configured model; the picker arrives with a second model (Phase 3 or the custom-provider follow-up). *Cost: spec §7.6's "visible model picker" waits.*
 - **1d-R8 (height cap, not a label).** Agent boxes are capped at `min(560 dp, 60 %)` with inner scrolling, so a box's border is always on screen before actions are forwarded. *Cost: tall surfaces scroll inside their box.*
 - **1d-R9 (`Intl`).** The en-US polyfill stays; FormatJS only on a concrete failure (owner, 2026-11-26). Task 5 records the audit counts here: *(filled by Task 5)*.
+- **1d-R11 (`DateTimeInput` picker; owner-accepted).** The upstream picker dialogs show no agent text, only agent-chosen dates and a range; they cover the whole screen while open. *Cost: a surface can open a full-screen Material picker over trusted chrome; the user closes it.*
+- **1d-R12 (`link:<origin>`).** One capability for opening links from the `open_url` tool and from surfaces, http(s) only; `device:intents.open` is left unused. *Cost: mailto/tel/geo links wait for a vetted-scheme list.*
 - **1d-R10 (stamp key).** The `{ext, ver}` stamp lives in `details._pidroid`. *Cost: a tool's own `_pidroid` key would be overwritten (none exist).*
 
 ## Owner questions
 
-1. **Pruned components** (1d-R3, pending the owner's follow-up): `Image`, `Video`, `AudioPlayer`, `DateTimeInput` and `openUrl` stay pruned in this plan. Each one re-added is one line in `core/schema/a2ui/pruned.json`; `Image` and the media components would also need the egress-backed media fetch, and `DateTimeInput` a picker that stays inside the agent frame.
+None open. Recorded for a later owner discussion (not 1d):
+
+- **Direct media links in Flutter.** Letting `Video`/`AudioPlayer` (and maybe `Image`) stream `http(s)` URLs themselves would save the download-then-play wait. It would need protections that Rust egress gives today:
+  - the same `net:` grant check before any request, with no prompt;
+  - SSRF protection on the resolved IP, which Flutter's and ExoPlayer's network stacks do not do, so it would need a proxy or a Rust resolver hook;
+  - redirect re-checks per hop;
+  - no cookies or credentials;
+  - audit rows;
+  - size and rate caps;
+  - and a way to keep players from beaconing (a fetch only after a user tap, for example).
 
 ## Later plans
 
