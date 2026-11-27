@@ -1,0 +1,96 @@
+import 'dart:async';
+
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../gateway/gateway.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import '../trusted/approval_card.dart';
+import '../trusted/notice_card.dart';
+
+/// The Inbox: every pending approval as its trusted card, newest first, then the notices.
+class InboxPage extends StatefulWidget {
+  const InboxPage({super.key, required this.gateway});
+
+  final Gateway gateway;
+
+  @override
+  State<InboxPage> createState() => _InboxPageState();
+}
+
+class _InboxPageState extends State<InboxPage> {
+  UiInbox? _inbox;
+  String? _error;
+  StreamSubscription<UiInbox>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.gateway.inbox().listen(
+      (inbox) => setState(() {
+        _inbox = inbox;
+        _error = null;
+      }),
+      onError: (Object e) =>
+          setState(() => _error = e is UiError ? e.message : '$e'),
+    );
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inbox = _inbox;
+    if (_error case final error?) return _Centered(error);
+    if (inbox == null) return const SizedBox.shrink();
+    if (inbox.approvals.isEmpty && inbox.notices.isEmpty) {
+      return const _Centered('Nothing needs you.');
+    }
+    // Rust lists approvals oldest first; the Inbox shows the newest first.
+    final approvals = [...inbox.approvals]
+      ..sort((a, b) => b.createdMs.compareTo(a.createdMs));
+    final gateway = widget.gateway;
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        for (final a in approvals)
+          Padding(
+            key: ValueKey('approval:${a.id}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ApprovalCard(
+              key: ValueKey(a.id),
+              approval: a,
+              onAnswer: (allow, scope) =>
+                  gateway.answerApproval(a.id, allow: allow, scope: scope),
+            ),
+          ),
+        for (final n in inbox.notices)
+          Padding(
+            key: ValueKey('notice:${n.id}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: NoticeCard(notice: n, gateway: gateway),
+          ),
+      ],
+    );
+  }
+}
+
+class _Centered extends StatelessWidget {
+  const _Centered(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Text(text, textAlign: TextAlign.center),
+    ),
+  );
+}

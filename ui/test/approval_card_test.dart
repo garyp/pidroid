@@ -1,0 +1,191 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'chat_fixtures.dart';
+
+typedef Answer = Future<void> Function(bool allow, UiScope scope);
+
+Future<void> pumpCard(
+  WidgetTester tester,
+  UiApproval approval, {
+  Answer? onAnswer,
+  Size size = const Size(400, 700),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: ThemeData(colorSchemeSeed: Colors.indigo),
+      home: Scaffold(
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(12),
+          child: ApprovalCard(
+            approval: approval,
+            onAnswer: onAnswer ?? (_, _) async {},
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Finder inCard(Finder f) =>
+    find.descendant(of: find.byType(ApprovalCard), matching: f);
+
+FilledButton allowButton(WidgetTester tester) =>
+    tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Allow'));
+
+OutlinedButton denyButton(WidgetTester tester) =>
+    tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Deny'));
+
+void main() {
+  testWidgets('card_fields_and_agent_says', (tester) async {
+    await pumpCard(tester, fsApproval());
+    expect(inCard(find.byType(TrustedFrame)), findsOneWidget);
+    expect(inCard(find.text('PiDroid asks')), findsOneWidget);
+    expect(inCard(find.text('Tool: write')), findsOneWidget);
+    expect(inCard(find.text('fs:/files:write')), findsOneWidget);
+    expect(inCard(find.text('/files/notes.md')), findsOneWidget);
+    expect(
+      inCard(find.text('Write to /files/notes.md in your files.')),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('The agent says')), findsOneWidget);
+    expect(
+      inCard(find.text('I am saving the meeting notes you dictated.')),
+      findsOneWidget,
+    );
+    // The agent's text comes after Rust's description.
+    expect(
+      tester.getTopLeft(find.text('The agent says')).dy,
+      greaterThan(
+        tester
+            .getTopLeft(find.text('Write to /files/notes.md in your files.'))
+            .dy,
+      ),
+    );
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/approval_card_fs.png'),
+    );
+  });
+
+  testWidgets('card_shows_full_origin_and_path', (tester) async {
+    final approval = netApproval();
+    await pumpCard(tester, approval, size: const Size(400, 2400));
+    final selectable = inCard(find.byType(SelectableText));
+    expect(selectable, findsNWidgets(approval.fields.length));
+    final widgets = tester.widgetList<SelectableText>(selectable).toList();
+    for (final w in widgets) {
+      expect(w.maxLines, isNull);
+    }
+    // The origin is the first field, bold.
+    expect(widgets.first.data, evilOrigin);
+    expect(widgets.first.style?.fontWeight, FontWeight.bold);
+    final firstDy = tester.getTopLeft(selectable.first).dy;
+    for (final f in selectable.evaluate().skip(1)) {
+      final box = f.renderObject! as RenderBox;
+      expect(box.localToGlobal(Offset.zero).dy, greaterThan(firstDy));
+    }
+    for (final t in tester.widgetList<Text>(inCard(find.byType(Text)))) {
+      expect(t.overflow, isNot(TextOverflow.ellipsis));
+      expect(t.maxLines, isNull);
+    }
+    expect(find.text(longUrl), findsOneWidget);
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/approval_card_net_long.png'),
+    );
+  });
+
+  testWidgets('once_hidden_when_not_allowed', (tester) async {
+    UiScope? answered;
+    await pumpCard(
+      tester,
+      fsApproval(onceAllowed: false),
+      onAnswer: (allow, scope) async => answered = scope,
+    );
+    expect(inCard(find.text('Once')), findsNothing);
+    expect(inCard(find.text('1 hour')), findsOneWidget);
+    expect(inCard(find.text('Always')), findsOneWidget);
+    final seg = tester.widget<SegmentedButton<UiScope>>(
+      find.byType(SegmentedButton<UiScope>),
+    );
+    expect(seg.selected, {UiScope.oneHour});
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(answered, UiScope.oneHour);
+  });
+
+  testWidgets('once_is_default_when_allowed', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    await pumpCard(
+      tester,
+      fsApproval(),
+      onAnswer: (allow, scope) async => answers.add((allow, scope)),
+    );
+    expect(inCard(find.text('Once')), findsOneWidget);
+    await tester.tap(find.text('Always'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.always)]);
+  });
+
+  testWidgets('card_disables_after_answer', (tester) async {
+    final answers = <(bool, UiScope)>[];
+    var pending = Completer<void>();
+    await pumpCard(
+      tester,
+      fsApproval(),
+      onAnswer: (allow, scope) {
+        answers.add((allow, scope));
+        return pending.future;
+      },
+    );
+    await tester.tap(find.text('Allow'));
+    await tester.tap(find.text('Allow'));
+    await tester.pump();
+    expect(answers, [(true, UiScope.once)]);
+    expect(allowButton(tester).onPressed, isNull);
+    expect(denyButton(tester).onPressed, isNull);
+    // Answered elsewhere first: that counts as done.
+    pending.completeError(
+      const UiError(code: 'already_answered', message: 'already answered'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('already answered'), findsNothing);
+    expect(allowButton(tester).onPressed, isNull);
+
+    // Another card: an `invalid` refusal shows its message and re-enables the buttons.
+    pending = Completer<void>();
+    answers.clear();
+    await pumpCard(
+      tester,
+      fsApproval(id: 'apr_2'),
+      onAnswer: (allow, scope) {
+        answers.add((allow, scope));
+        return pending.future;
+      },
+    );
+    await tester.tap(find.text('Allow'));
+    await tester.pump();
+    pending.completeError(
+      const UiError(code: 'invalid', message: 'scope not allowed'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('scope not allowed'), findsOneWidget);
+    expect(allowButton(tester).onPressed, isNotNull);
+    expect(denyButton(tester).onPressed, isNotNull);
+    expect(answers, hasLength(1));
+  });
+}

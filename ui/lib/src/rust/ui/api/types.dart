@@ -255,7 +255,8 @@ class UiGrant {
           expiresMs == other.expiresMs;
 }
 
-/// The Inbox: pending approvals (oldest first) and notices (newest first).
+/// The Inbox: pending approvals (oldest first) and notices (every kind but
+/// `CapabilityRequired` first, then newest first).
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;

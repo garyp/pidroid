@@ -1,0 +1,102 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/conversation/overlay.dart';
+
+import 'chat_fixtures.dart';
+
+void main() {
+  test('slot_updates_running_tool', () {
+    final rows = overlay(
+      conversation([
+        userItem('u1', 'write it'),
+        toolItem('c1', done: false, argsJson: '{"path":"/files/a"}'),
+      ]),
+      live(
+        slots: [slot('c1', status: 'running', output: 'half')],
+      ),
+      [],
+    );
+    expect(rows, hasLength(2));
+    expect(rows[1].item?.key, 'tool:c1');
+    expect(rows[1].slot?.status, 'running');
+    expect(rows[1].slot?.output, 'half');
+  });
+
+  test('slot_without_item_is_a_row', () {
+    final rows = overlay(
+      conversation([userItem('u1', 'go')]),
+      live(
+        slots: [slot('c9', name: 'fetch', status: 'pending')],
+      ),
+      [],
+    );
+    expect(rows, hasLength(2));
+    expect(rows[1].item, isNull);
+    expect(rows[1].slot?.name, 'fetch');
+  });
+
+  test('approval_attaches_by_task_id', () {
+    final approval = fsApproval(taskId: 't1');
+    final other = fsApproval(id: 'apr_2', taskId: 't_elsewhere');
+    final rows = overlay(
+      conversation([toolItem('c1', done: false)]),
+      live(
+        slots: [
+          slot('c1', taskId: 't1', status: 'waiting'),
+          slot('c2', taskId: 't2', status: 'sleeping'),
+        ],
+      ),
+      [approval, other],
+    );
+    expect(rows, hasLength(2));
+    expect(rows[0].approval?.id, approval.id);
+    expect(rows[1].approval, isNull);
+    // A sleeping (parked) call matches by task id too.
+    final parked = overlay(
+      conversation([toolItem('c1', done: false)]),
+      live(
+        slots: [slot('c1', taskId: 't1', status: 'sleeping')],
+      ),
+      [approval],
+    );
+    expect(parked.single.approval?.id, approval.id);
+  });
+
+  test('streaming_is_trailing_row', () {
+    final rows = overlay(
+      conversation([userItem('u1', 'hi')]),
+      live(slots: [slot('c1')], streaming: 'Hel'),
+      [],
+    );
+    expect(rows, hasLength(3));
+    expect(rows.last.streaming, 'Hel');
+    expect(rows.last.item, isNull);
+    expect(rows.last.slot, isNull);
+  });
+
+  test('done_item_ignores_stale_slot', () {
+    final rows = overlay(
+      conversation([toolItem('c1', text: 'final')]),
+      live(
+        slots: [slot('c1', taskId: 't1', status: 'running', output: 'old')],
+      ),
+      [fsApproval(taskId: 't1')],
+    );
+    expect(rows, hasLength(1));
+    expect(rows.single.item?.text, 'final');
+    expect(rows.single.slot, isNull);
+    expect(rows.single.approval, isNull);
+  });
+
+  test('args_summary_one_line', () {
+    expect(argsSummary(null), '');
+    expect(
+      argsSummary('{"path":"/files/notes.md","n":2,"o":{"a":1}}'),
+      'path: /files/notes.md, n: 2, o: {"a":1}',
+    );
+    expect(argsSummary('{"text":"a\\nb"}'), 'text: a b');
+    final long = argsSummary('{"content":"${'x' * 500}"}');
+    expect(long.length, lessThanOrEqualTo(120));
+    expect(long, endsWith('…'));
+    expect(argsSummary('[1, 2]'), '[1, 2]');
+  });
+}

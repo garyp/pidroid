@@ -1,0 +1,155 @@
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import 'trusted_frame.dart';
+
+/// A pending approval as the trusted card (spec §7.3): every text is Rust's, from
+/// `policy.db`'s pending approvals, shown as plain text and never ellipsized. Only the
+/// agent's explanation (`agent_says`) is the agent's, and it sits apart under
+/// "The agent says". Draw it outside every agent-content box.
+class ApprovalCard extends StatefulWidget {
+  const ApprovalCard({
+    super.key,
+    required this.approval,
+    required this.onAnswer,
+  });
+
+  final UiApproval approval;
+
+  /// Answers the approval. A `UiError` with code `already_answered` counts as success.
+  final Future<void> Function(bool allow, UiScope scope) onAnswer;
+
+  @override
+  State<ApprovalCard> createState() => _ApprovalCardState();
+}
+
+class _ApprovalCardState extends State<ApprovalCard> {
+  late UiScope _scope;
+
+  /// An answer is in flight or has been given; both buttons stay disabled.
+  bool _busy = false;
+  String? _error;
+
+  static UiScope _defaultScope(UiApproval a) =>
+      a.onceAllowed ? UiScope.once : UiScope.oneHour;
+
+  @override
+  void initState() {
+    super.initState();
+    _scope = _defaultScope(widget.approval);
+  }
+
+  @override
+  void didUpdateWidget(ApprovalCard old) {
+    super.didUpdateWidget(old);
+    if (old.approval.id != widget.approval.id) {
+      _scope = _defaultScope(widget.approval);
+      _busy = false;
+      _error = null;
+    } else if (!widget.approval.onceAllowed && _scope == UiScope.once) {
+      _scope = UiScope.oneHour;
+    }
+  }
+
+  Future<void> _answer(bool allow) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.onAnswer(allow, _scope);
+      // Answered: the card leaves when the approval leaves the pending list.
+    } on UiError catch (e) {
+      if (e.code == 'already_answered' || !mounted) return;
+      setState(() {
+        _busy = false;
+        _error = e.message;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '$e';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.approval;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final net = a.capability == 'net' || a.capability.startsWith('net:');
+    final label = theme.textTheme.labelMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
+    final body = theme.textTheme.bodyMedium;
+    return TrustedFrame(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Tool: ${a.tool}', style: body),
+          const SizedBox(height: 4),
+          Text(a.capability, style: body?.copyWith(fontFamily: 'monospace')),
+          for (final (i, f) in a.fields.indexed) ...[
+            const SizedBox(height: 8),
+            Text(f.name, style: label),
+            SelectableText(
+              f.value,
+              style: net && i == 0 && f.name == 'origin'
+                  ? body?.copyWith(fontWeight: FontWeight.bold)
+                  : body,
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text(a.description, style: body),
+          if (a.agentSays case final says?) ...[
+            const SizedBox(height: 12),
+            Text('The agent says', style: label),
+            Text(says, style: body),
+          ],
+          const SizedBox(height: 16),
+          SegmentedButton<UiScope>(
+            segments: [
+              if (a.onceAllowed)
+                const ButtonSegment(value: UiScope.once, label: Text('Once')),
+              const ButtonSegment(
+                value: UiScope.oneHour,
+                label: Text('1 hour'),
+              ),
+              const ButtonSegment(value: UiScope.always, label: Text('Always')),
+            ],
+            selected: {_scope},
+            showSelectedIcon: false,
+            onSelectionChanged: _busy
+                ? null
+                : (s) => setState(() => _scope = s.single),
+          ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 8),
+            Text(error, style: body?.copyWith(color: scheme.error)),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              OutlinedButton(
+                onPressed: _busy ? null : () => _answer(false),
+                child: const Text('Deny'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: _busy ? null : () => _answer(true),
+                child: const Text('Allow'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

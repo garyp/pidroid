@@ -208,3 +208,35 @@ fn notices_bounded() {
     assert_eq!(list.len(), MAX_NOTICES);
     assert_eq!(list[0].id, *ids.last().unwrap());
 }
+
+/// Other kinds come before `CapabilityRequired`, then newest first, so a flood of refusals
+/// never pushes a `StorageTerminal` or `BudgetCap` notice out of the bounded read.
+#[test]
+fn notices_keep_other_kinds() {
+    let (_d, s) = store();
+    let terminal = s
+        .add_notice(NoticeKind::StorageTerminal, json!({}))
+        .unwrap();
+    let cap = s.add_notice(NoticeKind::BudgetCap, json!({})).unwrap();
+    let day = "2026-11-27";
+    let refusals: Vec<i64> = (0..MAX_NOTICES + 5)
+        .map(|i| {
+            s.add_notice_once_per_day(
+                NoticeKind::CapabilityRequired,
+                &format!("net:https://h{i}.test"),
+                day,
+                json!({}),
+            )
+            .unwrap()
+            .unwrap()
+        })
+        .collect();
+    let list = s.notices().unwrap();
+    assert_eq!(list.len(), MAX_NOTICES);
+    assert_eq!(list[0].id, cap, "other kinds first, newest first");
+    assert_eq!(list[1].id, terminal);
+    assert_eq!(list[2].id, *refusals.last().unwrap());
+    assert!(list[2..]
+        .iter()
+        .all(|n| n.kind == NoticeKind::CapabilityRequired));
+}

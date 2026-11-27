@@ -7,6 +7,7 @@ import 'package:pidroid/home/surface_view.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'fake_gateway.dart';
 import 'surfaces.dart';
@@ -162,7 +163,10 @@ void main() {
       find.ancestor(of: asks, matching: find.byType(AgentContentFrame)),
       findsOneWidget,
     );
-    // Task 7 adds: no TrustedFrame ancestor.
+    expect(
+      find.ancestor(of: asks, matching: find.byType(TrustedFrame)),
+      findsNothing,
+    );
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(gateway.calls, isEmpty);

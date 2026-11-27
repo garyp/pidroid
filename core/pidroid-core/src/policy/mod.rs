@@ -286,21 +286,29 @@ impl PolicyStore {
         Ok(id)
     }
 
-    /// The newest [`MAX_NOTICES`] undismissed notices, newest first.
+    /// At most [`MAX_NOTICES`] undismissed notices: every kind but `CapabilityRequired` first,
+    /// then newest first, so refusal notices never push a `StorageTerminal` or `BudgetCap`
+    /// notice out of the read.
     pub fn notices(&self) -> Result<Vec<Notice>, PolicyError> {
         let c = self.lock();
         let mut stmt = c.prepare_cached(
             "SELECT id, at_ms, kind, detail_json FROM notices WHERE dismissed = 0 \
-             ORDER BY id DESC LIMIT ?1",
+             ORDER BY kind = ?2, id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([MAX_NOTICES as i64], |r| {
+        let rows = stmt.query_map(
+            params![
+                MAX_NOTICES as i64,
+                NoticeKind::CapabilityRequired.as_str()
+            ],
+            |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
             ))
-        })?;
+            },
+        )?;
         rows.map(|row| {
             let (id, at_ms, kind, detail) = row?;
             Ok(Notice {

@@ -168,7 +168,8 @@ pub struct UiNotice {
     pub capability: Option<String>,
 }
 
-/// The Inbox: pending approvals (oldest first) and notices (newest first).
+/// The Inbox: pending approvals (oldest first) and notices (every kind but
+/// `CapabilityRequired` first, then newest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
     pub approvals: Vec<UiApproval>,

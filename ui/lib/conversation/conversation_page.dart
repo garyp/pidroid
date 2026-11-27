@@ -1,0 +1,224 @@
+import 'dart:async';
+
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../gateway/gateway.dart';
+import '../safe_markdown.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import '../trusted/approval_card.dart';
+import 'overlay.dart';
+import 'tool_row.dart';
+
+/// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
+/// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
+/// under the call's row.
+class ConversationPage extends StatefulWidget {
+  const ConversationPage({super.key, required this.gateway});
+
+  final Gateway gateway;
+
+  @override
+  State<ConversationPage> createState() => _ConversationPageState();
+}
+
+class _ConversationPageState extends State<ConversationPage> {
+  UiConversation? _conv;
+  UiLive _live = const UiLive(busy: false, slots: []);
+  List<UiApproval> _approvals = const [];
+  String? _error;
+  bool _loading = false;
+  final _subs = <StreamSubscription<Object>>[];
+
+  Gateway get _gateway => widget.gateway;
+
+  @override
+  void initState() {
+    super.initState();
+    void failed(Object e) =>
+        setState(() => _error = e is UiError ? e.message : '$e');
+    _subs
+      ..add(
+        _gateway.conversation().listen(
+          (c) => setState(() {
+            _conv = c;
+            _error = null;
+          }),
+          onError: failed,
+        ),
+      )
+      ..add(_gateway.live().listen((l) => setState(() => _live = l)))
+      ..add(
+        _gateway.inbox().listen(
+          (i) => setState(() => _approvals = i.approvals),
+          onError: (Object _) {},
+        ),
+      );
+  }
+
+  @override
+  void dispose() {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadEarlier() async {
+    setState(() => _loading = true);
+    try {
+      await _gateway.loadEarlier();
+    } on UiError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _answer(String id, bool allow, UiScope scope) =>
+      _gateway.answerApproval(id, allow: allow, scope: scope);
+
+  Widget _row(ChatRow row) {
+    if (row.streaming case final text?) {
+      return _Assistant(key: const ValueKey('streaming'), text: text);
+    }
+    final item = row.item;
+    if (item != null && item.kind == UiItemKind.user) {
+      return _UserBubble(key: ValueKey(item.key), text: item.text);
+    }
+    if (item != null && item.kind == UiItemKind.assistant) {
+      return _Assistant(
+        key: ValueKey(item.key),
+        text: item.text,
+        error: item.error,
+      );
+    }
+    final approval = row.approval;
+    return Column(
+      key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ToolRow(row: row),
+        if (approval != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: ApprovalCard(
+              key: ValueKey(approval.id),
+              approval: approval,
+              onAnswer: (allow, scope) => _answer(approval.id, allow, scope),
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final conv = _conv;
+    if (_error case final error?) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: SelectableText(error, textAlign: TextAlign.center),
+        ),
+      );
+    }
+    if (conv == null) return const SizedBox.shrink();
+    final rows = overlay(conv, _live, _approvals);
+    final status = theme.textTheme.bodySmall;
+    final entries = <Widget>[
+      if (conv.canLoadEarlier)
+        Center(
+          key: const ValueKey('earlier'),
+          child: TextButton(
+            onPressed: _loading ? null : _loadEarlier,
+            child: const Text('Load earlier'),
+          ),
+        ),
+      for (final r in rows) _row(r),
+      if (_live.retryAtMs case final at?)
+        Text(
+          key: const ValueKey('retry'),
+          'Retrying at ${DateFormat.Hms().format(DateTime.fromMillisecondsSinceEpoch(at))}',
+          style: status?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      if (_live.failure case final failure?)
+        SelectableText(
+          key: const ValueKey('failure'),
+          'Last run failed: $failure',
+          style: status?.copyWith(color: theme.colorScheme.error),
+        ),
+    ];
+    return ListView.separated(
+      reverse: true,
+      padding: const EdgeInsets.all(12),
+      itemCount: entries.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, i) => entries[entries.length - 1 - i],
+    );
+  }
+}
+
+class _UserBubble extends StatelessWidget {
+  const _UserBubble({super.key, required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: AlignmentDirectional.centerEnd,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: SafeMarkdown(text),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Assistant extends StatelessWidget {
+  const _Assistant({super.key, required this.text, this.error});
+
+  final String text;
+  final String? error;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (text.isNotEmpty) SafeMarkdown(text),
+        if (error case final error?)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: SelectableText(
+              error,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

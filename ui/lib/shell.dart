@@ -8,9 +8,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'composer.dart';
+import 'conversation/conversation_page.dart';
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
 import 'host.dart';
+import 'inbox/inbox_page.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 
@@ -155,12 +157,12 @@ class _PidroidShellState extends State<PidroidShell> {
 
   Widget _page(_Tab tab) => switch (tab) {
     _Tab.home => HomePage(gateway: _gateway),
-    // Task 7: the Inbox and the conversation; Task 8: Settings.
-    _Tab.inbox => const _Placeholder('Inbox'),
+    _Tab.inbox => InboxPage(gateway: _gateway),
     _Tab.chat =>
       _status.status == 'running'
-          ? const _Placeholder('Conversation')
+          ? ConversationPage(gateway: _gateway)
           : _StatusPlaceholder(status: _status),
+    // Task 8: Settings.
     _Tab.settings => const _Placeholder('Settings'),
   };
 

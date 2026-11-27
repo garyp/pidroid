@@ -1,0 +1,132 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/notice_card.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'chat_fixtures.dart';
+import 'fake_gateway.dart';
+
+const _required = UiNotice(
+  id: 7,
+  atMs: 1764200000000,
+  kind: 'CapabilityRequired',
+  title: 'PiDroid needs net:https://x.test',
+  body: 'A tool was refused net:https://x.test.',
+  capability: 'net:https://x.test',
+);
+
+const _cap = UiNotice(
+  id: 8,
+  atMs: 1764200000000,
+  kind: 'BudgetCap',
+  title: 'Daily model budget reached',
+  body: 'Model requests stop until tomorrow.',
+);
+
+Future<void> pumpInbox(
+  WidgetTester tester,
+  FakeGateway gateway,
+  UiInbox inbox,
+) async {
+  tester.view.physicalSize = const Size(800, 2400);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(body: InboxPage(gateway: gateway)),
+    ),
+  );
+  gateway.inboxController.add(inbox);
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('lists_approvals_and_notices', (tester) async {
+    final gateway = FakeGateway();
+    final older = fsApproval(id: 'apr_old');
+    final newer = UiApproval(
+      id: 'apr_new',
+      taskId: 't2',
+      tool: 'fetch',
+      capability: older.capability,
+      fields: older.fields,
+      description: 'Newer request.',
+      createdMs: older.createdMs + 1000,
+      onceAllowed: true,
+    );
+    await pumpInbox(
+      tester,
+      gateway,
+      UiInbox(approvals: [older, newer], notices: [_cap, _required]),
+    );
+    expect(find.byType(ApprovalCard), findsNWidgets(2));
+    expect(
+      tester.getTopLeft(find.text('Tool: fetch')).dy,
+      lessThan(tester.getTopLeft(find.text('Tool: write')).dy),
+      reason: 'newest first',
+    );
+    expect(find.byType(NoticeCard), findsNWidgets(2));
+    expect(find.text(_cap.title), findsOneWidget);
+    expect(find.text(_required.body), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byType(NoticeCard).first).dy,
+      greaterThan(tester.getTopLeft(find.byType(ApprovalCard).last).dy),
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Dismiss').first);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['dismissNotice(8)']);
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow').first);
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.last,
+      'answerApproval(apr_new, allow: true, scope: once)',
+    );
+  });
+
+  testWidgets('notice_grant_buttons', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(approvals: [], notices: [_required, _cap]),
+    );
+    final required = find.widgetWithText(NoticeCard, _required.title);
+    final cap = find.widgetWithText(NoticeCard, _cap.title);
+    // The grant actions are trusted UI; the budget notice has none.
+    expect(
+      find.descendant(of: required, matching: find.byType(TrustedFrame)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: cap, matching: find.text('Always allow')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: cap, matching: find.text('Allow for 1 hour')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: cap, matching: find.text('Dismiss')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Always allow'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['grantFromNotice(7, always)']);
+    await tester.tap(find.text('Allow for 1 hour'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'grantFromNotice(7, oneHour)');
+  });
+
+  testWidgets('empty_inbox_text', (tester) async {
+    await pumpInbox(
+      tester,
+      FakeGateway(),
+      const UiInbox(approvals: [], notices: []),
+    );
+    expect(find.text('Nothing needs you.'), findsOneWidget);
+  });
+}
