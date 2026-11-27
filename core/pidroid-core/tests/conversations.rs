@@ -1,0 +1,517 @@
+//! Multiple conversations (plan 1d Task 10): the conversation list in conversation-meta's
+//! Durable session document, pushed through `ui_conversations`; the feed follows the selected
+//! conversation; submissions go to it; titles and admissions are one commit; park detection
+//! per conversation (F11).
+
+mod common;
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::test_config;
+use pidroid_core::agent::{AgentState, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::runtime::Message;
+use pidroid_core::ui::api::types::{UiConversation, UiConversationMeta, UiItemKind};
+use pidroid_core::waker::RecordingPlatform;
+use serde_json::json;
+use test_support::{ScriptedServer, Step};
+use tokio::sync::{watch, Notify};
+
+const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
+/// The hello fixture's answer.
+const HELLO_TEXT: &str = "Hello there.";
+/// The root conversation's id (Durable's `ROOT_CONVERSATION_ID`).
+const ROOT: &str = "1";
+
+/// A fixture as one `Chunk` per SSE event, then `End`.
+fn script(fixture: &str) -> Vec<Step> {
+    let mut steps: Vec<Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(Step::End);
+    steps
+}
+
+/// Request 0 gets `first`, every later request the hello fixture.
+async fn server(first: Vec<Step>) -> ScriptedServer {
+    ScriptedServer::start(vec![("/v1/messages", vec![first, script(HELLO)])]).await
+}
+
+async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
+}
+
+/// A running app over `dir` with the test key, its model requests going to `server`.
+async fn running(dir: &Path, server: &ScriptedServer, window_min: Option<u32>) -> Arc<App> {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.debug_ui_window_min = window_min;
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// Waits (at most 10 s) until `rx`'s value satisfies `ok`, and returns it.
+async fn until<T: std::fmt::Debug>(
+    what: &str,
+    rx: &mut watch::Receiver<Arc<T>>,
+    ok: impl Fn(&T) -> bool,
+) -> Arc<T> {
+    let res = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|v| ok(v)))
+        .await
+        .map(|r| r.map(|v| v.clone()));
+    match res {
+        Ok(Ok(v)) => v,
+        _ => panic!("{what}: not seen within 10 s; last {:?}", *rx.borrow()),
+    }
+}
+
+fn kinds_texts(c: &UiConversation) -> Vec<(UiItemKind, String)> {
+    c.items.iter().map(|i| (i.kind, i.text.clone())).collect()
+}
+
+fn turn(user: &str) -> Vec<(UiItemKind, String)> {
+    vec![
+        (UiItemKind::User, user.to_owned()),
+        (UiItemKind::Assistant, HELLO_TEXT.to_owned()),
+    ]
+}
+
+fn row<'a>(list: &'a [UiConversationMeta], id: &str) -> Option<&'a UiConversationMeta> {
+    list.iter().find(|r| r.id == id)
+}
+
+async fn transcript_of(app: &App, id: &str) -> Vec<(String, String)> {
+    app.with_agent(async |a| a.transcript_of(Some(id)).await)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn new_conversation_listed_and_titled() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let first = until("root listed", &mut list, |l| l.len() == 1).await;
+    assert_eq!(
+        (first[0].id.as_str(), first[0].title.as_str()),
+        (ROOT, "New conversation")
+    );
+
+    let id = within("new", app.new_conversation()).await.unwrap();
+    assert_ne!(id, ROOT);
+    let out = within("submit", app.submit_text("Plan the trip\nmore")).await;
+    assert_eq!(out.unwrap(), SubmitOutcome::Answered);
+    let l = until("titled", &mut list, |l| {
+        row(l, &id).is_some_and(|r| r.title == "Plan the trip")
+    })
+    .await;
+    assert_eq!(l[0].id, id, "the newest first: {l:?}");
+    assert!(l[0].updated_ms >= l[0].created_ms);
+
+    within("open root", app.open_conversation(ROOT))
+        .await
+        .unwrap();
+    within("submit", app.submit_text("hi")).await.unwrap();
+    let l = until("root titled", &mut list, |l| {
+        row(l, ROOT).is_some_and(|r| r.title == "hi")
+    })
+    .await;
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert_eq!(l[0].id, ROOT, "updated last: {l:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn submit_goes_to_selected() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut conv = app.watch_conversation();
+    within("submit A", app.submit_text("in A")).await.unwrap();
+    until("A's turn", &mut conv, |c| kinds_texts(c) == turn("in A")).await;
+
+    let b = within("new", app.new_conversation()).await.unwrap();
+    let c = until("B empty", &mut conv, |c| c.conversation_id == b).await;
+    assert!(c.items.is_empty(), "{c:?}");
+    within("submit B", app.submit_text("in B")).await.unwrap();
+    until("B's turn", &mut conv, |c| kinds_texts(c) == turn("in B")).await;
+    assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
+
+    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    let c = until("A shown", &mut conv, |c| {
+        c.conversation_id == ROOT && !c.items.is_empty()
+    })
+    .await;
+    assert_eq!(kinds_texts(&c), turn("in A"));
+    within("open B", app.open_conversation(&b)).await.unwrap();
+    let c = until("B shown", &mut conv, |c| {
+        c.conversation_id == b && !c.items.is_empty()
+    })
+    .await;
+    assert_eq!(kinds_texts(&c), turn("in B"));
+
+    let tb = transcript_of(&app, &b).await;
+    assert_eq!(tb[0], ("user".to_string(), "in B".to_string()));
+    let ta = transcript_of(&app, ROOT).await;
+    assert_eq!(ta.len(), 2, "{ta:?}");
+    // Not a listed conversation: refused, nothing changes.
+    let err = within("open", app.open_conversation("999"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    let err = within("open", app.open_conversation("c1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    let c = app.watch_conversation().borrow().clone();
+    assert_eq!(
+        (c.conversation_id.as_str(), kinds_texts(&c)),
+        (b.as_str(), turn("in B"))
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review Focus 5: switching while a turn streams in the old conversation never mixes the two,
+/// and the old turn keeps running.
+#[tokio::test]
+async fn stale_push_after_switch_ignored() {
+    let gate = Arc::new(Notify::new());
+    // The first answer stalls after its first two events (mid-stream) until released.
+    let mut first = script(HELLO);
+    first.insert(2, Step::Gate(gate.clone()));
+    let server = server(first).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut live = app.watch_live();
+    let app2 = app.clone();
+    let turn_a = tokio::spawn(async move { app2.submit_text("in A").await });
+    until("A busy", &mut live, |l| l.busy).await;
+
+    // Every value the conversation shows from here on.
+    let seen: Arc<Mutex<Vec<UiConversation>>> = Arc::default();
+    let mut rx = app.watch_conversation();
+    let rec = seen.clone();
+    let sampler = tokio::spawn(async move {
+        loop {
+            rec.lock().unwrap().push((**rx.borrow_and_update()).clone());
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+    let b = within("new", app.new_conversation()).await.unwrap();
+    gate.notify_one();
+    let out = within("A's turn", turn_a).await.unwrap().unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let ta = transcript_of(&app, ROOT).await;
+    assert_eq!(
+        ta,
+        [
+            ("user".to_string(), "in A".to_string()),
+            ("assistant".to_string(), HELLO_TEXT.to_string())
+        ]
+    );
+    // Room for any push still in flight.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sampler.abort();
+    let seen = std::mem::take(&mut *seen.lock().unwrap());
+    let after: Vec<_> = seen.iter().skip_while(|c| c.conversation_id != b).collect();
+    assert!(!after.is_empty());
+    for c in &after {
+        assert_eq!(c.conversation_id, b, "{c:?}");
+        assert!(
+            c.items.is_empty(),
+            "A's entries shown while B is selected: {c:?}"
+        );
+    }
+    assert!(!app.watch_live().borrow().busy, "A's live state shown in B");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn rename_and_pin() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let b = within("new", app.new_conversation()).await.unwrap();
+    let l = until("B listed", &mut list, |l| l.len() == 2).await;
+    assert_eq!(l[0].id, b);
+    within(
+        "meta",
+        app.set_conversation_meta(ROOT, Some("X".into()), Some(true)),
+    )
+    .await
+    .unwrap();
+    let l = until("X first", &mut list, |l| l[0].title == "X").await;
+    assert_eq!((l[0].id.as_str(), l[0].pinned), (ROOT, true));
+    // A title must be one plain line of 1 to 200 bytes; an unlisted id is refused.
+    for bad in ["", "  ", "a\nb", "a\u{202E}b", &"x".repeat(201)] {
+        let err = app
+            .set_conversation_meta(ROOT, Some(bad.to_string()), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "{bad:?}: {err:?}");
+    }
+    let err = app
+        .set_conversation_meta("999", None, Some(true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    // Unpinned again: the newest first.
+    within("unpin", app.set_conversation_meta(ROOT, None, Some(false)))
+        .await
+        .unwrap();
+    let l = until("unpinned", &mut list, |l| l.iter().all(|r| !r.pinned)).await;
+    assert_eq!(l[0].id, b);
+    assert_eq!(row(&l, ROOT).unwrap().title, "X");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn list_survives_restart() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = running(dir.path(), &server, None).await;
+    let b = within("new", first.new_conversation()).await.unwrap();
+    within("submit", first.submit_text("Trip")).await.unwrap();
+    within(
+        "pin",
+        first.set_conversation_meta(ROOT, Some("Root".into()), Some(true)),
+    )
+    .await
+    .unwrap();
+    let mut list = first.watch_conversations();
+    let before = until("both", &mut list, |l| {
+        l.len() == 2 && l[0].title == "Root" && row(l, &b).is_some_and(|r| r.title == "Trip")
+    })
+    .await;
+    within("shutdown", first.shutdown()).await.unwrap();
+    drop(first);
+
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let after = until("the list", &mut list, |l| !l.is_empty()).await;
+    assert_eq!(*after, *before);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn fork_is_listed_task_owned_is_not() {
+    let server = server(script(TOOL_WRITE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    // The write call parks on its approval: a live task to own a conversation.
+    let out = within("submit", app.submit_text("write it")).await.unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    let call = |export: &'static str| {
+        let app = app.clone();
+        async move {
+            let out = app
+                .with_agent(async |a| a.debug_call("agent", export, "[]").await)
+                .await
+                .unwrap()
+                .unwrap();
+            serde_json::from_str::<String>(&out).unwrap()
+        }
+    };
+    let fork = within("fork", call("debugFork")).await;
+    let owned = within("owned", call("debugCreateTaskOwned")).await;
+    let mut list = app.watch_conversations();
+    let l = until("the fork", &mut list, |l| row(l, &fork).is_some()).await;
+    assert_eq!(row(&l, &fork).unwrap().title, "New conversation");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let l = app.watch_conversations().borrow().clone();
+    assert!(
+        row(&l, &owned).is_none(),
+        "a task-owned conversation is listed: {l:?}"
+    );
+    assert_eq!(l.len(), 2, "{l:?}");
+    // Nor can it be opened.
+    let err = app.open_conversation(&owned).await.unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn meta_and_admission_atomic() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.storage_backoff = [Duration::from_millis(10); 3];
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let b = within("new", app.new_conversation()).await.unwrap();
+    let mut list = app.watch_conversations();
+    until("B listed", &mut list, |l| row(l, &b).is_some()).await;
+    app.with_agent(async |a| a.debug_fail_storage_commits(1))
+        .await
+        .unwrap();
+    let res = within("submit", app.submit_text("Doomed title")).await;
+    assert!(res.is_err(), "{res:?}");
+    // The failure is counted, then storage recovers (a new runtime over the same database).
+    within("recovery", async {
+        loop {
+            let (state, attempts) = app
+                .with_agent(async |a| (a.state(), a.debug_storage_attempts()))
+                .await
+                .unwrap();
+            if attempts >= 1 || state != AgentState::Running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        while app.with_agent(async |a| a.state()).await.unwrap() != AgentState::Running {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+
+    // What storage holds: neither the input nor the title.
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let tb = within("transcript", transcript_of(&app, &b)).await;
+    assert!(tb.is_empty(), "the input was stored: {tb:?}");
+    let mut list = app.watch_conversations();
+    let l = until("the list", &mut list, |l| row(l, &b).is_some()).await;
+    let meta = row(&l, &b).unwrap();
+    assert_eq!(meta.title, "New conversation");
+    assert_eq!(meta.updated_ms, meta.created_ms, "updatedMs was stored");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// F11: a conversation parked on an approval does not make another conversation's turn
+/// report `Parked`.
+#[tokio::test]
+async fn submit_answered_while_other_parked() {
+    let server = server(script(TOOL_WRITE)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let b = within("new", app.new_conversation()).await.unwrap();
+    let out = within("submit B", app.submit_text("write it"))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    assert_eq!(app.pending_approvals().await.unwrap().len(), 1);
+    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    let out = within("submit A", app.submit_text("hello")).await.unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    // B is still parked, and a second input to it queues behind the park.
+    within("open B", app.open_conversation(&b)).await.unwrap();
+    let out = within("submit B again", app.submit_text("and more"))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Parked);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// P18: "Load earlier" pages the selected conversation only.
+#[tokio::test]
+async fn load_earlier_pages_selected() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let first = running(dir.path(), &server, None).await;
+    within("root turn", first.submit_text("root turn"))
+        .await
+        .unwrap();
+    let b = within("new", first.new_conversation()).await.unwrap();
+    for n in 1..=3 {
+        within("submit", first.submit_text(&format!("turn {n}")))
+            .await
+            .unwrap();
+    }
+    within("shutdown", first.shutdown()).await.unwrap();
+    drop(first);
+
+    // At boot the runtime shows the conversation updated last: B.
+    let app = running(dir.path(), &server, Some(2)).await;
+    let mut conv = app.watch_conversation();
+    let c = until("B's window", &mut conv, |c| !c.items.is_empty()).await;
+    assert_eq!(c.conversation_id, b);
+    assert_eq!(kinds_texts(&c), turn("turn 3"));
+    assert!(c.has_earlier);
+    let mut loads = 0;
+    while within("load earlier", app.load_earlier()).await.unwrap() {
+        loads += 1;
+        assert!(loads < 10, "load_earlier never stops");
+    }
+    let c = app.watch_conversation().borrow().clone();
+    assert!(!c.has_earlier);
+    let mut want = turn("turn 1");
+    want.extend(turn("turn 2"));
+    want.extend(turn("turn 3"));
+    assert_eq!(kinds_texts(&c), want);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// F14: a runtime-reported title never carries card-unsafe characters.
+#[tokio::test]
+async fn title_stripped() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let b = within("new", app.new_conversation()).await.unwrap();
+    within("submit", app.submit_text("Hi\u{202E}there\nsecond line"))
+        .await
+        .unwrap();
+    let mut list = app.watch_conversations();
+    until("titled", &mut list, |l| {
+        row(l, &b).is_some_and(|r| r.title == "Hithere")
+    })
+    .await;
+    // Rust strips them too, whatever the runtime sends.
+    let push = json!({"items": [
+        {"id": "1", "title": "a\u{2066}b\r\nc\u{0}", "createdMs": 1, "updatedMs": 2, "pinned": false},
+    ]});
+    app.with_agent(async |a| {
+        a.debug_host_call("ui_conversations", Message::json(push.to_string()))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let l = until("cleaned", &mut list, |l| l.len() == 1).await;
+    assert_eq!(l[0].title, "abc");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_list_refused() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let before = until("root listed", &mut list, |l| l.len() == 1).await;
+    let items: Vec<_> = (1..=501)
+        .map(|i| json!({"id": i.to_string(), "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false}))
+        .collect();
+    let res = app
+        .with_agent(async |a| {
+            a.debug_host_call(
+                "ui_conversations",
+                Message::json(json!({ "items": items }).to_string()),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    let err = res.unwrap_err();
+    assert!(err.starts_with("LimitExceeded:"), "{err}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(*app.watch_conversations().borrow(), before);
+    within("shutdown", app.shutdown()).await.unwrap();
+}

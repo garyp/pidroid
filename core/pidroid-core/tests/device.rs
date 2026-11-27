@@ -153,7 +153,7 @@ async fn notify_tool_passes_its_conversation() {
     let model = model(&[("notify", json!({"title": "Done", "text": "All\nset"}))]).await;
     let (cfg, device) = config(dir.path(), &model);
     let agent = start(cfg).await;
-    let outcome = within("submit", agent.submit("tell me", "r1"))
+    let outcome = within("submit", agent.submit("tell me", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -176,7 +176,7 @@ async fn share_asks_with_args_on_card() {
     let (cfg, device) = config(dir.path(), &model);
     let agent = start(cfg).await;
     std::fs::write(dir.path().join("vfs/files/a.txt"), "hello").unwrap();
-    let outcome = within("submit", agent.submit("share it", "r1"))
+    let outcome = within("submit", agent.submit("share it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);

@@ -146,7 +146,7 @@ async fn tool_details(agent: &Agent) -> Vec<Value> {
 async fn answered(agent: &Agent, n: usize, max: Duration) -> Vec<String> {
     for i in 0..n {
         let started = Instant::now();
-        let outcome = within("submit", agent.submit("fetch", &format!("r{i}")))
+        let outcome = within("submit", agent.submit("fetch", &format!("r{i}"), None))
             .await
             .unwrap();
         assert_eq!(outcome, SubmitOutcome::Answered, "call {i}");
@@ -179,7 +179,7 @@ async fn fetch_after_approval() {
     )])
     .await;
     let agent = start(config(dir.path(), &model, &pages)).await;
-    let outcome = within("submit", agent.submit("fetch it", "r1"))
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -296,7 +296,7 @@ async fn same_origin_redirect_after_once() {
     ])
     .await;
     let agent = start(config(dir.path(), &model, &pages)).await;
-    let outcome = within("submit", agent.submit("fetch it", "r1"))
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);

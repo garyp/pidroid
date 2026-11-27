@@ -33,6 +33,31 @@ Stream<UiInbox> watchInbox() => RustLib.instance.api.crateUiApiWatchInbox();
 Stream<List<UiSurface>> watchHome() =>
     RustLib.instance.api.crateUiApiWatchHome();
 
+/// The conversation list (pinned first, then the most recently updated), then each change.
+/// Titles are untrusted plain text.
+Stream<List<UiConversationMeta>> watchConversations() =>
+    RustLib.instance.api.crateUiApiWatchConversations();
+
+/// Creates a conversation and opens it; returns its id.
+Future<String> newConversation() =>
+    RustLib.instance.api.crateUiApiNewConversation();
+
+/// Shows conversation `id` (the feed and the composer follow it). `invalid`: not listed.
+Future<void> openConversation({required String id}) =>
+    RustLib.instance.api.crateUiApiOpenConversation(id: id);
+
+/// Renames and/or pins conversation `id`. `invalid`: not listed, or a title that is empty,
+/// over 200 bytes or not one plain line.
+Future<void> setConversationMeta({
+  required String id,
+  String? title,
+  bool? pinned,
+}) => RustLib.instance.api.crateUiApiSetConversationMeta(
+  id: id,
+  title: title,
+  pinned: pinned,
+);
+
 /// Loads a page of earlier entries; `false` when nothing was added.
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 

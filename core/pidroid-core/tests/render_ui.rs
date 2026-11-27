@@ -230,7 +230,7 @@ async fn render_ui_result(ui: &str) -> String {
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("show it", "r1"))
+    let outcome = within("submit", agent.submit("show it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -287,7 +287,9 @@ async fn skill_listed_not_inlined() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     let requests = server.requests();
     let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
     let mut texts = vec![];

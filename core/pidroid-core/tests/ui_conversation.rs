@@ -212,7 +212,7 @@ async fn oversized_push_refused() {
     let entries: Vec<_> = (0..201)
         .map(|i| json!({"id": format!("x{i}"), "role": "user", "text": "spam"}))
         .collect();
-    let push = json!({"before": null, "entries": entries, "live": {"busy": false, "slots": []}});
+    let push = json!({"conversationId": "1", "before": null, "entries": entries, "live": {"busy": false, "slots": []}});
     let res = app
         .with_agent(async |a| {
             a.debug_host_call("ui_conversation", Message::json(push.to_string()))
@@ -241,8 +241,8 @@ async fn live_only_push_keeps_window() {
         {"id": "900001", "role": "user", "text": "injected 1"},
         {"id": "900002", "role": "assistant", "text": "injected 2", "toolCalls": []},
     ]);
-    let window = json!({"before": null, "entries": entries, "live": {"busy": true, "slots": []}});
-    let live = json!({"before": null, "live": {"busy": false, "slots": []}});
+    let window = json!({"conversationId": "1", "before": null, "entries": entries, "live": {"busy": true, "slots": []}});
+    let live = json!({"conversationId": "1", "before": null, "live": {"busy": false, "slots": []}});
     app.with_agent(async |a| {
         for push in [&window, &live] {
             a.debug_host_call("ui_conversation", Message::json(push.to_string()))

@@ -91,7 +91,9 @@ async fn telemetry_spans_stored() {
     let agent = within("start", Agent::start(fast_config(dir.path(), &server)))
         .await
         .unwrap();
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     within("close", agent.close()).await.unwrap();
     let db = rusqlite::Connection::open(dir.path().join("db/telemetry.db")).unwrap();
     let n: i64 = db
@@ -133,7 +135,7 @@ async fn storage_recovers() {
             "a boot does not reset it"
         );
     }
-    let next = within("submit", agent.submit("hello again", "ok")).await;
+    let next = within("submit", agent.submit("hello again", "ok", None)).await;
     assert_eq!(next.unwrap(), SubmitOutcome::Answered);
     assert_eq!(agent.state(), AgentState::Running);
     assert_eq!(
@@ -159,7 +161,7 @@ async fn storage_recovers() {
 /// submit does not await its report), then waits for the agent to be `Running` again or
 /// `Terminal`, and returns that state.
 async fn fail_once(agent: &Agent, n: usize) -> AgentState {
-    let res = within("submit", agent.submit("hello", &format!("r{n}"))).await;
+    let res = within("submit", agent.submit("hello", &format!("r{n}"), None)).await;
     assert!(res.is_err(), "submit with failing storage: {res:?}");
     within("failure counted", async {
         while usize::from(agent.debug_storage_attempts()) < n
@@ -215,7 +217,7 @@ async fn storage_terminal() {
         .filter(|n| n.kind == NoticeKind::StorageTerminal)
         .collect();
     assert_eq!(terminal.len(), 1, "{terminal:?}");
-    let res = agent.submit("hello", "after").await;
+    let res = agent.submit("hello", "after", None).await;
     assert!(matches!(res, Err(AgentError::Terminal(_))), "{res:?}");
     within("close", agent.close()).await.unwrap();
 
@@ -232,7 +234,7 @@ async fn storage_terminal() {
         .collect();
     assert_eq!(notices.len(), 1, "the notice stays until dismissed");
     assert_eq!(
-        within("submit", agent.submit("hello", "fresh"))
+        within("submit", agent.submit("hello", "fresh", None))
             .await
             .unwrap(),
         SubmitOutcome::Answered
@@ -250,7 +252,7 @@ async fn failed_recovery_boots_reach_terminal() {
         .await
         .unwrap();
     agent.debug_fail_storage_commits_always(u32::MAX);
-    let res = within("submit", agent.submit("hello", "r1")).await;
+    let res = within("submit", agent.submit("hello", "r1", None)).await;
     assert!(res.is_err(), "submit with failing storage: {res:?}");
     let state = until_state(&agent, "terminal", |s| matches!(s, AgentState::Terminal(_))).await;
     assert!(matches!(state, AgentState::Terminal(_)), "{state:?}");
@@ -262,7 +264,7 @@ async fn failed_recovery_boots_reach_terminal() {
         .filter(|n| n.kind == NoticeKind::StorageTerminal)
         .collect();
     assert_eq!(terminal.len(), 1, "{terminal:?}");
-    let res = agent.submit("hello", "after").await;
+    let res = agent.submit("hello", "after", None).await;
     assert!(matches!(res, Err(AgentError::Terminal(_))), "{res:?}");
     within("close", agent.close()).await.unwrap();
 }

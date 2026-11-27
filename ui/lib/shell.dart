@@ -138,8 +138,8 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 
   /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell);
-  /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat, and
-  /// only selects a conversation (Task 10 opens conversation `<id>`; an unknown one is ignored);
+  /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat on
+  /// conversation `<id>` (only a selection; an unknown one is ignored);
   /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
   /// passphrase prompt for that target.
   void _route(String? route) {
@@ -152,6 +152,8 @@ class _PidroidShellState extends State<PidroidShell> {
       if (!_conversationId.hasMatch(id)) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
       setState(() => _tab = _Tab.chat);
+      // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
+      _gateway.openConversation(id).catchError((Object _) {});
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
       if (target.isEmpty) return;

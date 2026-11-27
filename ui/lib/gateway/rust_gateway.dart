@@ -16,6 +16,19 @@ class RustGateway implements Gateway {
   Stream<UiConversation> conversation() => api.watchConversation();
 
   @override
+  Stream<List<UiConversationMeta>> conversations() => api.watchConversations();
+
+  @override
+  Future<String> newConversation() => api.newConversation();
+
+  @override
+  Future<void> openConversation(String id) => api.openConversation(id: id);
+
+  @override
+  Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
+      api.setConversationMeta(id: id, title: title, pinned: pinned);
+
+  @override
   Stream<UiLive> live() => api.watchLive();
 
   @override

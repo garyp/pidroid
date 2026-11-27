@@ -29,6 +29,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<List<UiConversationMeta>>
+  dco_decode_StreamSink_list_ui_conversation_meta_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<List<UiSurface>> dco_decode_StreamSink_list_ui_surface_Sse(
     dynamic raw,
   );
@@ -52,6 +56,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool dco_decode_bool(dynamic raw);
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
 
   @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
@@ -87,6 +94,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> dco_decode_list_ui_audit(dynamic raw);
 
   @protected
+  List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
+
+  @protected
   List<UiField> dco_decode_list_ui_field(dynamic raw);
 
   @protected
@@ -111,6 +121,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
 
   @protected
@@ -133,6 +146,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversation dco_decode_ui_conversation(dynamic raw);
+
+  @protected
+  UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw);
 
   @protected
   UiError dco_decode_ui_error(dynamic raw);
@@ -189,6 +205,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
 
   @protected
+  RustStreamSink<List<UiConversationMeta>>
+  sse_decode_StreamSink_list_ui_conversation_meta_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<List<UiSurface>> sse_decode_StreamSink_list_ui_surface_Sse(
     SseDeserializer deserializer,
   );
@@ -218,6 +240,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   double sse_decode_box_autoadd_f_64(SseDeserializer deserializer);
@@ -255,6 +280,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> sse_decode_list_ui_audit(SseDeserializer deserializer);
 
   @protected
+  List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiField> sse_decode_list_ui_field(SseDeserializer deserializer);
 
   @protected
@@ -277,6 +307,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
 
   @protected
   double? sse_decode_opt_box_autoadd_f_64(SseDeserializer deserializer);
@@ -303,6 +336,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
+
+  @protected
+  UiConversationMeta sse_decode_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
@@ -362,6 +400,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_list_ui_conversation_meta_Sse(
+    RustStreamSink<List<UiConversationMeta>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_list_ui_surface_Sse(
     RustStreamSink<List<UiSurface>> self,
     SseSerializer serializer,
@@ -396,6 +440,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_f_64(double self, SseSerializer serializer);
@@ -446,6 +493,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_audit(List<UiAudit> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_conversation_meta(
+    List<UiConversationMeta> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_field(List<UiField> self, SseSerializer serializer);
 
   @protected
@@ -471,6 +524,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_f_64(double? self, SseSerializer serializer);
@@ -502,6 +558,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_conversation(
     UiConversation self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_conversation_meta(
+    UiConversationMeta self,
     SseSerializer serializer,
   );
 

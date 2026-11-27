@@ -23,6 +23,8 @@ pub enum Step {
     Header(&'static str, String),
     Chunk(Vec<u8>),
     Sleep(Duration),
+    /// Waits until the `Notify` is notified (`notify_one` before the wait counts), then goes on.
+    Gate(Arc<tokio::sync::Notify>),
     Redirect(u16, String),
     End,
 }
@@ -191,6 +193,7 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
         .map(|s| match s {
             Step::Chunk(b) => Step::Chunk(b.clone()),
             Step::Sleep(d) => Step::Sleep(*d),
+            Step::Gate(n) => Step::Gate(n.clone()),
             _ => Step::End,
         })
         .collect();
@@ -203,6 +206,7 @@ async fn handle(sh: Arc<Shared>, req: Request<Incoming>) -> Result<Response<Chan
                     }
                 }
                 Step::Sleep(d) => tokio::time::sleep(d).await,
+                Step::Gate(n) => n.notified().await,
                 _ => return,
             }
         }

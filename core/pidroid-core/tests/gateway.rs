@@ -128,9 +128,13 @@ async fn request_cap() {
         .budget()
         .set_limits(limits(Some(2), Some(1 << 30)))
         .unwrap();
-    within("turn 1", agent.submit("hello", "r1")).await.unwrap();
-    within("turn 2", agent.submit("hello", "r2")).await.unwrap();
-    let err = within("turn 3", agent.submit("hello", "r3"))
+    within("turn 1", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    within("turn 2", agent.submit("hello", "r2", None))
+        .await
+        .unwrap();
+    let err = within("turn 3", agent.submit("hello", "r3", None))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("BudgetExceeded"), "{err}");
@@ -170,7 +174,9 @@ async fn cap_crossed_mid_stream() {
         .budget()
         .set_limits(limits(Some(1_000), Some(1_500)))
         .unwrap();
-    within("turn 1", agent.submit("hello", "r1")).await.unwrap();
+    within("turn 1", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     let after = agent.budget().status();
     assert!(after.bytes > 1_500, "{}", after.bytes);
     assert_eq!(
@@ -181,7 +187,7 @@ async fn cap_crossed_mid_stream() {
         2,
         "turn 1 completed"
     );
-    let err = within("turn 2", agent.submit("hello", "r2"))
+    let err = within("turn 2", agent.submit("hello", "r2", None))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("BudgetExceeded"), "{err}");
@@ -302,7 +308,9 @@ async fn usage_reported() {
     let server = server(1).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    within("turn", agent.submit("hello", "r1")).await.unwrap();
+    within("turn", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     let usage = within("usage", agent.usage()).await.unwrap();
     assert!(
         usage["models"]["anthropic/claude-haiku-5-5"].is_object(),

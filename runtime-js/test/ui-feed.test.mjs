@@ -18,7 +18,7 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
 });
-const { shapeEntries, shapeLive, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
+const { shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
 
 const KIB = 1024;
 
@@ -151,4 +151,24 @@ test("bounds_calls_slots_and_ids", () => {
   assert.equal(a.truncatedBytes, MAX_TOOL_CALLS * (1000 - MAX_UI_ID));
   const tools = Array.from({ length: 100 }, (_, i) => ({ callId: `c${i}`, name: "read", status: "running" }));
   assert.equal(shapeLive({ tools }).slots.length, MAX_SLOTS);
+});
+
+// F11 (plan 1d Task 10): a conversation is parked from its own `pi.live`, never from the Harness-wide wake.
+test("is_parked_cases", () => {
+  const run = { taskId: 7 };
+  const slot = status => ({ callId: `c-${status}`, name: "write", status });
+  // A gate-parked call (`sleeping`) with no generation: parked; `waiting` too.
+  assert.equal(isParked({ run, tools: [slot("sleeping")] }), true);
+  assert.equal(isParked({ run, tools: [slot("waiting"), slot("done")] }), true);
+  // A running or pending slot can still go on.
+  assert.equal(isParked({ run, tools: [slot("sleeping"), slot("running")] }), false);
+  assert.equal(isParked({ run, tools: [slot("sleeping"), slot("pending")] }), false);
+  // A live generation (streaming, or waiting to retry) is not a park.
+  assert.equal(isParked({ run, generation: { taskId: 8 }, tools: [slot("sleeping")] }), false);
+  // No run: idle, not parked.
+  assert.equal(isParked({ tools: [slot("sleeping")] }), false);
+  assert.equal(isParked(undefined), false);
+  // A run with nothing parked (between rounds) is not parked.
+  assert.equal(isParked({ run, tools: [] }), false);
+  assert.equal(isParked({ run, tools: [slot("done")] }), false);
 });

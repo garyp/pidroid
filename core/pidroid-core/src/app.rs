@@ -322,9 +322,16 @@ impl App {
         Ok(self.status())
     }
 
+    /// Submits `text` to the conversation shown ([`App::selected_conversation`], or the one
+    /// [`App::open_conversation`] asked for; root before any push) and waits until it is
+    /// answered or that conversation parks.
     pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
+        let target = self.submit_target();
         let slot = self.agent.read().await;
-        Ok(self.running(&slot)?.submit(text, request_id).await?)
+        Ok(self
+            .running(&slot)?
+            .submit(text, request_id, target.as_deref())
+            .await?)
     }
 
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
@@ -514,7 +521,9 @@ impl App {
         let status = match started {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
-                self.feed.forward(agent.ui_window());
+                self.feed
+                    .forward(agent.ui_window(), self.feed.next_generation());
+                self.feed.forward_list(agent.watch_conversations());
                 inbox_changes = Some((
                     agent.broker_changes(),
                     agent.notice_changes(),

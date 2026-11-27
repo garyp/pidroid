@@ -15,6 +15,8 @@ class FakeGateway implements Gateway {
     sync: true,
   );
   final liveController = StreamController<UiLive>.broadcast(sync: true);
+  final conversationsController =
+      StreamController<List<UiConversationMeta>>.broadcast(sync: true);
   final inboxController = StreamController<UiInbox>.broadcast(sync: true);
   final homeController = StreamController<List<UiSurface>>.broadcast(
     sync: true,
@@ -35,6 +37,7 @@ class FakeGateway implements Gateway {
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
   String nextInstructions = '';
+  String nextConversationId = '2';
 
   /// When set, every Future method throws it.
   UiError? failWith;
@@ -73,6 +76,22 @@ class FakeGateway implements Gateway {
 
   @override
   Stream<UiConversation> conversation() => conversationController.stream;
+
+  @override
+  Stream<List<UiConversationMeta>> conversations() =>
+      conversationsController.stream;
+
+  @override
+  Future<String> newConversation() =>
+      _call('newConversation', nextConversationId);
+
+  @override
+  Future<void> openConversation(String id) =>
+      _call('openConversation($id)', null);
+
+  @override
+  Future<void> setConversationMeta(String id, {String? title, bool? pinned}) =>
+      _call('setConversationMeta($id, title: $title, pinned: $pinned)', null);
 
   @override
   Stream<UiLive> live() => liveController.stream;

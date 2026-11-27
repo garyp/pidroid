@@ -1,5 +1,6 @@
-// The conversation feed for the Flutter UI (plan 1c Task 3): the root conversation's structural view (`watch`), shaped
-// into compact entries and live state and pushed to Rust through `ui_conversation`. Rust caps, merges and assembles
+// The conversation feed for the Flutter UI (plan 1c Task 3): the selected conversation's structural view (`watch`),
+// shaped into compact entries and live state and pushed to Rust through `ui_conversation`, each push naming its
+// conversation (plan 1d Task 10). Rust caps, merges and assembles
 // it; it is the authority for every cap. The caps are applied here too (ruling R1), before anything is serialized, so a
 // megabyte tool output is not stringified again on every push.
 import type { Conversation, ConversationView, ConversationWatch, ConversationWindow, Cursor, EntryId, EntryRecord, LiveState } from "@earendil-works/pi-durable";
@@ -211,6 +212,22 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
   return out;
 }
 
+/**
+ * Whether a conversation's run is parked (F11, plan 1d Task 10): its `pi.live` has a run, no generation and no tool
+ * slot `pending` or `running`, and at least one slot `sleeping` or `waiting` (pi-durable `dist/harness/live.d.ts`: a
+ * parked slot; a call parked at its `beforeTool` gate is `sleeping`, README "Gates before a tool runs"). Nothing in it
+ * can go on until a signal (an approval answer) or its sleep comes due.
+ */
+export function isParked(live: Readonly<LiveState> | undefined): boolean {
+  if (live?.run === undefined || live.generation !== undefined) return false;
+  let parked = false;
+  for (const s of live.tools ?? []) {
+    if (s.status === "pending" || s.status === "running") return false;
+    if (s.status === "sleeping" || s.status === "waiting") parked = true;
+  }
+  return parked;
+}
+
 const MESSAGE_KINDS = new Set([USER, ASSISTANT, TOOL_RESULT]);
 
 /** Whether `e` shapes to a feed entry. */
@@ -261,17 +278,25 @@ export async function entriesBeforeIn(
   return { entries: found.slice(0, limit).reverse(), more };
 }
 
-/** The running feed: its watch, stopped by `stopUiFeed`. */
-let feed: ConversationWatch | undefined;
+/** The running feed: its conversation and watch, stopped by `stopUiFeed`. */
+let feed: { conversation: Conversation; watch: ConversationWatch } | undefined;
+
+/** The conversation the feed shows, if any. */
+export function feedConversation(): Conversation | undefined {
+  return feed?.conversation;
+}
 
 /**
- * Starts pushing `conversation`'s view to Rust: `entries` only when the window's shaped entry ids changed since the last
+ * Starts pushing `conversation`'s view to Rust (stopping the feed of any other conversation first), each push carrying
+ * its `conversationId`: `entries` only when the window's shaped entry ids changed since the last
  * push, `live` every time, then a pause of `UI_PUSH_MS`. `window`: Durable's default (newest 50, at most 100) unless
  * given.
  */
 export async function startUiFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
+  await stopUiFeed();
   const watch = await conversation.watch(BACKGROUND_CONTEXT, window);
-  feed = watch;
+  feed = { conversation, watch };
+  const conversationId = String(conversation.id);
   // Shaped entries by id: entries never change once committed, so each is shaped (and capped) once.
   let cache = new Map<EntryId, FeedEntry | null>();
   let lastIds: string | undefined;
@@ -292,7 +317,7 @@ export async function startUiFeed(conversation: Conversation, window?: Conversat
       const changed = ids !== lastIds;
       if (changed) before = view.before === undefined ? null : await messageAtOrBefore(conversation, view.before);
       const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
-      await hostCall("ui_conversation", { before, ...(changed ? { entries } : {}), live });
+      await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
       if (changed) lastIds = ids;
     } catch {
       // Rust refused, or the runtime is closing: the next commit pushes again.
@@ -311,9 +336,9 @@ export async function startUiFeed(conversation: Conversation, window?: Conversat
   });
 }
 
-/** Stops the feed's watch, if any. */
+/** Stops the feed's watch, if any: no push follows. */
 export async function stopUiFeed(): Promise<void> {
-  const watch = feed;
+  const running = feed;
   feed = undefined;
-  if (watch) await watch.stop();
+  if (running) await running.watch.stop();
 }

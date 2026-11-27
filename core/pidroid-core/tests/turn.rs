@@ -58,7 +58,9 @@ async fn turn_completes() {
         .unwrap();
     let booted = t0.elapsed();
     let t1 = Instant::now();
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     eprintln!("boot {booted:?}, turn {:?}", t1.elapsed());
 
     let transcript = within("transcript", agent.transcript()).await.unwrap();
@@ -86,10 +88,10 @@ async fn submit_idempotent() {
     let agent = within("start", Agent::start(config(dir.path(), &server)))
         .await
         .unwrap();
-    within("submit 1", agent.submit("hello", "r1"))
+    within("submit 1", agent.submit("hello", "r1", None))
         .await
         .unwrap();
-    within("submit 2", agent.submit("hello", "r1"))
+    within("submit 2", agent.submit("hello", "r1", None))
         .await
         .unwrap();
 
@@ -183,7 +185,7 @@ async fn restart_count_after_drop_mid_turn() {
     );
     assert_eq!(agent.restart_count().await.unwrap(), 0);
     let a = agent.clone();
-    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
     within("model request", async {
         while server.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -241,7 +243,7 @@ async fn runtime_restart_counts() {
             .unwrap(),
     );
     let a = agent.clone();
-    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
     within("model request", async {
         while server.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -327,7 +329,7 @@ async fn restart_survives_cancelled_caller() {
     cfg.runtime_factory = factory.clone();
     let agent = Arc::new(within("start", Agent::start(cfg)).await.unwrap());
     let a = agent.clone();
-    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
     within("model request", async {
         while server.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -376,7 +378,9 @@ async fn boot_from_source_and_bytecode_agree() {
         let mut cfg = config(dir.path(), &server);
         cfg.debug_boot_from_source = from_source;
         let agent = within("start", Agent::start(cfg)).await.unwrap();
-        within("submit", agent.submit("hello", "r1")).await.unwrap();
+        within("submit", agent.submit("hello", "r1", None))
+            .await
+            .unwrap();
         transcripts.push(within("transcript", agent.transcript()).await.unwrap());
         within("close", agent.close()).await.unwrap();
     }

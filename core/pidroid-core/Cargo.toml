@@ -210,3 +210,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "device"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "conversations"
+required-features = ["test-hooks"]

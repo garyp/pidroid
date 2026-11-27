@@ -1,14 +1,17 @@
-// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation on the configured
-// provider (v1: Anthropic), working in the VFS (`/workspace`) with the `approvals`, `fs-tools`,
-// `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch` and `device` built-ins (installed with `installBuiltin`, which stamps
-// their tool results).
+// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation and any number of other
+// ownerless conversations on the configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
+// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device` and
+// `conversation-meta` built-ins (installed with `installBuiltin`, which stamps their tool results). The UI feed
+// follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
+// document (plan 1d Task 10).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
-// within the grace window means nothing can run until a signal (an approval answer) arrives: the turn is parked.
-import { AssistantEntry, Harness, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
-import type { Conversation, Cursor, EntryRecord, HarnessSettings, Report, UsageState, Wake } from "@earendil-works/pi-durable";
+// within the grace window means nothing in the whole Harness can run until a signal arrives (`resume`). Whether one
+// submission's turn is parked is read from its own conversation's `pi.live` instead (`isParked`, F11).
+import { AssistantEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, LiveState, Report, UsageState, Wake } from "@earendil-works/pi-durable";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
@@ -28,6 +31,16 @@ import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
 import { Device } from "./builtins/device/index.ts";
+import {
+  ConversationMetaExtension,
+  ConversationsDoc,
+  conversationCreated,
+  newest,
+  setMeta,
+  touch,
+  unwatchConversations,
+  watchConversations,
+} from "./builtins/conversation-meta/index.ts";
 import { installBuiltin } from "./builtins/install.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
@@ -38,8 +51,9 @@ import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
+import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { bindHarness } from "./approvals.ts";
-import { entriesBeforeIn, startUiFeed, stopUiFeed } from "./ui-feed.ts";
+import { entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
 /**
@@ -58,12 +72,21 @@ export type BootConfig = {
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
+  /**
+   * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent or gone: the
+   * most recently updated listed conversation, or root.
+   */
+  conversationId?: string;
 };
 export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
 let root: Conversation | undefined;
+/** What every ownerless conversation is created with: the root conversation's model and working directory. */
+let agentOptions: AgentChange | undefined;
+/** The UI feed's window (test-only bounds; Durable's default otherwise). */
+let feedWindow: ConversationWindow | undefined;
 /** Span store in `telemetry.db` (spec §7.11); closed after the Harness in `close()`. */
 let telemetry: { store: SqliteTelemetry; db: SqliteDatabase } | undefined;
 /** The settings the Harness was opened with (read by `settingsForTest`). */
@@ -87,7 +110,8 @@ let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 /** Called with every `onWake` value, after the timer is armed. */
 const wakeListeners = new Set<(wake: Wake) => void>();
 
-function isParked(wake: Wake): boolean {
+/** Whether nothing in the Harness can run before a signal or a sleep past the grace window (`resume`). */
+function harnessParked(wake: Wake): boolean {
   return !wake.active && (wake.at === undefined || wake.at - Date.now() > GRACE_MS);
 }
 
@@ -115,7 +139,7 @@ function nextPark(): { promise: Promise<Wake>; cancel: () => void } {
   let listener: (wake: Wake) => void = () => {};
   const promise = new Promise<Wake>(resolve => {
     listener = wake => {
-      if (!isParked(wake)) return;
+      if (!harnessParked(wake)) return;
       wakeListeners.delete(listener);
       resolve(wake);
     };
@@ -157,6 +181,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   installBuiltin(registry, "fs-search", fsSearchPkg.version, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg.version, WebFetch);
   installBuiltin(registry, "device", devicePkg.version, Device);
+  installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
@@ -168,7 +193,7 @@ export async function boot(cfg: BootConfig): Promise<void> {
   try {
     h = await Harness.open(
       storage,
-      { models, registry, env: vfsEnv, settings: s, telemetry: tel, onReport, onWake },
+      { models, registry, env: vfsEnv, settings: s, telemetry: tel, onReport, onWake, conversationCreated },
       BACKGROUND_CONTEXT,
     );
   } catch (e) {
@@ -181,21 +206,111 @@ export async function boot(cfg: BootConfig): Promise<void> {
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
-  root = await h.root(BACKGROUND_CONTEXT, {
-    agent: { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: cfg.cwd ?? "/workspace" },
-  });
-  harness = h;
-  bindHarness(h);
-  await startUiFeed(
-    root,
-    cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin },
+  try {
+    // No migration (CLAUDE.md): a Harness whose root predates the conversation list is refused.
+    const existing = await h.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    if (existing && (await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT)) === undefined) {
+      throw new Error(
+        "the agent's storage has no conversation list (an older layout); there is no migration before release, so delete the data directory and start again",
+      );
+    }
+    agentOptions = { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: cfg.cwd ?? "/workspace" };
+    root = await h.root(BACKGROUND_CONTEXT, { agent: agentOptions });
+    harness = h;
+    bindHarness(h);
+    feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
+    await watchConversations(h);
+    // Rust's selection (a restarted runtime) wins; else the conversation updated last.
+    const kept = cfg.conversationId === undefined ? undefined : await h.conversation(conversationIdOf(cfg.conversationId), BACKGROUND_CONTEXT);
+    const last = newest(await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT));
+    const selected = kept ?? (last === undefined ? undefined : await h.conversation(conversationIdOf(last), BACKGROUND_CONTEXT)) ?? root;
+    await startUiFeed(selected, feedWindow);
+  } catch (e) {
+    await stopUiFeed().catch(() => {});
+    await unwatchConversations().catch(() => {});
+    harness = undefined;
+    root = undefined;
+    bindHarness(undefined);
+    armWakeTimer(undefined);
+    telemetry = undefined;
+    settings = undefined;
+    await h.close(BACKGROUND_CONTEXT).catch(() => {});
+    await tel.close().catch(() => {});
+    await telDb.close().catch(() => {});
+    throw e;
+  }
+}
+
+/** Longest decimal conversation id (a Durable id: a safe integer). */
+const MAX_ID_DIGITS = 16;
+
+/** Conversation id `id` (decimal, as Rust and the UI carry it); throws `BadHandle: …` for anything else. */
+function conversationIdOf(id: string): ConversationId {
+  const n = Number(id);
+  if (typeof id !== "string" || id.length > MAX_ID_DIGITS || !/^[0-9]+$/.test(id) || !Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`BadHandle: bad conversation id ${JSON.stringify(String(id).slice(0, 64))}`);
+  }
+  return n as ConversationId;
+}
+
+/**
+ * Listed conversation `id` (default: root). Throws `NotFound: …` when it is not listed (task-owned conversations
+ * never are), `BadHandle: …` for a malformed id.
+ */
+async function conversationFor(id?: string): Promise<Conversation> {
+  const { harness, root } = booted();
+  if (id === undefined) return root;
+  const cid = conversationIdOf(id);
+  const list = await harness.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
+  const listed = list?.items.some(it => it.id === String(cid)) === true;
+  const conversation = listed ? await harness.conversation(cid, BACKGROUND_CONTEXT) : undefined;
+  if (!conversation) throw new Error(`NotFound: no conversation ${JSON.stringify(id)}`);
+  return conversation;
+}
+
+/** A new ownerless conversation with the root conversation's agent options, listed by `conversationCreated`; its id. */
+export async function createConversation(): Promise<string> {
+  const { harness } = booted();
+  const c = await harness.createConversation(
+    { ownership: { kind: "ownerless" }, ...(agentOptions ? { agent: agentOptions } : {}) },
+    BACKGROUND_CONTEXT,
+  );
+  return String(c.id);
+}
+
+/** Makes the UI feed show listed conversation `id` (its pushes carry that id). Unknown id: `NotFound: …`. */
+export async function selectConversation(id: string): Promise<void> {
+  const conversation = await conversationFor(id);
+  await startUiFeed(conversation, feedWindow);
+}
+
+/** Renames and/or pins listed conversation `id`. Unknown id: `NotFound: …`. */
+export async function setConversationMeta(id: string, patch: { title?: string; pinned?: boolean }): Promise<void> {
+  const { harness } = booted();
+  const cid = String(conversationIdOf(id));
+  const p = patch ?? {};
+  await harness.commit(
+    tx =>
+      setMeta(tx, cid, {
+        ...(typeof p.title === "string" ? { title: p.title } : {}),
+        ...(typeof p.pinned === "boolean" ? { pinned: p.pinned } : {}),
+      }),
+    BACKGROUND_CONTEXT,
   );
 }
 
-/** The UI's "Load earlier": the `limit` newest feed entries before entry `id`, oldest first, and whether more exist. */
-export async function entriesBefore(id: string, limit: number): Promise<{ entries: FeedEntry[]; more: boolean }> {
+/**
+ * The UI's "Load earlier": the `limit` newest feed entries of conversation `conversationId` (default: the one the feed
+ * shows) before entry `id`, oldest first, and whether more exist.
+ */
+export async function entriesBefore(
+  id: string,
+  limit: number,
+  conversationId?: string,
+): Promise<{ entries: FeedEntry[]; more: boolean }> {
   const { root } = booted();
-  return entriesBeforeIn(root, id, limit);
+  const conversation = conversationId === undefined ? (feedConversation() ?? root) : await conversationFor(conversationId);
+  return entriesBeforeIn(conversation, id, limit);
 }
 
 /**
@@ -212,39 +327,63 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
   return undefined;
 }
 
+/** Most attachments per submission (Task 11 adds them). */
+const MAX_ATTACHMENTS = 0;
+
 /**
- * Submits user input (idempotent per `requestId`): `answered` once it settles, `parked` at the first park reported
- * after it was admitted while it is still unsettled. An unanswered submission throws `Unanswered: …`.
- * Input admitted behind a parked turn queues in Durable's inbox and changes no `Wake`, so `onWake` would never report
- * that park: the current `wake()` is checked first. It is synchronous, and an idle Harness that admits input already
- * reports `active`, so only input left behind a park is reported `parked` here. A resubmitted `requestId` that has
- * already settled leaves an idle Harness idle, which is no park: its outcome is reported instead.
+ * Submits user input to listed conversation `conversationId` (default: root), idempotent per `requestId` there:
+ * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
+ * the submission is unsettled. An unanswered submission throws `Unanswered: …`; an unknown conversation `NotFound: …`.
+ *
+ * The admission and the list's title and `updatedMs` are one commit (`Conversation.admit`, pi-durable README "Busy
+ * Conversations", example 34): both are stored or neither is. Input admitted behind a parked run queues in Durable's
+ * inbox and changes nothing the watch would report, so the conversation's live state right after the commit is checked
+ * first; a resubmitted `requestId` that has already settled reports its outcome instead.
  */
-export async function submit(text: string, requestId: string): Promise<SubmitOutcome> {
-  const { harness, root } = booted();
-  const submission = await root.submit({ type: "input", content: text, requestId }, BACKGROUND_CONTEXT);
-  if (isParked(harness.wake())) {
-    const { status } = await submission.status(BACKGROUND_CONTEXT);
-    if (status !== "done" && status !== "unanswered") return { status: "parked" };
-  }
-  // Admitted: only reports from now on count.
-  const park = nextPark();
+export async function submit(
+  text: string,
+  requestId: string,
+  conversationId?: string,
+  attachments?: string[],
+): Promise<SubmitOutcome> {
+  const { harness } = booted();
+  if (typeof text !== "string") throw new Error("invalid: text must be a string");
+  if ((attachments?.length ?? 0) > MAX_ATTACHMENTS) throw new Error("invalid: attachments are not supported yet");
+  const conversation = await conversationFor(conversationId ?? undefined);
+  const id = await harness.commit(async tx => {
+    // Documents may be written before and after the admission; table writes may not come before it.
+    await touch(tx, String(conversation.id), text);
+    return conversation.admit(tx, { type: "input", content: text, requestId });
+  }, BACKGROUND_CONTEXT);
+  const submission = await harness.submission(id, BACKGROUND_CONTEXT);
+  if (!submission) throw new Error(`Unanswered: submission ${String(id)} is gone`);
+  const live = await harness.watchDoc(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
   // Cancelled once parked, so the wait does not linger.
   const wait = withCancel(BACKGROUND_CONTEXT);
   try {
-    const outcome = await Promise.race([
-      submission.wait(wait.context).then(settled => ({ settled })),
-      park.promise.then(() => ({ parked: true as const })),
-    ]);
+    let parked: () => void = () => {};
+    const park = new Promise<{ parked: true }>(resolve => {
+      parked = () => resolve({ parked: true });
+    });
+    if (live) {
+      if (isParked(live.value as Readonly<LiveState>)) {
+        const { status } = await submission.status(BACKGROUND_CONTEXT);
+        if (status !== "done" && status !== "unanswered") return { status: "parked" };
+      }
+      live.start(async call => {
+        if (call.kind === "value" && isParked(call.value as Readonly<LiveState>)) parked();
+      });
+    }
+    const outcome = await Promise.race([submission.wait(wait.context).then(settled => ({ settled })), park]);
     if ("parked" in outcome) return { status: "parked" };
     if (outcome.settled.status === "unanswered") {
-      const cause = outcome.settled.reason === "model_error" ? await lastModelError(root) : undefined;
+      const cause = outcome.settled.reason === "model_error" ? await lastModelError(conversation) : undefined;
       throw new Error(`Unanswered: ${outcome.settled.reason}${cause ? `: ${cause}` : ""}`);
     }
     return { status: "answered" };
   } finally {
-    park.cancel();
     wait.cancel();
+    await live?.stop().catch(() => {});
   }
 }
 
@@ -256,7 +395,7 @@ export async function resume(): Promise<Wake> {
   const { harness } = booted();
   harness.resume();
   const now = harness.wake();
-  if (isParked(now)) return now;
+  if (harnessParked(now)) return now;
   const park = nextPark();
   try {
     return await park.promise;
@@ -275,12 +414,13 @@ function textOf(entry: EntryRecord): string {
     .join("");
 }
 
-export async function transcript(): Promise<TranscriptLine[]> {
-  const { root } = booted();
+/** `(role, text)` of each user entry and each answered assistant entry of conversation `conversationId` (default: root). */
+export async function transcript(conversationId?: string): Promise<TranscriptLine[]> {
+  const conversation = await conversationFor(conversationId ?? undefined);
   const out: TranscriptLine[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await root.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
       if (UserEntry.is(e)) {
         out.push({ role: "user", text: textOf(e) });
@@ -295,13 +435,13 @@ export async function transcript(): Promise<TranscriptLine[]> {
   return out;
 }
 
-/** Test-only: the text of every tool result in the root conversation, oldest first. */
-export async function debugToolResults(): Promise<string[]> {
-  const { root } = booted();
+/** Test-only: the text of every tool result in conversation `conversationId` (default: root), oldest first. */
+export async function debugToolResults(conversationId?: string): Promise<string[]> {
+  const conversation = await conversationFor(conversationId ?? undefined);
   const out: string[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await root.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
       if (!ToolResultEntry.is(e)) continue;
       for (const m of e.model ?? []) {
@@ -329,6 +469,33 @@ export async function debugToolDetails(): Promise<unknown[]> {
     cursor = page.next;
   } while (cursor);
   return out;
+}
+
+/**
+ * Test-only: forks listed conversation `conversationId` (default: root) at its newest entry, ownerless; the fork is
+ * listed by `conversationCreated`. Returns its id.
+ */
+export async function debugFork(conversationId?: string): Promise<string> {
+  const conversation = await conversationFor(conversationId ?? undefined);
+  const page = await conversation.entries({ order: "descending" }, 1, undefined, BACKGROUND_CONTEXT);
+  const at = page.items[0]?.id;
+  if (at === undefined) throw new Error("invalid: nothing to fork");
+  const fork = await conversation.fork(at, { ownership: { kind: "ownerless" } }, BACKGROUND_CONTEXT);
+  return String(fork.id);
+}
+
+/**
+ * Test-only: creates a conversation owned by a live task (a tool call parked on an approval, say), through a raw
+ * `tx.createConversation()` as a tool creating a subagent would; `conversationCreated` leaves it out of the list.
+ * Returns its id.
+ */
+export async function debugCreateTaskOwned(): Promise<string> {
+  const { harness } = booted();
+  const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+  const taskId = tasks[0]?.record.id;
+  if (taskId === undefined) throw new Error("invalid: no live task");
+  const record = await harness.commit(tx => tx.createConversation({ ownership: { kind: "task", taskId } }), BACKGROUND_CONTEXT);
+  return String(record.id);
 }
 
 /** Test-only: aborts the root conversation's work, as a user cancelling the turn. */
@@ -382,9 +549,12 @@ export async function close(): Promise<void> {
     await new Promise<never>(() => {});
   }
   await stopUiFeed().catch(() => {});
+  await unwatchConversations().catch(() => {});
   const h = harness;
   harness = undefined;
   root = undefined;
+  agentOptions = undefined;
+  feedWindow = undefined;
   bindHarness(undefined);
   armWakeTimer(undefined);
   const tel = telemetry;

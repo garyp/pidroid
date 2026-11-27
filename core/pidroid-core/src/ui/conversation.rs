@@ -1,5 +1,6 @@
-//! The conversation feed (plan 1c Task 3): the runtime pushes its view of the root
-//! conversation through host function `ui_conversation` (`runtime-js/src/ui-feed.ts`). Rust
+//! The conversation feed (plan 1c Task 3): the runtime pushes its view of the selected
+//! conversation through host function `ui_conversation` (`runtime-js/src/ui-feed.ts`), each push
+//! naming its conversation (plan 1d Task 10). Rust
 //! parses it strictly, caps every field (the authority; the runtime caps first too, ruling R1),
 //! merges the window into the entries it holds ([`ConvHolder`]) and assembles the items the UI
 //! shows, tool calls joined to their results.
@@ -17,7 +18,10 @@ use crate::host_args::{self, lenient};
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-use crate::ui::api::types::{UiConversation, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall};
+use crate::broker::capability::card_unsafe;
+use crate::ui::api::types::{
+    UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall,
+};
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
 pub const MAX_UI_TEXT: usize = 256 * 1024;
@@ -47,6 +51,12 @@ pub const MAX_TOOL_CALLS: usize = 128;
 pub const MAX_UI_ID: usize = 256;
 /// Most digits of an entry id (a Durable entry id: a safe integer in decimal).
 const MAX_ENTRY_ID_DIGITS: usize = 16;
+/// Most rows of one `ui_conversations` push; more is refused `LimitExceeded`.
+pub const MAX_CONVERSATIONS: usize = 500;
+/// Longest conversation title, in UTF-8 bytes; longer ones are cut at a character boundary.
+pub const MAX_TITLE_BYTES: usize = 200;
+/// A title that is empty once cleaned.
+pub const DEFAULT_TITLE: &str = "New conversation";
 
 /// A tool call of an assistant entry.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -132,6 +142,9 @@ pub struct FeedLive {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiPush {
+    /// The conversation the push shows (a decimal Durable conversation id).
+    #[serde(rename = "conversationId")]
+    pub conversation_id: String,
     /// The newest message entry before the window; `None` when the window starts the
     /// conversation.
     pub before: Option<String>,
@@ -178,6 +191,12 @@ impl UiPush {
             }
         }
         let mut push: Self = host_args::parse(&v).map_err(bad)?;
+        if !valid_entry_id(&push.conversation_id) {
+            return Err(format!(
+                "BadHandle: conversation id {:?} is not a decimal conversation id",
+                cut_for_error(&push.conversation_id)
+            ));
+        }
         if let Some(before) = &push.before {
             check_entry_id(before)?;
         }
@@ -203,6 +222,93 @@ impl FeedPage {
         }
         Ok(page)
     }
+}
+
+/// One row of a `ui_conversations` push.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConversationRow {
+    id: String,
+    title: String,
+    created_ms: i64,
+    updated_ms: i64,
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationsPush {
+    items: Vec<ConversationRow>,
+}
+
+/// `s`'s first 64 characters, for an error text.
+fn cut_for_error(s: &str) -> String {
+    s.chars().take(64).collect()
+}
+
+/// A runtime-reported title as the UI may show it (F14): card-unsafe characters (controls, line
+/// breaks, bidi and other format characters, line and paragraph separators) removed, trimmed,
+/// cut to [`MAX_TITLE_BYTES`] at a character boundary; [`DEFAULT_TITLE`] when nothing is left.
+pub(crate) fn clean_title(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars().filter(|c| !card_unsafe(*c)) {
+        if out.len() + c.len_utf8() > MAX_TITLE_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    let t = out.trim();
+    if t.is_empty() {
+        DEFAULT_TITLE.to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// Parses `ui_conversations` arguments `{items: [{id, title, createdMs, updatedMs, pinned}]}`:
+/// unknown fields are refused, more than [`MAX_CONVERSATIONS`] rows is `LimitExceeded` (counted
+/// before anything is deserialized), a malformed id is `BadHandle`, titles are cleaned
+/// ([`clean_title`]) and a repeated id keeps its first row. Sorted pinned first, then the most
+/// recently updated (then the newest id).
+pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>, String> {
+    let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversations arguments: {e}");
+    let v: Value = serde_json::from_str(json).map_err(bad)?;
+    if let Some(n) = v["items"].as_array().map(Vec::len) {
+        if n > MAX_CONVERSATIONS {
+            return Err(format!(
+                "LimitExceeded: {n} conversations; one push carries at most {MAX_CONVERSATIONS}"
+            ));
+        }
+    }
+    let push: ConversationsPush = host_args::parse(&v).map_err(bad)?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(push.items.len());
+    for row in push.items {
+        if !valid_entry_id(&row.id) {
+            return Err(format!(
+                "BadHandle: conversation id {:?} is not a decimal conversation id",
+                cut_for_error(&row.id)
+            ));
+        }
+        if !seen.insert(row.id.clone()) {
+            continue;
+        }
+        out.push(UiConversationMeta {
+            title: clean_title(&row.title),
+            id: row.id,
+            created_ms: row.created_ms,
+            updated_ms: row.updated_ms,
+            pinned: row.pinned,
+        });
+    }
+    let num = |id: &str| id.parse::<u64>().unwrap_or(0);
+    out.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then(b.updated_ms.cmp(&a.updated_ms))
+            .then(num(&b.id).cmp(&num(&a.id)))
+    });
+    Ok(out)
 }
 
 /// Refuses more than [`MAX_PUSH_ENTRIES`] entries in `v["entries"]`, or more than
@@ -495,6 +601,14 @@ pub(crate) struct ConvHolder {
 }
 
 impl ConvHolder {
+    /// Drops every held entry (another conversation is shown); the revision keeps growing.
+    pub fn clear(&mut self) {
+        *self = Self {
+            rev: self.rev + 1,
+            ..Self::default()
+        };
+    }
+
     /// Merges a pushed window (`before`: the newest message entry before it). Returns whether
     /// the items changed.
     ///
@@ -801,6 +915,8 @@ impl ConvHolder {
             items,
             has_earlier: start > 0 || self.has_earlier,
             can_load_earlier: start > 0 || self.can_load_earlier(),
+            // Set by the feed, which knows the conversation.
+            conversation_id: String::new(),
         }
     }
 }
@@ -1089,6 +1205,7 @@ mod tests {
         let details = json!({"blob": "x".repeat(100 * KIB)});
         let details_len = details.to_string().len();
         let push = json!({
+            "conversationId": "1",
             "before": null,
             "entries": [
                 {"id": "1", "role": "assistant", "text": "", "toolCalls": [
@@ -1133,16 +1250,19 @@ mod tests {
 
     #[test]
     fn parse_is_strict() {
-        let ok = json!({"before": "3", "live": {"busy": false, "slots": []}});
+        let ok = json!({"conversationId": "1", "before": "3", "live": {"busy": false, "slots": []}});
         let p = UiPush::parse(&ok.to_string()).unwrap();
         assert_eq!(p.before.as_deref(), Some("3"));
         assert!(p.entries.is_none());
         for bad in [
-            json!({"before": null, "live": {"busy": false, "slots": []}, "extra": 1}),
-            json!({"before": null, "live": {"busy": false, "slots": [], "x": 1}}),
-            json!({"before": null, "entries": [{"id": "1", "role": "system", "text": ""}], "live": {"busy": false, "slots": []}}),
-            json!({"before": null, "entries": [{"id": "1", "role": "user", "text": "", "x": 1}], "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "1", "before": null, "live": {"busy": false, "slots": []}, "extra": 1}),
+            json!({"conversationId": "1", "before": null, "live": {"busy": false, "slots": [], "x": 1}}),
+            json!({"conversationId": "1", "before": null, "entries": [{"id": "1", "role": "system", "text": ""}], "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "1", "before": null, "entries": [{"id": "1", "role": "user", "text": "", "x": 1}], "live": {"busy": false, "slots": []}}),
             json!([null, null, {"busy": false, "slots": []}]),
+            json!({"before": null, "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "c1", "before": null, "live": {"busy": false, "slots": []}}),
+            json!({"conversationId": "", "before": null, "live": {"busy": false, "slots": []}}),
         ] {
             let e = UiPush::parse(&bad.to_string()).unwrap_err();
             assert!(e.starts_with("BadHandle:"), "{e}");
@@ -1151,7 +1271,7 @@ mod tests {
             .map(|i| json!({"id": i.to_string(), "role": "user", "text": "t"}))
             .collect();
         let e = UiPush::parse(
-            &json!({"before": null, "entries": many, "live": {"busy": false, "slots": []}})
+            &json!({"conversationId": "1", "before": null, "entries": many, "live": {"busy": false, "slots": []}})
                 .to_string(),
         )
         .unwrap_err();
@@ -1168,7 +1288,7 @@ mod tests {
             .map(|i| json!({"callId": format!("c{i}"), "name": "read", "status": "running"}))
             .collect();
         let e = UiPush::parse(
-            &json!({"before": null, "live": {"busy": true, "slots": slots}}).to_string(),
+            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": slots}}).to_string(),
         )
         .unwrap_err();
         assert!(e.starts_with("LimitExceeded:"), "{e}");
@@ -1177,7 +1297,7 @@ mod tests {
             .collect();
         let entry = json!({"id": "1", "role": "assistant", "text": "", "toolCalls": calls});
         let e = UiPush::parse(
-            &json!({"before": null, "entries": [entry], "live": live_json()}).to_string(),
+            &json!({"conversationId": "1", "before": null, "entries": [entry], "live": live_json()}).to_string(),
         )
         .unwrap_err();
         assert!(e.starts_with("LimitExceeded:"), "{e}");
@@ -1186,6 +1306,7 @@ mod tests {
 
         let long = "n".repeat(1000);
         let push = json!({
+            "conversationId": "1",
             "before": null,
             "entries": [{"id": "1", "role": "assistant", "text": "", "toolCalls": [{"id": long, "name": long}]}],
             "live": {"busy": true, "slots": [{"callId": long, "taskId": long, "name": long, "status": long}]},
@@ -1216,6 +1337,7 @@ mod tests {
     #[test]
     fn runtime_truncated_bytes_clamped() {
         let push = json!({
+            "conversationId": "1",
             "before": null,
             "entries": [{"id": "1", "role": "user", "text": "x".repeat(MAX_UI_TEXT + 10), "truncatedBytes": u64::MAX}],
             "live": {"busy": false, "slots": [{"callId": "c", "name": "n", "status": "s",
@@ -1246,14 +1368,14 @@ mod tests {
             "12345678901234567",
             "9007199254740992",
         ] {
-            let push = json!({"before": null, "entries": [{"id": bad, "role": "user", "text": "t"}], "live": live_json()});
+            let push = json!({"conversationId": "1", "before": null, "entries": [{"id": bad, "role": "user", "text": "t"}], "live": live_json()});
             let e = UiPush::parse(&push.to_string()).unwrap_err();
             assert!(e.starts_with("BadHandle:"), "{bad:?}: {e}");
             assert!(!valid_entry_id(bad), "{bad:?}");
         }
         assert!(valid_entry_id("0") && valid_entry_id("9007199254740991"));
         // `before` names an entry too.
-        let push = json!({"before": "x".repeat(10_000), "live": live_json()});
+        let push = json!({"conversationId": "1", "before": "x".repeat(10_000), "live": live_json()});
         let e = UiPush::parse(&push.to_string()).unwrap_err();
         assert!(e.starts_with("BadHandle:"), "{e}");
         let e = FeedPage::parse(
@@ -1376,5 +1498,46 @@ mod tests {
         assert!(huge.held_bytes() > MAX_SNAPSHOT_BYTES);
         h.merge_window(None, vec![huge]);
         assert_eq!(h.snapshot().items.len(), 1 + MAX_TOOL_CALLS);
+    }
+
+    fn row(id: &str, title: &str, updated: i64, pinned: bool) -> Value {
+        json!({"id": id, "title": title, "createdMs": 1, "updatedMs": updated, "pinned": pinned})
+    }
+
+    #[test]
+    fn conversations_sorted_and_cleaned() {
+        let push = json!({"items": [
+            row("1", "Root", 10, false),
+            row("2", "Hi\u{202E}there\nnext", 30, false),
+            row("3", "Pinned", 5, true),
+            row("2", "duplicate", 99, false),
+            row("4", "\u{200B}\r\n", 20, false),
+            row("5", &"é".repeat(300), 1, false),
+        ]});
+        let list = parse_conversations(&push.to_string()).unwrap();
+        let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["3", "2", "4", "1", "5"]);
+        assert_eq!(list[1].title, "Hitherenext");
+        assert_eq!(list[2].title, DEFAULT_TITLE);
+        assert_eq!(list[4].title.len(), MAX_TITLE_BYTES);
+        assert!(list.iter().all(|r| !r.title.chars().any(card_unsafe)));
+    }
+
+    #[test]
+    fn conversations_bounded_and_strict() {
+        let many: Vec<Value> = (1..=MAX_CONVERSATIONS + 1)
+            .map(|i| row(&i.to_string(), "t", 1, false))
+            .collect();
+        let e = parse_conversations(&json!({ "items": many }).to_string()).unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        for bad in [
+            json!({"items": [row("c1", "t", 1, false)]}),
+            json!({"items": [row("1", "t", 1, false)], "x": 1}),
+            json!({"items": [{"id": "1", "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false, "x": 1}]}),
+            json!({"items": [{"id": "1", "title": "t"}]}),
+        ] {
+            let e = parse_conversations(&bad.to_string()).unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{e}");
+        }
     }
 }

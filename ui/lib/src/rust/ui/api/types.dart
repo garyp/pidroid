@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
 
 /// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending
 /// approvals (never from what the runtime reports); every text is Rust's.
@@ -165,11 +165,16 @@ class UiConversation {
   /// "Load earlier" only while this is set.
   final bool canLoadEarlier;
 
+  /// The conversation these items belong to (a decimal Durable conversation id); empty
+  /// before the first push.
+  final String conversationId;
+
   const UiConversation({
     required this.rev,
     required this.items,
     required this.hasEarlier,
     required this.canLoadEarlier,
+    required this.conversationId,
   });
 
   static Future<UiConversation> default_() =>
@@ -180,7 +185,8 @@ class UiConversation {
       rev.hashCode ^
       items.hashCode ^
       hasEarlier.hashCode ^
-      canLoadEarlier.hashCode;
+      canLoadEarlier.hashCode ^
+      conversationId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -190,7 +196,48 @@ class UiConversation {
           rev == other.rev &&
           items == other.items &&
           hasEarlier == other.hasEarlier &&
-          canLoadEarlier == other.canLoadEarlier;
+          canLoadEarlier == other.canLoadEarlier &&
+          conversationId == other.conversationId;
+}
+
+/// One row of the conversation list ([`crate::app::App::watch_conversations`]): pinned rows
+/// first, then the most recently updated. Every field is runtime-reported: `title` is
+/// untrusted text (card-unsafe characters and line breaks stripped, at most 200 bytes) that the
+/// UI shows as plain single-line text, never Markdown.
+class UiConversationMeta {
+  /// A decimal Durable conversation id.
+  final String id;
+  final String title;
+  final PlatformInt64 createdMs;
+  final PlatformInt64 updatedMs;
+  final bool pinned;
+
+  const UiConversationMeta({
+    required this.id,
+    required this.title,
+    required this.createdMs,
+    required this.updatedMs,
+    required this.pinned,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      createdMs.hashCode ^
+      updatedMs.hashCode ^
+      pinned.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiConversationMeta &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          createdMs == other.createdMs &&
+          updatedMs == other.updatedMs &&
+          pinned == other.pinned;
 }
 
 /// One named field of an approval card, in card order.

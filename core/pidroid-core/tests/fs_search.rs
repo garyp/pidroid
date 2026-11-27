@@ -120,7 +120,9 @@ async fn one_call(dir: &Path, first: &str) -> (String, Value) {
     let server = server(first).await;
     let agent = start(dir, &server).await;
     let id = format!("r{}", tool_results(&agent).await.len());
-    let outcome = within("submit", agent.submit("search", &id)).await.unwrap();
+    let outcome = within("submit", agent.submit("search", &id, None))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     assert!(agent.approvals().pending().unwrap().is_empty());
     let results = tool_results(&agent).await;
@@ -224,7 +226,7 @@ async fn shared_listing_asks() {
             scope: GrantScope::Always,
         })
         .unwrap();
-    let outcome = within("submit", agent.submit("search shared", "r1"))
+    let outcome = within("submit", agent.submit("search shared", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -252,7 +254,7 @@ async fn shared_listing_asks() {
         results.last().unwrap(),
         "/shared/t/a.txt:1: needle\n/shared/t/sub/b.txt:2: needle"
     );
-    let outcome = within("submit", agent.submit("find shared", "r2"))
+    let outcome = within("submit", agent.submit("find shared", "r2", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -283,7 +285,9 @@ async fn glob_backtracking_bounded() {
     let agent = start(dir.path(), &server).await;
     for (i, id) in ["r1", "r2", "r3"].into_iter().enumerate() {
         let started = Instant::now();
-        let outcome = within("submit", agent.submit("search", id)).await.unwrap();
+        let outcome = within("submit", agent.submit("search", id, None))
+            .await
+            .unwrap();
         assert_eq!(outcome, SubmitOutcome::Answered, "call {i}");
         assert!(
             started.elapsed() < Duration::from_secs(20),
@@ -336,7 +340,9 @@ async fn backtracking_pattern_bounded() {
     let agent = start(dir.path(), &server).await;
     for (i, id) in ["r1", "r2"].into_iter().enumerate() {
         let started = Instant::now();
-        let outcome = within("submit", agent.submit("search", id)).await.unwrap();
+        let outcome = within("submit", agent.submit("search", id, None))
+            .await
+            .unwrap();
         assert_eq!(outcome, SubmitOutcome::Answered, "call {i}");
         assert!(
             started.elapsed() < Duration::from_secs(20),

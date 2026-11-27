@@ -126,7 +126,7 @@ async fn ask_parks_then_allow_once_runs() {
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
 
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -171,7 +171,7 @@ async fn parallel_calls_do_not_share_a_lease() {
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
 
-    let outcome = within("submit", agent.submit("write both", "r1"))
+    let outcome = within("submit", agent.submit("write both", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -206,7 +206,7 @@ async fn deny_blocks() {
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
 
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -244,11 +244,11 @@ async fn submit_while_parked_returns_parked() {
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
 
-    let outcome = within("submit r1", agent.submit("write it", "r1"))
+    let outcome = within("submit r1", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
-    let outcome = tokio::time::timeout(Duration::from_secs(5), agent.submit("again", "r2"))
+    let outcome = tokio::time::timeout(Duration::from_secs(5), agent.submit("again", "r2", None))
         .await
         .expect("submit r2 behind a parked turn did not return within 5 s")
         .unwrap();
@@ -293,7 +293,7 @@ async fn deny_grant_blocks_as_permission_setting() {
         })
         .unwrap();
 
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -318,7 +318,7 @@ async fn answer_while_stopped_delivered_on_boot() {
     let origin = server.origin();
     let cfg = || test_config(dir.path(), &origin);
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -366,7 +366,7 @@ async fn channel_outliving_agent_releases_runtime() {
     let dir = tempfile::tempdir().unwrap();
     let origin = server.origin();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -439,7 +439,9 @@ async fn retry_backoff_still_runs() {
     .await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    let outcome = within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     assert_eq!(server.requests().len(), 2);
     let transcript = agent.transcript().await.unwrap();
@@ -453,9 +455,11 @@ async fn resubmit_settled_request_is_answered() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    let outcome = within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
-    let outcome = within("submit again", agent.submit("hello", "r1"))
+    let outcome = within("submit again", agent.submit("hello", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -486,7 +490,7 @@ async fn declared_path_matches_host_call() {
     cfg.debug_cwd = Some("/files".into());
     let agent = within("start", Agent::start(cfg)).await.unwrap();
 
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -512,7 +516,7 @@ async fn task_end_cancels_pending() {
     let server = server(TOOL_WRITE).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -533,7 +537,7 @@ async fn dismiss_all_denies_pending() {
     let server = server(TOOL_WRITE).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -700,7 +704,7 @@ async fn request_grant_flow() {
     let before = js_fetch(&agent, &url).await;
     assert!(before.starts_with("Capability"), "{before}");
 
-    let outcome = within("submit", agent.submit("get the docs", "r1"))
+    let outcome = within("submit", agent.submit("get the docs", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
@@ -772,7 +776,7 @@ async fn request_grant_core_only_refused() {
         "CapabilityDenied: invalid capability request",
     ];
     for (i, want) in refusals.into_iter().enumerate() {
-        let outcome = within("submit", agent.submit("grant it", &format!("r{i}")))
+        let outcome = within("submit", agent.submit("grant it", &format!("r{i}"), None))
             .await
             .unwrap();
         assert_eq!(outcome, SubmitOutcome::Answered);
@@ -858,7 +862,7 @@ async fn request_grant_deny_once() {
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    let outcome = within("submit", agent.submit("get the docs", "r1"))
+    let outcome = within("submit", agent.submit("get the docs", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);

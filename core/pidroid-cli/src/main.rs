@@ -799,7 +799,7 @@ async fn drive(agent: &Agent, command: &Command) -> Result<bool, String> {
     let parked = match command {
         Command::Turn { text, request_id } => {
             let outcome = agent
-                .submit(text, request_id)
+                .submit(text, request_id, None)
                 .await
                 .map_err(|e| format!("turn: {e}"))?;
             outcome == SubmitOutcome::Parked

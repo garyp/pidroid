@@ -68,7 +68,10 @@ use crate::runtime::{
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore};
-use crate::ui::conversation::{valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES};
+use crate::ui::api::types::UiConversationMeta;
+use crate::ui::conversation::{
+    parse_conversations, valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 /// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
@@ -413,6 +416,12 @@ struct Settings {
     ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
     /// The UI feed's window minimum; `None` keeps Durable's default.
     ui_window_min: Option<u32>,
+    /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
+    /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
+    conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
+    /// The conversation last selected through [`Agent::select_conversation`]; a restarted
+    /// runtime boots showing it.
+    selected: std::sync::Mutex<Option<String>>,
     /// The root conversation's working directory; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
@@ -519,6 +528,8 @@ impl Agent {
             close_timeout: cfg.close_timeout,
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             ui_window: Arc::new(watch::Sender::new(None)),
+            conversations: Arc::new(watch::Sender::new(None)),
+            selected: std::sync::Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
@@ -578,27 +589,39 @@ impl Agent {
         self.settings.wake.subscribe()
     }
 
-    /// The runtime's latest view of the root conversation (`ui_conversation`), parsed and
-    /// capped; `None` before the first push. It survives runtime restarts. Untrusted: for the
-    /// conversation view only.
+    /// The runtime's latest view of the selected conversation (`ui_conversation`), parsed and
+    /// capped, naming its conversation; `None` before the first push. It survives runtime
+    /// restarts. Untrusted: for the conversation view only.
     pub fn ui_window(&self) -> watch::Receiver<Option<Arc<UiPush>>> {
         self.settings.ui_window.subscribe()
     }
 
-    /// Up to `limit` (at most [`MAX_PUSH_ENTRIES`]) conversation entries before entry `id`,
-    /// oldest first and capped, and whether older ones exist.
+    /// The conversation list as the runtime last pushed it (`ui_conversations`): cleaned,
+    /// pinned rows first, then the most recently updated; `None` before the first push. It
+    /// survives runtime restarts. Untrusted display data.
+    pub fn watch_conversations(&self) -> watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>> {
+        self.settings.conversations.subscribe()
+    }
+
+    /// Up to `limit` (at most [`MAX_PUSH_ENTRIES`]) entries of conversation `conversation`
+    /// (default: the one the feed shows) before entry `id`, oldest first and capped, and whether
+    /// older ones exist.
     pub async fn entries_before(
         &self,
         id: &str,
         limit: usize,
+        conversation: Option<&str>,
     ) -> Result<(Vec<FeedEntry>, bool), AgentError> {
         if !valid_entry_id(id) {
             return Err(AgentError::BadResult(format!(
                 "BadHandle: entry id {id:?} is not a decimal entry id"
             )));
         }
+        check_conversation_id(conversation)?;
         let limit = limit.min(MAX_PUSH_ENTRIES);
-        let v = self.call("entriesBefore", json!([id, limit])).await?;
+        let v = self
+            .call("entriesBefore", json!([id, limit, conversation]))
+            .await?;
         let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
         Ok((page.entries, page.more))
     }
@@ -742,10 +765,20 @@ impl Agent {
         &self.settings.surfaces
     }
 
-    /// Submits user input (idempotent per `request_id`) and waits until it is answered or
-    /// parks (see [`SubmitOutcome::Parked`]).
-    pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AgentError> {
-        let v = self.call("submit", json!([text, request_id])).await?;
+    /// Submits user input to conversation `conversation` (default: root; idempotent per
+    /// `request_id` there) and waits until it is answered or that conversation parks (see
+    /// [`SubmitOutcome::Parked`]). The admission and the list's title and update time are one
+    /// commit. An unlisted conversation is a runtime `NotFound: …` error.
+    pub async fn submit(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(conversation)?;
+        let v = self
+            .call("submit", json!([text, request_id, conversation]))
+            .await?;
         match v["status"].as_str() {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),
@@ -770,9 +803,61 @@ impl Agent {
         Ok(wake)
     }
 
-    /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry.
+    /// A new ownerless conversation with the root conversation's model and working directory,
+    /// listed at once (it is not selected); its id.
+    pub async fn create_conversation(&self) -> Result<String, AgentError> {
+        let v = self.call("createConversation", json!([])).await?;
+        match v.as_str() {
+            Some(id) if valid_entry_id(id) => Ok(id.to_owned()),
+            _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
+        }
+    }
+
+    /// Makes the feed ([`Agent::ui_window`]) show listed conversation `id`; a restarted runtime
+    /// keeps showing it. An unlisted id is a runtime `NotFound: …` error.
+    pub async fn select_conversation(&self, id: &str) -> Result<(), AgentError> {
+        check_conversation_id(Some(id))?;
+        self.call("selectConversation", json!([id])).await?;
+        *self
+            .settings
+            .selected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(id.to_owned());
+        Ok(())
+    }
+
+    /// Renames (`title`, cleaned and cut by the runtime) and/or pins listed conversation `id`.
+    pub async fn set_conversation_meta(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        pinned: Option<bool>,
+    ) -> Result<(), AgentError> {
+        check_conversation_id(Some(id))?;
+        let mut patch = serde_json::Map::new();
+        if let Some(t) = title {
+            patch.insert("title".into(), json!(t));
+        }
+        if let Some(p) = pinned {
+            patch.insert("pinned".into(), json!(p));
+        }
+        self.call("setConversationMeta", json!([id, patch])).await?;
+        Ok(())
+    }
+
+    /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry of the
+    /// root conversation.
     pub async fn transcript(&self) -> Result<Vec<(String, String)>, AgentError> {
-        let v = self.call("transcript", json!([])).await?;
+        self.transcript_of(None).await
+    }
+
+    /// [`Agent::transcript`] of conversation `conversation` (default: root).
+    pub async fn transcript_of(
+        &self,
+        conversation: Option<&str>,
+    ) -> Result<Vec<(String, String)>, AgentError> {
+        check_conversation_id(conversation)?;
+        let v = self.call("transcript", json!([conversation])).await?;
         let bad = || AgentError::BadResult(format!("transcript: {v}"));
         v.as_array()
             .ok_or_else(bad)?
@@ -1115,6 +1200,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         ui_conversation_fn(settings.ui_window.clone()),
     );
     host.insert(
+        "ui_conversations".into(),
+        ui_conversations_fn(settings.conversations.clone()),
+    );
+    host.insert(
         "user_instructions_get".into(),
         user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
     );
@@ -1143,6 +1232,11 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let provider = settings.provider.clone();
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
+    let selected = settings
+        .selected
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     #[cfg(feature = "test-hooks")]
     let source = settings.boot_from_source.then_some(BUNDLE);
     #[cfg(not(feature = "test-hooks"))]
@@ -1190,6 +1284,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         if let Some(min) = ui_window_min {
             cfg["uiWindowMin"] = json!(min);
         }
+        if let Some(id) = selected {
+            cfg["conversationId"] = json!(id);
+        }
         let args = Message::json(json!([cfg]).to_string());
         rt.call(MODULE, "boot", args).await?;
         Ok::<_, AgentError>(())
@@ -1217,6 +1314,18 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     Ok(parts)
 }
 
+/// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
+/// the runtime.
+fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
+    match id {
+        Some(id) if !valid_entry_id(id) => Err(AgentError::BadResult(format!(
+            "BadHandle: conversation id {:?} is not a decimal conversation id",
+            id.chars().take(64).collect::<String>()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Host function `wake_changed` `{active, at}` -> `{}`: the runtime's report of each Durable
 /// `onWake`, published to [`Agent::wake_state`].
 fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
@@ -1233,10 +1342,11 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
     })
 }
 
-/// Host function `ui_conversation` `{before, entries?, live}` -> `{}`: the runtime's view of
-/// the root conversation, parsed strictly and capped ([`UiPush::parse`]), published to
-/// [`Agent::ui_window`]. A push without `entries` keeps the previous push's `before` and
-/// `entries`. A refused push changes nothing.
+/// Host function `ui_conversation` `{conversationId, before, entries?, live}` -> `{}`: the
+/// runtime's view of the selected conversation, parsed strictly and capped ([`UiPush::parse`]),
+/// published to [`Agent::ui_window`]. A push without `entries` keeps the previous push's
+/// `before` and `entries` when that push showed the same conversation. A refused push changes
+/// nothing.
 fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn {
     json_host_fn(move |json: String| {
         let window = window.clone();
@@ -1246,13 +1356,32 @@ fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn
                 // A live-only push keeps the window of the push before it, so a window not yet
                 // forwarded is never lost to the live state that follows it.
                 if push.entries.is_none() {
-                    if let Some(prev) = last.as_ref().filter(|p| p.entries.is_some()) {
+                    if let Some(prev) = last.as_ref().filter(|p| {
+                        p.entries.is_some() && p.conversation_id == push.conversation_id
+                    }) {
                         push.before = prev.before.clone();
                         push.entries = prev.entries.clone();
                     }
                 }
                 *last = Some(Arc::new(push));
             });
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ui_conversations` `{items: [{id, title, createdMs, updatedMs, pinned}]}` ->
+/// `{}`: the conversation list (conversation-meta's session document), parsed strictly, cleaned
+/// and sorted ([`parse_conversations`]: more than 500 rows is `LimitExceeded`), published to
+/// [`Agent::watch_conversations`]. A refused push changes nothing.
+fn ui_conversations_fn(
+    list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let list = list.clone();
+        async move {
+            let rows = parse_conversations(&json)?;
+            list.send_replace(Some(Arc::new(rows)));
             Ok("{}".to_string())
         }
     })

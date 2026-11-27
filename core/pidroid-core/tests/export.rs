@@ -96,7 +96,9 @@ async fn source() -> Source {
     let agent = within("start", Agent::start(test_config(&root, &server.origin())))
         .await
         .unwrap();
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     std::fs::write(root.join("vfs/files/a.md"), FILE_TEXT).unwrap();
     agent
         .grants()
@@ -716,7 +718,7 @@ async fn live_export_consistent() {
             .unwrap(),
     );
     let a = agent.clone();
-    let turn = tokio::spawn(async move { a.submit("hello", "r1").await });
+    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
     let mut archives = vec![];
     for i in 0..5 {
         let out = tmp.path().join(format!("live{i}.age"));

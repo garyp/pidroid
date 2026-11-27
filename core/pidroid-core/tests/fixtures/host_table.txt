@@ -18,6 +18,7 @@ sql_run
 sql_run_counted
 surface_update
 ui_conversation
+ui_conversations
 user_instructions_get
 vfs_canonical
 vfs_exists

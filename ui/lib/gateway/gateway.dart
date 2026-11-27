@@ -10,7 +10,24 @@ abstract interface class Gateway {
 
   /// The status, then each change; fails like [statusNow] while no core is attached.
   Stream<UiStatus> status();
+
+  /// The conversation shown (`UiConversation.conversationId` names it), then each change.
   Stream<UiConversation> conversation();
+
+  /// The conversation list (pinned first, then the most recently updated), then each change.
+  /// Titles are untrusted plain text: show them on one line, never as Markdown.
+  Stream<List<UiConversationMeta>> conversations();
+
+  /// Creates a conversation and opens it; returns its id.
+  Future<String> newConversation();
+
+  /// Shows conversation [id]: the feed and the composer follow it. Throws [UiError]
+  /// (`invalid`: not a listed conversation; `not_running`).
+  Future<void> openConversation(String id);
+
+  /// Renames ([title]) and/or pins ([pinned]) conversation [id]. Throws [UiError] (`invalid`:
+  /// not listed, or a title that is empty, over 200 bytes or not one plain line).
+  Future<void> setConversationMeta(String id, {String? title, bool? pinned});
   Stream<UiLive> live();
   Stream<UiInbox> inbox();
   Stream<List<UiSurface>> home();

@@ -58,11 +58,13 @@ UiConversation conversation(
   List<UiItem> items, {
   bool hasEarlier = false,
   bool canLoadEarlier = false,
+  String conversationId = '1',
 }) => UiConversation(
   rev: 1,
   items: items,
   hasEarlier: hasEarlier,
   canLoadEarlier: canLoadEarlier,
+  conversationId: conversationId,
 );
 
 UiLive live({

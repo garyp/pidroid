@@ -107,11 +107,25 @@ void main() {
 
   testWidgets('chat_route_opens_conversation', (tester) async {
     final host = FakeHost()..pendingRoute = 'chat:c1';
-    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
     await tester.pump();
     final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
     expect(bar.selectedIndex, 2);
     expect(host.pendingRoute, isNull);
+    expect(gateway.calls, contains('openConversation(c1)'));
+    // A refused id (not listed) changes nothing else.
+    gateway.failOn['openConversation'] = const UiError(
+      code: 'invalid',
+      message: 'no such conversation',
+    );
+    host.routeController.add('chat:999');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(999)'));
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      2,
+    );
     // A route that is not a conversation id changes nothing.
     await tester.tap(find.text('Settings'));
     await tester.pump();
@@ -121,6 +135,10 @@ void main() {
       tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
       3,
     );
+    expect(gateway.calls.where((c) => c.startsWith('openConversation')), [
+      'openConversation(c1)',
+      'openConversation(999)',
+    ]);
   });
 
   testWidgets('inbox_route_closes_open_pages', (tester) async {

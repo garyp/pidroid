@@ -120,7 +120,9 @@ async fn close_then_reopen() {
     )
     .await
     .unwrap();
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     let before = within("transcript", agent.transcript()).await.unwrap();
     assert_eq!(before.len(), 2, "{before:?}");
     within("close", agent.close()).await.unwrap();
@@ -348,7 +350,9 @@ async fn wake_reported_during_turn() {
     .unwrap();
     assert_eq!(*agent.wake_state().borrow(), IDLE);
     let seen = collect_wakes(&agent);
-    let outcome = within("submit", agent.submit("hello", "r1")).await.unwrap();
+    let outcome = within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     let wakes = wakes_until(&seen, |v| {
         v.iter().any(|w| w.active) && v.last() == Some(&IDLE)
@@ -373,7 +377,7 @@ async fn parked_turn_reports_inactive() {
     .await
     .unwrap();
     let seen = collect_wakes(&agent);
-    let outcome = within("submit", agent.submit("write it", "r1"))
+    let outcome = within("submit", agent.submit("write it", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);

@@ -124,7 +124,7 @@ async fn resources_installed_and_readable() {
             .unwrap_or_else(|e| panic!("{path}: {e:?}"));
         assert_eq!(info["kind"], "file", "{path}");
     }
-    let outcome = within("submit", agent.submit("read the docs", "r1"))
+    let outcome = within("submit", agent.submit("read the docs", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -155,7 +155,7 @@ async fn resources_are_read_only() {
     );
     assert!(!dir.path().join("vfs/resources/x.md").exists());
 
-    let outcome = within("submit", agent.submit("write the readme", "r1"))
+    let outcome = within("submit", agent.submit("write the readme", "r1", None))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
@@ -245,7 +245,9 @@ async fn section_text() {
     let server = server(None).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
-    within("submit", agent.submit("hello", "r1")).await.unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
     let requests = server.requests();
     let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
     let mut texts = vec![];

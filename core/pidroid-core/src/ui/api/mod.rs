@@ -25,8 +25,8 @@ use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
-    UiAudit, UiBudget, UiConversation, UiGrant, UiInbox, UiLive, UiScope, UiSecret, UiSurface,
-    UiSurfaceInput,
+    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiScope,
+    UiSecret, UiSurface, UiSurfaceInput,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -292,6 +292,33 @@ pub fn watch_inbox(sink: StreamSink<UiInbox>) -> Result<(), UiError> {
 pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
     let rx = attached()?.app.watch_home();
     spawn_pump(rx, move |h| sink.add((*h).clone()).is_ok())
+}
+
+/// The conversation list (pinned first, then the most recently updated), then each change.
+/// Titles are untrusted plain text.
+pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_conversations();
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
+/// Creates a conversation and opens it; returns its id.
+pub async fn new_conversation() -> Result<String, UiError> {
+    run(|app| async move { app.new_conversation().await }).await
+}
+
+/// Shows conversation `id` (the feed and the composer follow it). `invalid`: not listed.
+pub async fn open_conversation(id: String) -> Result<(), UiError> {
+    run(|app| async move { app.open_conversation(&id).await }).await
+}
+
+/// Renames and/or pins conversation `id`. `invalid`: not listed, or a title that is empty,
+/// over 200 bytes or not one plain line.
+pub async fn set_conversation_meta(
+    id: String,
+    title: Option<String>,
+    pinned: Option<bool>,
+) -> Result<(), UiError> {
+    run(|app| async move { app.set_conversation_meta(&id, title, pinned).await }).await
 }
 
 /// Loads a page of earlier entries; `false` when nothing was added.

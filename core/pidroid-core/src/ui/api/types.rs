@@ -115,6 +115,23 @@ pub struct UiConversation {
     /// they take less than `MAX_HELD_BYTES` with room for the last page tried. The UI shows
     /// "Load earlier" only while this is set.
     pub can_load_earlier: bool,
+    /// The conversation these items belong to (a decimal Durable conversation id); empty
+    /// before the first push.
+    pub conversation_id: String,
+}
+
+/// One row of the conversation list ([`crate::app::App::watch_conversations`]): pinned rows
+/// first, then the most recently updated. Every field is runtime-reported: `title` is
+/// untrusted text (card-unsafe characters and line breaks stripped, at most 200 bytes) that the
+/// UI shows as plain single-line text, never Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiConversationMeta {
+    /// A decimal Durable conversation id.
+    pub id: String,
+    pub title: String,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    pub pinned: bool,
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

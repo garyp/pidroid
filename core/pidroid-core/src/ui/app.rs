@@ -2,21 +2,26 @@
 //! pin/unpin. The conversation feed: what the runtime pushes ([`crate::ui::conversation`]),
 //! merged and published for the UI, and the UI's composer.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
-use crate::agent::SubmitOutcome;
+use crate::agent::{AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
+use crate::broker::capability::card_unsafe;
+use crate::runtime::RuntimeError;
 use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, NoticeGrant};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
-    UiAudit, UiBudget, UiConversation, UiGrant, UiInbox, UiLive, UiSecret, UiSurface,
-    UiSurfaceInput,
+    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
+    UiSurface, UiSurfaceInput,
 };
-use crate::ui::conversation::{live_from, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE};
+use crate::ui::conversation::{
+    live_from, valid_entry_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
+};
 use crate::ui::inbox::{approval_view, grant_view, notice_view};
 
 /// Most audit rows [`App::activity`] returns.
@@ -69,117 +74,333 @@ impl App {
     }
 }
 
-/// The conversation feed of an [`App`]: the held entries and what the UI watches. One per
-/// process; it outlives agent restarts.
+/// The conversation feed of an [`App`]: the held entries of the conversation shown, the
+/// conversation list and what the UI watches. One per process; it outlives agent restarts.
 pub(crate) struct ConvFeed {
-    holder: Mutex<ConvHolder>,
+    state: Mutex<FeedState>,
     conversation: watch::Sender<Arc<UiConversation>>,
     live: watch::Sender<Arc<UiLive>>,
+    conversations: watch::Sender<Arc<Vec<UiConversationMeta>>>,
+    /// The generation of the newest [`ConvFeed::forward`]: only its task may reset `live`.
+    generation: AtomicU64,
+}
+
+/// What [`ConvFeed`] holds behind its lock.
+#[derive(Default)]
+struct FeedState {
+    holder: ConvHolder,
+    /// The conversation of the latest accepted push: the one the held entries belong to.
+    shown: Option<String>,
+    /// The conversation [`App::open_conversation`] asked for last: pushes of any other are
+    /// dropped (Review Focus 5), also after its first push arrived, since a push the runtime
+    /// sent before the switch can still land after it. `None` (before any open, and for each
+    /// new agent, whose runtime picks the conversation at boot): every push is taken.
+    selected: Option<String>,
+    /// The window merged last: a live-only push carries it on, and it is not merged again.
+    merged: Option<Arc<Vec<FeedEntry>>>,
+}
+
+impl FeedState {
+    /// The conversation the UI shows: the one asked for, else the one pushed last.
+    fn target(&self) -> Option<&String> {
+        self.selected.as_ref().or(self.shown.as_ref())
+    }
+
+    /// A switch is under way: no push of the conversation asked for arrived yet.
+    fn switching(&self) -> bool {
+        self.selected.is_some() && self.selected != self.shown
+    }
+
+    fn snapshot(&self) -> UiConversation {
+        UiConversation {
+            conversation_id: self.target().cloned().unwrap_or_default(),
+            ..self.holder.snapshot()
+        }
+    }
 }
 
 impl Default for ConvFeed {
     fn default() -> Self {
         Self {
-            holder: Mutex::new(ConvHolder::default()),
+            state: Mutex::new(FeedState::default()),
             conversation: watch::Sender::new(Arc::new(UiConversation::default())),
             live: watch::Sender::new(Arc::new(UiLive::default())),
+            conversations: watch::Sender::new(Arc::new(Vec::new())),
+            generation: AtomicU64::new(0),
         }
     }
 }
 
 impl ConvFeed {
+    /// The generation for the next [`ConvFeed::forward`]: one more than any before.
+    pub(crate) fn next_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst) + 1
+    }
+
     /// Spawns the task that forwards a booted agent's pushes ([`crate::agent::Agent::ui_window`])
-    /// into the holder. It ends when the agent is gone.
-    pub(crate) fn forward(self: &Arc<Self>, mut rx: watch::Receiver<Option<Arc<UiPush>>>) {
+    /// into the holder, as forward `generation` (newer than any before it). The new agent's
+    /// runtime picks the conversation it shows at boot, so the last selection is dropped. The
+    /// task ends when the agent is gone; it then clears the live state only while no newer
+    /// forward started (an old agent's end must not blank a new agent's run).
+    pub(crate) fn forward(
+        self: &Arc<Self>,
+        mut rx: watch::Receiver<Option<Arc<UiPush>>>,
+        generation: u64,
+    ) {
+        self.generation.fetch_max(generation, Ordering::SeqCst);
+        self.lock().selected = None;
         let feed = self.clone();
         tokio::spawn(async move {
-            // The window merged last: a live-only push carries it on, and it is not merged again.
-            let mut merged: Option<Arc<Vec<FeedEntry>>> = None;
             loop {
                 let push = rx.borrow_and_update().clone();
                 if let Some(push) = push {
-                    feed.apply(&push, &mut merged);
+                    feed.apply(&push);
                 }
                 if rx.changed().await.is_err() {
                     // The agent is gone: no run, streamed text or slot outlives it.
-                    feed.live.send_replace(Arc::new(UiLive::default()));
+                    if feed.generation.load(Ordering::SeqCst) == generation {
+                        feed.live.send_replace(Arc::new(UiLive::default()));
+                    }
                     return;
                 }
             }
         });
     }
 
-    /// Merges `push`'s window (publishing the conversation when it changed) and publishes its
-    /// live state.
-    fn apply(&self, push: &UiPush, merged: &mut Option<Arc<Vec<FeedEntry>>>) {
-        if let Some(entries) = &push.entries {
-            if !merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
-                *merged = Some(entries.clone());
-                let mut holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
-                if holder.merge_window(push.before.clone(), entries.to_vec()) {
-                    self.conversation.send_replace(Arc::new(holder.snapshot()));
+    /// Spawns the task that forwards a booted agent's conversation list
+    /// ([`crate::agent::Agent::watch_conversations`]). The list stays when the agent is gone.
+    pub(crate) fn forward_list(
+        self: &Arc<Self>,
+        mut rx: watch::Receiver<Option<Arc<Vec<UiConversationMeta>>>>,
+    ) {
+        let feed = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let list = rx.borrow_and_update().clone();
+                if let Some(list) = list {
+                    feed.conversations.send_replace(list);
+                }
+                if rx.changed().await.is_err() {
+                    return;
                 }
             }
+        });
+    }
+
+    /// Applies `push`: dropped when another conversation is selected; a push of another
+    /// conversation than the one held replaces the held entries; its window is merged
+    /// (publishing the conversation when it changed) and its live state published.
+    pub(crate) fn apply(&self, push: &UiPush) {
+        let mut st = self.lock();
+        if st
+            .selected
+            .as_ref()
+            .is_some_and(|sel| *sel != push.conversation_id)
+        {
+            return;
         }
+        let mut changed = false;
+        if st.shown.as_deref() != Some(push.conversation_id.as_str()) {
+            st.holder.clear();
+            st.merged = None;
+            st.shown = Some(push.conversation_id.clone());
+            changed = true;
+        }
+        if let Some(entries) = &push.entries {
+            if !st.merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
+                st.merged = Some(entries.clone());
+                changed |= st.holder.merge_window(push.before.clone(), entries.to_vec());
+            }
+        }
+        if changed {
+            self.conversation.send_replace(Arc::new(st.snapshot()));
+        }
+        // Under the lock, so a stale push's live state never lands after a switch.
         self.live
             .send_replace(Arc::new(live_from(push.live.clone())));
     }
 
-    fn holder(&self) -> std::sync::MutexGuard<'_, ConvHolder> {
-        self.holder.lock().unwrap_or_else(|e| e.into_inner())
+    /// Starts showing conversation `id`: drops the held entries and the live state, and from
+    /// now on every push of another conversation. Returns the selection it replaced.
+    fn request(&self, id: &str) -> Option<String> {
+        let mut st = self.lock();
+        let before = st.selected.replace(id.to_owned());
+        st.holder.clear();
+        st.merged = None;
+        self.conversation.send_replace(Arc::new(st.snapshot()));
+        self.live.send_replace(Arc::new(UiLive::default()));
+        before
+    }
+
+    /// Withdraws a [`ConvFeed::request`] of `id` whose selection failed, restoring the
+    /// selection `before` it (the caller re-applies the latest push).
+    fn cancel_request(&self, id: &str, before: Option<String>) {
+        let mut st = self.lock();
+        if st.selected.as_deref() == Some(id) {
+            st.selected = before;
+            self.conversation.send_replace(Arc::new(st.snapshot()));
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// [`AppError::Invalid`] for a conversation id that is not decimal (a Durable conversation id).
+fn check_conversation_id(id: &str) -> Result<(), AppError> {
+    if valid_entry_id(id) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "{:?} is not a conversation id",
+            id.chars().take(64).collect::<String>()
+        )))
+    }
+}
+
+/// A runtime `NotFound: …` (an unlisted conversation) as [`AppError::Invalid`].
+fn not_found(e: AgentError) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if m.contains("NotFound:") => {
+            AppError::Invalid("no such conversation".into())
+        }
+        e => e.into(),
     }
 }
 
 impl App {
-    /// The conversation: the held entries assembled into items. Changes when a push or
-    /// [`App::load_earlier`] changes them.
+    /// The conversation shown: the held entries assembled into items. Changes when a push,
+    /// [`App::load_earlier`] or [`App::open_conversation`] changes them.
     pub fn watch_conversation(&self) -> watch::Receiver<Arc<UiConversation>> {
         self.feed.conversation.subscribe()
     }
 
-    /// The conversation's live state, published on every push.
+    /// The shown conversation's live state, published on every push.
     pub fn watch_live(&self) -> watch::Receiver<Arc<UiLive>> {
         self.feed.live.subscribe()
     }
 
-    /// Shows up to [`EARLIER_PAGE`] more entries: held ones the conversation leaves out
-    /// first ([`crate::ui::conversation::MAX_SNAPSHOT_ITEMS`]), else a page from the runtime before the oldest held one
-    /// (which needs a running agent). Returns `false` when nothing was added: nothing can load
-    /// (`UiConversation::can_load_earlier` is unset), or the page was empty.
+    /// The conversation list: pinned rows first, then the most recently updated. Runtime-reported
+    /// display data (titles cleaned in Rust, F14); it outlives agent restarts.
+    pub fn watch_conversations(&self) -> watch::Receiver<Arc<Vec<UiConversationMeta>>> {
+        self.feed.conversations.subscribe()
+    }
+
+    /// The conversation of the latest accepted push (`None` before the first).
+    pub fn selected_conversation(&self) -> Option<String> {
+        self.feed.lock().shown.clone()
+    }
+
+    /// Creates a conversation (with the root conversation's model and working directory) and
+    /// opens it ([`App::open_conversation`]); returns its id.
+    pub async fn new_conversation(&self) -> Result<String, AppError> {
+        let id = {
+            let slot = self.agent.read().await;
+            self.running(&slot)?.create_conversation().await?
+        };
+        self.open_conversation(&id).await?;
+        Ok(id)
+    }
+
+    /// Shows listed conversation `id`: clears the held feed at once, then shows `id`'s pushes
+    /// only (a push of the conversation shown before, still in flight, is dropped). An
+    /// unlisted or malformed id is [`AppError::Invalid`] and changes nothing.
+    pub async fn open_conversation(&self, id: &str) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let before = self.feed.request(id);
+        match agent.select_conversation(id).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.feed.cancel_request(id, before);
+                let last = agent.ui_window().borrow().clone();
+                if let Some(push) = last {
+                    self.feed.apply(&push);
+                }
+                Err(not_found(e))
+            }
+        }
+    }
+
+    /// Renames (`title`: 1 to 200 bytes, no control, format or line-break characters) and/or
+    /// pins conversation `id`. Refused input is [`AppError::Invalid`].
+    pub async fn set_conversation_meta(
+        &self,
+        id: &str,
+        title: Option<String>,
+        pinned: Option<bool>,
+    ) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        let title = match title {
+            Some(t) => {
+                let t = t.trim();
+                if t.is_empty() || t.len() > MAX_TITLE_BYTES || t.chars().any(card_unsafe) {
+                    return Err(AppError::Invalid(format!(
+                        "a title is 1 to {MAX_TITLE_BYTES} bytes on one line"
+                    )));
+                }
+                Some(t.to_owned())
+            }
+            None => None,
+        };
+        let slot = self.agent.read().await;
+        self.running(&slot)?
+            .set_conversation_meta(id, title.as_deref(), pinned)
+            .await
+            .map_err(not_found)
+    }
+
+    /// Shows up to [`EARLIER_PAGE`] more entries of the conversation shown: held ones the
+    /// conversation leaves out first ([`crate::ui::conversation::MAX_SNAPSHOT_ITEMS`]), else a
+    /// page from the runtime before the oldest held one (which needs a running agent). Returns
+    /// `false` when nothing was added: nothing can load (`UiConversation::can_load_earlier` is
+    /// unset), or the page was empty.
     pub async fn load_earlier(&self) -> Result<bool, AppError> {
-        let oldest = {
-            let mut holder = self.feed.holder();
-            if holder.reveal_earlier() {
-                self.feed
-                    .conversation
-                    .send_replace(Arc::new(holder.snapshot()));
+        let (oldest, conversation) = {
+            let mut st = self.feed.lock();
+            if st.switching() {
+                // Nothing of the conversation asked for is held yet.
+                return Ok(false);
+            }
+            if st.holder.reveal_earlier() {
+                self.feed.conversation.send_replace(Arc::new(st.snapshot()));
                 return Ok(true);
             }
-            match holder.oldest() {
-                Some(id) if holder.can_load_earlier() => id.to_owned(),
+            match (st.holder.oldest(), &st.shown) {
+                (Some(id), Some(c)) if st.holder.can_load_earlier() => (id.to_owned(), c.clone()),
                 _ => return Ok(false),
             }
         };
         let (entries, more) = {
             let slot = self.agent.read().await;
             self.running(&slot)?
-                .entries_before(&oldest, EARLIER_PAGE)
-                .await?
+                .entries_before(&oldest, EARLIER_PAGE, Some(&conversation))
+                .await
+                .map_err(not_found)?
         };
-        let mut holder = self.feed.holder();
-        // A push replaced the held entries meanwhile: this page no longer joins them.
-        if holder.oldest() != Some(oldest.as_str()) {
+        let mut st = self.feed.lock();
+        // A push replaced the held entries meanwhile, or another conversation is shown: this
+        // page no longer joins them.
+        if st.holder.oldest() != Some(oldest.as_str())
+            || st.shown.as_deref() != Some(conversation.as_str())
+            || st.switching()
+        {
             return Ok(true);
         }
-        let added = holder.prepend_page(entries, more);
-        self.feed
-            .conversation
-            .send_replace(Arc::new(holder.snapshot()));
+        let added = st.holder.prepend_page(entries, more);
+        self.feed.conversation.send_replace(Arc::new(st.snapshot()));
         Ok(added)
     }
 
-    /// Submits text from the composer under a fresh request id (`"ui_"` and 16 random hex
-    /// digits) and waits until it is answered or parks.
+    /// The conversation a submission goes to: the one asked for or shown (`None`: root).
+    pub(crate) fn submit_target(&self) -> Option<String> {
+        self.feed.lock().target().cloned()
+    }
+
+    /// Submits text from the composer to the conversation shown, under a fresh request id
+    /// (`"ui_"` and 16 random hex digits), and waits until it is answered or parks.
     pub async fn submit_text(&self, text: &str) -> Result<SubmitOutcome, AppError> {
         let mut b = [0u8; 8];
         getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
@@ -467,15 +688,71 @@ mod tests {
         let feed = Arc::new(ConvFeed::default());
         let mut live = feed.live.subscribe();
         let push = UiPush::parse(
-            r#"{"before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
+            r#"{"conversationId":"1","before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
                 {"callId":"c1","name":"read","status":"running"}]}}"#,
         )
         .unwrap();
         let (tx, rx) = watch::channel(Some(Arc::new(push)));
-        feed.forward(rx);
+        feed.forward(rx, feed.next_generation());
         live.wait_for(|l| l.busy).await.unwrap();
         drop(tx);
         let cleared = live.wait_for(|l| !l.busy).await.unwrap().clone();
         assert_eq!(*cleared, UiLive::default());
+    }
+
+    fn live_push(busy: bool) -> Arc<UiPush> {
+        let json = format!(
+            r#"{{"conversationId":"1","before":null,"live":{{"busy":{busy},"slots":[]}}}}"#
+        );
+        Arc::new(UiPush::parse(&json).unwrap())
+    }
+
+    /// 1c carry-over: an old agent's forwarding task ending (its sender dropped after a newer
+    /// agent started forwarding) must not blank the newer agent's live state.
+    #[tokio::test]
+    async fn old_forward_does_not_blank_new_live() {
+        let feed = Arc::new(ConvFeed::default());
+        let mut live = feed.live.subscribe();
+        let (tx1, rx1) = watch::channel(Some(live_push(false)));
+        feed.forward(rx1, 1);
+        let (tx2, rx2) = watch::channel(None);
+        feed.forward(rx2, 2);
+        tx2.send_replace(Some(live_push(true)));
+        live.wait_for(|l| l.busy).await.unwrap();
+        drop(tx1);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(feed.live.borrow().busy);
+        // The current forward's end still clears it.
+        drop(tx2);
+        live.wait_for(|l| !l.busy).await.unwrap();
+    }
+
+    /// Pushes of another conversation are dropped while one is asked for, until it arrives.
+    #[tokio::test]
+    async fn request_drops_other_pushes() {
+        let feed = ConvFeed::default();
+        let window = |conv: &str, id: &str| {
+            let json = format!(
+                r#"{{"conversationId":"{conv}","before":null,"entries":[{{"id":"{id}","role":"user","text":"t{id}"}}],"live":{{"busy":true,"slots":[]}}}}"#
+            );
+            UiPush::parse(&json).unwrap()
+        };
+        feed.apply(&window("1", "10"));
+        assert_eq!(feed.conversation.borrow().items.len(), 1);
+        feed.request("2");
+        assert!(feed.conversation.borrow().items.is_empty());
+        assert_eq!(feed.conversation.borrow().conversation_id, "2");
+        assert!(!feed.live.borrow().busy);
+        feed.apply(&window("1", "11"));
+        assert!(feed.conversation.borrow().items.is_empty());
+        assert!(!feed.live.borrow().busy);
+        feed.apply(&window("2", "20"));
+        let c = feed.conversation.borrow().clone();
+        assert_eq!((c.items.len(), c.items[0].text.as_str()), (1, "t20"));
+        assert_eq!(feed.lock().shown.as_deref(), Some("2"));
+        // A push the runtime sent before the switch, landing after the first of "2": dropped.
+        feed.apply(&window("1", "12"));
+        assert_eq!(feed.conversation.borrow().items[0].text, "t20");
+        assert_eq!(feed.lock().shown.as_deref(), Some("2"));
     }
 }
