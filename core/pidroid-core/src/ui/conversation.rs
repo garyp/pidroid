@@ -191,7 +191,7 @@ impl UiPush {
             }
         }
         let mut push: Self = host_args::parse(&v).map_err(bad)?;
-        if !valid_entry_id(&push.conversation_id) {
+        if !valid_conversation_id(&push.conversation_id) {
             return Err(format!(
                 "BadHandle: conversation id {:?} is not a decimal conversation id",
                 cut_for_error(&push.conversation_id)
@@ -284,7 +284,7 @@ pub(crate) fn parse_conversations(json: &str) -> Result<Vec<UiConversationMeta>,
     let mut seen = HashSet::new();
     let mut out = Vec::with_capacity(push.items.len());
     for row in push.items {
-        if !valid_entry_id(&row.id) {
+        if !valid_conversation_id(&row.id) {
             return Err(format!(
                 "BadHandle: conversation id {:?} is not a decimal conversation id",
                 cut_for_error(&row.id)
@@ -340,6 +340,12 @@ pub(crate) fn valid_entry_id(id: &str) -> bool {
     (1..=MAX_ENTRY_ID_DIGITS).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_digit())
         && id.parse::<u64>().is_ok_and(|n| n <= MAX_SAFE_INTEGER)
+}
+
+/// Whether `id` can be a Durable conversation id: a positive decimal safe integer, written as
+/// JavaScript's `String(n)` writes it (no sign, no leading zero).
+pub(crate) fn valid_conversation_id(id: &str) -> bool {
+    valid_entry_id(id) && !id.starts_with('0')
 }
 
 fn check_entry_id(id: &str) -> Result<(), String> {
@@ -1384,6 +1390,10 @@ mod tests {
             assert!(!valid_entry_id(bad), "{bad:?}");
         }
         assert!(valid_entry_id("0") && valid_entry_id("9007199254740991"));
+        for bad in ["0", "00", "01", "", "-1", "1.0", "c1", "9007199254740992"] {
+            assert!(!valid_conversation_id(bad), "{bad:?}");
+        }
+        assert!(valid_conversation_id("1") && valid_conversation_id("9007199254740991"));
         // `before` names an entry too.
         let push = json!({"conversationId": "1", "before": "x".repeat(10_000), "live": live_json()});
         let e = UiPush::parse(&push.to_string()).unwrap_err();

@@ -20,7 +20,7 @@ use crate::ui::api::types::{
     UiSurface, UiSurfaceInput,
 };
 use crate::ui::conversation::{
-    live_from, valid_entry_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
+    live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
 use crate::ui::inbox::{approval_view, grant_view, notice_view};
 
@@ -253,20 +253,26 @@ impl ConvFeed {
 
     /// Withdraws a [`ConvFeed::request`] of `id` whose selection failed: puts back what it
     /// replaced (the held entries, pages loaded earlier included, and the selection), unless a
-    /// push of `id` was taken meanwhile.
-    fn cancel_request(&self, id: &str, before: Replaced) {
-        let mut st = self.lock();
-        if st.selected.as_deref() != Some(id) || st.shown.as_deref() == Some(id) {
-            return;
+    /// push of `id` was taken meanwhile; then applies `latest`, the agent's latest push
+    /// (unfiltered), so a push dropped while `id` was asked for is not lost.
+    fn cancel_request(&self, id: &str, before: Replaced, latest: Option<Arc<UiPush>>) {
+        {
+            let mut st = self.lock();
+            if st.selected.as_deref() != Some(id) || st.shown.as_deref() == Some(id) {
+                return;
+            }
+            let rev = st.holder.rev();
+            st.holder = before.holder;
+            st.holder.rev_after(rev);
+            st.shown = before.shown;
+            st.merged = before.merged;
+            st.selected = before.selected;
+            self.conversation.send_replace(Arc::new(st.snapshot()));
+            self.live.send_replace(before.live);
         }
-        let rev = st.holder.rev();
-        st.holder = before.holder;
-        st.holder.rev_after(rev);
-        st.shown = before.shown;
-        st.merged = before.merged;
-        st.selected = before.selected;
-        self.conversation.send_replace(Arc::new(st.snapshot()));
-        self.live.send_replace(before.live);
+        if let Some(push) = latest {
+            self.apply(&push);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
@@ -276,7 +282,7 @@ impl ConvFeed {
 
 /// [`AppError::Invalid`] for a conversation id that is not decimal (a Durable conversation id).
 fn check_conversation_id(id: &str) -> Result<(), AppError> {
-    if valid_entry_id(id) {
+    if valid_conversation_id(id) {
         Ok(())
     } else {
         Err(AppError::Invalid(format!(
@@ -344,7 +350,8 @@ impl App {
         match agent.select_conversation(id).await {
             Ok(()) => Ok(()),
             Err(e) => {
-                self.feed.cancel_request(id, before);
+                let latest = agent.ui_window().borrow().clone();
+                self.feed.cancel_request(id, before, latest);
                 Err(not_found(e))
             }
         }
@@ -780,5 +787,35 @@ mod tests {
         feed.apply(&window("1", "12"));
         assert_eq!(feed.conversation.borrow().items[0].text, "t20");
         assert_eq!(feed.lock().shown.as_deref(), Some("2"));
+    }
+
+    /// Review fix I1: a push of the conversation shown, dropped while a failing open asked for
+    /// another, shows once the open is withdrawn; the entries held before stay.
+    #[test]
+    fn failed_request_keeps_dropped_push() {
+        let feed = ConvFeed::default();
+        let push = |ids: &[u32], busy: bool| {
+            let entries: Vec<String> = ids
+                .iter()
+                .map(|i| format!(r#"{{"id":"{i}","role":"user","text":"t{i}"}}"#))
+                .collect();
+            let json = format!(
+                r#"{{"conversationId":"1","before":null,"entries":[{}],"live":{{"busy":{busy},"slots":[]}}}}"#,
+                entries.join(",")
+            );
+            Arc::new(UiPush::parse(&json).unwrap())
+        };
+        feed.apply(&push(&[10], true));
+        let before = feed.request("7");
+        // The turn in "1" ends while "7" is asked for: dropped for now.
+        let last = push(&[10, 11], false);
+        feed.apply(&last);
+        assert!(feed.conversation.borrow().items.is_empty());
+        feed.cancel_request("7", before, Some(last));
+        let c = feed.conversation.borrow().clone();
+        let texts: Vec<&str> = c.items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["t10", "t11"]);
+        assert_eq!(c.conversation_id, "1");
+        assert!(!feed.live.borrow().busy, "shown busy forever");
     }
 }

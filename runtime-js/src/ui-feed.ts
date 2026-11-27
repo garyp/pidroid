@@ -293,7 +293,16 @@ export function feedConversation(): Conversation | undefined {
  * given.
  */
 export function startUiFeed(conversation: Conversation, window?: ConversationWindow): Promise<void> {
+  return switchUiFeed(async () => conversation, window);
+}
+
+/**
+ * `startUiFeed` on the conversation `pick` resolves (a lookup that may throw: then the feed is unchanged), as one step
+ * of the feed's queue: overlapping switches run in call order, each stopping the watch before it starts its own.
+ */
+export function switchUiFeed(pick: () => Promise<Conversation>, window?: ConversationWindow): Promise<void> {
   return serial(async () => {
+    const conversation = await pick();
     await stopFeed();
     await runFeed(conversation, window);
   });

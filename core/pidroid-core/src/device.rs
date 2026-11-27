@@ -68,10 +68,10 @@ impl Device for RecordingDevice {
     }
 }
 
-/// A Durable conversation id: a decimal safe integer (the entry-id rule), which the `chat:<id>`
+/// A Durable conversation id: a positive decimal safe integer, which the `chat:<id>`
 /// route (F9) also accepts.
 fn valid_conversation_id(id: &str) -> bool {
-    crate::ui::conversation::valid_entry_id(id)
+    crate::ui::conversation::valid_conversation_id(id)
 }
 
 /// A title as the card shows it: line breaks and tabs become spaces (as for the agent's own

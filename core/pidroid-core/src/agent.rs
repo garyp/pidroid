@@ -70,7 +70,7 @@ use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore};
 use crate::ui::api::types::UiConversationMeta;
 use crate::ui::conversation::{
-    parse_conversations, valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    parse_conversations, valid_conversation_id, valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
@@ -533,7 +533,7 @@ impl Agent {
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
-            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| valid_entry_id(id))),
+            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| valid_conversation_id(id))),
             #[cfg(feature = "test-hooks")]
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
@@ -812,7 +812,7 @@ impl Agent {
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
         let v = self.call("createConversation", json!([])).await?;
         match v.as_str() {
-            Some(id) if valid_entry_id(id) => Ok(id.to_owned()),
+            Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
             _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
         }
     }
@@ -1318,7 +1318,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         }
         // The conversation the feed shows; untrusted, so only a well-formed id is kept.
         Ok(shown) => {
-            if let Some(id) = shown.filter(|id| valid_entry_id(id)) {
+            if let Some(id) = shown.filter(|id| valid_conversation_id(id)) {
                 *settings.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
             }
         }
@@ -1339,7 +1339,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
 /// the runtime.
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
-        Some(id) if !valid_entry_id(id) => Err(AgentError::BadResult(format!(
+        Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(
             "BadHandle: conversation id {:?} is not a decimal conversation id",
             id.chars().take(64).collect::<String>()
         ))),

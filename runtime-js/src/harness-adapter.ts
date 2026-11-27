@@ -53,7 +53,7 @@ import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { bindHarness } from "./approvals.ts";
-import { entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed } from "./ui-feed.ts";
+import { entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
 /**
@@ -73,8 +73,8 @@ export type BootConfig = {
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
   /**
-   * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent or gone: the
-   * most recently updated listed conversation, or root.
+   * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent, malformed or
+   * not listed: the most recently updated listed conversation, or root.
    */
   conversationId?: string;
 };
@@ -222,9 +222,16 @@ export async function boot(cfg: BootConfig): Promise<string> {
     feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
     await watchConversations(h);
     // Rust's selection (a restarted runtime) wins; else the conversation updated last.
-    const kept = cfg.conversationId === undefined ? undefined : await h.conversation(conversationIdOf(cfg.conversationId), BACKGROUND_CONTEXT);
-    const last = newest(await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT));
-    const selected = kept ?? (last === undefined ? undefined : await h.conversation(conversationIdOf(last), BACKGROUND_CONTEXT)) ?? root;
+    const list = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
+    const listed = async (id: string | undefined): Promise<Conversation | undefined> => {
+      if (id === undefined || !list?.items.some(it => it.id === id)) return undefined;
+      try {
+        return await h.conversation(conversationIdOf(id), BACKGROUND_CONTEXT);
+      } catch {
+        return undefined;
+      }
+    };
+    const selected = (await listed(cfg.conversationId)) ?? (await listed(newest(list))) ?? root;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
   } catch (e) {
@@ -282,17 +289,9 @@ export async function createConversation(): Promise<string> {
 
 /** Makes the UI feed show listed conversation `id` (its pushes carry that id). Unknown id: `NotFound: …`. */
 export function selectConversation(id: string): Promise<void> {
-  // One selection at a time, in call order: the last call wins (Rust serializes its calls too).
-  const run = selecting.then(async () => {
-    const conversation = await conversationFor(id);
-    await startUiFeed(conversation, feedWindow);
-  });
-  selecting = run.catch(() => {});
-  return run;
+  // One step of the feed's queue: overlapping selections run in call order, the last one wins.
+  return switchUiFeed(() => conversationFor(id), feedWindow);
 }
-
-/** The selection under way (`selectConversation`). */
-let selecting: Promise<unknown> = Promise.resolve();
 
 /** Renames and/or pins listed conversation `id`. Unknown id: `NotFound: …`. */
 export async function setConversationMeta(id: string, patch: { title?: string; pinned?: boolean }): Promise<void> {
