@@ -100,6 +100,8 @@ impl ConvFeed {
                     feed.apply(&push, &mut merged);
                 }
                 if rx.changed().await.is_err() {
+                    // The agent is gone: no run, streamed text or slot outlives it.
+                    feed.live.send_replace(Arc::new(UiLive::default()));
                     return;
                 }
             }
@@ -139,12 +141,19 @@ impl App {
         self.feed.live.subscribe()
     }
 
-    /// Loads up to [`EARLIER_PAGE`] entries before the oldest held one. Returns `false` when
-    /// nothing was added: nothing can load (`UiConversation::can_load_earlier` is unset), or
-    /// the page was empty. Needs a running agent.
+    /// Shows up to [`EARLIER_PAGE`] more entries: held ones the conversation leaves out
+    /// first ([`crate::ui::conversation::MAX_SNAPSHOT_ITEMS`]), else a page from the runtime before the oldest held one
+    /// (which needs a running agent). Returns `false` when nothing was added: nothing can load
+    /// (`UiConversation::can_load_earlier` is unset), or the page was empty.
     pub async fn load_earlier(&self) -> Result<bool, AppError> {
         let oldest = {
-            let holder = self.feed.holder();
+            let mut holder = self.feed.holder();
+            if holder.reveal_earlier() {
+                self.feed
+                    .conversation
+                    .send_replace(Arc::new(holder.snapshot()));
+                return Ok(true);
+            }
             match holder.oldest() {
                 Some(id) if holder.can_load_earlier() => id.to_owned(),
                 _ => return Ok(false),
@@ -305,6 +314,7 @@ impl App {
         Ok(list
             .into_iter()
             .map(|b| UiSecret {
+                provider: b.name == self.cfg.agent.provider.provider,
                 name: b.name,
                 origins: b.origins,
                 header: b.header,
@@ -399,5 +409,29 @@ impl App {
             self.cfg.platform.approvals(&[]);
             *last = Some(Vec::new());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The agent's push sender dropping (the agent stopped) clears the live state: no busy
+    /// run, streamed text or slot stays on screen.
+    #[tokio::test]
+    async fn live_cleared_when_agent_gone() {
+        let feed = Arc::new(ConvFeed::default());
+        let mut live = feed.live.subscribe();
+        let push = UiPush::parse(
+            r#"{"before":null,"live":{"busy":true,"streaming":"half an ans","slots":[
+                {"callId":"c1","name":"read","status":"running"}]}}"#,
+        )
+        .unwrap();
+        let (tx, rx) = watch::channel(Some(Arc::new(push)));
+        feed.forward(rx);
+        live.wait_for(|l| l.busy).await.unwrap();
+        drop(tx);
+        let cleared = live.wait_for(|l| !l.busy).await.unwrap().clone();
+        assert_eq!(*cleared, UiLive::default());
     }
 }

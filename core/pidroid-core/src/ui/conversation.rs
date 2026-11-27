@@ -29,7 +29,14 @@ pub const MAX_PUSH_ENTRIES: usize = 200;
 pub const MAX_HELD: usize = 1_000;
 /// Most bytes the held entries may take, counted once per entry ([`FeedEntry::held_bytes`]):
 /// the oldest drop past it.
-pub const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_HELD_BYTES: usize = 16 * 1024 * 1024;
+/// Most items one [`UiConversation`] carries before "Load earlier" shows more: every commit
+/// copies the snapshot (the watch, the pump, frb's encoding), so it shows only the newest held
+/// entries. Older held entries stay held and show on "Load earlier".
+pub const MAX_SNAPSHOT_ITEMS: usize = 200;
+/// Most bytes ([`FeedEntry::held_bytes`]) of the entries one [`UiConversation`] shows before
+/// "Load earlier" shows more.
+pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 /// Entries one "Load earlier" asks for.
 pub const EARLIER_PAGE: usize = 50;
 /// Most live tool slots in one push; more is refused `LimitExceeded`.
@@ -171,6 +178,9 @@ impl UiPush {
             }
         }
         let mut push: Self = host_args::parse(&v).map_err(bad)?;
+        if let Some(before) = &push.before {
+            check_entry_id(before)?;
+        }
         // Just parsed, so not shared yet.
         let entries = push.entries.as_mut().and_then(Arc::get_mut);
         for e in entries.into_iter().flatten() {
@@ -477,6 +487,11 @@ pub(crate) struct ConvHolder {
     pages_full: bool,
     has_earlier: bool,
     rev: i64,
+    /// Items and bytes "Load earlier" added to the snapshot's budget
+    /// ([`MAX_SNAPSHOT_ITEMS`], [`MAX_SNAPSHOT_BYTES`]); reset when the held entries are
+    /// replaced.
+    extra_items: usize,
+    extra_bytes: usize,
 }
 
 impl ConvHolder {
@@ -565,7 +580,86 @@ impl ConvHolder {
         self.ids.extend(kept.iter().map(|e| e.id().to_owned()));
         self.bytes += kept.iter().map(FeedEntry::held_bytes).sum::<usize>();
         self.entries.splice(0..0, kept);
+        // The page is shown: the snapshot's budget grows to take it.
+        self.show_from(0);
         self.has_earlier = has_earlier;
+        self.rev += 1;
+        true
+    }
+
+    /// Walks the held entries newest first, calling `go(i, items, bytes)` with entry `i` and
+    /// the items ([`ConvHolder::snapshot`]) and bytes ([`FeedEntry::held_bytes`]) of the
+    /// entries from `i` to the newest; stops before the first entry `go` refuses (never the
+    /// newest) and returns the index of the oldest one taken. A result counts one item until
+    /// its call's entry is taken.
+    fn walk_back(&self, mut go: impl FnMut(usize, usize, usize) -> bool) -> usize {
+        let (mut items, mut bytes) = (0usize, 0usize);
+        let mut results: HashSet<&str> = HashSet::new();
+        let mut start = self.entries.len();
+        for (i, e) in self.entries.iter().enumerate().rev() {
+            let n = match e {
+                FeedEntry::User { .. } => 1,
+                FeedEntry::ToolResult { call_id, .. } => usize::from(results.insert(call_id)),
+                FeedEntry::Assistant {
+                    text,
+                    tool_calls,
+                    error,
+                    ..
+                } => {
+                    let own = !(text.is_empty() && error.is_none() && !tool_calls.is_empty());
+                    let joined = tool_calls
+                        .iter()
+                        .filter(|c| results.contains(c.id.as_str()))
+                        .count();
+                    usize::from(own) + tool_calls.len() - joined
+                }
+            };
+            let b = e.held_bytes();
+            if !go(i, items + n, bytes + b) && start < self.entries.len() {
+                break;
+            }
+            items += n;
+            bytes += b;
+            start = i;
+        }
+        start
+    }
+
+    /// The index of the oldest held entry the snapshot shows: the newest entries within
+    /// [`MAX_SNAPSHOT_ITEMS`] items and [`MAX_SNAPSHOT_BYTES`] bytes (plus what "Load earlier"
+    /// added), and always the newest one.
+    fn shown_from(&self) -> usize {
+        let max_items = MAX_SNAPSHOT_ITEMS.saturating_add(self.extra_items);
+        let max_bytes = MAX_SNAPSHOT_BYTES.saturating_add(self.extra_bytes);
+        self.walk_back(|_, items, bytes| items <= max_items && bytes <= max_bytes)
+    }
+
+    /// Grows the snapshot's budget so that it shows the held entries from index `from` on.
+    fn show_from(&mut self, from: usize) {
+        let (mut items, mut bytes) = (0, 0);
+        self.walk_back(|i, it, by| {
+            if i < from {
+                return false;
+            }
+            (items, bytes) = (it, by);
+            true
+        });
+        self.extra_items = self
+            .extra_items
+            .max(items.saturating_sub(MAX_SNAPSHOT_ITEMS));
+        self.extra_bytes = self
+            .extra_bytes
+            .max(bytes.saturating_sub(MAX_SNAPSHOT_BYTES));
+    }
+
+    /// Shows up to [`EARLIER_PAGE`] more held entries that the snapshot leaves out. Returns
+    /// `false` when it shows every held entry already (a page must come from the runtime).
+    pub fn reveal_earlier(&mut self) -> bool {
+        let start = self.shown_from();
+        if start == 0 {
+            return false;
+        }
+        self.show_from(start.saturating_sub(EARLIER_PAGE));
         self.rev += 1;
         true
     }
@@ -601,6 +695,8 @@ impl ConvHolder {
         self.bytes = self.entries.iter().map(FeedEntry::held_bytes).sum();
         self.pages_full = false;
         self.has_earlier = has_earlier;
+        self.extra_items = 0;
+        self.extra_bytes = 0;
         self.drop_oldest();
         self.rev += 1;
     }
@@ -627,14 +723,17 @@ impl ConvHolder {
         self.has_earlier = true;
     }
 
-    /// The items: one per user and assistant entry, each tool call a [`UiItemKind::Tool`] item
-    /// right after its assistant entry, completed by the result with the same call id. A
-    /// result whose call is not held is a tool item without arguments. An assistant entry with
-    /// no text, no error and only tool calls yields only its tool items.
+    /// The items of the shown entries ([`ConvHolder::shown_from`]): one per user and
+    /// assistant entry, each tool call a [`UiItemKind::Tool`] item right after its assistant
+    /// entry, completed by the result with the same call id. A result whose call is not shown
+    /// is a tool item without arguments. An assistant entry with no text, no error and only
+    /// tool calls yields only its tool items. Held entries left out count as earlier ones.
     pub fn snapshot(&self) -> UiConversation {
+        let start = self.shown_from();
+        let shown = &self.entries[start..];
         let mut results: HashMap<&str, &FeedEntry> = HashMap::new();
         let mut calls: HashSet<&str> = HashSet::new();
-        for e in &self.entries {
+        for e in shown {
             match e {
                 FeedEntry::ToolResult { call_id, .. } => {
                     results.entry(call_id).or_insert(e);
@@ -646,8 +745,8 @@ impl ConvHolder {
             }
         }
         let mut tool_keys: HashSet<&str> = HashSet::new();
-        let mut items = Vec::with_capacity(self.entries.len());
-        for e in &self.entries {
+        let mut items = Vec::with_capacity(shown.len());
+        for e in shown {
             match e {
                 FeedEntry::User { id, text, .. } => items.push(UiItem {
                     key: id.clone(),
@@ -700,8 +799,8 @@ impl ConvHolder {
         UiConversation {
             rev: self.rev,
             items,
-            has_earlier: self.has_earlier,
-            can_load_earlier: self.can_load_earlier(),
+            has_earlier: start > 0 || self.has_earlier,
+            can_load_earlier: start > 0 || self.can_load_earlier(),
         }
     }
 }
@@ -847,7 +946,7 @@ mod tests {
         assert_eq!(h.entries.last().unwrap().id(), "1000");
         let snap = h.snapshot();
         assert!(snap.has_earlier);
-        assert_eq!(snap.items.len(), MAX_HELD);
+        assert_eq!(snap.items.len(), MAX_SNAPSHOT_ITEMS);
         // A full page is refused once the cap is reached: nothing fits.
         assert!(!h.prepend_page(vec![user(0, "t")], false));
         assert!(h.has_earlier());
@@ -885,6 +984,11 @@ mod tests {
         assert!(!h.prepend_page(vec![user(1, &big)], true));
         assert!(h.has_earlier());
         assert!(!h.can_load_earlier());
+        // The snapshot shows only part of the held entries; once it shows them all, nothing
+        // more loads.
+        assert!(h.snapshot().can_load_earlier);
+        while h.reveal_earlier() {}
+        assert_eq!(h.snapshot().items.len(), fit);
         assert!(!h.snapshot().can_load_earlier);
         // Room for one small entry: only the page's newest that fits is kept.
         let mut h = ConvHolder::default();
@@ -1148,6 +1252,10 @@ mod tests {
             assert!(!valid_entry_id(bad), "{bad:?}");
         }
         assert!(valid_entry_id("0") && valid_entry_id("9007199254740991"));
+        // `before` names an entry too.
+        let push = json!({"before": "x".repeat(10_000), "live": live_json()});
+        let e = UiPush::parse(&push.to_string()).unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{e}");
         let e = FeedPage::parse(
             &json!({"entries": [{"id": "a", "role": "user", "text": "t"}], "more": false}),
         )
@@ -1172,7 +1280,101 @@ mod tests {
         for (i, chunk) in all.chunks(100).enumerate() {
             h.merge_window((i > 0).then(|| (i * 100 - 1).to_string()), chunk.to_vec());
         }
+        // Held entries the snapshot leaves out still load; once all show, nothing does.
+        assert!(h.snapshot().can_load_earlier);
+        while h.reveal_earlier() {}
         let c = h.snapshot();
+        assert_eq!(c.items.len(), MAX_HELD);
         assert!(c.has_earlier && !c.can_load_earlier);
+    }
+
+    /// Many small entries: the snapshot carries only the newest [`MAX_SNAPSHOT_ITEMS`] items;
+    /// "Load earlier" shows the held ones a page at a time, and a page from the runtime once
+    /// every held entry shows.
+    #[test]
+    fn snapshot_bounded_by_items() {
+        let mut h = ConvHolder::default();
+        // 150 rounds of a user entry, a call and its result: 450 entries, 450 items.
+        let mut all = Vec::new();
+        for r in 0..150u32 {
+            let call_id = format!("c{r}");
+            all.push(user(3 * r + 1, "go"));
+            all.push(call(3 * r + 2, "", &call_id));
+            all.push(result(3 * r + 3, &call_id, "ok"));
+        }
+        for (i, chunk) in all.chunks(150).enumerate() {
+            let before = (i > 0).then(|| (i * 150).to_string());
+            assert!(h.merge_window(before, chunk.to_vec()));
+        }
+        assert_eq!(h.entries.len(), 450);
+        let c = h.snapshot();
+        // Two items a round (the result joins its call): the newest 100 rounds.
+        assert_eq!(c.items.len(), MAX_SNAPSHOT_ITEMS);
+        assert_eq!(c.items[0].key, "151");
+        assert_eq!(c.items.last().unwrap().key, "tool:c149");
+        assert!(c.has_earlier && c.can_load_earlier);
+        let rev = c.rev;
+        assert!(h.reveal_earlier());
+        let more = h.snapshot();
+        assert!(more.rev > rev);
+        assert!(more.items.len() > c.items.len());
+        assert!(more.items.len() <= c.items.len() + EARLIER_PAGE);
+        // The shown entries continue right before the earlier oldest: no gap.
+        let old_first = c.items[0].key.clone();
+        assert!(more.items.iter().any(|i| i.key == old_first));
+        // A new entry does not grow the shown window past its budget.
+        let newest = h.entries.last().unwrap().id().to_owned();
+        assert!(h.merge_window(Some(newest), vec![user(451, "more")]));
+        assert!(h.snapshot().items.len() <= more.items.len() + 1);
+        while h.reveal_earlier() {}
+        let all_shown = h.snapshot();
+        assert_eq!(all_shown.items.len(), 451 - 150, "one tool item per call");
+        assert!(!all_shown.has_earlier && !all_shown.can_load_earlier);
+        // A replaced window starts from the default budget again.
+        let big: Vec<FeedEntry> = (1000..1200).map(|i| user(i, "x")).collect();
+        h.merge_window(Some("900".into()), big);
+        let window: Vec<FeedEntry> = (1200..1300).map(|i| user(i, "x")).collect();
+        h.merge_window(Some("1199".into()), window);
+        assert_eq!(h.snapshot().items.len(), MAX_SNAPSHOT_ITEMS);
+    }
+
+    /// Big entries: the snapshot carries at most [`MAX_SNAPSHOT_BYTES`] of them (always the
+    /// newest one), while more stay held.
+    #[test]
+    fn snapshot_bounded_by_bytes() {
+        let big = "x".repeat(MAX_UI_TEXT);
+        let per = user(0, &big).held_bytes();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, (1..=50).map(|n| user(n, &big)).collect());
+        assert_eq!(h.entries.len(), 50, "all held: {} bytes", 50 * per);
+        let c = h.snapshot();
+        assert_eq!(c.items.len(), MAX_SNAPSHOT_BYTES / per);
+        let shown: usize = c.items.iter().map(|i| i.key.len() + i.text.len()).sum();
+        assert!(shown <= MAX_SNAPSHOT_BYTES);
+        assert_eq!(c.items.last().unwrap().key, "50");
+        assert!(!h.has_earlier() && c.has_earlier && c.can_load_earlier);
+        assert!(h.reveal_earlier());
+        assert_eq!(h.snapshot().items.len(), 50);
+        assert!(!h.reveal_earlier());
+        assert!(!h.snapshot().can_load_earlier);
+        // One entry over the budget on its own still shows.
+        let mut h = ConvHolder::default();
+        let calls: Vec<FeedToolCall> = (0..MAX_TOOL_CALLS)
+            .map(|i| FeedToolCall {
+                id: format!("c{i}"),
+                name: "w".into(),
+                args: json!({"a": "y".repeat(MAX_UI_JSON - 16)}),
+            })
+            .collect();
+        let huge = FeedEntry::Assistant {
+            id: "1".into(),
+            text: big.clone(),
+            tool_calls: calls,
+            error: None,
+            truncated_bytes: 0,
+        };
+        assert!(huge.held_bytes() > MAX_SNAPSHOT_BYTES);
+        h.merge_window(None, vec![huge]);
+        assert_eq!(h.snapshot().items.len(), 1 + MAX_TOOL_CALLS);
     }
 }

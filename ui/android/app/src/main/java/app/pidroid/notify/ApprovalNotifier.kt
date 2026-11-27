@@ -15,14 +15,14 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.pidroid.MainActivity
 import app.pidroid.Routes
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The approval notifications (spec §7.3, §7.9): one per pending approval (tag = approval id),
- * with Rust's title and text, shown only while the app process is in the background.
+ * The approval notifications (spec §7.3, §7.9): one per pending approval (tag = approval id)
+ * for the oldest five, with Rust's title and text, and one summary, "N more approvals waiting"
+ * (tag [MORE_TAG]), for the rest; shown only while the app process is in the background.
  *
  * Rust hands every new pending list to [show] (`HostBridge.showApprovals`) while it holds the
  * Inbox lock, so [show] only stores it and schedules the work on the main thread; nothing here
@@ -44,11 +44,17 @@ object ApprovalNotifier {
     /** The group of silent re-posts; it has no summary, so its members never alert. */
     private const val SILENT_GROUP = "approvals-silent"
 
+    /** The summary notification's tag (approval ids start `apr_`). */
+    const val MORE_TAG = "approvals-more"
+
+    /** The empty list: no approval pending. */
+    private const val NONE = "{\"approvals\":[],\"more\":0}"
+
     private val main = Handler(Looper.getMainLooper())
 
     /** The last list Rust gave ([show]); re-posted when the app goes to the background. */
     @Volatile
-    private var last: String = "[]"
+    private var last: String = NONE
 
     @Volatile
     private var app: Context? = null
@@ -87,8 +93,9 @@ object ApprovalNotifier {
     }
 
     /**
-     * The pending approvals changed to [json] (`[{"id","tool","title","text","onceAllowed"}]`,
-     * an empty list cancels them all). Keeps it and posts it within [THROTTLE_MS] on the main
+     * The pending approvals changed to [json]
+     * (`{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}`: the oldest five
+     * and how many more; an empty list cancels them all). Keeps it and posts it within [THROTTLE_MS] on the main
      * thread, unless the app is in the foreground then. Returns at once; any thread.
      */
     fun show(ctx: Context, json: String) {
@@ -104,23 +111,27 @@ object ApprovalNotifier {
     /**
      * Makes the shade match [json]: in the [foreground], no approval notification at all;
      * otherwise those whose approval left the list are cancelled and missing ones posted
-     * (shown ones are left alone). Each approval alerts once: a re-post is silent.
+     * (shown ones are left alone), and the summary shows while `more` is above 0. Each
+     * approval alerts once: a re-post is silent.
      */
     fun post(ctx: Context, json: String, foreground: Boolean) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val shown = nm.activeNotifications.filter {
             it.id == NOTIFICATION_ID && it.notification.channelId == CHANNEL && it.tag != null
         }
-        val list = try {
-            JSONArray(json).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+        val (list, more) = try {
+            val o = JSONObject(json)
+            val a = o.getJSONArray("approvals")
+            (0 until a.length()).map { a.getJSONObject(it) } to o.getInt("more")
         } catch (e: JSONException) {
             Log.e(TAG, "approvals: bad list from the core: $e")
             return
         }
         val ids = if (foreground) emptySet() else list.map { it.getString("id") }.toSet()
-        for (s in shown) if (s.tag !in ids) nm.cancel(s.tag, NOTIFICATION_ID)
+        val keep = if (!foreground && more > 0) ids + MORE_TAG else ids
+        for (s in shown) if (s.tag !in keep) nm.cancel(s.tag, NOTIFICATION_ID)
         synchronized(alerted) { alerted.retainAll(list.map { it.getString("id") }.toSet()) }
-        if (foreground || list.isEmpty()) return
+        if (foreground || (list.isEmpty() && more <= 0)) return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Approvals", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "PiDroid asks before the agent does something new"
@@ -133,7 +144,34 @@ object ApprovalNotifier {
             val silent = synchronized(alerted) { !alerted.add(id) }
             nm.notify(id, NOTIFICATION_ID, build(ctx, a, silent))
         }
+        // Updated in place as the count changes; it alerts only when first posted.
+        if (more > 0) nm.notify(MORE_TAG, NOTIFICATION_ID, buildMore(ctx, more))
     }
+
+    /** The summary for [more] approvals past the oldest five: no actions; tapping opens the Inbox. */
+    fun buildMore(ctx: Context, more: Int): Notification {
+        val title = if (more == 1) "1 more approval waiting" else "$more more approvals waiting"
+        return Notification.Builder(ctx, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle(title)
+            .setContentText("Open the Inbox to answer them.")
+            .setContentIntent(openInbox(ctx))
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .build()
+    }
+
+    /** Opens the app on the Inbox (an immutable activity intent). */
+    private fun openInbox(ctx: Context): PendingIntent = PendingIntent.getActivity(
+        ctx,
+        OPEN_REQUEST,
+        Intent(ctx, MainActivity::class.java)
+            .setIdentifier("approvals")
+            .putExtra(MainActivity.EXTRA_ROUTE, Routes.INBOX)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
 
     /** Cancels approval [id]'s notification (it was answered). */
     fun cancel(ctx: Context, id: String) {
@@ -154,15 +192,7 @@ object ApprovalNotifier {
         val id = a.getString("id")
         val title = a.getString("title")
         val text = a.getString("text")
-        val open = PendingIntent.getActivity(
-            ctx,
-            OPEN_REQUEST,
-            Intent(ctx, MainActivity::class.java)
-                .setIdentifier("approvals")
-                .putExtra(MainActivity.EXTRA_ROUTE, Routes.INBOX)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
+        val open = openInbox(ctx)
         // The lock screen shows only this; the request itself needs an unlock.
         val public = Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)

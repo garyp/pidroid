@@ -1410,10 +1410,12 @@ impl SseDecode for crate::ui::api::types::UiSecret {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_origins = <Vec<String>>::sse_decode(deserializer);
         let mut var_header = <String>::sse_decode(deserializer);
+        let mut var_provider = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiSecret {
             name: var_name,
             origins: var_origins,
             header: var_header,
+            provider: var_provider,
         };
     }
 }
@@ -1884,6 +1886,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSecret {
             self.name.into_into_dart().into_dart(),
             self.origins.into_into_dart().into_dart(),
             self.header.into_into_dart().into_dart(),
+            self.provider.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2436,6 +2439,7 @@ impl SseEncode for crate::ui::api::types::UiSecret {
         <String>::sse_encode(self.name, serializer);
         <Vec<String>>::sse_encode(self.origins, serializer);
         <String>::sse_encode(self.header, serializer);
+        <bool>::sse_encode(self.provider, serializer);
     }
 }
 

@@ -1216,12 +1216,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSecret dco_decode_ui_secret(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiSecret(
       name: dco_decode_String(arr[0]),
       origins: dco_decode_list_String(arr[1]),
       header: dco_decode_String(arr[2]),
+      provider: dco_decode_bool(arr[3]),
     );
   }
 
@@ -1787,7 +1788,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_name = sse_decode_String(deserializer);
     var var_origins = sse_decode_list_String(deserializer);
     var var_header = sse_decode_String(deserializer);
-    return UiSecret(name: var_name, origins: var_origins, header: var_header);
+    var var_provider = sse_decode_bool(deserializer);
+    return UiSecret(
+      name: var_name,
+      origins: var_origins,
+      header: var_header,
+      provider: var_provider,
+    );
   }
 
   @protected
@@ -2336,6 +2343,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.name, serializer);
     sse_encode_list_String(self.origins, serializer);
     sse_encode_String(self.header, serializer);
+    sse_encode_bool(self.provider, serializer);
   }
 
   @protected

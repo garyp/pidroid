@@ -295,20 +295,15 @@ impl PolicyStore {
             "SELECT id, at_ms, kind, detail_json FROM notices WHERE dismissed = 0 \
              ORDER BY kind = ?2, id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(
-            params![
-                MAX_NOTICES as i64,
-                NoticeKind::CapabilityRequired.as_str()
-            ],
-            |r| {
+        let kind = NoticeKind::CapabilityRequired.as_str();
+        let rows = stmt.query_map(params![MAX_NOTICES as i64, kind], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
             ))
-            },
-        )?;
+        })?;
         rows.map(|row| {
             let (id, at_ms, kind, detail) = row?;
             Ok(Notice {

@@ -51,7 +51,8 @@ pub enum UiItemKind {
     Tool,
 }
 
-/// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done.
+/// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every
+/// field is runtime-reported, like all of [`UiItem`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiToolCall {
     pub call_id: String,
@@ -67,6 +68,11 @@ pub struct UiToolCall {
 }
 
 /// One row of the conversation, oldest first.
+///
+/// Every field is runtime-reported (the runtime's `ui_conversation` pushes, capped in Rust):
+/// the runtime can forge any row, a user row included, so the UI draws all of it inside an
+/// agent-content box and never as PiDroid's own text. Only `truncated_bytes` adds Rust's own
+/// cuts to the runtime's count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiItem {
     /// The entry id; `"tool:<callId>"` for a tool item.
@@ -82,21 +88,25 @@ pub struct UiItem {
     pub truncated_bytes: i64,
 }
 
-/// The conversation as the UI shows it: the held entries assembled into items.
+/// The conversation as the UI shows it: the newest held entries (at most
+/// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Load earlier") assembled
+/// into items.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiConversation {
     /// Grows on every change.
     pub rev: i64,
     pub items: Vec<UiItem>,
-    /// Older entries exist that are not held.
+    /// Older entries exist that are not shown (held or not).
     pub has_earlier: bool,
-    /// [`crate::app::App::load_earlier`] can add entries: `has_earlier`, an entry is held to
-    /// page back from, fewer than `MAX_HELD` are held, and they take less than `MAX_HELD_BYTES`
-    /// with room for the last page tried. The UI shows "Load earlier" only while this is set.
+    /// [`crate::app::App::load_earlier`] can add items: held entries are left out, or
+    /// `has_earlier`, an entry is held to page back from, fewer than `MAX_HELD` are held, and
+    /// they take less than `MAX_HELD_BYTES` with room for the last page tried. The UI shows
+    /// "Load earlier" only while this is set.
     pub can_load_earlier: bool,
 }
 
-/// One tool call of the current round, live.
+/// One tool call of the current round, live. Every field is runtime-reported, like all of
+/// [`UiLive`]: a `task_id` only positions a trusted card, never fills it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSlot {
     pub call_id: String,
@@ -112,9 +122,10 @@ pub struct UiSlot {
     pub truncated_bytes: i64,
 }
 
-/// The conversation's live state. `streaming` and `failure` are cut to `MAX_UI_TEXT` like
-/// every text field, but the bytes cut from them are not counted anywhere (only slots carry
-/// `truncated_bytes`).
+/// The conversation's live state. Every field is runtime-reported (the UI draws it as agent
+/// content). `streaming` and `failure` are cut to `MAX_UI_TEXT` like every text field, but the
+/// bytes cut from them are not counted anywhere (only slots carry `truncated_bytes`). It is
+/// the default (nothing busy) once the agent stops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiLive {
     /// A run is under way.
@@ -238,4 +249,6 @@ pub struct UiSecret {
     pub name: String,
     pub origins: Vec<String>,
     pub header: String,
+    /// This is the configured model provider's key (Settings → Provider key).
+    pub provider: bool,
 }

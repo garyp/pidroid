@@ -6,9 +6,6 @@ import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
 import 'settings_page.dart';
 
-/// The provider's secret name (`anthropic`, the configured provider).
-const providerSecret = 'anthropic';
-
 /// Settings → Provider key: a password field whose text goes straight to the core on **Save**
 /// and is cleared at once; it is never stored or shown here. Shows whether a key is stored.
 class KeyPage extends StatefulWidget {
@@ -23,8 +20,12 @@ class KeyPage extends StatefulWidget {
 class _KeyPageState extends State<KeyPage> {
   final _field = TextEditingController();
 
-  /// Whether `anthropic` is among the secrets; `null` until known.
+  /// Whether the provider's key is among the secrets (Rust marks it, `UiSecret.provider`);
+  /// `null` until known.
   bool? _stored;
+
+  /// PiDroid is not running, so whether a key is stored is not known.
+  bool _unknown = false;
   String? _error;
   String? _saved;
   bool _busy = false;
@@ -45,17 +46,29 @@ class _KeyPageState extends State<KeyPage> {
     try {
       final secrets = await widget.gateway.secrets();
       if (!mounted) return;
-      setState(() => _stored = secrets.any((s) => s.name == providerSecret));
+      setState(() {
+        _stored = secrets.any((s) => s.provider);
+        _unknown = false;
+      });
     } on UiError catch (e) {
       if (!mounted) return;
-      // No core attached yet (M6): no key can be stored either.
       setState(() {
         if (e.code == 'not_running') {
-          _stored = false;
+          // Only `missing_key` says no key is stored; otherwise the core cannot tell now.
+          _stored = _missingKey() ? false : null;
+          _unknown = _stored == null;
         } else {
           _error = e.message;
         }
       });
+    }
+  }
+
+  bool _missingKey() {
+    try {
+      return widget.gateway.statusNow().status == 'missing_key';
+    } on UiError {
+      return false;
     }
   }
 
@@ -88,11 +101,12 @@ class _KeyPageState extends State<KeyPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (stored != null)
-            Text(
-              stored ? 'Key stored' : 'No key stored',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+          if (stored != null || _unknown)
+            Text(switch (stored) {
+              true => 'Key stored',
+              false => 'No key stored',
+              null => 'Key status unknown (PiDroid is not running)',
+            }, style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           const Text(
             'The key goes straight to PiDroid\'s core, sealed on this device. '

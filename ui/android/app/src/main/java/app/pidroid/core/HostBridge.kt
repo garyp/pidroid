@@ -36,8 +36,10 @@ class HostBridge(context: Context) {
     }
 
     /**
-     * The pending approvals changed: [json] `[{"id","tool","title","text","onceAllowed"}]`
-     * (Rust-written title and text; empty cancels every approval notification). Called with
+     * The pending approvals changed: [json]
+     * `{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}` (the oldest five,
+     * Rust-written title and text, and how many more; empty cancels every approval
+     * notification). Called with
      * Rust's Inbox lock held: [ApprovalNotifier.show] only stores it and returns.
      */
     fun showApprovals(json: String) {

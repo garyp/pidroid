@@ -96,14 +96,19 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
     }
 }
 
-/// The approval notifications' list for Android (`HostBridge.showApprovals`):
-/// `[{"id","tool","title","text","onceAllowed"}]`, oldest first. Title and text are Rust's
-/// (`PiDroid asks: <tool>`, the capability schema's description); the agent's explanation is
-/// never in a notification.
+/// Most pending approvals with a notification of their own; the rest share one summary.
+pub(crate) const MAX_NOTIFIED: usize = 5;
+
+/// The approval notifications for Android (`HostBridge.showApprovals`):
+/// `{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}`, the oldest
+/// [`MAX_NOTIFIED`] pending approvals, oldest first, and how many more are pending (one
+/// summary notification). Title and text are Rust's (`PiDroid asks: <tool>`, the capability
+/// schema's description); the agent's explanation is never in a notification.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
     let list: Vec<serde_json::Value> = pending
         .iter()
+        .take(MAX_NOTIFIED)
         .map(|p| {
             serde_json::json!({
                 "id": p.id.0,
@@ -114,7 +119,8 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
             })
         })
         .collect();
-    serde_json::Value::Array(list).to_string()
+    let more = pending.len().saturating_sub(MAX_NOTIFIED);
+    serde_json::json!({ "approvals": list, "more": more }).to_string()
 }
 
 /// What a grant's target covers, as text.
@@ -179,14 +185,34 @@ mod tests {
         .unwrap();
         assert_eq!(
             v,
-            json!([
+            json!({"approvals": [
                 {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
                  "text": "Write files at /files/notes.md", "onceAllowed": true},
                 {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
                  "text": "Write files at /files/notes.md", "onceAllowed": false},
-            ])
+            ], "more": 0})
         );
-        assert_eq!(notification_json(&[]), "[]");
+        assert_eq!(
+            serde_json::from_str::<Value>(&notification_json(&[])).unwrap(),
+            json!({"approvals": [], "more": 0})
+        );
+    }
+
+    /// Past [`MAX_NOTIFIED`], only the oldest get their own notification; the rest are counted.
+    #[test]
+    fn notification_json_caps_list() {
+        let pending: Vec<PendingApproval> = (0..12)
+            .map(|i| pending(&format!("apr_{i}"), "write", true))
+            .collect();
+        let v: Value = serde_json::from_str(&notification_json(&pending)).unwrap();
+        let ids: Vec<&str> = v["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["apr_0", "apr_1", "apr_2", "apr_3", "apr_4"]);
+        assert_eq!(v["more"], 7);
     }
 
     fn notice(kind: NoticeKind, detail: Value) -> Notice {

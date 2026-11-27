@@ -92,7 +92,8 @@ impl From<AppError> for UiError {
             AppError::ProviderKey(_) => "provider_key",
             _ => "failed",
         };
-        Self::new(code, e.to_string())
+        // The readable text for the user; `Display` stays for logs.
+        Self::new(code, e.user_message())
     }
 }
 
@@ -390,6 +391,11 @@ mod tests {
         let other = AppError::Broker(BrokerError::UnknownApproval("a2".into()));
         let shown = other.to_string();
         assert_eq!(code(other), ("failed".into(), shown));
+        // The user's text, not the log's.
+        assert_eq!(
+            code(AppError::Export(crate::export::ExportError::BadPassphrase)),
+            ("failed".into(), "The passphrase is wrong.".into())
+        );
     }
 
     #[test]

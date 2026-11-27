@@ -780,6 +780,10 @@ object SelfTest {
         checkAnswerAction(ctx, only[0], "apr_grant", allow = false)
     }
 
+    /** `HostBridge.showApprovals`'s JSON for [list] and [more] approvals past it. */
+    private fun approvalsJson(list: List<JSONObject>, more: Int = 0): String =
+        JSONObject().put("approvals", JSONArray(list)).put("more", more).toString()
+
     private fun pendingIds(): List<String> {
         val a = call("pending").getJSONArray("approvals")
         return (0 until a.length()).map { a.getJSONObject(it).getString("id") }
@@ -830,7 +834,8 @@ object SelfTest {
 
     /**
      * `post` shows nothing while the app is in the foreground and one notification per approval
-     * in the background; `foreground()` is true while this self-test activity is started.
+     * in the background, plus one summary while more are pending; `foreground()` is true while
+     * this self-test activity is started.
      */
     private fun shownOnlyInBackground(ctx: Ctx) {
         check(ctx.context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
@@ -838,7 +843,7 @@ object SelfTest {
         }
         check(ApprovalNotifier.foreground()) { "foreground() is false while the self-test activity is started" }
         val ids = listOf("apr_bg_1", "apr_bg_2")
-        val json = JSONArray(ids.map { approvalJson(it) }).toString()
+        val json = approvalsJson(ids.map { approvalJson(it) })
         try {
             ApprovalNotifier.post(ctx.context, json, foreground = true)
             Thread.sleep(1_000)
@@ -859,13 +864,25 @@ object SelfTest {
             val first = ApprovalNotifier.build(ctx.context, approvalJson("apr_x"))
             check(first.groupAlertBehavior == Notification.GROUP_ALERT_ALL && first.group == null) { "a first post is silent" }
             // One approval left the list: its notification goes, the other stays.
-            ApprovalNotifier.post(ctx.context, JSONArray(listOf(approvalJson("apr_bg_2"))).toString(), foreground = false)
+            ApprovalNotifier.post(ctx.context, approvalsJson(listOf(approvalJson("apr_bg_2"))), foreground = false)
             waitFor(5_000, "only apr_bg_2 after apr_bg_1 left the list") { shownApprovals(ctx) == setOf("apr_bg_2") }
             check(!ApprovalNotifier.hasAlerted("apr_bg_1") && ApprovalNotifier.hasAlerted("apr_bg_2")) {
                 "the alerted set was not pruned to the list"
             }
+            // Past the oldest five, one summary counts the rest; it goes when none are left.
+            ApprovalNotifier.post(ctx.context, approvalsJson(listOf(approvalJson("apr_bg_2")), more = 3), foreground = false)
+            val more = setOf("apr_bg_2", ApprovalNotifier.MORE_TAG)
+            waitFor(5_000, "the summary next to apr_bg_2") { shownApprovals(ctx) == more }
+            val summary = ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+                .first { it.tag == ApprovalNotifier.MORE_TAG }.notification
+            val title = summary.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            check(title == "3 more approvals waiting") { "summary title $title" }
+            check(summary.actions.isNullOrEmpty()) { "the summary has actions" }
+            check(summary.contentIntent?.isActivity == true) { "the summary does not open the app" }
+            ApprovalNotifier.post(ctx.context, approvalsJson(listOf(approvalJson("apr_bg_2"))), foreground = false)
+            waitFor(5_000, "the summary gone at more = 0") { shownApprovals(ctx) == setOf("apr_bg_2") }
         } finally {
-            ApprovalNotifier.post(ctx.context, "[]", foreground = false)
+            ApprovalNotifier.post(ctx.context, approvalsJson(emptyList()), foreground = false)
         }
         waitFor(5_000, "no approval notification after an empty list") { shownApprovals(ctx).isEmpty() }
     }

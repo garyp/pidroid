@@ -40,6 +40,7 @@ const _secret = UiSecret(
   name: 'weather',
   origins: ['https://api.weather.test'],
   header: 'X-Api-Key',
+  provider: false,
 );
 
 void main() {
@@ -53,6 +54,7 @@ void main() {
         name: 'anthropic',
         origins: ['https://api.anthropic.com'],
         header: 'x-api-key',
+        provider: true,
       ),
     ];
     await tester.tap(find.text('Save'));
@@ -72,8 +74,45 @@ void main() {
         message: 'PiDroid is not running.',
       );
     await pumpPage(tester, KeyPage(gateway: gateway));
-    expect(find.text('No key stored'), findsOneWidget);
+    // Not running and not `missing_key`: whether a key is stored is not known.
+    expect(find.text('No key stored'), findsNothing);
+    expect(
+      find.text('Key status unknown (PiDroid is not running)'),
+      findsOneWidget,
+    );
     expect(find.text('PiDroid is not running.'), findsNothing);
+  });
+
+  testWidgets('key_page_missing_key', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'missing_key', service: false)
+      ..failOn['secrets'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    await pumpPage(tester, KeyPage(gateway: gateway));
+    expect(find.text('No key stored'), findsOneWidget);
+  });
+
+  testWidgets('key_stored_is_rust_flag', (tester) async {
+    // A secret named like a provider is not the key unless Rust marks it.
+    final gateway = FakeGateway()
+      ..nextSecrets = [
+        const UiSecret(
+          name: 'anthropic',
+          origins: [],
+          header: 'x-api-key',
+          provider: false,
+        ),
+        const UiSecret(
+          name: 'openai',
+          origins: [],
+          header: 'authorization',
+          provider: true,
+        ),
+      ];
+    await pumpPage(tester, KeyPage(gateway: gateway));
+    expect(find.text('Key stored'), findsOneWidget);
   });
 
   testWidgets('revoke_grant', (tester) async {
@@ -149,7 +188,12 @@ void main() {
   testWidgets('provider_key_removal_points_to_replace', (tester) async {
     final gateway = FakeGateway()
       ..nextSecrets = [
-        const UiSecret(name: 'anthropic', origins: [], header: 'x-api-key'),
+        const UiSecret(
+          name: 'anthropic',
+          origins: [],
+          header: 'x-api-key',
+          provider: true,
+        ),
       ]
       ..failOn['removeSecret'] = const UiError(
         code: 'provider_key',
@@ -170,7 +214,12 @@ void main() {
     // Only the core's `provider_key` code offers Replace key, whatever the secret's name.
     final gateway = FakeGateway()
       ..nextSecrets = [
-        const UiSecret(name: 'anthropic', origins: [], header: 'x-api-key'),
+        const UiSecret(
+          name: 'anthropic',
+          origins: [],
+          header: 'x-api-key',
+          provider: true,
+        ),
       ]
       ..failOn['removeSecret'] = const UiError(
         code: 'invalid',
