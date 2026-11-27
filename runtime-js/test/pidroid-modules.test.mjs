@@ -114,12 +114,13 @@ test("stamp_fresh_and_resumed_runs", async () => {
   const r = await reporting.execute({}, f.api, {});
   assert.deepEqual(f.reports, [{ n: 2, _pidroid: stamp }]);
   assert.equal(r.details, undefined);
-  // Result details are stamped; a park passes through.
+  // Result details are stamped; a park (pi-durable 1.6.1: tagged by `kind`, flat) passes through unchanged.
   const explicit = await stampedTool(async () => ({ output: [], details: "x" }));
   assert.deepEqual((await explicit.execute({}, fakeApi({ reason: "signal" }).api, {})).details, { value: "x", _pidroid: stamp });
-  const park = { sleep: { signals: [] } };
-  const parking = await stampedTool(async () => park);
-  assert.equal(await parking.execute({}, fakeApi(undefined).api, {}), park);
+  for (const park of [{ kind: "sleep", signals: [] }, { kind: "sleep", until: 5 }, { kind: "wait", on: [], policy: "all" }]) {
+    const parking = await stampedTool(async () => park);
+    assert.equal(await parking.execute({}, fakeApi(undefined).api, {}), park);
+  }
 });
 
 /** A built-ins root in a temp dir: `{dir: [packageName, extensionName]}`. */

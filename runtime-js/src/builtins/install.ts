@@ -34,7 +34,8 @@ function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegist
         },
       };
       const result = await tool.execute(args, stampedApi, context);
-      if (result.sleep !== undefined || result.wait !== undefined) return result;
+      // pi-durable 1.6.1: a park is tagged (`kind: "sleep" | "wait"`); a result has no `kind`.
+      if ("kind" in result) return result;
       if (result.details !== undefined) return { ...result, details: stampDetails(result.details, ext, ver) };
       // Reported in this run, or (resumed after a park) maybe before it: Durable keeps the last report, which went
       // through the stamping `details()`. Only a fresh run that reported nothing gets the bare stamp.

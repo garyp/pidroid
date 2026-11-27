@@ -193,7 +193,7 @@ export async function runStorageConformance(): Promise<{ passed: number; failed:
   return { passed, failed };
 }
 
-/** Durable's exec cases (pi-durable 1.6.0): `exec` is unsupported in v1, so they fail (owner answer 1). */
+/** Durable's exec cases (pi-durable 1.6.1): `exec` is unsupported in v1, so they fail (owner answer 1). */
 export const EXEC_CASES: readonly string[] = [
   "argv exec passes arguments to the program without shell parsing",
   "exec reports the stream of every chunk in both forms",

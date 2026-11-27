@@ -28,7 +28,7 @@ use super::{parse_args, FsError, PathArgs, Vfs};
 use crate::broker::capability::FsOp;
 use crate::host_args::opt_safe_uint;
 
-/// `ListFilesOptions` defaults (pi-durable 1.6.0).
+/// `ListFilesOptions` defaults (pi-durable 1.6.1).
 const DEFAULT_MAX_ENTRIES: u64 = 50_000;
 const DEFAULT_MAX_BYTES: u64 = 4 << 20;
 const DEFAULT_TIMEOUT_MS: u64 = 10_000;

@@ -148,7 +148,7 @@ async fn parked_slot_carries_task() {
     let pending = app.pending_approvals().await.unwrap();
     assert_eq!(pending.len(), 1, "{pending:?}");
     let mut live = app.watch_live();
-    // Durable 1.6.0 parks a call at its `beforeTool` gate as `sleeping` (on the approval
+    // Durable 1.6.1 parks a call at its `beforeTool` gate as `sleeping` (on the approval
     // signal), not `waiting` (`parkAtGate` in `dist/harness/tool.js`).
     let l = until("the parked slot", &mut live, |l: &UiLive| {
         l.slots.len() == 1 && l.slots[0].status == "sleeping"

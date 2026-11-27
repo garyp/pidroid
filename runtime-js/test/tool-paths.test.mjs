@@ -1,4 +1,4 @@
-// Parity of src/tool-paths.ts with the upstream tools' path resolution (pi-durable 1.6.0 `dist/tools/path-utils.js`,
+// Parity of src/tool-paths.ts with the upstream tools' path resolution (pi-durable 1.6.1 `dist/tools/path-utils.js`,
 // not exported by the package) over the VFS environment: the approval card must name the path the tool uses.
 import test from "node:test";
 import assert from "node:assert/strict";

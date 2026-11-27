@@ -16,7 +16,7 @@ use crate::runtime::{RuntimeHandle, RuntimeLimits};
 use crate::storage::SqliteHost;
 
 /// Durable's exec cases: `exec` is unsupported in v1, so these are the expected failures
-/// (owner answer 1), verbatim from pi-durable 1.6.0.
+/// (owner answer 1), verbatim from pi-durable 1.6.1 (unchanged since 1.6.0).
 pub const EXEC_CASES: [&str; 6] = [
     "argv exec passes arguments to the program without shell parsing",
     "exec reports the stream of every chunk in both forms",
@@ -33,7 +33,7 @@ pub const SYMLINK_CASES: [&str; 3] = [
     "watch reports changes to the file a watched symbolic link points to",
 ];
 
-/// Durable's storage suite: how many cases a full run passes (pi-durable 1.6.0).
+/// Durable's storage suite: how many cases a full run passes (pi-durable 1.6.1).
 pub const STORAGE_CASES: u64 = 33;
 
 /// How long one suite may run.
