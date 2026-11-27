@@ -520,7 +520,7 @@ async fn other_version_refused() {
     let src = source().await;
     let root = src.root();
     let before = snapshot(&root);
-    for version in [1, 99] {
+    for version in [2, 99] {
         let out = src.tmp.path().join("version.age");
         rebuild(
             &src.archive(),

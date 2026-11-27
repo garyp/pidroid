@@ -4,7 +4,6 @@
 //! <root>/LOCK                     held (flock) for as long as a DataDir is open
 //! <root>/db/harness.db            Durable, opened by the SQLite facade
 //! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
-//! <root>/db/ext/                  per-extension databases
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
@@ -84,7 +83,7 @@ impl DataDir {
         }
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };
-        let mut dirs = vec![dir.ext_db_dir(), dir.policy_dir()];
+        let mut dirs = vec![dir.db_dir(), dir.policy_dir()];
         dirs.extend(VFS_MOUNTS.iter().map(|m| dir.vfs_root().join(m)));
         for d in dirs {
             std::fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
@@ -99,11 +98,6 @@ impl DataDir {
     /// The SQLite facade's directory (`harness.db`, `telemetry.db`).
     pub fn db_dir(&self) -> PathBuf {
         self.root.join("db")
-    }
-
-    /// Extension databases (`ext/<namespace>.db`).
-    pub fn ext_db_dir(&self) -> PathBuf {
-        self.db_dir().join("ext")
     }
 
     /// The policy database, outside every facade's reach.
@@ -193,7 +187,7 @@ mod tests {
         let again = DataDir::open(root.clone()).unwrap();
         assert_eq!(again.root(), root);
         assert_eq!(again.policy_db(), root.join("policy/policy.db"));
-        assert!(root.join("db/ext").is_dir() && root.join("vfs/inbox").is_dir());
+        assert!(root.join("db").is_dir() && root.join("vfs/inbox").is_dir());
         assert!(!again.keys_dir().exists());
         assert_eq!(again.secrets_file(), root.join("keys/secrets.sealed"));
     }

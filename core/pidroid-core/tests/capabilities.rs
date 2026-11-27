@@ -47,13 +47,6 @@ fn default_modes_match_spec() {
         }),
         Allow
     );
-    // db:<namespace>: allow
-    assert_eq!(
-        mode(Capability::Db {
-            namespace: "notes".into()
-        }),
-        Allow
-    );
     // surface:write: allow
     assert_eq!(mode(Capability::Surface), Allow);
     // device:share, device:intents.open: ask; device:notify.post: allow
@@ -190,9 +183,6 @@ fn one_of_each() -> Vec<Capability> {
         Capability::Secret {
             name: "anthropic".into(),
         },
-        Capability::Db {
-            namespace: "notes".into(),
-        },
         Capability::Surface,
         Capability::Device {
             op: DeviceOp::IntentsOpen,
@@ -218,7 +208,6 @@ fn display_parse_roundtrip() {
             "net:https://a.example",
             "net:http://localhost:8080",
             "secret:anthropic:inject",
-            "db:notes",
             "surface:write",
             "device:intents.open",
             "model:anthropic",
@@ -244,7 +233,7 @@ fn display_parse_roundtrip() {
         "net:https://a.example/path",
         "secret:anthropic",
         "secret::inject",
-        "db:",
+        "db:notes",
         "surface:read",
         "device:vibrate",
         "mcp:srv",
@@ -270,7 +259,7 @@ proptest! {
         https in any::<bool>(),
         labels in prop::collection::vec("[a-z0-9]([a-z0-9-]{0,10}[a-z0-9])?", 1..4),
         port in prop::option::of(1u16..),
-        namespace in "[A-Za-z0-9._-]{1,64}",
+        name in "[A-Za-z0-9._-]{1,64}",
     ) {
         let scheme = if https { "https" } else { "http" };
         let default_port = if https { 443 } else { 80 };
@@ -279,7 +268,7 @@ proptest! {
             Some(p) if p != default_port => format!("{scheme}://{host}:{p}"),
             _ => format!("{scheme}://{host}"),
         };
-        for c in [Capability::Net { origin }, Capability::Db { namespace }] {
+        for c in [Capability::Net { origin }, Capability::Model { provider: name }] {
             match parse_capability(&c.to_string()) {
                 Ok(ParsedCapability::Capability(p)) => prop_assert_eq!(p, c),
                 other => prop_assert!(false, "{}: {:?}", c, other),

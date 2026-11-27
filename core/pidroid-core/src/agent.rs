@@ -1029,8 +1029,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     }));
     let sqlite = Arc::new(
         SqliteHost::in_data_dir(settings.data_dir.clone(), settings.policy.clone())
-            .with_diag(settings.diag.clone())
-            .with_broker(settings.broker.clone()),
+            .with_diag(settings.diag.clone()),
     );
     let vfs = Vfs::in_data_dir(
         settings.data_dir.clone(),

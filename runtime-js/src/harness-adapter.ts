@@ -138,8 +138,8 @@ export async function boot(cfg: BootConfig): Promise<void> {
   installBuiltin(registry, "approvals", approvalsPkg.version, Approvals);
   installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
-  const storage = await SqliteStorage.open(await hostSqliteDatabase({ name: cfg.dbName }));
-  const telDb = await hostSqliteDatabase({ name: TELEMETRY_DB });
+  const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
+  const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
   const s: HarnessSettings = {
     restartLimit: RESTART_LIMIT,

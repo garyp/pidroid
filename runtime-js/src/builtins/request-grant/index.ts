@@ -43,8 +43,6 @@ function capabilityName(c: CapabilityRequestJson): string {
       return `net:${c.origin}`;
     case "secret":
       return `secret:${c.name}:inject`;
-    case "db":
-      return `db:${c.namespace}`;
     case "surface":
       return "surface:write";
     case "device":

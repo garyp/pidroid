@@ -147,7 +147,7 @@ async fn layout_created() {
     assert!(root.join("LOCK").is_file());
     assert!(root.join("db/harness.db").is_file());
     for d in [
-        "db/ext",
+        "db",
         "policy",
         "vfs/files",
         "vfs/inbox",

@@ -105,7 +105,6 @@ pub enum Capability {
     Fs { mount: Mount, op: FsOp },
     Net { origin: String },
     Secret { name: String },
-    Db { namespace: String },
     Surface,
     Device { op: DeviceOp },
     Model { provider: String },
@@ -118,7 +117,6 @@ impl fmt::Display for Capability {
             Self::Fs { mount, op } => write!(f, "fs:{}:{}", mount.as_str(), op.as_str()),
             Self::Net { origin } => write!(f, "net:{origin}"),
             Self::Secret { name } => write!(f, "secret:{name}:inject"),
-            Self::Db { namespace } => write!(f, "db:{namespace}"),
             Self::Surface => f.write_str("surface:write"),
             Self::Device { op } => write!(f, "device:{}", op.as_str()),
             Self::Model { provider } => write!(f, "model:{provider}"),
@@ -143,7 +141,7 @@ fn err(msg: impl Into<String>) -> CapabilityParseError {
     CapabilityParseError(msg.into())
 }
 
-/// The rule for secret names, db namespaces, model providers and MCP server and tool names:
+/// The rule for secret names, model providers and MCP server and tool names:
 /// 1–128 bytes of `[A-Za-z0-9._-]`. It keeps capability strings unambiguous (no `:` or `/`).
 fn is_identifier(s: &str) -> bool {
     !s.is_empty()
@@ -248,9 +246,6 @@ pub fn parse_capability(s: &str) -> Result<ParsedCapability, CapabilityParseErro
                 name: identifier("secret name", name)?,
             }
         }
-        "db" => Capability::Db {
-            namespace: identifier("db namespace", rest)?,
-        },
         "surface" if rest == "write" => Capability::Surface,
         "device" => Capability::Device {
             op: DeviceOp::parse(rest).ok_or_else(|| err(format!("unknown device op {rest:?}")))?,
@@ -340,7 +335,6 @@ impl CapabilityRequest {
             }
             (
                 Capability::Secret { .. }
-                | Capability::Db { .. }
                 | Capability::Surface
                 | Capability::Model { .. }
                 | Capability::Mcp { .. },
@@ -429,12 +423,6 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 },
                 Params::None,
             ),
-            W::Db { namespace } => (
-                Capability::Db {
-                    namespace: identifier("db namespace", &namespace)?,
-                },
-                Params::None,
-            ),
             W::Surface => (Capability::Surface, Params::None),
             W::Device { op, args } => {
                 let op = match op {
@@ -498,7 +486,6 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
         Capability::Net { .. } => Ask,
         // Toward the secret's own origins only; the placeholder rule enforces that.
         Capability::Secret { .. } => Allow,
-        Capability::Db { .. } => Allow,
         Capability::Surface => Allow,
         Capability::Device {
             op: DeviceOp::Share | DeviceOp::IntentsOpen,
@@ -565,7 +552,6 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
             f
         }
         (Capability::Secret { name }, _) => vec![("name", name.clone())],
-        (Capability::Db { namespace }, _) => vec![("namespace", namespace.clone())],
         (Capability::Surface, _) => vec![],
         (Capability::Device { op }, _) => vec![("op", op.as_str().to_owned())],
         (Capability::Model { provider }, _) => vec![("provider", provider.clone())],
@@ -581,7 +567,6 @@ fn kind_of(c: &Capability) -> &'static str {
         Capability::Fs { .. } => "fs",
         Capability::Net { .. } => "net",
         Capability::Secret { .. } => "secret",
-        Capability::Db { .. } => "db",
         Capability::Surface => "surface",
         Capability::Device { .. } => "device",
         Capability::Model { .. } => "model",

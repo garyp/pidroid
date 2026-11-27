@@ -1,5 +1,5 @@
-// Fixture: reports the extension its `pidroid:db` instance was bound to.
-import { ext, open } from "pidroid:db";
+// Fixture: reports the extension its `pidroid:surface` instance was bound to.
+import { ext, update } from "pidroid:surface";
 
 export { ext };
-export const hasOpen = typeof open === "function";
+export const hasUpdate = typeof update === "function";

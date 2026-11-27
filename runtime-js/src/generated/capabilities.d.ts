@@ -4,7 +4,7 @@
  * A capability an extension asks for, with the parameters of one use (spec §6.3, §7.3). Each variant's description is its approval-card template: {field} is replaced by that field's value; of alternatives separated by " | ", the first whose fields are all given is used.
  */
 export type CapabilityRequest =
-  FsRequest | NetRequest | SecretRequest | DbRequest | SurfaceRequest | DeviceRequest | ModelRequest | McpRequest;
+  FsRequest | NetRequest | SecretRequest | SurfaceRequest | DeviceRequest | ModelRequest | McpRequest;
 /**
  * A VFS mount.
  */
@@ -42,13 +42,6 @@ export interface NetRequest {
 export interface SecretRequest {
   kind: "secret";
   name: string;
-}
-/**
- * Store data in the {namespace} database
- */
-export interface DbRequest {
-  kind: "db";
-  namespace: string;
 }
 /**
  * Update its surface

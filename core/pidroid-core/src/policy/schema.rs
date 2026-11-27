@@ -9,8 +9,9 @@ use rusqlite::Connection;
 use super::PolicyError;
 
 /// The schema version this build writes and reads. 2: `budget_usage` and `reports` (Tasks 15
-/// and 16).
-pub(crate) const VERSION: i64 = 2;
+/// and 16). 3: no `db:<namespace>` capability (plan 1d Task R), so a stored `db:` grant,
+/// approval or notice would no longer read.
+pub(crate) const VERSION: i64 = 3;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"

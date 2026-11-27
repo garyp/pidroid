@@ -25,20 +25,20 @@ async function bundleAndImport(contents, sourcefile) {
 
 test("each_builtin_gets_its_own_instance", async () => {
   const m = await bundleAndImport(
-    'export { ext as a, hasOpen as aOpen } from "./test/fixtures/builtins/a/index.ts";\n' +
-      'export { ext as b, hasOpen as bOpen } from "./test/fixtures/builtins/b/index.ts";\n',
+    'export { ext as a, hasUpdate as aUpdate } from "./test/fixtures/builtins/a/index.ts";\n' +
+      'export { ext as b, hasUpdate as bUpdate } from "./test/fixtures/builtins/b/index.ts";\n',
     "entry.ts",
   );
   assert.equal(m.a, "a");
   assert.equal(m.b, "b");
-  assert.ok(m.aOpen && m.bOpen);
+  assert.ok(m.aUpdate && m.bUpdate);
 });
 
 test("import_outside_builtins_fails", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-outside-"));
   fs.mkdirSync(path.join(dir, "src"));
   const file = path.join(dir, "src", "x.ts");
-  fs.writeFileSync(file, 'import { open } from "pidroid:db";\nexport const o = open;\n');
+  fs.writeFileSync(file, 'import { update } from "pidroid:surface";\nexport const u = update;\n');
   await assert.rejects(
     build({
       entryPoints: [file],
@@ -52,7 +52,7 @@ test("import_outside_builtins_fails", async () => {
     e => {
       const text = e.errors.map(x => x.text).join("\n");
       assert.match(text, /src[\\/]x\.ts/);
-      assert.match(text, /pidroid:db/);
+      assert.match(text, /pidroid:surface/);
       return true;
     },
   );

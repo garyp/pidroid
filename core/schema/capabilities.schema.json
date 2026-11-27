@@ -80,25 +80,6 @@
           "additionalProperties": false
         },
         {
-          "title": "DbRequest",
-          "description": "Store data in the {namespace} database",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "const": "db"
-            },
-            "namespace": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "kind",
-            "namespace"
-          ],
-          "additionalProperties": false
-        },
-        {
           "title": "SurfaceRequest",
           "description": "Update its surface",
           "type": "object",
