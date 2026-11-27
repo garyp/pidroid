@@ -141,6 +141,9 @@ fn attached() -> Result<&'static Attached, UiError> {
 /// frb's handler (frb docs, "Customize handler"; the codegen uses this one in place of
 /// `frb_generated_default_handler!()`): frb's default handler and thread pool, with its async
 /// runtime replaced by [`CoreAsyncRuntime`].
+///
+/// Re-check this on every flutter_rust_bridge upgrade: frb says the handler API may break
+/// across minor versions, so compare it with the new `frb_generated_default_handler!()`.
 #[frb(ignore)]
 pub static FLUTTER_RUST_BRIDGE_HANDLER: LazyLock<
     SimpleHandler<

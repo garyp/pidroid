@@ -401,7 +401,7 @@ object SelfTest {
 
     /**
      * During a stalled turn the service runs, the wakelock is held and the heartbeat alarm is
-     * armed ~60 s ahead.
+     * armed ~60 s ahead (55–61 s as read here).
      */
     private fun activeTurnArmsHeartbeat(ctx: Ctx) {
         storeTestKey()
@@ -421,7 +421,11 @@ object SelfTest {
             }
             val ahead = Waker.armedAtMs(ctx.context)!! - System.currentTimeMillis()
             info("active_turn_arms_heartbeat", "alarm armed ${ahead} ms ahead")
-            check(ahead in 59_000..61_000) { "the alarm is ${ahead} ms ahead, not ~60 s" }
+            // Rust computes the alarm from its own `now` when it arms it, which comes before this
+            // reading by however long the poll above took to see it (up to ~1 s on a slow
+            // emulator: one run read 58 876 ms). So it may read up to a few seconds under 60 s,
+            // never over.
+            check(ahead in 55_000..61_000) { "the alarm is ${ahead} ms ahead, not ~60 s" }
         } finally {
             turn.join(MockServer.STALL_MS + 20_000)
         }

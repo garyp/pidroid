@@ -169,10 +169,12 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
   boot is still recovered. Boots that never settle back off: prefs `waker` `backstopStreak`
   counts them in a row (reset by the first applied plan), and the delay doubles per earlier one,
   at most hourly.
-- **User Stop:** at every process start `UserStop.checkAtStart` reads the newest
-  `getHistoricalProcessExitReasons`; a new `REASON_USER_REQUESTED` (Task Manager "Stop", force
-  stop) pauses the agent, except one with the description `remove task` (a swipe from Recents,
-  which is not a Stop) (plan off: nothing runs or is armed) until the app is opened
+- **User Stop:** at every process start `UserStop.checkAtStart` reads this process's
+  `ApplicationStartInfo` (`getHistoricalProcessStartReasons`, matched by pid) and the newest
+  `getHistoricalProcessExitReasons`. Either signal pauses the agent: `wasForceStopped()` (API 35,
+  the documented "first launch since a force stop" signal), or a new `REASON_USER_REQUESTED` (Task
+  Manager "Stop", force stop), except one with the description `remove task` (a swipe from Recents,
+  which is not a Stop). Paused means plan off: nothing runs or is armed until the app is opened
   (`MainActivity.onResume` calls `UserStop.clear`, then `Native.appOpened`).
 
 ### Owner's Pixel checklist (needs adb; the emulator cannot show these)
@@ -194,6 +196,10 @@ calls `HostBridge.applyWake(service, wakelockMs, alarmAtMs)` (-1 = none), which 
    `adb shell dumpsys activity exit-info app.pidroid.dev` with run.cloud's stop, which
    `scripts/emulator-selftest.sh --after-terminate <suite>` logged as
    `last exit: reason=10 [FORCE STOP] ...` (`REASON_USER_REQUESTED`, see Self-tests).
+   Also record what that Stop sets for `ApplicationStartInfo.wasForceStopped()` on API 36: the
+   debug build logs `start after force stop: <true|false>` (tag `PidroidTest`) at each
+   self-test run start, so open `pidroid-debug://selftest/<suite>` after the Stop; run.cloud
+   has only shown `false` (no Stop there without adb).
 4. **Boot:** with a sleep due in more than 2 minutes, note the alarm in
    `adb shell dumpsys alarm | grep -A3 app.pidroid.dev`, run `adb reboot`, unlock, and check
    the same command lists the alarm again at the same time (a real `BOOT_COMPLETED`, which the
