@@ -18,7 +18,7 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
 });
-const { shapeEntries, shapeLive, MAX_UI_TEXT } = await import(pathToFileURL(out).href);
+const { shapeEntries, shapeLive, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
 
 const KIB = 1024;
 
@@ -141,4 +141,14 @@ test("caps_before_serializing", () => {
   // Lone surrogates become U+FFFD, so Rust's JSON parser accepts the push.
   const [lone] = shapeEntries([user("l", "a\uD800b")]);
   assert.equal(lone.text, "a�b");
+});
+
+test("bounds_calls_slots_and_ids", () => {
+  const calls = Array.from({ length: 200 }, (_, i) => ({ type: "toolCall", id: `c${i}`, name: "n".repeat(1000), arguments: {} }));
+  const [a] = shapeEntries([assistant("a", calls)]);
+  assert.equal(a.toolCalls.length, MAX_TOOL_CALLS);
+  assert.equal(a.toolCalls[0].name.length, MAX_UI_ID);
+  assert.equal(a.truncatedBytes, MAX_TOOL_CALLS * (1000 - MAX_UI_ID));
+  const tools = Array.from({ length: 100 }, (_, i) => ({ callId: `c${i}`, name: "read", status: "running" }));
+  assert.equal(shapeLive({ tools }).slots.length, MAX_SLOTS);
 });

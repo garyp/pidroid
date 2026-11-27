@@ -8,11 +8,15 @@
 //! touches the broker, grants or approvals.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::host_args::{self, lenient};
+
+/// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::ui::api::types::{UiConversation, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall};
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -25,6 +29,14 @@ pub const MAX_PUSH_ENTRIES: usize = 200;
 pub const MAX_HELD: usize = 1_000;
 /// Entries one "Load earlier" asks for.
 pub const EARLIER_PAGE: usize = 50;
+/// Most live tool slots in one push; more is refused `LimitExceeded`.
+pub const MAX_SLOTS: usize = 64;
+/// Most tool calls in one assistant entry; more is refused `LimitExceeded`.
+pub const MAX_TOOL_CALLS: usize = 128;
+/// Longest call id, tool name, task id or status, in UTF-8 bytes; longer ones are cut.
+pub const MAX_UI_ID: usize = 256;
+/// Most digits of an entry id (a Durable entry id: a safe integer in decimal).
+const MAX_ENTRY_ID_DIGITS: usize = 16;
 
 /// A tool call of an assistant entry.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -50,7 +62,7 @@ pub enum FeedEntry {
         id: String,
         text: String,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
-        #[serde(default, deserialize_with = "lenient")]
+        #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
     Assistant {
@@ -59,7 +71,7 @@ pub enum FeedEntry {
         tool_calls: Vec<FeedToolCall>,
         #[serde(default)]
         error: Option<String>,
-        #[serde(default, deserialize_with = "lenient")]
+        #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
     ToolResult {
@@ -70,7 +82,7 @@ pub enum FeedEntry {
         #[serde(default)]
         details: Option<Value>,
         is_error: bool,
-        #[serde(default, deserialize_with = "lenient")]
+        #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
 }
@@ -88,7 +100,7 @@ pub struct FeedSlot {
     pub output: Option<String>,
     #[serde(default)]
     pub details: Option<Value>,
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default, deserialize_with = "truncated")]
     pub truncated_bytes: u64,
 }
 
@@ -113,10 +125,23 @@ pub struct UiPush {
     /// The newest message entry before the window; `None` when the window starts the
     /// conversation.
     pub before: Option<String>,
-    /// The window's entries, oldest first; absent when unchanged since the last push.
-    #[serde(default)]
-    pub entries: Option<Vec<FeedEntry>>,
+    /// The window's entries, oldest first; absent when unchanged since the last push. Shared,
+    /// so a live-only push can carry the previous window on without copying it.
+    #[serde(default, deserialize_with = "shared_entries")]
+    pub entries: Option<Arc<Vec<FeedEntry>>>,
     pub live: FeedLive,
+}
+
+/// A runtime-reported `truncatedBytes`: a wrong-typed value counts as 0, and a value past
+/// `Number.MAX_SAFE_INTEGER` counts as that.
+fn truncated<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    lenient::<D, u64>(d).map(|n| n.min(MAX_SAFE_INTEGER))
+}
+
+fn shared_entries<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Arc<Vec<FeedEntry>>>, D::Error> {
+    Option::<Vec<FeedEntry>>::deserialize(d).map(|o| o.map(Arc::new))
 }
 
 /// A page of [`crate::agent::Agent::entries_before`].
@@ -133,12 +158,20 @@ impl UiPush {
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let bad = |e: serde_json::Error| format!("BadHandle: bad ui_conversation arguments: {e}");
         let v: Value = serde_json::from_str(json).map_err(bad)?;
-        // Counted before the entries are deserialized.
-        if let Some(n) = v["entries"].as_array().map(Vec::len) {
-            check_count(n)?;
+        // Counted before anything is deserialized.
+        check_counts(&v)?;
+        if let Some(n) = v["live"]["slots"].as_array().map(Vec::len) {
+            if n > MAX_SLOTS {
+                return Err(format!(
+                    "LimitExceeded: {n} slots; one push carries at most {MAX_SLOTS}"
+                ));
+            }
         }
         let mut push: Self = host_args::parse(&v).map_err(bad)?;
-        for e in push.entries.iter_mut().flatten() {
+        // Just parsed, so not shared yet.
+        let entries = push.entries.as_mut().and_then(Arc::get_mut);
+        for e in entries.into_iter().flatten() {
+            check_entry_id(e.id())?;
             e.cap();
         }
         push.live.cap();
@@ -149,33 +182,74 @@ impl UiPush {
 impl FeedPage {
     /// Parses an `entriesBefore` result as [`UiPush::parse`] does its entries.
     pub(crate) fn parse(v: &Value) -> Result<Self, String> {
-        if let Some(n) = v["entries"].as_array().map(Vec::len) {
-            check_count(n)?;
-        }
+        check_counts(v)?;
         let mut page: Self = host_args::parse(v).map_err(|e| format!("entriesBefore: {e}"))?;
         for e in &mut page.entries {
+            check_entry_id(e.id())?;
             e.cap();
         }
         Ok(page)
     }
 }
 
-fn check_count(n: usize) -> Result<(), String> {
+/// Refuses more than [`MAX_PUSH_ENTRIES`] entries in `v["entries"]`, or more than
+/// [`MAX_TOOL_CALLS`] tool calls in one of them, with `LimitExceeded`.
+fn check_counts(v: &Value) -> Result<(), String> {
+    let Some(entries) = v["entries"].as_array() else {
+        return Ok(());
+    };
+    let n = entries.len();
     if n > MAX_PUSH_ENTRIES {
         return Err(format!(
             "LimitExceeded: {n} entries; one push or page carries at most {MAX_PUSH_ENTRIES}"
         ));
     }
+    for e in entries {
+        if let Some(n) = e["toolCalls"].as_array().map(Vec::len) {
+            if n > MAX_TOOL_CALLS {
+                return Err(format!(
+                    "LimitExceeded: {n} tool calls; one entry carries at most {MAX_TOOL_CALLS}"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
-/// Cuts `s` to [`MAX_UI_TEXT`] bytes at a character boundary, adding the cut bytes to `cut`.
-fn cap_text(s: &mut String, cut: &mut u64) {
-    if s.len() > MAX_UI_TEXT {
-        let end = s.floor_char_boundary(MAX_UI_TEXT);
-        *cut += (s.len() - end) as u64;
+/// Whether `id` can be a Durable entry id: a decimal safe integer.
+pub(crate) fn valid_entry_id(id: &str) -> bool {
+    (1..=MAX_ENTRY_ID_DIGITS).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u64>().is_ok_and(|n| n <= MAX_SAFE_INTEGER)
+}
+
+fn check_entry_id(id: &str) -> Result<(), String> {
+    if valid_entry_id(id) {
+        Ok(())
+    } else {
+        Err(format!(
+            "BadHandle: entry id {id:?} is not a decimal entry id"
+        ))
+    }
+}
+
+/// Cuts `s` to `max` bytes at a character boundary, adding the cut bytes to `cut`.
+fn cap_to(s: &mut String, max: usize, cut: &mut u64) {
+    if s.len() > max {
+        let end = s.floor_char_boundary(max);
+        *cut = cut.saturating_add((s.len() - end) as u64);
         s.truncate(end);
     }
+}
+
+/// Cuts `s` to [`MAX_UI_TEXT`] bytes.
+fn cap_text(s: &mut String, cut: &mut u64) {
+    cap_to(s, MAX_UI_TEXT, cut);
+}
+
+/// Cuts an id, name or status to [`MAX_UI_ID`] bytes.
+fn cap_id(s: &mut String, cut: &mut u64) {
+    cap_to(s, MAX_UI_ID, cut);
 }
 
 fn cap_opt_text(s: &mut Option<String>, cut: &mut u64) {
@@ -231,35 +305,33 @@ impl FeedEntry {
         }
     }
 
-    /// Applies the caps to every field, adding the cut bytes to `truncated_bytes`.
+    /// Applies the caps to every field, adding the cut bytes to `truncated_bytes`. The id is
+    /// checked instead ([`valid_entry_id`]).
     pub(crate) fn cap(&mut self) {
         match self {
             Self::User {
-                id,
                 text,
                 truncated_bytes: cut,
+                ..
             } => {
-                cap_text(id, cut);
                 cap_text(text, cut);
             }
             Self::Assistant {
-                id,
                 text,
                 tool_calls,
                 error,
                 truncated_bytes: cut,
+                ..
             } => {
-                cap_text(id, cut);
                 cap_text(text, cut);
                 cap_opt_text(error, cut);
                 for c in tool_calls {
-                    cap_text(&mut c.id, cut);
-                    cap_text(&mut c.name, cut);
+                    cap_id(&mut c.id, cut);
+                    cap_id(&mut c.name, cut);
                     cap_json(&mut c.args, cut);
                 }
             }
             Self::ToolResult {
-                id,
                 call_id,
                 name,
                 text,
@@ -267,9 +339,8 @@ impl FeedEntry {
                 truncated_bytes: cut,
                 ..
             } => {
-                cap_text(id, cut);
-                cap_text(call_id, cut);
-                cap_text(name, cut);
+                cap_id(call_id, cut);
+                cap_id(name, cut);
                 cap_text(text, cut);
                 cap_opt_json(details, cut);
             }
@@ -280,10 +351,12 @@ impl FeedEntry {
 impl FeedSlot {
     fn cap(&mut self) {
         let cut = &mut self.truncated_bytes;
-        cap_text(&mut self.call_id, cut);
-        cap_opt_text(&mut self.task_id, cut);
-        cap_text(&mut self.name, cut);
-        cap_text(&mut self.status, cut);
+        cap_id(&mut self.call_id, cut);
+        if let Some(t) = &mut self.task_id {
+            cap_id(t, cut);
+        }
+        cap_id(&mut self.name, cut);
+        cap_id(&mut self.status, cut);
         cap_opt_text(&mut self.output, cut);
         cap_opt_json(&mut self.details, cut);
     }
@@ -418,8 +491,15 @@ impl ConvHolder {
         self.entries.first().map(FeedEntry::id)
     }
 
+    #[cfg(test)]
     pub fn has_earlier(&self) -> bool {
         self.has_earlier
+    }
+
+    /// Whether [`ConvHolder::prepend_page`] could add anything: earlier entries exist, an
+    /// entry is held to page back from, and the held entries are under [`MAX_HELD`].
+    pub fn can_load_earlier(&self) -> bool {
+        self.has_earlier && !self.entries.is_empty() && self.entries.len() < MAX_HELD
     }
 
     /// Replaces the held entries with `entries` (duplicate ids dropped).
@@ -519,6 +599,7 @@ impl ConvHolder {
             rev: self.rev,
             items,
             has_earlier: self.has_earlier,
+            can_load_earlier: self.can_load_earlier(),
         }
     }
 }
@@ -773,7 +854,7 @@ mod tests {
         });
         let push = UiPush::parse(&push.to_string()).unwrap();
         let mut h = ConvHolder::default();
-        h.merge_window(push.before, push.entries.unwrap());
+        h.merge_window(push.before, push.entries.unwrap().to_vec());
         let c = h.snapshot();
         let big = &c.items[0];
         assert_eq!(big.text.len(), MAX_UI_TEXT);
@@ -823,5 +904,127 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.starts_with("LimitExceeded:"), "{e}");
+    }
+
+    fn live_json() -> Value {
+        json!({"busy": false, "slots": []})
+    }
+
+    #[test]
+    fn bounds_slots_calls_and_ids() {
+        let slots: Vec<Value> = (0..=MAX_SLOTS)
+            .map(|i| json!({"callId": format!("c{i}"), "name": "read", "status": "running"}))
+            .collect();
+        let e = UiPush::parse(
+            &json!({"before": null, "live": {"busy": true, "slots": slots}}).to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let calls: Vec<Value> = (0..=MAX_TOOL_CALLS)
+            .map(|i| json!({"id": format!("c{i}"), "name": "read"}))
+            .collect();
+        let entry = json!({"id": "1", "role": "assistant", "text": "", "toolCalls": calls});
+        let e = UiPush::parse(
+            &json!({"before": null, "entries": [entry], "live": live_json()}).to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+        let e = FeedPage::parse(&json!({"entries": [entry], "more": false})).unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
+
+        let long = "n".repeat(1000);
+        let push = json!({
+            "before": null,
+            "entries": [{"id": "1", "role": "assistant", "text": "", "toolCalls": [{"id": long, "name": long}]}],
+            "live": {"busy": true, "slots": [{"callId": long, "taskId": long, "name": long, "status": long}]},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        match &p.entries.as_ref().unwrap()[0] {
+            FeedEntry::Assistant {
+                tool_calls,
+                truncated_bytes,
+                ..
+            } => {
+                assert_eq!(
+                    (tool_calls[0].id.len(), tool_calls[0].name.len()),
+                    (MAX_UI_ID, MAX_UI_ID)
+                );
+                assert_eq!(*truncated_bytes, 2 * (1000 - MAX_UI_ID) as u64);
+            }
+            e => panic!("{e:?}"),
+        }
+        let slot = &p.live.slots[0];
+        assert_eq!(slot.call_id.len(), MAX_UI_ID);
+        assert_eq!(slot.task_id.as_ref().unwrap().len(), MAX_UI_ID);
+        assert_eq!(slot.name.len(), MAX_UI_ID);
+        assert_eq!(slot.status.len(), MAX_UI_ID);
+        assert_eq!(slot.truncated_bytes, 4 * (1000 - MAX_UI_ID) as u64);
+    }
+
+    #[test]
+    fn runtime_truncated_bytes_clamped() {
+        let push = json!({
+            "before": null,
+            "entries": [{"id": "1", "role": "user", "text": "x".repeat(MAX_UI_TEXT + 10), "truncatedBytes": u64::MAX}],
+            "live": {"busy": false, "slots": [{"callId": "c", "name": "n", "status": "s",
+                "output": "y".repeat(MAX_UI_TEXT + 1), "truncatedBytes": u64::MAX}]},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        assert_eq!(
+            p.entries.as_ref().unwrap()[0].truncated(),
+            MAX_SAFE_INTEGER + 10
+        );
+        assert_eq!(p.live.slots[0].truncated_bytes, MAX_SAFE_INTEGER + 1);
+        // The cut itself never overflows.
+        let mut cut = u64::MAX;
+        let mut s = "z".repeat(MAX_UI_TEXT + 5);
+        cap_text(&mut s, &mut cut);
+        assert_eq!(cut, u64::MAX);
+    }
+
+    #[test]
+    fn entry_ids_are_decimal() {
+        for bad in [
+            "",
+            "x1",
+            "1.5",
+            "-1",
+            "01a",
+            " 1",
+            "12345678901234567",
+            "9007199254740992",
+        ] {
+            let push = json!({"before": null, "entries": [{"id": bad, "role": "user", "text": "t"}], "live": live_json()});
+            let e = UiPush::parse(&push.to_string()).unwrap_err();
+            assert!(e.starts_with("BadHandle:"), "{bad:?}: {e}");
+            assert!(!valid_entry_id(bad), "{bad:?}");
+        }
+        assert!(valid_entry_id("0") && valid_entry_id("9007199254740991"));
+        let e = FeedPage::parse(
+            &json!({"entries": [{"id": "a", "role": "user", "text": "t"}], "more": false}),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("BadHandle:"), "{e}");
+    }
+
+    #[test]
+    fn can_load_earlier() {
+        let mut h = ConvHolder::default();
+        // Nothing held but earlier entries exist: nothing to page back from.
+        h.merge_window(Some("3".into()), vec![]);
+        let c = h.snapshot();
+        assert!(c.has_earlier && !c.can_load_earlier);
+        h.merge_window(Some("3".into()), vec![user(4, "a")]);
+        assert!(h.snapshot().can_load_earlier);
+        h.prepend_page(vec![user(2, "b")], false);
+        assert!(!h.snapshot().can_load_earlier);
+        // At the cap.
+        let mut h = ConvHolder::default();
+        let all: Vec<FeedEntry> = (0..1_001).map(|i| user(i, "t")).collect();
+        for (i, chunk) in all.chunks(100).enumerate() {
+            h.merge_window((i > 0).then(|| (i * 100 - 1).to_string()), chunk.to_vec());
+        }
+        let c = h.snapshot();
+        assert!(c.has_earlier && !c.can_load_earlier);
     }
 }

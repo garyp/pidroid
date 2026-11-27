@@ -10,7 +10,7 @@ use crate::agent::SubmitOutcome;
 use crate::app::{App, AppError};
 use crate::surfaces::read_home;
 use crate::ui::api::types::{UiConversation, UiLive, UiSurface, UiSurfaceInput};
-use crate::ui::conversation::{live_from, ConvHolder, UiPush, EARLIER_PAGE};
+use crate::ui::conversation::{live_from, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE};
 
 const LOG: &str = "pidroid::ui";
 
@@ -83,10 +83,12 @@ impl ConvFeed {
     pub(crate) fn forward(self: &Arc<Self>, mut rx: watch::Receiver<Option<Arc<UiPush>>>) {
         let feed = self.clone();
         tokio::spawn(async move {
+            // The window merged last: a live-only push carries it on, and it is not merged again.
+            let mut merged: Option<Arc<Vec<FeedEntry>>> = None;
             loop {
                 let push = rx.borrow_and_update().clone();
                 if let Some(push) = push {
-                    feed.apply(&push);
+                    feed.apply(&push, &mut merged);
                 }
                 if rx.changed().await.is_err() {
                     return;
@@ -97,11 +99,14 @@ impl ConvFeed {
 
     /// Merges `push`'s window (publishing the conversation when it changed) and publishes its
     /// live state.
-    fn apply(&self, push: &UiPush) {
+    fn apply(&self, push: &UiPush, merged: &mut Option<Arc<Vec<FeedEntry>>>) {
         if let Some(entries) = &push.entries {
-            let mut holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
-            if holder.merge_window(push.before.clone(), entries.clone()) {
-                self.conversation.send_replace(Arc::new(holder.snapshot()));
+            if !merged.as_ref().is_some_and(|m| Arc::ptr_eq(m, entries)) {
+                *merged = Some(entries.clone());
+                let mut holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+                if holder.merge_window(push.before.clone(), entries.to_vec()) {
+                    self.conversation.send_replace(Arc::new(holder.snapshot()));
+                }
             }
         }
         self.live
@@ -126,13 +131,13 @@ impl App {
     }
 
     /// Loads up to [`EARLIER_PAGE`] entries before the oldest held one. Returns `false` when
-    /// nothing was added: nothing is earlier, or the held entries are at their cap. Needs a
-    /// running agent.
+    /// nothing was added: nothing can load (`UiConversation::can_load_earlier` is unset), or
+    /// the page was empty. Needs a running agent.
     pub async fn load_earlier(&self) -> Result<bool, AppError> {
         let oldest = {
             let holder = self.feed.holder();
             match holder.oldest() {
-                Some(id) if holder.has_earlier() => id.to_owned(),
+                Some(id) if holder.can_load_earlier() => id.to_owned(),
                 _ => return Ok(false),
             }
         };

@@ -226,3 +226,39 @@ async fn oversized_push_refused() {
     assert_eq!(*app.watch_conversation().borrow(), before);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A live-only push right after a window push keeps the window: the forward task may not have
+/// taken the window yet, and the live state must not overwrite it.
+#[tokio::test]
+async fn live_only_push_keeps_window() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    within("submit", app.submit_text("hi")).await.unwrap();
+    let mut conv = app.watch_conversation();
+    until("the turn", &mut conv, |c| c.items.len() == 2).await;
+    let entries = json!([
+        {"id": "900001", "role": "user", "text": "injected 1"},
+        {"id": "900002", "role": "assistant", "text": "injected 2", "toolCalls": []},
+    ]);
+    let window = json!({"before": null, "entries": entries, "live": {"busy": true, "slots": []}});
+    let live = json!({"before": null, "live": {"busy": false, "slots": []}});
+    app.with_agent(async |a| {
+        for push in [&window, &live] {
+            a.debug_host_call("ui_conversation", Message::json(push.to_string()))
+                .await
+                .unwrap();
+        }
+        let last = a.ui_window().borrow().clone().unwrap();
+        assert_eq!(last.entries.as_ref().map(|e| e.len()), Some(2));
+        assert!(!last.live.busy);
+    })
+    .await
+    .unwrap();
+    let c = until("the window held", &mut conv, |c| {
+        c.items.iter().any(|i| i.text == "injected 2")
+    })
+    .await;
+    assert_eq!(c.items.last().unwrap().text, "injected 2");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

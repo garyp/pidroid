@@ -63,7 +63,7 @@ use crate::runtime::{
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore};
-use crate::ui::conversation::{FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES};
+use crate::ui::conversation::{valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES};
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
 /// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
@@ -551,6 +551,11 @@ impl Agent {
         id: &str,
         limit: usize,
     ) -> Result<(Vec<FeedEntry>, bool), AgentError> {
+        if !valid_entry_id(id) {
+            return Err(AgentError::BadResult(format!(
+                "BadHandle: entry id {id:?} is not a decimal entry id"
+            )));
+        }
         let limit = limit.min(MAX_PUSH_ENTRIES);
         let v = self.call("entriesBefore", json!([id, limit])).await?;
         let page = FeedPage::parse(&v).map_err(AgentError::BadResult)?;
@@ -1117,13 +1122,24 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
 
 /// Host function `ui_conversation` `{before, entries?, live}` -> `{}`: the runtime's view of
 /// the root conversation, parsed strictly and capped ([`UiPush::parse`]), published to
-/// [`Agent::ui_window`]. A refused push changes nothing.
+/// [`Agent::ui_window`]. A push without `entries` keeps the previous push's `before` and
+/// `entries`. A refused push changes nothing.
 fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn {
     json_host_fn(move |json: String| {
         let window = window.clone();
         async move {
-            let push = UiPush::parse(&json)?;
-            window.send_replace(Some(Arc::new(push)));
+            let mut push = UiPush::parse(&json)?;
+            window.send_modify(|last| {
+                // A live-only push keeps the window of the push before it, so a window not yet
+                // forwarded is never lost to the live state that follows it.
+                if push.entries.is_none() {
+                    if let Some(prev) = last.as_ref().filter(|p| p.entries.is_some()) {
+                        push.before = prev.before.clone();
+                        push.entries = prev.entries.clone();
+                    }
+                }
+                *last = Some(Arc::new(push));
+            });
             Ok("{}".to_string())
         }
     })

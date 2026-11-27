@@ -10,6 +10,12 @@ import { hostCall } from "./host.ts";
 export const MAX_UI_TEXT = 256 * 1024;
 /** Longest serialized `args`/`details`, in bytes (Rust's `MAX_UI_JSON`); larger ones are dropped. */
 export const MAX_UI_JSON = 64 * 1024;
+/** Longest call id, tool name or status, in UTF-8 bytes (Rust's `MAX_UI_ID`). */
+export const MAX_UI_ID = 256;
+/** Most tool calls of one assistant entry (Rust's `MAX_TOOL_CALLS`); later ones are left out. */
+export const MAX_TOOL_CALLS = 128;
+/** Most live tool slots (Rust's `MAX_SLOTS`); later ones are left out. */
+export const MAX_SLOTS = 64;
 /** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
 export const UI_PUSH_MS = 100;
 
@@ -58,11 +64,11 @@ const LONE_SURROGATE_ESCAPE = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<
 class Cut {
   bytes = 0;
 
-  /** `s` made well-formed and cut to `MAX_UI_TEXT` UTF-8 bytes at a character boundary. */
-  text(s: string): string {
+  /** `s` made well-formed and cut to `max` UTF-8 bytes at a character boundary. */
+  text(s: string, max = MAX_UI_TEXT): string {
     const t = s.replace(LONE_SURROGATE, "�");
     // Fast path: no character takes more than 3 UTF-8 bytes per UTF-16 unit.
-    if (t.length * 3 <= MAX_UI_TEXT) return t;
+    if (t.length * 3 <= max) return t;
     let bytes = 0;
     let end = -1;
     for (let i = 0; i < t.length; i++) {
@@ -74,13 +80,18 @@ class Cut {
         n = 4;
         i++;
       } else n = 3;
-      if (end < 0 && bytes + n > MAX_UI_TEXT) end = c >= 0xd800 && c <= 0xdbff ? i - 1 : i;
+      if (end < 0 && bytes + n > max) end = c >= 0xd800 && c <= 0xdbff ? i - 1 : i;
       bytes += n;
     }
     if (end < 0) return t;
     const kept = t.slice(0, end);
     this.bytes += bytes - utf8Length(kept);
     return kept;
+  }
+
+  /** An id, name or status: cut to `MAX_UI_ID` bytes. */
+  id(s: string): string {
+    return this.text(s, MAX_UI_ID);
   }
 
   /** `v` unless its JSON is over `MAX_UI_JSON` bytes (or unparseable in Rust): then dropped and counted. */
@@ -142,9 +153,9 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
     const text = cut.text(joinText(m.content as readonly Block[], false));
     const toolCalls: FeedToolCall[] = [];
     for (const b of m.content) {
-      if (b.type !== "toolCall") continue;
+      if (b.type !== "toolCall" || toolCalls.length >= MAX_TOOL_CALLS) continue;
       const args = cut.json(b.arguments);
-      toolCalls.push({ id: cut.text(b.id), name: cut.text(b.name), ...(args === undefined ? {} : { args }) });
+      toolCalls.push({ id: cut.id(b.id), name: cut.id(b.name), ...(args === undefined ? {} : { args }) });
     }
     const error =
       m.stopReason === "error" ? cut.text(m.errorMessage ?? "error") : m.stopReason === "aborted" ? "stopped" : undefined;
@@ -156,8 +167,8 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
     return {
       id: String(e.id),
       role: "toolResult",
-      callId: cut.text(m.toolCallId),
-      name: cut.text(m.toolName),
+      callId: cut.id(m.toolCallId),
+      name: cut.id(m.toolName),
       text,
       ...(details === undefined ? {} : { details }),
       isError: m.isError,
@@ -187,9 +198,9 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
   if (typeof retryAt === "number" && Number.isFinite(retryAt)) out.retryAt = retryAt;
   const failure = live?.runFailure;
   if (failure) out.failure = top.text(failure.detail ? `${failure.reason}: ${failure.detail}` : failure.reason);
-  for (const s of live?.tools ?? []) {
+  for (const s of (live?.tools ?? []).slice(0, MAX_SLOTS)) {
     const cut = new Cut();
-    const slot: FeedSlot = { callId: cut.text(s.callId), name: cut.text(s.name), status: s.status };
+    const slot: FeedSlot = { callId: cut.id(s.callId), name: cut.id(s.name), status: cut.id(s.status) };
     // Durable's task ID is a number; the broker stores `String(taskId)` (C3).
     if (s.taskId !== undefined) slot.taskId = String(s.taskId);
     if (s.output !== undefined) slot.output = cut.text(s.output);

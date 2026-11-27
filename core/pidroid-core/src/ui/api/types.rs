@@ -87,8 +87,12 @@ pub struct UiConversation {
     /// Grows on every change.
     pub rev: i64,
     pub items: Vec<UiItem>,
-    /// Older entries exist that are not held ([`crate::app::App::load_earlier`]).
+    /// Older entries exist that are not held.
     pub has_earlier: bool,
+    /// [`crate::app::App::load_earlier`] can add entries: `has_earlier`, an entry is held to
+    /// page back from, and fewer than `MAX_HELD` are held. The UI shows "Load earlier" only
+    /// while this is set.
+    pub can_load_earlier: bool,
 }
 
 /// One tool call of the current round, live.
@@ -107,7 +111,9 @@ pub struct UiSlot {
     pub truncated_bytes: i64,
 }
 
-/// The conversation's live state.
+/// The conversation's live state. `streaming` and `failure` are cut to `MAX_UI_TEXT` like
+/// every text field, but the bytes cut from them are not counted anywhere (only slots carry
+/// `truncated_bytes`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiLive {
     /// A run is under way.
