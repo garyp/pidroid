@@ -167,5 +167,9 @@ name = "pidroid_surface"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "render_ui"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "resources"
 required-features = ["test-hooks"]

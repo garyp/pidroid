@@ -25,29 +25,37 @@ fs.mkdirSync("dist", { recursive: true });
 // The step order is fixed (plan 1d, P8): first the A2UI artifacts and the skills (dist/skills.json), then
 // dist/resources/ (which holds the skills' files), then the bundle, whose `docs` built-in imports dist/skills.json.
 
-// The A2UI catalog for the Flutter catalog test: `pidroidCatalog()` itself, bundled for Node, so the document and the
-// runtime's catalog cannot drift.
+// The A2UI catalog for the Flutter catalog test and the `a2ui` skill: `pidroidCatalog()` and `skillFiles()` themselves,
+// bundled for Node, so the document, the skill and the runtime's catalog cannot drift.
+const skills = [];
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-catalog-"));
   try {
-    const out = path.join(tmp, "catalog.mjs");
+    const out = path.join(tmp, "a2ui.mjs");
     await build({
-      entryPoints: ["src/builtins/a2ui/catalog.ts"],
+      stdin: {
+        contents:
+          'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\n' +
+          'export { skillFiles, SKILL_NAME, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";\n',
+        resolveDir: ".",
+        sourcefile: "a2ui-build.ts",
+        loader: "ts",
+      },
       outfile: out,
       bundle: true,
       format: "esm",
       platform: "node",
       logLevel: "silent",
     });
-    const { pidroidCatalog } = await import(pathToFileURL(out).href);
-    const doc = pidroidCatalog().transformedCatalog.toJson();
+    const a2ui = await import(pathToFileURL(out).href);
+    const doc = a2ui.pidroidCatalog().transformedCatalog.toJson();
     fs.writeFileSync("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
+    skills.push({ name: a2ui.SKILL_NAME, description: a2ui.SKILL_DESCRIPTION, files: a2ui.skillFiles() });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
-// The generated skills: `{ name, description, files }`, written to /resources/skills/<name>/ (Task 5 adds `a2ui`).
-const skills = [];
+// The generated skills, `{ name, description, files }`, written to /resources/skills/<name>/; dist/skills.json lists them.
 fs.writeFileSync(
   "dist/skills.json",
   JSON.stringify(

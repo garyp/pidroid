@@ -1,7 +1,8 @@
 // The one A2UI catalog (plan 1d, ruling G3): the basic v1 catalog from `@a2ui/web_core`, under its own id, with the
-// upstream examples cut from its instructions and PiDroid's notes added. Nothing is pruned. The a2ui built-in checks
-// agent payloads against it (`validatePayload`, Task 5). `build.mjs` writes its document (`dist/a2ui-catalog.json`)
-// for a Flutter test, which checks the renderer against it.
+// upstream examples cut from its instructions and PiDroid's notes added. Nothing is pruned. `build.mjs` writes its
+// document (`dist/a2ui-catalog.json`), which a Flutter test checks the renderer against and the runtime loads
+// (compile.ts), and generates the `a2ui` skill from it (skill.ts). Build time only: `basicCatalog` carries web_core's
+// Lit renderers, which need a DOM, so the runtime bundle never imports this module.
 import { CatalogConfig } from "@a2ui/agent";
 import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
 

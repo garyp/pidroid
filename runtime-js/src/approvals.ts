@@ -62,6 +62,9 @@ declareCapabilities(
   args => (typeof args.reason === "string" ? args.reason : undefined),
 );
 
+// `update_surface_data` (the a2ui built-in) writes pinned surfaces' data: `surface:write` (default allow, spec §7.4).
+declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
+
 /**
  * The tool call each `Context` belongs to (ruling O9). Durable passes the same `Context` to `beforeTool` and to
  * `HarnessOptions.env` for that call's `execute`, so the gate binds the call's task id here and `vfsEnv` reads it: the

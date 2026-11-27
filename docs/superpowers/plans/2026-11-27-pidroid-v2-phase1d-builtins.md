@@ -1415,7 +1415,9 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - *Cost: a larger APK and a one-off unpack after each update.*
 - **1d-R7 (no model picker).** v1 has one configured model; the picker arrives with a second model (Phase 3 or the custom-provider follow-up). *Cost: spec §7.6's "visible model picker" waits.*
 - **1d-R8 (height cap, not a label).** Agent boxes are capped at `min(560 dp, 60 %)` with inner scrolling, so a box's border is always on screen before actions are forwarded. *Cost: tall surfaces scroll inside their box.*
-- **1d-R9 (`Intl`).** The en-US polyfill stays; FormatJS only on a concrete failure (owner, 2026-11-26). Task 5 records the audit counts here: *(filled by Task 5)*.
+- **1d-R9 (`Intl`).** The en-US polyfill stays; FormatJS only on a concrete failure (owner, 2026-11-26). Task 5 records the audit counts here:
+  - `npm run intl-audit` on `dist/agent.mjs` with the a2ui built-in installed (2026-11-27): every member 0 (no `Intl.*`, `toLocale*` or `localeCompare` call site outside the polyfill). The basic catalog's formatting functions (`formatNumber`, `formatCurrency`, `formatDate`, `pluralize`) run in the Flutter renderer, not in the runtime, and web_core's `basicCatalog` is not bundled (see 1d-R32). `cargo test -p pidroid-core --features test-hooks --test intl` passes; nothing was added to `intl-polyfill.ts`.
+  - Bundle after Task 5: `dist/agent.mjs` 3,655,270 bytes (3,610,980 before: +44,290). Boot on the dev host (debug build, `agent_lifecycle` `boot_times_source_vs_bytecode`): median 1.31 s from bytecode, 1.55 s from source.
 - **1d-R11 (`DateTimeInput` picker; owner-accepted).** The upstream picker dialogs show no agent text, only agent-chosen dates and a range; they cover the whole screen while open. *Cost: a surface can open a full-screen Material picker over trusted chrome; the user closes it.*
 - **1d-R12 (opening URLs, G2; owner 2026-11-27).** `device:intents.open` covers both the `open_url` tool and surface `openUrl`.
   - Every URI scheme is allowed, and every open is approved on a card showing the exact URI.
@@ -1440,6 +1442,11 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - the data-model YAML, which `apply_pointer` uses as vectors.
 
   They are vendored from the a2ui repository at the release commit (`a2ui/catalogs/basic/v1/examples/`, `a2ui/conformance/{e2e,adapter,core}/`). Only PiDroid-override fixtures remain hand-written. The JS and Dart A2UI packages move together, pinned by a test. *Cost: one vendored directory to refresh on upgrade.*
+- **1d-R32 (`render_ui`'s catalog at runtime; Task 5).**
+  - The runtime loads the catalog from its JSON document (`dist/a2ui-catalog.json`, written from `pidroidCatalog()`), with upstream's `InMemoryCatalogProvider` (the SDK's "Loading catalogs"), in `builtins/a2ui/compile.ts`, which holds `compileUi`. `pidroidCatalog()` itself stays build-time only: web_core's `basicCatalog` carries its Lit renderers, whose classes extend `HTMLElement` at load, and QuickJS has no DOM. A test checks that both catalogs have the same id and generate the same skills.
+  - Upstream e2e turns that update a surface an earlier turn created (`surface(…, update=true)`) are rejected by `compileUi` (`Surface not found`), since each call is self-contained (1d-R2, F18); the tests assert that. Three first turns compile to their `expectWire`.
+  - The example round trip compares against each example flattened as upstream's own specification round trip does (one `createSurface` with the components reachable from `root` and the final data model; `python/a2ui_agent/tests/test_specification_roundtrip.py`): the Express compiler emits that inline form, never the split `createSurface`/`updateComponents`/`updateDataModel` messages, so the raw messages cannot round-trip exactly. All 43 deep-equal.
+  - *Cost: one more file; the runtime reads the catalog through its document, which the Flutter test already pins.*
 - **1d-R19 (actions on upstream's path).**
   - **Dart:** `MessageProcessor(unifiedOutbound: true)` sends whole `ActionMessage`/`ErrorMessage`s.
   - **Runtime:** `RendererToAgentMessageProcessor` handles them, and the turn content follows upstream's `{"a2ui":{"messages":[…]}}` (`a2ui/docs/.../guides/agent-integration.mdx` Step 4).
