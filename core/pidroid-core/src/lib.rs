@@ -29,6 +29,7 @@ frb_hidden! {
     pub mod export;
     pub mod gateway;
     mod host_args;
+    pub mod html_text;
     #[cfg(target_os = "android")]
     mod jni;
     pub mod policy;

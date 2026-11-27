@@ -1,7 +1,8 @@
 // The `web-fetch` built-in (plan 1d Task 8): `web_fetch` GETs one URL through the global `fetch`, which is Rust's
 // egress (grants, the SSRF filter, redirects followed in Rust and re-checked on every hop), and returns the response as
-// text: `HTTP <status> <final url> (<content type>)`, then the body. HTML goes through html-to-text (`html-text.ts`);
-// `text/*`, JSON and XML go as-is; any other type is only counted.
+// text: `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text in Rust (host call
+// `html_text`, core/pidroid-core/src/html_text.rs: html5ever and html2text, off the QuickJS thread); `text/*`, JSON and
+// XML go as-is; any other type is only counted.
 //
 // Why our own: pi-durable 1.6.1 ships no fetch tool (`dist/tools/index.d.ts`: read, write, edit, bash, powershell), nor
 // does pi-coding-agent 1.6.1 (`dist/core/tools/`) or pi-ai (upstream-pi.md §1, "web-fetch"). The tool follows their
@@ -10,8 +11,8 @@
 // stays bounded however large the page.
 //
 // Every bound is on untrusted input (F15; the lessons of Task 7): the body is read in host-call chunks (each a new CPU
-// slice) and kept only up to `maxBytes`; HTML is converted in pieces of about `CHUNK_CHARS`, with a timer turn between
-// pieces so each piece has a CPU slice of its own, and conversion stops once the output budget is full.
+// slice) and kept only up to `maxBytes`; only the first `MAX_HTML_BYTES` of HTML go to Rust, which returns at most the
+// output budget; a text body decodes only what fits the budget. No page content is parsed in JS.
 //
 // The call names its tool call in `fetch` (`pidroidCall`, ruling O9), so an `Allow once` lease on this call covers the
 // fetch. That lease is for the exact URL (1a Ruling B3): a redirect, even to another path on the same origin, is a new
@@ -20,7 +21,7 @@ import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { callOf } from "../../approvals.ts";
-import { htmlTextPieces } from "./html-text.ts";
+import { hostCall } from "../../host.ts";
 
 /** `maxBytes` when the call gives none, and the most it may ask for. */
 export const DEFAULT_BODY_BYTES = 1024 * 1024;
@@ -36,6 +37,15 @@ const NOTE_LINES = 4;
 /** Types whose body is text shown as-is (besides `text/*`). */
 const TEXT_TYPES = new Set(["application/json", "application/xml", "application/javascript", "application/ecmascript"]);
 const HTML_TYPES = new Set(["text/html", "application/xhtml+xml"]);
+
+/** The most HTML converted (F15; Rust's `html_text::MAX_HTML_BYTES`). */
+export const MAX_HTML_BYTES = 512 * 1024;
+/** The note after text converted from a cut page. */
+export const HTML_CUT = "[HTML cut at 512 KiB]";
+/** The note after text converted from a page nested deeper than Rust's `html_text::MAX_DEPTH`. */
+export const NESTING_CUT = "[HTML nested too deeply; the deeper tags were dropped]";
+/** Error texts are cut to this many characters. */
+const MAX_ERROR_CHARS = 1024;
 
 /** The note after output cut at the output budget. */
 export const OUTPUT_CUT = `[output cut at ${MAX_OUTPUT_BYTES / 1024} KB]`;
@@ -100,11 +110,6 @@ export class TextBudget {
   }
 }
 
-/** Lets a timer turn pass: the next JS runs in a new CPU slice. */
-function nextSlice(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, 0));
-}
-
 type Body = { data: Uint8Array; bytes: number; truncated: boolean };
 
 /** The body's first `limit` bytes (kept only with `keep`); `bytes` read, `truncated` when the body had more. */
@@ -137,9 +142,29 @@ async function readBody(res: Response, limit: number, keep: boolean): Promise<Bo
   return { data, bytes, truncated };
 }
 
-/** An error result with `text`, which the model can act on (`request_grant` after `CapabilityRequired`). */
+/** `text` cut to `MAX_ERROR_CHARS`. */
+export function cutError(text: string): string {
+  return text.length <= MAX_ERROR_CHARS ? text : `${text.slice(0, MAX_ERROR_CHARS)}…`;
+}
+
+/** An error result with `text` (cut), which the model can act on (`request_grant` after `CapabilityRequired`). */
 function failed(text: string) {
-  return { output: [{ type: "text" as const, text }], isError: true };
+  return { output: [{ type: "text" as const, text: cutError(text) }], isError: true };
+}
+
+/** The `charset` parameter of a `Content-Type` value, lowercased and unquoted ("" when absent). */
+export function charsetOf(contentType: string | null): string {
+  for (const part of (contentType ?? "").split(";").slice(1)) {
+    const [k, v] = part.split("=", 2).map(x => x.trim());
+    if (k.toLowerCase() === "charset" && v !== undefined) return v.replace(/^"|"$/g, "").toLowerCase().slice(0, 64);
+  }
+  return "";
+}
+
+/** The note for a body decoded as UTF-8 although its type declares `charset`, if any. */
+export function charsetNote(charset: string): string | undefined {
+  if (charset === "" || charset === "utf-8" || charset === "utf8") return undefined;
+  return `[decoded as UTF-8; page declares ${charset}]`;
 }
 
 /** The message of a refused or failed fetch, as Rust gave it (`CapabilityRequired: net:…`, `SsrfBlocked: …`). */
@@ -185,7 +210,8 @@ const webFetch = defineTool({
       if (context.abortSignal?.aborted) throw e;
       return failed(errorText(e));
     }
-    const mime = mimeType(res.headers.get("content-type"));
+    const header = res.headers.get("content-type");
+    const mime = mimeType(header);
     const contentType = mime === "" ? "application/octet-stream" : mime;
     const kind = bodyKind(mime);
     let body: Body;
@@ -198,22 +224,24 @@ const webFetch = defineTool({
     const out = new TextBudget();
     out.push(`HTTP ${res.status} ${res.url} (${contentType})\n`);
     const notes: string[] = [];
+    const charset = kind === "binary" ? undefined : charsetNote(charsetOf(header));
+    if (charset !== undefined) notes.push(charset);
     if (kind === "binary") {
       out.push(`[${body.bytes} bytes of ${contentType} not shown]`);
     } else {
-      const decoder = new TextDecoder();
       if (kind === "text") {
         // Only the first `MAX_OUTPUT_BYTES` bytes can fit the output budget, so only they are decoded.
-        out.push(decoder.decode(body.data.subarray(0, MAX_OUTPUT_BYTES), { stream: true }));
+        out.push(new TextDecoder().decode(body.data.subarray(0, MAX_OUTPUT_BYTES), { stream: true }));
       } else {
-        const pieces = htmlTextPieces(decoder.decode(body.data));
-        let first = true;
-        for (let piece = pieces.next(); !piece.done; piece = pieces.next()) {
-          if (piece.value !== "" && !out.push(first ? piece.value : `\n${piece.value}`)) break;
-          if (piece.value !== "") first = false;
-          await nextSlice();
-        }
-        notes.push(...pieces.notes());
+        // Rust converts off the QuickJS thread and returns no more than the budget can hold.
+        const converted = await hostCall<{ text: string; cut: boolean; nestingCut: boolean }>("html_text", {
+          html: body.data.subarray(0, MAX_HTML_BYTES),
+          maxBytes: MAX_OUTPUT_BYTES,
+        });
+        out.push(converted.text);
+        if (converted.cut) out.cut = true;
+        if (converted.nestingCut) notes.push(NESTING_CUT);
+        if (body.bytes > MAX_HTML_BYTES) notes.push(HTML_CUT);
       }
     }
     if (body.truncated) notes.push(`[body cut at ${limit} bytes]`);

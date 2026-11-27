@@ -4,6 +4,7 @@ diag_report
 fetch_abort
 fetch_open
 fetch_read
+html_text
 sql_all
 sql_begin
 sql_close

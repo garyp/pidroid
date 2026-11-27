@@ -1084,6 +1084,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
+    host.extend(crate::html_text::host_fns());
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),

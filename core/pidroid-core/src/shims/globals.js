@@ -1235,7 +1235,9 @@
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
   // `init.pidroidCall` (not in the Fetch standard): the tool call (task id) the fetch belongs to, passed to Rust as
-  // `fetch_open`'s `call` so that call's leases cover it (ruling O9). Only a string is passed on.
+  // `fetch_open`'s `call` so that call's leases cover it (ruling O9). Only a string is passed on. JS is not a
+  // boundary, so any code here could name another call: Phase 2 (untrusted extensions) must strip or ignore this key
+  // once Rust binds leases to extension identity.
   async function fetch(input, init) {
     const call = typeof init?.pidroidCall === "string" ? init.pidroidCall : undefined;
     const req = new Request(input, init);

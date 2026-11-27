@@ -1,7 +1,7 @@
 //! The web-fetch built-in (plan 1d Task 8): `web_fetch` GETs a URL through Rust's egress (the
 //! `net:` grant, the SSRF filter, redirects re-checked on every hop) and returns its text, HTML
-//! converted by html-to-text inside QuickJS within the CPU slice (F15). The page is served by a
-//! second `ScriptedServer`, with the page's origin rewritten to it (loopback, Ruling 8).
+//! converted in Rust (`html_text`, html5ever and html2text) off the QuickJS thread (F15). The page
+//! is served by a second `ScriptedServer`, with the page's origin rewritten to it (loopback, Ruling 8).
 
 mod common;
 
@@ -317,8 +317,8 @@ async fn same_origin_redirect_after_once() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// F15: of a 4 MiB HTML page, only the first 512 KiB is converted, in QuickJS, with no CPU
-/// budget trip (the runtime is never replaced), and the text says so.
+/// F15: of a 4 MiB HTML page, only the first 512 KiB is converted, with no CPU budget trip (the
+/// runtime is never replaced), and the text says so.
 #[tokio::test]
 async fn html_conversion_bounded() {
     let dir = tempfile::tempdir().unwrap();
@@ -366,29 +366,46 @@ async fn html_conversion_bounded() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Hostile pages (the lessons of Task 7): deep nesting, which costs htmlparser2 time quadratic
-/// in the depth; a huge attribute; many entities; and a flood of `<hr>`, whose text is many times
-/// its size. Each answers promptly, with no runtime restart.
+/// Hostile pages (the lessons of Task 7 and the Task 8 review), converted in Rust (`html_text`):
+/// 100,000 nested `<div>`s and `<ol><li>`s (a tree builder's scope checks are quadratic in the
+/// depth), misnested `<b><i>` and distinct `<b a=N>` floods (formatting-element reconstruction),
+/// a table flood, a 1 MiB attribute, 40 KB tag names, 130-character names 256 deep then text (the
+/// JS converter's review probe), a `<hr>` flood and a `<` flood. Each answers promptly, within
+/// the output budget, with no runtime restart.
 #[tokio::test]
 async fn hostile_html_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let k = 512 * 1024;
     let fill = |s: &str| s.repeat(k / s.len());
     let bodies = [
-        fill("<div>x"),
-        fill("<ol><li>x"),
-        fill("<p><div><span></p>"),
-        format!(r#"<div title="{}">x</div>"#, "a".repeat(k - 64)),
+        "<div>".repeat(100_000) + "deep",
+        "<ol><li>".repeat(100_000) + "deep",
+        fill("<b><i>x</b></i>"),
+        (0..30_000)
+            .map(|i| format!("<b a={i}><i>x"))
+            .collect::<String>(),
+        fill("<table><tr><td>x"),
+        format!(r#"<div title="{}">x</div>"#, "a".repeat(1024 * 1024)),
+        format!("<{}>x", "a".repeat(40_000)).repeat(12),
+        format!("<{}>", "a".repeat(130)).repeat(256) + &"hello world ".repeat(10),
         fill("&amp;&#x27;"),
         fill("<hr>"),
         fill("<"),
     ];
-    let calls: Vec<String> = (0..bodies.len())
-        .map(|i| fetch_call(&format!("{PAGE}/{i}")))
+    let n = bodies.len();
+    let calls: Vec<String> = (0..n)
+        .map(|i| {
+            tool_call_sse(
+                "web_fetch",
+                &json!({"url": format!("{PAGE}/{i}"), "maxBytes": 4 * 1024 * 1024}),
+            )
+        })
         .collect();
     let model = model(&calls).await;
     // Routes need `'static` paths.
-    const PATHS: [&str; 7] = ["/0", "/1", "/2", "/3", "/4", "/5", "/6"];
+    const PATHS: [&str; 11] = [
+        "/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10",
+    ];
     let routes = bodies
         .iter()
         .enumerate()
@@ -397,7 +414,7 @@ async fn hostile_html_bounded() {
     let pages = ScriptedServer::start(routes).await;
     let agent = start(config(dir.path(), &model, &pages)).await;
     allow_always(&agent, PAGE);
-    let results = answered(&agent, bodies.len(), Duration::from_secs(30)).await;
+    let results = answered(&agent, n, Duration::from_secs(30)).await;
     for (i, r) in results.iter().enumerate() {
         assert!(
             r.starts_with(&format!("HTTP 200 {PAGE}/{i} (text/html)")),
@@ -406,19 +423,32 @@ async fn hostile_html_bounded() {
         );
         assert!(r.len() <= 64 * 1024, "{i}: {}", r.len());
     }
+    let tail = |r: &str| r[r.len().saturating_sub(200)..].to_string();
+    for i in [0, 1] {
+        assert!(
+            results[i].contains("deep") && results[i].contains("[HTML nested too deeply"),
+            "{i}: {:?}",
+            tail(&results[i])
+        );
+    }
+    assert!(results[2].contains("xxxx"), "{:?}", tail(&results[2]));
+    assert!(results[3].contains("xxxx"), "{:?}", tail(&results[3]));
+    assert!(results[4].contains("x x x"), "{:?}", tail(&results[4]));
+    // The attribute is past the first 512 KiB: no text, only the cut note.
     assert!(
-        results[0].contains("[HTML nested deeper than 256 levels"),
+        results[5].ends_with("[HTML cut at 512 KiB]"),
         "{:?}",
-        &results[0][results[0].len().saturating_sub(200)..]
+        tail(&results[5])
     );
+    assert!(results[6].contains("x"), "{:?}", tail(&results[6]));
     assert!(
-        results[3].ends_with("\nx"),
+        results[7].contains("hello world"),
         "{:?}",
-        &results[3][..100.min(results[3].len())]
+        tail(&results[7])
     );
-    assert!(results[4].contains("&'&'&'"));
-    assert!(results[5].contains("[output cut at 64 KB]"));
-    assert!(results[6].contains("<<<<"));
+    assert!(results[8].contains("&'&'&'"));
+    assert!(results[9].contains("---"));
+    assert!(results[10].contains("<<<<") && results[10].contains("[output cut at 64 KB]"));
     assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }
@@ -439,10 +469,11 @@ async fn binary_not_shown() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// html-to-text runs under QuickJS: headings upper-cased, entities decoded, scripts dropped. A
-/// plain-text body goes as-is, cut at `maxBytes`.
+/// HTML is converted in Rust (`html_text`): headings marked, entities decoded, scripts dropped,
+/// links followed by their URL; a declared charset other than UTF-8 is noted. A plain-text body
+/// goes as-is, cut at `maxBytes`.
 #[tokio::test]
-async fn html_converted_in_quickjs() {
+async fn html_converted_in_rust() {
     let dir = tempfile::tempdir().unwrap();
     let calls = [
         fetch_call(&format!("{PAGE}/a")),
@@ -456,8 +487,9 @@ async fn html_converted_in_quickjs() {
         (
             "/a",
             vec![page(
-                "text/html",
-                b"<h1>Hi &amp; bye</h1><script>x()</script>".to_vec(),
+                "text/html; charset=ISO-8859-1",
+                b"<h1>Hi &amp; bye</h1><script>x()</script><p><a href=\"https://e.x/\">see</a>"
+                    .to_vec(),
             )],
         ),
         ("/t", vec![page("text/plain", b"0123456789".to_vec())]),
@@ -466,7 +498,11 @@ async fn html_converted_in_quickjs() {
     let agent = start(config(dir.path(), &model, &pages)).await;
     allow_always(&agent, PAGE);
     let results = answered(&agent, 2, Duration::from_secs(30)).await;
-    assert!(results[0].contains("HI & BYE"), "{}", results[0]);
+    assert_eq!(
+        results[0],
+        "HTTP 200 http://page.test/a (text/html)\n# Hi & bye\n\nsee [https://e.x/]\n\n\
+         [decoded as UTF-8; page declares iso-8859-1]"
+    );
     assert!(!results[0].contains("x()"), "{}", results[0]);
     assert_eq!(
         results[1],
