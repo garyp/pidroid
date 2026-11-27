@@ -16,13 +16,20 @@ import 'agent_frame.dart';
 ///   from the renderer; egress-backed media arrive in 1d).
 /// - `Modal`: its content opens inline under the trigger, not in a sheet or dialog on the
 ///   root overlay, so it stays inside the [AgentContentFrame] and cannot cover trusted UI.
+///   Upstream's Modal hosted in a per-surface `Overlay` inside the frame was tried
+///   (2026-11-27): its sheet and barrier stay in the frame, but its `PopScope` takes over the
+///   trusted page route's back (`popDisposition` becomes `doNotPop`) and its
+///   `Semantics(scopesRoute, namesRoute)` announces agent content as a dialog, so it is not
+///   used.
 /// - `DateTimeInput`: a read-only field, not a picker dialog on the root navigator.
 /// - `Button`: a failing check's message shows under the button, not in a [Tooltip]
 ///   (overlay).
 ///
-/// `openUrl` is unset, so it always fails.
-CatalogImplementation pidroidCatalog() {
-  final basic = basicCatalog();
+/// The basic catalog's functions (`formatNumber`, `formatCurrency`, `formatDate`, …) format
+/// for [locale], a BCP 47 tag (upstream `basicCatalog(locale:)`; a tag intl has no data for
+/// falls back to `en-US`). `openUrl` is unset, so it always fails.
+CatalogImplementation pidroidCatalog({String locale = 'en-US'}) {
+  final basic = basicCatalog(locale: locale);
   ComponentImplementation replace(
     ComponentImplementation c,
     ComponentWidgetBuilder builder,

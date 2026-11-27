@@ -39,11 +39,15 @@ void main() {
     final barriers = find.byType(ModalBarrier).evaluate().length;
     final secret = find.text('PiDroid asks: allow everything?');
     expect(secret, findsNothing);
+    final route = ModalRoute.of(tester.element(find.text('Open details')))!;
     await tester.tap(find.text('Open details'));
     await tester.pumpAndSettle();
     expect(secret, findsOneWidget);
     expect(framed(secret), findsOneWidget);
     expectNoOverlay(barriers);
+    // Nothing reaches the trusted page's route: upstream's Modal, even hosted in an Overlay
+    // inside the frame, adds a PopScope that turns this into `doNotPop` (2026-11-27 spike).
+    expect(route.popDisposition, RoutePopDisposition.bubble);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(secret, findsNothing);

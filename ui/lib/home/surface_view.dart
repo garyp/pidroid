@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -14,8 +13,17 @@ import '../catalog.dart';
 import '../safe_markdown.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// Shared by every surface: the catalog holds no per-surface state.
-final CatalogImplementation _catalog = pidroidCatalog();
+/// The catalog for each device locale (a BCP 47 tag), shared by every surface: a catalog
+/// holds no per-surface state.
+final Map<String, CatalogImplementation> _catalogs = {};
+
+CatalogImplementation _catalogFor(String locale) =>
+    _catalogs.putIfAbsent(locale, () => pidroidCatalog(locale: locale));
+
+/// The device's primary locale as a BCP 47 tag. Not `Localizations.localeOf`: the app's
+/// [MaterialApp] declares no supported locales, so that is always `en-US`.
+String _deviceLocale() =>
+    WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
 
 /// The A2UI v1.0 messages that rebuild a stored surface: `createSurface`, `updateComponents`
 /// and `updateDataModel` at path `/`. Throws [FormatException] for JSON that does not parse.
@@ -44,7 +52,8 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// One stored surface, rendered through its own [MessageProcessor] inside an
 /// [AgentContentFrame]. A surface that fails to process, reports an error while it is
 /// processed, or throws while it builds shows only `This surface can't be shown.` with **Remove**; nothing else on the
-/// page is affected (Review Focus 5). Actions are not forwarded (1d).
+/// page is affected (Review Focus 5). Actions are not forwarded (1d). Functions format for
+/// the device locale; a locale change rebuilds the surface.
 class SurfaceView extends StatefulWidget {
   const SurfaceView({super.key, required this.surface, this.onRemove});
 
@@ -57,20 +66,29 @@ class SurfaceView extends StatefulWidget {
   State<SurfaceView> createState() => _SurfaceViewState();
 }
 
-class _SurfaceViewState extends State<SurfaceView> {
+class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   late MessageProcessor<ComponentImplementation> _processor;
   final _subscriptions = <Subscription>[];
   SurfaceModel<ComponentImplementation>? _model;
   bool _broken = false;
-
-  /// True while the stored messages are processed, until the errors processing reports
-  /// (in microtasks) have arrived. Only those make the surface broken.
-  bool _processing = false;
+  String _locale = _deviceLocale();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    final locale = _deviceLocale();
+    if (locale == _locale) return;
+    setState(() {
+      _locale = locale;
+      _unload();
+      _load();
+    });
   }
 
   @override
@@ -84,6 +102,7 @@ class _SurfaceViewState extends State<SurfaceView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _unload();
     super.dispose();
   }
@@ -94,37 +113,36 @@ class _SurfaceViewState extends State<SurfaceView> {
     // A stored surface is whole, so every graph check applies: a missing root, a reference
     // to no component, a cycle or an over-deep chain is an error.
     _processor = MessageProcessor<ComponentImplementation>(
-      catalogs: [_catalog],
+      catalogs: [_catalogFor(_locale)],
       validationConfig: ValidationConfig.strict,
     );
     _subscriptions
       ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model = s))
       ..add(_processor.model.onError.subscribe(_onError));
-    _processing = true;
-    final processor = _processor;
     try {
-      _processor.processMessages(surfaceMessages(widget.surface));
-      // Queued after the error microtasks processing scheduled, so it ends the window
-      // after they are delivered.
-      scheduleMicrotask(() {
-        if (identical(processor, _processor)) _processing = false;
-      });
+      // Upstream's synchronous error report: the errors of the messages that failed
+      // (a surface the catalog or the graph checks refuse), without rethrowing.
+      final errors = _processor.processMessagesWithErrors(
+        surfaceMessages(widget.surface),
+      );
+      if (errors.isNotEmpty) {
+        _fail(
+          errors.map((m) => '${m.error.code}: ${m.error.message}').join('; '),
+        );
+      }
     } on Object catch (e) {
-      _processing = false;
-      // A2uiError for a surface the catalog or the graph checks refuse; FormatException for
-      // JSON that does not parse; anything else the processor throws on agent content.
+      // FormatException for JSON that does not parse; anything else the processor throws
+      // on agent content.
       _fail(e);
     }
     if (_model == null) _fail('no surface');
   }
 
-  /// A processing error breaks the surface. A later one comes from an interaction (an
-  /// `openUrl` that fails, an action with no event name) or a data change: it is logged in
-  /// debug builds and the surface stays.
+  /// An error after processing comes from an interaction (an `openUrl` that fails, an
+  /// action with no event name) or a data change: it is logged in debug builds and the
+  /// surface stays. (Processing errors also arrive here; [_load] has handled them.)
   void _onError(A2uiRendererError e) {
-    if (_processing) {
-      _fail('${e.code}: ${e.message}', rebuild: true);
-    } else if (kDebugMode) {
+    if (kDebugMode) {
       debugPrint(
         'PidroidUi surface ${widget.surface.id} error: ${e.code}: ${e.message}',
       );
@@ -139,18 +157,12 @@ class _SurfaceViewState extends State<SurfaceView> {
     _processor.dispose();
   }
 
-  /// Marks the surface broken; [rebuild] when called outside [_load] (an `onError` event,
-  /// which arrives in a microtask after processing).
-  void _fail(Object reason, {bool rebuild = false}) {
+  /// Marks the surface broken (called from [_load], before the next build).
+  void _fail(Object reason) {
     if (kDebugMode) {
       debugPrint('PidroidUi surface ${widget.surface.id} broken: $reason');
     }
-    if (_broken) return;
-    if (rebuild) {
-      if (mounted) setState(() => _broken = true);
-    } else {
-      _broken = true;
-    }
+    _broken = true;
   }
 
   @override

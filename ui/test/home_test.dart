@@ -146,6 +146,19 @@ void main() {
     }
   });
 
+  testWidgets('surface_formats_for_device_locale', (tester) async {
+    // basicCatalog's functions format for the locale they are given (en-US by default);
+    // surfaces pass the device's, and follow it when it changes.
+    addTearDown(tester.platformDispatcher.clearLocaleTestValue);
+    tester.platformDispatcher.localeTestValue = const Locale('de', 'DE');
+    final gateway = FakeGateway();
+    await pumpHome(tester, gateway, [fixtureSurface('number')]);
+    expect(find.text('1.234,50'), findsOneWidget);
+    tester.platformDispatcher.localeTestValue = const Locale('en', 'US');
+    await tester.pumpAndSettle();
+    expect(find.text('1,234.50'), findsOneWidget);
+  });
+
   testWidgets('remove_from_home_menu', (tester) async {
     final gateway = FakeGateway();
     await pumpHome(tester, gateway, [fixtureSurface('hello')]);
