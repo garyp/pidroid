@@ -160,3 +160,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "pidroid_db"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "pidroid_model"
+required-features = ["test-hooks"]

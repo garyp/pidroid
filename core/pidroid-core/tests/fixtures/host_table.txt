@@ -4,6 +4,7 @@ diag_report
 fetch_abort
 fetch_open
 fetch_read
+model_check
 sql_all
 sql_begin
 sql_close
