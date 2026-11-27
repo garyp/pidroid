@@ -1,0 +1,33 @@
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+
+/// Everything the UI asks of the Rust core. The DTOs are frb's classes. [RustGateway] is the
+/// real one; widget tests use a fake.
+abstract interface class Gateway {
+  /// The status now; `null` when the core is not initialized.
+  UiStatus? statusNow();
+  Stream<UiStatus> status();
+  Stream<UiConversation> conversation();
+  Stream<UiLive> live();
+  Stream<UiInbox> inbox();
+  Stream<List<UiSurface>> home();
+  Future<bool> loadEarlier();
+  Future<UiSubmit> submit(String text);
+  Future<UiStatus> setProviderKey(String key);
+  Future<String> pinSurface(UiSurfaceInput input);
+  Future<void> unpinSurface(String id);
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+  });
+  Future<void> dismissNotice(int id);
+  Future<void> grantFromNotice(int id, UiScope scope);
+  Future<List<UiGrant>> grants();
+  Future<void> revokeGrant(int id);
+  Future<List<UiAudit>> activity({int limit = 200});
+  Future<UiBudget> budget();
+  Future<void> setBudgetLimits({int? requests, int? bytes});
+  Future<List<UiSecret>> secrets();
+  Future<void> removeSecret(String name);
+}

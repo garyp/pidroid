@@ -167,6 +167,8 @@ fn init(
     }
     let paused = cfg.paused;
     let app = App::new(AppConfig::new(agent, bridge.clone()));
+    // The Flutter UI's bridge (frb) reaches this App, on this runtime, from Dart (R3).
+    crate::ui::api::attach(app.clone(), rt.handle().clone());
     let starting = app.clone();
     rt.spawn(async move { starting.start(paused).await });
     let status = if paused {

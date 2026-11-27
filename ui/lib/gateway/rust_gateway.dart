@@ -1,0 +1,85 @@
+import '../src/rust/ui/api.dart' as api;
+import '../src/rust/ui/api.dart' show UiStatus, UiSubmit, UiError;
+import '../src/rust/ui/api/approval.dart' as approval;
+import '../src/rust/ui/api/types.dart';
+import 'gateway.dart';
+
+/// The [Gateway] onto the Rust core through flutter_rust_bridge: one line per method.
+class RustGateway implements Gateway {
+  @override
+  UiStatus? statusNow() {
+    try {
+      return api.uiStatus();
+    } on UiError {
+      return null;
+    }
+  }
+
+  @override
+  Stream<UiStatus> status() => api.watchStatus();
+
+  @override
+  Stream<UiConversation> conversation() => api.watchConversation();
+
+  @override
+  Stream<UiLive> live() => api.watchLive();
+
+  @override
+  Stream<UiInbox> inbox() => api.watchInbox();
+
+  @override
+  Stream<List<UiSurface>> home() => api.watchHome();
+
+  @override
+  Future<bool> loadEarlier() => api.loadEarlier();
+
+  @override
+  Future<UiSubmit> submit(String text) => api.submit(text: text);
+
+  @override
+  Future<UiStatus> setProviderKey(String key) => api.setProviderKey(key: key);
+
+  @override
+  Future<String> pinSurface(UiSurfaceInput input) =>
+      api.pinSurface(input: input);
+
+  @override
+  Future<void> unpinSurface(String id) => api.unpinSurface(id: id);
+
+  @override
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+  }) => approval.answerApproval(id: id, allow: allow, scope: scope);
+
+  @override
+  Future<void> dismissNotice(int id) => api.dismissNotice(id: id);
+
+  @override
+  Future<void> grantFromNotice(int id, UiScope scope) =>
+      api.grantFromNotice(id: id, scope: scope);
+
+  @override
+  Future<List<UiGrant>> grants() => api.grants();
+
+  @override
+  Future<void> revokeGrant(int id) => api.revokeGrant(id: id);
+
+  @override
+  Future<List<UiAudit>> activity({int limit = 200}) =>
+      api.activity(limit: limit);
+
+  @override
+  Future<UiBudget> budget() => api.budget();
+
+  @override
+  Future<void> setBudgetLimits({int? requests, int? bytes}) =>
+      api.setBudgetLimits(requests: requests, bytes: bytes);
+
+  @override
+  Future<List<UiSecret>> secrets() => api.secrets();
+
+  @override
+  Future<void> removeSecret(String name) => api.removeSecret(name: name);
+}

@@ -70,5 +70,5 @@ with no stall.)
 
 ## Pixel
 
-Pending owner run: checklist item 10 in `android/README.md` (debug build,
+Pending owner run: checklist item 10 in `ui/android/README.md` (debug build,
 `pidroid-debug://selftest/perf`). Add a row per mode above.

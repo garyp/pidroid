@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds libpidroid_core.so for the Android app (called by the Gradle tasks buildRustDebug and
-# buildRustRelease; see android/README.md).
+# buildRustRelease; see ui/android/README.md).
 #
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #

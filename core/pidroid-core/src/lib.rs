@@ -1,28 +1,46 @@
 //! PiDroid core: embeds QuickJS and runs the Pi harness.
 
-pub mod agent;
-pub mod app;
-pub mod boundary;
-pub mod broker;
-#[cfg(feature = "test-hooks")]
-pub mod conformance;
-pub mod datadir;
-pub mod diag;
-pub mod egress;
-pub mod export;
-pub mod gateway;
-mod host_args;
-#[cfg(target_os = "android")]
-mod jni;
-pub mod policy;
-pub mod runtime;
-pub mod secrets;
-pub mod shims;
-pub mod storage;
-pub mod surfaces;
+/// Hides modules from flutter_rust_bridge_codegen, which reads the whole crate (cargo expand
+/// with `--cfg frb_expand`) and would otherwise parse every type and trait impl in it (it
+/// panics on unit structs with trait impls, and matches types by bare name). The doc is the
+/// encoded form of `#[frb(ignore)]` (hex), which the codegen decodes; `#[frb]` itself cannot
+/// annotate a `mod x;` declaration. Only `ui` (the bridge's `crate::ui::api`) stays visible.
+macro_rules! frb_hidden {
+    ($($(#[$meta:meta])* $vis:vis mod $name:ident;)*) => {
+        $(
+            $(#[$meta])*
+            #[cfg_attr(frb_expand, doc = "frb_encoded(235b6672622869676e6f7265295d)")]
+            $vis mod $name;
+        )*
+    };
+}
+
+frb_hidden! {
+    pub mod agent;
+    pub mod app;
+    pub mod boundary;
+    pub mod broker;
+    #[cfg(feature = "test-hooks")]
+    pub mod conformance;
+    pub mod datadir;
+    pub mod diag;
+    pub mod egress;
+    pub mod export;
+    pub mod gateway;
+    mod host_args;
+    #[cfg(target_os = "android")]
+    mod jni;
+    pub mod policy;
+    pub mod runtime;
+    pub mod secrets;
+    pub mod shims;
+    pub mod storage;
+    pub mod surfaces;
+    pub mod vfs;
+    pub mod waker;
+}
+mod frb_generated;
 pub mod ui;
-pub mod vfs;
-pub mod waker;
 
 /// Routes `log` to logcat (tag `pidroid`); called on every JNI entry, effective once.
 #[cfg(target_os = "android")]

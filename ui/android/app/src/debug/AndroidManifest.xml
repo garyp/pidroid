@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug build only: the self-test deep link, pidroid-debug://selftest/<suite>, the
+     recreate link (pidroid-debug://recreate: MainActivity recreates itself, so a new Flutter
+     engine attaches to the running core) and the test documents provider behind the `saf`
+     self-tests. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Merges into the main manifest's MainActivity. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pidroid-debug" android:host="recreate" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".debug.SelfTestActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <!-- Kept: run.cloud's `open-url` (no adb there) resolves only BROWSABLE
+                     activities; without it, it answers 422 "No Android app is registered". -->
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pidroid-debug" android:host="selftest" />
+            </intent-filter>
+        </activity>
+        <!-- filesDir/testdocs as a documents provider (the picker lists it too). -->
+        <provider
+            android:name=".debug.TestDocumentsProvider"
+            android:authorities="${applicationId}.testdocs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

@@ -1,0 +1,21 @@
+name: pidroid
+description: PiDroid's Flutter UI. The Rust core (core/pidroid-core) is the only security boundary.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ">=3.14.0 <4.0.0"
+  flutter: 3.50.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_rust_bridge: 2.13.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 6.0.0
+
+flutter:
+  uses-material-design: true

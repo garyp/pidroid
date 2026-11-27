@@ -1,0 +1,147 @@
+import 'dart:async';
+
+import 'package:pidroid/gateway/gateway.dart';
+import 'package:pidroid/host.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+/// A [Gateway] over synchronous broadcast [StreamController]s (an added value reaches the
+/// widgets at once; `pump` then shows it) that records every call. Tests push values with the
+/// controllers and set the `next*` results; every Dart test uses it.
+class FakeGateway implements Gateway {
+  final statusController = StreamController<UiStatus>.broadcast(sync: true);
+  final conversationController = StreamController<UiConversation>.broadcast(
+    sync: true,
+  );
+  final liveController = StreamController<UiLive>.broadcast(sync: true);
+  final inboxController = StreamController<UiInbox>.broadcast(sync: true);
+  final homeController = StreamController<List<UiSurface>>.broadcast(
+    sync: true,
+  );
+
+  /// Every call as `name` or `name(args)`, in order.
+  final calls = <String>[];
+
+  UiStatus? current;
+  bool nextLoadEarlier = false;
+  UiSubmit nextSubmit = UiSubmit.answered;
+  String nextPinId = 'srf_0000000000000000';
+  List<UiGrant> nextGrants = [];
+  List<UiAudit> nextActivity = [];
+  UiBudget? nextBudget;
+  List<UiSecret> nextSecrets = [];
+
+  /// When set, every Future method throws it.
+  UiError? failWith;
+
+  Future<T> _call<T>(String call, T value) async {
+    calls.add(call);
+    if (failWith != null) throw failWith!;
+    return value;
+  }
+
+  /// Pushes [s] as the current status.
+  void pushStatus(UiStatus s) {
+    current = s;
+    statusController.add(s);
+  }
+
+  @override
+  UiStatus? statusNow() => current;
+
+  @override
+  Stream<UiStatus> status() => statusController.stream;
+
+  @override
+  Stream<UiConversation> conversation() => conversationController.stream;
+
+  @override
+  Stream<UiLive> live() => liveController.stream;
+
+  @override
+  Stream<UiInbox> inbox() => inboxController.stream;
+
+  @override
+  Stream<List<UiSurface>> home() => homeController.stream;
+
+  @override
+  Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
+
+  @override
+  Future<UiSubmit> submit(String text) => _call('submit($text)', nextSubmit);
+
+  @override
+  Future<UiStatus> setProviderKey(String key) => _call(
+    'setProviderKey',
+    current ?? const UiStatus(status: 'starting', service: false),
+  );
+
+  @override
+  Future<String> pinSurface(UiSurfaceInput input) =>
+      _call('pinSurface(${input.catalogId})', nextPinId);
+
+  @override
+  Future<void> unpinSurface(String id) => _call('unpinSurface($id)', null);
+
+  @override
+  Future<void> answerApproval(
+    String id, {
+    required bool allow,
+    required UiScope scope,
+  }) => _call('answerApproval($id, allow: $allow, scope: ${scope.name})', null);
+
+  @override
+  Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
+
+  @override
+  Future<void> grantFromNotice(int id, UiScope scope) =>
+      _call('grantFromNotice($id, ${scope.name})', null);
+
+  @override
+  Future<List<UiGrant>> grants() => _call('grants', nextGrants);
+
+  @override
+  Future<void> revokeGrant(int id) => _call('revokeGrant($id)', null);
+
+  @override
+  Future<List<UiAudit>> activity({int limit = 200}) =>
+      _call('activity($limit)', nextActivity);
+
+  @override
+  Future<UiBudget> budget() => _call(
+    'budget',
+    nextBudget ??
+        const UiBudget(
+          day: '2026-11-27',
+          requests: 0,
+          bytes: 0,
+          usageJson: '{}',
+        ),
+  );
+
+  @override
+  Future<void> setBudgetLimits({int? requests, int? bytes}) =>
+      _call('setBudgetLimits($requests, $bytes)', null);
+
+  @override
+  Future<List<UiSecret>> secrets() => _call('secrets', nextSecrets);
+
+  @override
+  Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
+}
+
+/// A [Host] with no pending route and a controllable route stream.
+class FakeHost implements Host {
+  String? pendingRoute;
+  final routeController = StreamController<String>.broadcast(sync: true);
+
+  @override
+  Future<String?> takeRoute() async {
+    final r = pendingRoute;
+    pendingRoute = null;
+    return r;
+  }
+
+  @override
+  Stream<String> routes() => routeController.stream;
+}

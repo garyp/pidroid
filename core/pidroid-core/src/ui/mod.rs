@@ -3,8 +3,10 @@
 //! feed the runtime pushes.
 
 pub mod api;
-mod app;
-pub mod conversation;
-mod inbox;
+frb_hidden! {
+    mod app;
+    pub mod conversation;
+    mod inbox;
+}
 
 pub(crate) use app::ConvFeed;

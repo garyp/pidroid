@@ -14,7 +14,7 @@
 # (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
-# Needs ANDROID_HOME (and the toolchain in android/README.md) and RUN_CLOUD_API_KEY; in a
+# Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
 # Claude cloud session the proxy injects the real key, so a dummy one is set (CLAUDE.md).
 set -euo pipefail
 
@@ -47,9 +47,15 @@ if [ ! -x "$RC" ]; then
   npm i --prefix "$RUNCLOUD_DIR" "runcloud@$RUNCLOUD_VERSION" >&2
 fi
 
+if ! command -v flutter >/dev/null; then
+  echo "FAIL: flutter is not on PATH: run scripts/install-flutter.sh" >&2
+  exit 1
+fi
 echo "== build the debug APK (x86_64) ==" >&2
-(cd "$ROOT/android" && ./gradlew -q -Ppidroid.abis=x86_64 :app:assembleDebug)
-APK="$ROOT/android/app/build/outputs/apk/debug/app-debug.apk"
+# The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
+(cd "$ROOT/ui" && flutter pub get >&2)
+(cd "$ROOT/ui/android" && ./gradlew -q -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 :app:assembleDebug)
+APK="$ROOT/ui/android/app/build/outputs/apk/debug/app-debug.apk"
 
 echo "== push $APK ==" >&2
 ASSET="$("$RC" asset push --name pidroid-debug --json "$APK" | node -e '

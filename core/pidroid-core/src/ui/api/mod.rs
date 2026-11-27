@@ -1,4 +1,371 @@
-//! What crosses to the Flutter UI. Plain structs and plain enums only, integers as `i64` (no
-//! enums with data, no `u64`/`usize`: Global Constraints, frb).
+//! What crosses to the Flutter UI (flutter_rust_bridge, `rust_input: crate::ui::api`). Plain
+//! structs and plain enums only, integers as `i64` (no enums with data, no `u64`/`usize`:
+//! Global Constraints, frb).
+//!
+//! The JNI `init` owns the [`App`] and the core's tokio runtime and hands both to [`attach`]
+//! once. Every async function here runs its body on that runtime and awaits the join handle,
+//! so frb's own executor never runs core code. Each `watch_*` spawns [`pump`] there.
 
+pub mod approval;
 pub mod types;
+
+use std::future::Future;
+use std::sync::{Arc, OnceLock};
+
+use flutter_rust_bridge::frb;
+use tokio::sync::watch;
+
+use crate::agent::SubmitOutcome;
+use crate::app::{App, AppError, AppStatus};
+use crate::broker::BrokerError;
+use crate::frb_generated::StreamSink;
+use crate::surfaces::SurfaceError;
+use types::{
+    UiAudit, UiBudget, UiConversation, UiGrant, UiInbox, UiLive, UiScope, UiSecret, UiSurface,
+    UiSurfaceInput,
+};
+
+/// Most audit rows [`activity`] returns.
+const MAX_ACTIVITY: i32 = 1_000;
+
+/// The core's state as the UI shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiStatus {
+    /// `paused`, `starting`, `running`, `missing_key` or `failed`.
+    pub status: String,
+    pub error: Option<String>,
+    /// How long the last agent start took.
+    pub boot_ms: Option<f64>,
+    /// The last wake plan runs the foreground service.
+    pub service: bool,
+    /// The last wake plan's alarm (epoch ms).
+    pub alarm_at_ms: Option<i64>,
+}
+
+/// How a submission ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiSubmit {
+    Answered,
+    /// The turn waits on an approval or a later wake.
+    Parked,
+}
+
+/// A refused or failed call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiError {
+    /// `not_running`, `already_answered`, `invalid`, `limit` or `failed`.
+    pub code: String,
+    pub message: String,
+}
+
+impl UiError {
+    fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for UiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for UiError {}
+
+impl From<AppError> for UiError {
+    fn from(e: AppError) -> Self {
+        let code = match &e {
+            AppError::NotRunning(status) => {
+                return Self::new(
+                    "not_running",
+                    format!("PiDroid is not running ({})", status.name()),
+                )
+            }
+            AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
+            AppError::Invalid(_)
+            | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
+            AppError::Surface(SurfaceError::Full) => "limit",
+            _ => "failed",
+        };
+        Self::new(code, e.to_string())
+    }
+}
+
+/// The core [`attach`] installed.
+struct Attached {
+    app: Arc<App>,
+    rt: tokio::runtime::Handle,
+}
+
+static ATTACHED: OnceLock<Attached> = OnceLock::new();
+
+/// Installs the process's [`App`] and the core runtime's handle; the JNI `init` calls it once.
+/// A second call changes nothing.
+#[frb(ignore)]
+pub fn attach(app: Arc<App>, rt: tokio::runtime::Handle) {
+    if ATTACHED.set(Attached { app, rt }).is_err() {
+        log::warn!("ui: attach called twice; kept the first App");
+    }
+}
+
+fn attached() -> Result<&'static Attached, UiError> {
+    ATTACHED
+        .get()
+        .ok_or_else(|| UiError::new("not_running", "PiDroid's core is not initialized"))
+}
+
+/// Runs `f`'s future on the core runtime and awaits it there.
+async fn run<T, Fut>(f: impl FnOnce(Arc<App>) -> Fut) -> Result<T, UiError>
+where
+    Fut: Future<Output = Result<T, AppError>> + Send + 'static,
+    T: Send + 'static,
+{
+    let core = attached()?;
+    core.rt
+        .spawn(f(core.app.clone()))
+        .await
+        .map_err(|e| UiError::new("failed", format!("core task: {e}")))?
+        .map_err(UiError::from)
+}
+
+/// Sends `rx`'s current value, then each change (`watch` coalesces), until `send` returns
+/// `false` (the Dart stream is closed) or the sender is gone. No throttle of its own: the
+/// runtime's `UI_PUSH_MS` is the only one (P4).
+pub(crate) async fn pump<T: Clone>(mut rx: watch::Receiver<T>, mut send: impl FnMut(T) -> bool) {
+    loop {
+        let v = rx.borrow_and_update().clone();
+        if !send(v) {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Spawns [`pump`] on the core runtime.
+fn spawn_pump<T>(
+    rx: watch::Receiver<T>,
+    send: impl FnMut(T) -> bool + Send + 'static,
+) -> Result<(), UiError>
+where
+    T: Clone + Send + Sync + 'static,
+{
+    attached()?.rt.spawn(pump(rx, send));
+    Ok(())
+}
+
+fn to_i64(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+fn status_of(app: &App, status: &AppStatus) -> UiStatus {
+    let plan = app.last_plan();
+    UiStatus {
+        status: status.name().into(),
+        error: match status {
+            AppStatus::Failed(e) => Some(e.clone()),
+            _ => None,
+        },
+        boot_ms: app.boot_ms(),
+        service: plan.is_some_and(|p| p.service),
+        alarm_at_ms: plan.and_then(|p| p.alarm_at_ms).map(to_i64),
+    }
+}
+
+/// The status now.
+#[frb(sync)]
+pub fn ui_status() -> Result<UiStatus, UiError> {
+    let core = attached()?;
+    Ok(status_of(&core.app, &core.app.status()))
+}
+
+/// The status, then each change.
+pub fn watch_status(sink: StreamSink<UiStatus>) -> Result<(), UiError> {
+    let app = attached()?.app.clone();
+    let rx = app.watch_status();
+    spawn_pump(rx, move |s| sink.add(status_of(&app, &s)).is_ok())
+}
+
+/// The conversation, then each change.
+pub fn watch_conversation(sink: StreamSink<UiConversation>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_conversation();
+    spawn_pump(rx, move |c| sink.add((*c).clone()).is_ok())
+}
+
+/// The live state, then each change.
+pub fn watch_live(sink: StreamSink<UiLive>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_live();
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
+/// The Inbox, then each change.
+pub fn watch_inbox(sink: StreamSink<UiInbox>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_inbox();
+    spawn_pump(rx, move |i| sink.add((*i).clone()).is_ok())
+}
+
+/// Home's pinned surfaces, then each change.
+pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_home();
+    spawn_pump(rx, move |h| sink.add((*h).clone()).is_ok())
+}
+
+/// Loads a page of earlier entries; `false` when nothing was added.
+pub async fn load_earlier() -> Result<bool, UiError> {
+    run(|app| async move { app.load_earlier().await }).await
+}
+
+/// Submits composer text and waits until it is answered or parks.
+pub async fn submit(text: String) -> Result<UiSubmit, UiError> {
+    let out = run(|app| async move { app.submit_text(&text).await }).await?;
+    Ok(match out {
+        SubmitOutcome::Answered => UiSubmit::Answered,
+        SubmitOutcome::Parked => UiSubmit::Parked,
+    })
+}
+
+/// Stores the provider key (booting the agent when it is not running).
+pub async fn set_provider_key(key: String) -> Result<UiStatus, UiError> {
+    run(|app| async move {
+        let key = zeroize::Zeroizing::new(key);
+        let status = app.set_provider_key(&key).await?;
+        Ok(status_of(&app, &status))
+    })
+    .await
+}
+
+/// Pins a surface last on Home; returns its id.
+pub async fn pin_surface(input: UiSurfaceInput) -> Result<String, UiError> {
+    run(|app| async move { app.pin_surface(input).await }).await
+}
+
+/// Removes a surface from Home.
+pub async fn unpin_surface(id: String) -> Result<(), UiError> {
+    run(|app| async move { app.unpin_surface(&id).await }).await
+}
+
+/// Dismisses an Inbox notice.
+pub async fn dismiss_notice(id: i64) -> Result<(), UiError> {
+    run(|app| async move { app.dismiss_notice(id).await }).await
+}
+
+/// Grants a `CapabilityRequired` notice's capability for `scope` and dismisses it.
+pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
+    run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
+}
+
+/// The grants in force.
+pub async fn grants() -> Result<Vec<UiGrant>, UiError> {
+    run(|app| async move { app.grants().await }).await
+}
+
+/// Removes a grant.
+pub async fn revoke_grant(id: i64) -> Result<(), UiError> {
+    run(|app| async move { app.revoke_grant(id).await }).await
+}
+
+/// The newest `limit` audit rows (clamped to 1..=1,000), newest first.
+pub async fn activity(limit: i32) -> Result<Vec<UiAudit>, UiError> {
+    let limit = usize::try_from(limit.clamp(1, MAX_ACTIVITY)).unwrap_or(1);
+    run(move |app| async move { app.activity(limit).await }).await
+}
+
+/// Today's model budget.
+pub async fn budget() -> Result<UiBudget, UiError> {
+    run(|app| async move { app.budget().await }).await
+}
+
+/// Sets the daily model limits (`None`: no limit). A negative value is `invalid`.
+pub async fn set_budget_limits(requests: Option<i64>, bytes: Option<i64>) -> Result<(), UiError> {
+    let limit = |v: Option<i64>| -> Result<Option<u64>, UiError> {
+        v.map(|n| {
+            u64::try_from(n)
+                .map_err(|_| UiError::new("invalid", format!("invalid: a negative limit ({n})")))
+        })
+        .transpose()
+    };
+    let (requests, bytes) = (limit(requests)?, limit(bytes)?);
+    run(move |app| async move { app.set_budget_limits(requests, bytes).await }).await
+}
+
+/// The sealed secrets' bindings (never their values).
+pub async fn secrets() -> Result<Vec<UiSecret>, UiError> {
+    run(|app| async move { app.secrets().await }).await
+}
+
+/// Removes a secret (never the provider key).
+pub async fn remove_secret(name: String) -> Result<(), UiError> {
+    run(|app| async move { app.remove_secret(&name).await }).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{AppError, AppStatus};
+    use crate::broker::BrokerError;
+    use crate::surfaces::SurfaceError;
+    use tokio::sync::watch;
+
+    #[tokio::test(start_paused = true)]
+    async fn pump_sends_current_then_changes_and_stops() {
+        let (tx, rx) = watch::channel(1);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got = seen.clone();
+        let task = tokio::spawn(pump(rx, move |v| {
+            let mut got = got.lock().unwrap();
+            got.push(v);
+            got.len() < 3
+        }));
+        tokio::task::yield_now().await;
+        assert_eq!(
+            seen.lock().unwrap().first(),
+            Some(&1),
+            "the current value first"
+        );
+        for v in 2..=10 {
+            tx.send_replace(v);
+            tokio::task::yield_now().await;
+        }
+        task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "the pump stops when send fails: {seen:?}");
+        assert!(seen.windows(2).all(|w| w[0] < w[1]), "in order: {seen:?}");
+    }
+
+    fn code(e: AppError) -> (String, String) {
+        let e = UiError::from(e);
+        (e.code, e.message)
+    }
+
+    #[test]
+    fn ui_api_errors() {
+        assert_eq!(
+            code(AppError::NotRunning(AppStatus::MissingKey)),
+            (
+                "not_running".into(),
+                "PiDroid is not running (missing_key)".into()
+            )
+        );
+        assert_eq!(
+            code(AppError::Broker(BrokerError::AlreadyAnswered("a1".into()))).0,
+            "already_answered"
+        );
+        assert_eq!(code(AppError::Invalid("x".into())).0, "invalid");
+        assert_eq!(
+            code(AppError::Surface(SurfaceError::Invalid("x".into()))).0,
+            "invalid"
+        );
+        assert_eq!(
+            code(AppError::Surface(SurfaceError::NotFound("srf_1".into()))).0,
+            "invalid"
+        );
+        assert_eq!(code(AppError::Surface(SurfaceError::Full)).0, "limit");
+        let other = AppError::Broker(BrokerError::UnknownApproval("a2".into()));
+        let shown = other.to_string();
+        assert_eq!(code(other), ("failed".into(), shown));
+    }
+}

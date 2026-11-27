@@ -19,12 +19,45 @@ cargo test -p pidroid-core
 echo "== core: workspace with test hooks =="
 cargo test --workspace --features pidroid-core/test-hooks
 
+if command -v flutter >/dev/null; then
+  echo "== ui: format, analyze, test =="
+  cd "$ROOT/ui"
+  flutter pub get
+  # Every Dart file outside the frb output (lib/src/rust).
+  find lib test -name '*.dart' -not -path 'lib/src/rust/*' -print0 |
+    xargs -0 dart format --output=none --set-exit-if-changed
+  flutter analyze
+  flutter test
+
+  echo "== ui: the frb output is fresh =="
+  # Hashes, not `git diff`: the check must not depend on what is staged (R4).
+  frb_hash() {
+    (cd "$ROOT" && find ui/lib/src/rust core/pidroid-core/src/frb_generated.rs -type f -print0 |
+      sort -z | xargs -0 sha256sum)
+  }
+  before="$(frb_hash)"
+  flutter_rust_bridge_codegen generate
+  if [ "$(frb_hash)" != "$before" ]; then
+    echo "FAIL: flutter_rust_bridge_codegen generate changed its output: commit the regenerated files" >&2
+    exit 1
+  fi
+else
+  echo "SKIPPED: Flutter (run scripts/install-flutter.sh)" >&2
+fi
+
 if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   # Builds the Rust core for x86_64 in both feature sets (debug: test-hooks; release: none)
   # through scripts/build-android-libs.sh; arm64 is built by the default-ABI APK builds (Q14).
   echo "== android: unit tests and both APKs (x86_64) =="
-  cd "$ROOT/android"
-  ./gradlew -Ppidroid.abis=x86_64 :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+  if ! command -v flutter >/dev/null; then
+    echo "FAIL: the Android build needs Flutter: run scripts/install-flutter.sh" >&2
+    exit 1
+  fi
+  # The Flutter Gradle plugin loader reads ui/.flutter-plugins-dependencies (C10).
+  (cd "$ROOT/ui" && flutter pub get)
+  cd "$ROOT/ui/android"
+  ./gradlew -Ppidroid.abis=x86_64 -Ptarget-platform=android-x64 \
+    :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
   # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
 
