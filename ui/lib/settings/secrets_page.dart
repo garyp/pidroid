@@ -76,7 +76,7 @@ class _SecretsPageState extends State<SecretsPage> {
       if (mounted) {
         setState(() {
           _error = e.message;
-          _isProviderKey = e.code == 'invalid';
+          _isProviderKey = e.code == 'invalid' && name == providerSecret;
         });
       }
     } finally {

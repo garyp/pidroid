@@ -13,6 +13,7 @@ class FakeHost implements Host {
   String nextPicked = 'Docs';
   HostError? pickError;
   String? nextExportTarget;
+  String? nextTargetName = 'pidroid-backup.age';
   String nextExportResult = 'Saved: 3 files, 1.2 kB';
   HostError? exportError;
   HostError? restoreError;
@@ -55,6 +56,17 @@ class FakeHost implements Host {
   Future<String?> pickExportTarget() async {
     calls.add('pickExportTarget');
     return nextExportTarget;
+  }
+
+  @override
+  Future<String?> exportTargetName(String uri) async {
+    calls.add('exportTargetName($uri)');
+    return nextTargetName;
+  }
+
+  @override
+  Future<void> discardExportTarget(String uri) async {
+    calls.add('discardExportTarget($uri)');
   }
 
   @override

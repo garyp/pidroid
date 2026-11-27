@@ -166,6 +166,22 @@ void main() {
     expect(find.byType(KeyPage), findsOneWidget);
   });
 
+  testWidgets('other_refusal_offers_no_replace', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSecrets = [_secret]
+      ..failOn['removeSecret'] = const UiError(
+        code: 'invalid',
+        message: 'invalid: something else',
+      );
+    await pumpPage(tester, SecretsPage(gateway: gateway));
+    await tester.tap(find.text('Remove'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(find.text('invalid: something else'), findsOneWidget);
+    expect(find.text('Replace key'), findsNothing);
+  });
+
   testWidgets('folders_pick_and_forget', (tester) async {
     final host = FakeHost()..nextFolders = ['Photos'];
     await pumpPage(tester, FoldersPage(host: host));
@@ -211,9 +227,13 @@ void main() {
 
     host.nextExportTarget = 'content://doc/1';
     await tester.tap(find.text('Export…'));
-    await tester.pump();
-    expect(host.calls.last, 'pickExportTarget');
     await tester.pumpAndSettle();
+    expect(host.calls, [
+      'pickExportTarget',
+      'pickExportTarget',
+      'exportTargetName(content://doc/1)',
+    ]);
+    expect(find.text('Save to: pidroid-backup.age'), findsOneWidget);
     final first = find.widgetWithText(TextField, 'Passphrase');
     final second = find.widgetWithText(TextField, 'Repeat passphrase');
     expect(first, findsOneWidget);
@@ -235,6 +255,20 @@ void main() {
     expect(host.calls.last, 'exportTo(content://doc/1, correct horse)');
     expect(find.text('Passphrase'), findsNothing);
     expect(find.text('Saved: 3 files, 1.2 kB'), findsOneWidget);
+  });
+
+  testWidgets('export_cancel_discards_target', (tester) async {
+    final host = FakeHost()
+      ..nextExportTarget = 'content://doc/1'
+      ..nextTargetName = null;
+    await pumpPage(tester, BackupPage(host: host));
+    await tester.tap(find.text('Export…'));
+    await tester.pumpAndSettle();
+    expect(find.text('Save to the file you chose'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(host.calls.last, 'discardExportTarget(content://doc/1)');
+    expect(host.calls.where((c) => c.startsWith('exportTo')), isEmpty);
   });
 
   testWidgets('export_error_shown', (tester) async {

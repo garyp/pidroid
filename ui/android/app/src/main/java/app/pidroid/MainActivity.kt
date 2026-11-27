@@ -31,8 +31,9 @@ class MainActivity : FlutterFragmentActivity() {
             host::onExportTarget,
         )
         host.openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument(), host::onBackupPicked)
+        host.restore(savedInstanceState)
         if (savedInstanceState == null) {
-            intent.getStringExtra(EXTRA_ROUTE)?.let(host::deliverRoute)
+            host.deliverIntentRoute(intent.getStringExtra(EXTRA_ROUTE))
             // A recreated activity has a saved state, so the link recreates once.
             if (DebugHooks.isRecreateLink(intent)) recreate()
         }
@@ -41,8 +42,13 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(EXTRA_ROUTE)?.let(host::deliverRoute)
+        host.deliverIntentRoute(intent.getStringExtra(EXTRA_ROUTE))
         if (DebugHooks.isRecreateLink(intent)) recreate()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        host.save(outState)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -68,7 +74,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     companion object {
-        /** The route to open (`inbox` from an approval notification). */
+        /** The route to open: only `inbox` (from an approval notification) is accepted ([Routes]). */
         const val EXTRA_ROUTE = "app.pidroid.route"
     }
 }

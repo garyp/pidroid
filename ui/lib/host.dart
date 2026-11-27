@@ -26,7 +26,15 @@ abstract interface class Host {
   /// Shows the system save picker first (J3): the document URI, or `null` when cancelled.
   Future<String?> pickExportTarget();
 
-  /// Exports an encrypted backup to [uri]: `Saved: <n> files, <size>`. Throws [HostError].
+  /// The display name of [uri], the save target [pickExportTarget] returned (shown in the
+  /// passphrase dialog); `null` when unknown. Throws [HostError] for any other URI.
+  Future<String?> exportTargetName(String uri);
+
+  /// The user cancelled the export to [uri]: deletes the empty file the save picker created.
+  Future<void> discardExportTarget(String uri);
+
+  /// Exports an encrypted backup to [uri], which must be the target [pickExportTarget] just
+  /// returned (the host refuses any other): `Saved: <n> files, <size>`. Throws [HostError].
   Future<String> exportTo(String uri, String passphrase);
 
   /// Shows the system file picker, then hands over to the native restore screen (this
@@ -92,6 +100,14 @@ class ChannelHost implements Host {
 
   @override
   Future<String?> pickExportTarget() => _invoke<String>('pickExportTarget');
+
+  @override
+  Future<String?> exportTargetName(String uri) =>
+      _invoke<String>('exportTargetName', {'uri': uri});
+
+  @override
+  Future<void> discardExportTarget(String uri) =>
+      _invoke<void>('discardExportTarget', {'uri': uri});
 
   @override
   Future<String> exportTo(String uri, String passphrase) async =>

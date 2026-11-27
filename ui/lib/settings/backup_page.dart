@@ -69,12 +69,24 @@ class _BackupPageState extends State<BackupPage> {
   }
 
   Future<void> _exportTo(String target) async {
+    String? name;
+    try {
+      name = await widget.host.exportTargetName(target);
+    } on HostError {
+      name = null;
+    }
+    if (!mounted) return;
     final pass = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const _PassphraseDialog(),
+      builder: (_) => _PassphraseDialog(targetName: name),
     );
-    if (pass == null || !mounted) return;
+    if (pass == null) {
+      // The save picker already created an empty file there.
+      await widget.host.discardExportTarget(target);
+      return;
+    }
+    if (!mounted) return;
     setState(() => _result = 'Exporting…');
     final result = await widget.host.exportTo(target, pass);
     if (mounted) setState(() => _result = result);
@@ -150,7 +162,10 @@ class _BackupPageState extends State<BackupPage> {
 
 /// Asks for the backup passphrase twice; pops it when both match and are not empty.
 class _PassphraseDialog extends StatefulWidget {
-  const _PassphraseDialog();
+  const _PassphraseDialog({required this.targetName});
+
+  /// The save target's display name (the file the user just chose), when known.
+  final String? targetName;
 
   @override
   State<_PassphraseDialog> createState() => _PassphraseDialogState();
@@ -196,6 +211,12 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Text(
+          widget.targetName == null
+              ? 'Save to the file you chose'
+              : 'Save to: ${widget.targetName}',
+        ),
+        const SizedBox(height: 8),
         _field(_first, 'Passphrase'),
         const SizedBox(height: 8),
         _field(_second, 'Repeat passphrase'),

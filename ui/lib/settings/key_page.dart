@@ -60,9 +60,10 @@ class _KeyPageState extends State<KeyPage> {
   }
 
   Future<void> _save() async {
+    if (_busy) return;
     final key = _field.text;
     _field.clear();
-    if (key.isEmpty || _busy) return;
+    if (key.isEmpty) return;
     setState(() {
       _busy = true;
       _error = null;
