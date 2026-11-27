@@ -2,15 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Add the `pidroid:*` host modules (`db`, `model`, `surface`, `device`) with per-extension instances, the v1 built-in extensions (a2ui, fs-search, web-fetch, conversation-meta, user-instructions, attachments, device, plus the agent docs the owner added), and the plan 1c carry-overs: inline `render_ui` surfaces, tool views, Pin to Home, A2UI actions as turns, multiple conversations, faulted-task Retry, A2UI conformance fixtures and the conversation UX fixes.
+**Goal:** Add the `pidroid:*` host modules (`surface`, `device`) with per-extension instances, the v1 built-in extensions (a2ui, fs-search, web-fetch, conversation-meta, user-instructions, attachments, device, plus the agent docs the owner added), and the plan 1c carry-overs: inline `render_ui` surfaces, tool views, Pin to Home, A2UI actions as turns, multiple conversations, faulted-task Retry, A2UI conformance fixtures and the conversation UX fixes.
 
 **Architecture:**
 
 - **Built-ins are bundled standard Pi Durable extensions** (spec §7.7, OD-21). Each lives in `runtime-js/src/builtins/<name>/` with an `index.ts` (`defineExtension`) and a `package.json` with the spec's `"pidroid"` key (OD-23). The Phase 2 loader does not exist yet, so `build.mjs` plays its part at build time: an esbuild plugin gives each built-in its **own instance** of every `pidroid:*` module, tagged with the extension's name (spec §7.2), and collects the built-ins' `pidroid.toolViews` into one JSON file that Rust embeds.
-- **Rust is still the only boundary.** Each `pidroid:*` module is a thin JS wrapper over host functions (`sql_open {namespace}`, `model_check`, `surface_update`, `device_call`). Rust authorizes every call against grants (`db:<ns>`, `model:<provider>`, `surface:write`, `device:<op>`). The extension name in each call is used for audit only (spec §7.3 "No per-extension enforcement").
+- **Rust is still the only boundary.** Each `pidroid:*` module is a thin JS wrapper over host functions (`surface_update`, `device_call`). Rust authorizes every call against grants (`surface:write`, `device:<op>`). Built-ins that call the model use Pi Durable's own `api.models`, which goes through Rust egress. Extension state lives in Pi Durable documents (`defineDoc`). The extension name in each call is used for audit only (spec §7.3 "No per-extension enforcement").
 - **The UI stays a viewer.** New data (the conversation list, tool views, inline surfaces) reaches Flutter through `App` watches, as in 1c. Inline surfaces render from the transcript (`render_ui` details). Pins, actions, attachments and retries are UI→Rust calls that Rust checks, then hands to the runtime.
 
-**Tech Stack:** Rust 1.97.0 core (1a–1c), new crates `jsonschema` and `flate2`, JS `html-to-text` (Global Constraints); runtime-js on Pi Durable 1.6.0, pi-ai 1.6.0, `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
+**Tech Stack:** Rust 1.97.0 core (1a–1c), new crate `flate2`, JS `html-to-text` and `picomatch` (Global Constraints); runtime-js on Pi Durable 1.6.0, pi-ai 1.6.0, `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
 
 **Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Read §6.3, §7.2 (`pidroid:*`), §7.3 (capabilities, approvals, UI→core messages), §7.4 (Home surfaces, VFS), §7.6, §7.7, §7.9, §10, §11 Phase 1 and Appendix B.
 
@@ -27,7 +27,7 @@
   - **Pairs:** P5 (frb and Dart for `UiSurfaceInput`, Task 3); P6 (action keys, Task 16); P8 (`build.mjs` order, Task 4); P11 (device views, Task 9); P12 (`statusText`, Task 8); P13 (`open` moves to Task 15); P14 (Dart conversation gateway, Task 10); P18 (per-conversation Load earlier and test helpers, Task 10); P19 (`UiSubmitResult` replaces `UiSubmit`, Task 17).
   - **Security:** F1 (instructions outside the VFS, read-only to the runtime, Task 6); F2 and F3 (share-in and import sources, Task 11); F4 (device card fields, Task 9); F5 (the `TaskFaulted` kind, Task 12); F7 and F8 (media sniffing and revocation, Task 15); F9 (the `chat:<id>` route, option a, Task 9); F10 (agent notifications, Task 9); F11 (park detection, Task 10); F12 (action framing and surface-update scope, Tasks 3, 16); F14 (titles, Task 10); F18 (a stateless `render_ui` processor, Task 5).
   - **Bounds and caps:** F13 (the stamp versus the 64 KiB cap, Tasks 5, 13); F15 (bounded `grep` and HTML conversion, Tasks 7, 8).
-  - **Pins:** F6 (`jsonschema =0.61.2` without default features, `flate2 =1.1.11`).
+  - **Pins:** F6 (`flate2 =1.1.11`; its `jsonschema` half is void, since the owner removed the Rust catalog check).
   - **Housekeeping:** the T1/T2/T3/T8/T9/T11/T12/T15/T16 row notes; E2 and E3 (measurement, Task 4); O4 (a simpler media cache, Task 15); the pins for `androidx.core` (Task 9) and `video_player` 2.14.1 (Task 15).
 - **G2 (F16, F17, O5, P23).** Opening URLs uses the spec's capability `device:intents.open` with the URL as its target, on the one approval path (pending approvals, `ApprovalCard`, `answer_approval`): ask by default; `Once` is a lease; `1 hour`/`Always` grant the URL's origin. There is no `link:` capability, no token flow and no `LinkCard` (Task 15).
 - **G3 (O1, O2, O3).**
@@ -35,13 +35,27 @@
   - `picomatch` 4.0.7 does the globs; it bundles Node-free (Task 7).
   - `build.rs` packs the resources tar with `tar` + `flate2` (Task 4).
 
+## Owner revisions (2026-11-27, after Tasks 1–3 were implemented)
+
+Task R (`.superpowers/sdd/2026-11-27-pidroid-v2-phase1d-builtins/task-R-brief.md`) removes these from the implemented code. The tasks below no longer use them.
+
+- **No `pidroid:model`.** Built-ins that call the model use Pi Durable's `api.models`, which goes through Rust egress.
+- **No `pidroid:db`.** The `db:<namespace>` capability and the `db/ext/` databases go too. Extension state uses Pi Durable documents (`defineDoc`, scope `"conversation"` or `"session"`), and the conversation list is a session document (Task 10).
+- **No Rust catalog check.** A2UI payloads are validated in the a2ui built-in with `@a2ui/agent`'s `validatePayload(catalogs, messages)` (Task 5). The Flutter renderer stays strict. Rust keeps its shape, size, depth and JSON Pointer limits, and `jsonschema` is no longer a dependency.
+- **Kept:** the per-extension `pidroid:*` plugin (for `pidroid:surface` and `pidroid:device`), `installBuiltin`, the `_pidroid` stamp, `surfaces.db` v2 and `pidroid:surface`.
+
 ## Scope decisions (made while writing this plan)
 
 - **A2UI instructions are an on-demand skill, in Express** (owner, 2026-11-27). The system prompt only lists an `a2ui` skill. Its files are generated at build time by `@a2ui/agent`'s `SkillGenerator` from the basic v1 catalog (upstream examples cut), split into smaller reference files, and read from `/resources/skills/a2ui/` when the agent wants to draw UI. `render_ui` takes one Express `<a2ui>` block (spec §7.6) (1d-R1).
-- **One catalog** (G3): `pidroidCatalog()` in `runtime-js/src/builtins/a2ui/catalog.ts` is the basic v1 catalog with its examples cut and PiDroid's notes added. `build.mjs` writes it for Rust (`dist/a2ui-catalog.json`), which uses it for pin and update validation, and a Flutter test checks the renderer against it. Nothing is pruned.
+- **One catalog** (G3): `pidroidCatalog()` in `runtime-js/src/builtins/a2ui/catalog.ts` is the basic v1 catalog with its examples cut and PiDroid's notes added. Nothing is pruned.
+- **Who validates A2UI** (owner, 2026-11-27):
+  - The a2ui built-in validates agent payloads with `@a2ui/agent`'s `validatePayload` (Task 5).
+  - The Flutter renderer keeps `ValidationConfig.strict`.
+  - Rust checks only shape, size, nesting depth and JSON Pointers; there is no catalog schema in Rust.
+  - `build.mjs` still writes `dist/a2ui-catalog.json`, for the drift tests only.
 - **`render_ui` calls are self-contained.** Each call creates its surfaces in full; a later call with the same `surfaceId` replaces it. The UI shows each surface at its latest call (1d-R2).
 - **Surface writes from the runtime** change only the data of pinned surfaces, addressed by the A2UI `surfaceId` they were pinned from, scoped to the calling conversation when known (F12; spec §7.4: "`surface:write` is only for extensions refreshing pinned data").
-- **The conversation list lives in `pidroid:db`** (the conversation-meta namespace), not in a Durable document: a plain table, simple to search, and a real consumer of `pidroid:db`. Titles are the first line of the first user message, cut to 60 characters (1d-R4).
+- **The conversation list lives in a Pi Durable session document** (owner, 2026-11-27), owned by conversation-meta. Titles are the first line of the first user message, cut to 60 characters; no model call (1d-R4).
 - **Device v1 (minimal):** `share` (a VFS file or text, through a FileProvider `content://` URI), `intents.open` (an `http(s)` URL, Task 15, G2) and `notify.post` (title and text; tapping opens that conversation). Agent notifications have no custom action buttons; approval notifications stay as 1c built them. SAF folder grants exist since 1b. When the app is in the background, Android blocks activity starts, so `share` and `open` post a notification that the user taps instead (1d-R5).
 - **Routes** (F9): an intent's route is `inbox` or `chat:<id>` (`^[A-Za-z0-9_-]{1,64}$`; it only selects a conversation). `share:` and `export:` are built inside the app, never read from an extra.
 - **User instructions** (F1) live in `<data>/config/instructions.md`, written only by the trusted Settings page; the runtime can only read them.
@@ -68,7 +82,6 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
 | Dependency | Version | Use |
 |---|---|---|
-| `jsonschema` (Rust) | `=0.61.2` (already in `Cargo.lock` through typify), `default-features = false`: no HTTP or file `$ref` resolution, no TLS (F6) | validates surface components against the catalog's component schemas (Task 3) |
 | `@a2ui/web_core` (JS) | 0.16.1, made a **direct** dependency (it is already in the lockfile through `@a2ui/agent`) | `basicCatalog` from `@a2ui/web_core/catalogs/basic/v1` (Task 3) |
 | `flate2` (Rust) | `=1.1.11`, default `miniz_oxide` backend; also a build-dependency, with `sha2` | packs (`build.rs`) and unpacks the resources archive (Task 4) |
 | `picomatch` (JS) | 4.0.7 (MIT; already in the lockfile), made direct | fs-search globs (Task 7). Checked 2026-11-27: bundles with `platform: "neutral"` (about 51 KB), and its `process.platform` read is guarded |
@@ -78,7 +91,9 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
 ### `pidroid:*` modules (spec §7.2, §7.7)
 
-- **Names:** `pidroid:db`, `pidroid:model`, `pidroid:surface`, `pidroid:device`. Sources are in `runtime-js/src/pidroid/{db,model,surface,device}.ts`; each exports `bind(ext: string)`, which returns that extension's instance.
+- **Names:** `pidroid:surface`, `pidroid:device`. Sources are in `runtime-js/src/pidroid/{surface,device}.ts`; each exports `bind(ext: string)`, which returns that extension's instance. There is no `pidroid:db` and no `pidroid:model` (owner, 2026-11-27):
+  - **Extension state** goes in Pi Durable documents (`defineDoc`, scope `"conversation"` or `"session"`).
+  - **Model calls** go through Pi Durable's `api.models`, which tools and hooks receive; Rust egress applies `model:<provider>`, the budget and the key placeholder on every request.
 - **Per-extension instances:** the esbuild plugin (`runtime-js/build-plugin.mjs`, `pidroidModules({roots})`, used by `build.mjs` with root `src/builtins`) resolves `pidroid:<m>` imported from `<root>/<ext>/**` to a virtual module `export const { … } = bind("<ext>")` from `src/pidroid/<m>.ts`. Importing a `pidroid:*` module from anywhere else fails the build. `runtime-js/src/pidroid/modules.d.ts` declares each `module "pidroid:<m>"` for `tsc`.
 - **Every `pidroid:*` host call** carries `ext` (the extension name) and, when made inside a tool call, `call` (that call's task id, from `callOf(context)`, ruling O9). Rust passes `ext` to `Broker::authorize` for audit and never enforces anything on it.
 - **Extension names and versions** (each `package.json` has `"version": "1.0.0"`): `approvals`, `fs-tools`, `request-grant`, `a2ui`, `fs-search`, `web-fetch`, `conversation-meta`, `user-instructions`, `attachments`, `device`, `docs`.
@@ -88,8 +103,6 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
 | What | Cap | Over the cap |
 |---|---|---|
-| `pidroid:db` namespace | `^[a-z0-9_-]{1,64}$`, file `<data>/db/ext/<ns>.db`, quota 256 MiB (1a) | `BadHandle` |
-| `model_check` request `maxTokens` | 1–4,096, default 1,024 | `invalid` |
 | `surface_update` `value` JSON | 64 KiB; data after the update ≤ `MAX_SURFACE_BYTES` (256 KiB, 1c) | `LimitExceeded`, nothing changes |
 | `render_ui` details (its wire messages) | `MAX_UI_JSON - 256` = 65,280 bytes, leaving room for the stamp (F13) | tool error `UI too large: …` |
 | `grep` input | each line cut to 500 characters before matching; files over 1 MiB skipped (F15) | — |
@@ -109,8 +122,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 
 | Capability | Default | Used by |
 |---|---|---|
-| `db:<namespace>` | allow | `pidroid:db` |
-| `model:<provider>` | allow for the configured provider | `pidroid:model` |
+| `model:<provider>` | allow for the configured provider | model requests through `api.models` (egress, unchanged from 1a) |
 | `surface:write` | allow | `pidroid:surface`, `update_surface_data` |
 | `device:share` | ask | `share` |
 | `device:intents.open` | ask; args `{url}`, http(s) only; `Once` is a lease, `1 hour`/`Always` grant the URL's origin (`Target::Origin`, G2) | `open_url` tool, surface `openUrl` (Task 15) |
@@ -123,7 +135,6 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 ### Data directory additions
 
 ```text
-<data>/db/ext/<namespace>.db     pidroid:db (exported with every db/**.db, 1a Task 17)
 <data>/db/surfaces.db            version 2 (Task 3)
 <data>/vfs/resources/            unpacked from the embedded archive when its digest changes; not exported (Task 4)
 <data>/config/instructions.md    the user's instructions; outside the VFS, exported with the user's data (Task 6, F1)
@@ -138,7 +149,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 - **Icon** is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`.
 - **`summary`** is a pattern whose `{args.<key>}` and `{details.<key>}` placeholders take top-level string or number values. It renders as plain text cut to 120 characters, and a missing key renders as empty.
 - **`components`** is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ "args": …, "details": …, "output": string, "status": string }`.
-- **`build.mjs`** writes them all to `runtime-js/dist/tool-views.json` as `{ "<ext>@<ver>": { "<tool>": view } }`. Rust embeds this file and validates every `components` list against the catalog in a test (spec: "validated against the catalog at install time").
+- **`build.mjs`** writes them all to `runtime-js/dist/tool-views.json` as `{ "<ext>@<ver>": { "<tool>": view } }`. `build.mjs` checks every `components` list with `validatePayload` (as a `createSurface` plus `updateComponents` payload for `pidroidCatalog()`) and fails the build on an error (spec: "validated against the catalog at install time"). Rust embeds the file and checks only shape and size.
 - **Lookup** for a row stamped `{ext, ver}`: that extension's view for the tool. Otherwise, the view any built-in declares for that tool name. A view declared by the tool's own extension wins. Otherwise, the 1c fallback row.
 
 ### Notices added (copy, exact)
@@ -165,9 +176,8 @@ These conditions are implied by the spec but untested by the tasks as first draw
 
 | Path | Contents |
 |---|---|
-| `storage/mod.rs` | `sql_open {namespace}` (Task 1) |
-| `agent.rs` | host fns `model_check`, `surface_update`, `device_call`, `ui_conversations`; the runtime calls for conversations, actions, attachments and retry; docs mount write (Tasks 2–12) |
-| `a2ui.rs` | the catalog, `validate_components`, `apply_pointer` (Task 3); tool views (Task 13) |
+| `agent.rs` | host fns `surface_update`, `device_call`, `ui_conversations`; the runtime calls for conversations, actions, attachments and retry; docs mount write (Tasks 2–12) |
+| `a2ui.rs` | shape, size and depth checks, `apply_pointer` (Task 3, as left by Task R); tool views (Task 13) |
 | `surfaces.rs` | version 2, `surface_key`, `conversation_id`, `update_data`, a change watch (Task 3) |
 | `device.rs` | the `Device` trait, op validation, the rate cap, `RecordingDevice` (Task 9) |
 | `resources.rs` | the embedded resources archive and `install_resources` (Task 4) |
@@ -187,6 +197,8 @@ These conditions are implied by the spec but untested by the tasks as first draw
 ---
 
 ### Task 1: `pidroid:*` module plumbing, `pidroid:db`, built-in installation and the version stamp
+
+> **Status:** implemented; parts removed per owner (Task R, 2026-11-27). See "Owner revisions" above: the `pidroid:db` parts (`sql_open {namespace}`, `db:<namespace>`, `db/ext/`, `db.ts`, `pidroid_db.rs`) are removed; the plugin, `installBuiltin` and the stamp stay. The text below is the plan as executed.
 
 **Files:**
 - Create: `runtime-js/build-plugin.mjs`, `runtime-js/src/pidroid/db.ts`, `runtime-js/src/pidroid/modules.d.ts`, `runtime-js/src/builtins/install.ts`, `runtime-js/src/builtins/{approvals,fs-tools,request-grant}/package.json`, `runtime-js/test/pidroid-modules.test.mjs`
@@ -231,6 +243,8 @@ impl SqliteHost { pub fn with_broker(self, broker: Arc<Broker>) -> Self; }
 
 ### Task 2: `pidroid:model`
 
+> **Status:** implemented; parts removed per owner (Task R, 2026-11-27). See "Owner revisions" above: the whole task is removed; built-ins use Pi Durable's `api.models`. The text below is the plan as executed.
+
 **Files:**
 - Create: `runtime-js/src/pidroid/model.ts`, `core/pidroid-core/tests/pidroid_model.rs` (`[[test]]`, test-hooks)
 - Modify: `core/pidroid-core/src/agent.rs` (host fn `model_check`), `runtime-js/src/harness-adapter.ts` (keeps the booted `models` and model ref for `pidroid/model.ts`), `runtime-js/src/entry.ts` (test export `debugModelComplete(req)`, which calls `bind("model-probe").complete(req)` from `src/pidroid/model.ts` directly), `tests/fixtures/host_table.txt`
@@ -264,6 +278,8 @@ export function bind(ext: string): {
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: pidroid:model, model calls checked against model:<provider>"`.
 
 ### Task 3: The A2UI catalog in Rust, `surfaces.db` version 2 and `pidroid:surface`
+
+> **Status:** implemented; parts removed per owner (Task R, 2026-11-27). See "Owner revisions" above: the `jsonschema` catalog check is removed (`validate_components`' schema half, `CATALOG_JSON`, `dist/a2ui-common-types.json`); validation moves to the a2ui built-in (Task 5); shape, size, depth and pointer limits, `surfaces.db` v2 and `pidroid:surface` stay. The text below is the plan as executed.
 
 **Files:**
 - Create: `runtime-js/src/builtins/a2ui/catalog.ts` (`pidroidCatalog`, `PIDROID_NOTES`; Task 5 adds the rest), `core/pidroid-core/src/a2ui.rs`, `runtime-js/src/pidroid/surface.ts`, `core/pidroid-core/tests/pidroid_surface.rs` (`[[test]]`, test-hooks)
@@ -342,7 +358,7 @@ Pi Durable ships no agent-facing docs. This task follows pi-coding-agent 1.6.1 (
 |---|---|
 | `/resources/README.md` | main documentation (adapted upstream README) |
 | `/resources/docs/{how-pi-works,extensions,skills,codemode}.md` | adapted docs |
-| `/resources/examples/extensions/{hello.ts,notes-db.ts,ask-before-sharing.ts}` | worked examples |
+| `/resources/examples/extensions/{hello.ts,notes-doc.ts,ask-before-sharing.ts}` | worked examples |
 | `/resources/LICENSE-pi-coding-agent.md` | upstream's MIT license for the adapted docs |
 | `/resources/skills/<name>/…` | generated skills (Task 5: `a2ui`) |
 | `/resources/src/<package>/` | per package: `package.json`, `README*`, `CHANGELOG*`, `LICENSE*` (when shipped), `**/*.js`, `**/*.d.ts`; chord also its `src/`; never `*.map` |
@@ -361,7 +377,7 @@ Pi Durable ships no agent-facing docs. This task follows pi-coding-agent 1.6.1 (
 - Create:
   - `runtime-js/agent-docs/README.md`;
   - `runtime-js/agent-docs/docs/{how-pi-works,extensions,skills,codemode}.md`;
-  - `runtime-js/agent-docs/examples/extensions/{hello.ts,notes-db.ts,ask-before-sharing.ts}`;
+  - `runtime-js/agent-docs/examples/extensions/{hello.ts,notes-doc.ts,ask-before-sharing.ts}` (`notes-doc.ts` keeps its state in a `defineDoc` session document);
   - `runtime-js/agent-docs/LICENSE-pi-coding-agent.md`;
   - `runtime-js/scripts/resources.mjs` (assembles `dist/resources/`; called by `build.mjs`);
   - `runtime-js/src/builtins/docs/{index.ts,package.json}`;
@@ -407,7 +423,7 @@ export function skillsSection(skills: { name: string; description: string; locat
   - `README.md` and `docs/how-pi-works.md`: adapt upstream's, keeping their section order and headings. Replace terminal and CLI material with PiDroid's facts: Android, the VFS mounts, approvals.
   - `docs/skills.md`: upstream's text. Its first paragraph says that built-in skills under `/resources/skills` (such as `a2ui`) are listed today, and that user skills under `/files/skills` arrive in Phase 2.
   - `docs/codemode.md`: upstream's text, opening with a note that codemode arrives in Phase 2.
-  - `docs/extensions.md`: rewritten for pi-durable's `defineExtension`/`defineTool`/`section`/`hook`, PiDroid's `package.json` `"pidroid"` key, the four `pidroid:*` modules (the signatures in Tasks 1–3 and 9), declared capabilities and approvals (spec §7.3 steps 1–7), and tool views. It keeps upstream's top-level section structure (headings in the same order, those with no PiDroid equivalent dropped). It points at `/resources/src/<package>/` for the exact API, and says that installing an extension arrives in Phase 2.
+  - `docs/extensions.md`: rewritten for pi-durable's `defineExtension`/`defineTool`/`section`/`hook`, PiDroid's `package.json` `"pidroid"` key, the `pidroid:*` modules (`pidroid:surface`, Task 3; `pidroid:device`, Tasks 9 and 15), extension state in Pi Durable documents (`defineDoc`), model calls through `api.models`, declared capabilities and approvals (spec §7.3 steps 1–7), and tool views. It keeps upstream's top-level section structure (headings in the same order, those with no PiDroid equivalent dropped). It points at `/resources/src/<package>/` for the exact API, and says that installing an extension arrives in Phase 2.
   - **Examples:** three small extensions written against the real APIs. Each example must type-check.
   - **Attribution:** every adapted file starts with `> Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).` The license file is the standard MIT text with `Copyright (c) Mario Zechner`.
   - **Dropped:** TUI, themes, keybindings, RPC, CLI, terminal, desktop and other platform docs.
@@ -483,7 +499,7 @@ The A2UI instructions are **not** in the system prompt (owner, 2026-11-27). The 
 - Modify: `runtime-js/src/builtins/a2ui/catalog.ts` (`compileUi`), `runtime-js/build.mjs` (writes the skill files into `dist/resources/skills/a2ui/` and its entry into `dist/skills.json`), `runtime-js/src/harness-adapter.ts` (install `a2ui`), this plan's Rulings (the Intl note)
 
 **Interfaces:**
-- Consumes: `pidroidCatalog()` (Task 3); `pidroid:surface` (Task 3); the `skills` section and `dist/resources` (Task 4); from `@a2ui/agent`: `SkillGenerator`, `ExpressFormat`, `A2uiGenerator`, `parseResponse`.
+- Consumes: `pidroidCatalog()` (Task 3); `pidroid:surface` (Task 3); the `skills` section and `dist/resources` (Task 4); from `@a2ui/agent`: `validatePayload`, `SkillGenerator`, `ExpressFormat`, `A2uiGenerator`, `parseResponse`.
 - Produces:
 
 ```ts
@@ -524,7 +540,7 @@ export const A2ui: Extension;   // name "a2ui": tools render_ui and update_surfa
 
 
 - **Skills list entry:** `{name: "a2ui", description: <the frontmatter description>, location: "/resources/skills/a2ui/SKILL.md"}`.
-- **`render_ui`** parameters `{ ui: string }`, `replay: "safe"`. It parses with an Express `A2uiRequestProcessor` for `pidroidCatalog()` (`parseResponse(ui)`). The processor is built once with **no** bound `RendererState`, so each call is checked against a new, empty state (F18, 1d-R2). It keeps only the `a2ui` parts. It errors with `No <a2ui> block found.` when there are none, and with the `A2uiError` message when parsing fails. Serialized details over `MAX_UI_JSON - 256` bytes (65,280, which leaves room for the version stamp, F13) error with `UI too large: <n> bytes (at most 65280).` The output text is `Shown: <surfaceIds joined by ", ">.` Its tool description says `Show UI. Read the a2ui skill (/resources/skills/a2ui/SKILL.md) before the first call.`
+- **`render_ui`** parameters `{ ui: string }`, `replay: "safe"`. It parses with an Express `A2uiRequestProcessor` for `pidroidCatalog()` (`parseResponse(ui)`), then checks the resulting messages with `validatePayload([pidroidCatalog().transformedCatalog], messages)` (owner, 2026-11-27: the only catalog check outside the renderer). The processor is built once with **no** bound `RendererState`, so each call is checked against a new, empty state (F18, 1d-R2). It keeps only the `a2ui` parts. It errors with `No <a2ui> block found.` when there are none, and with the `A2uiError` message when parsing fails. Serialized details over `MAX_UI_JSON - 256` bytes (65,280, which leaves room for the version stamp, F13) error with `UI too large: <n> bytes (at most 65280).` The output text is `Shown: <surfaceIds joined by ", ">.` Its tool description says `Show UI. Read the a2ui skill (/resources/skills/a2ui/SKILL.md) before the first call.`
 - **`update_surface_data`** parameters `{ surfaceId: string, path: string, value: unknown }`, declared `{kind:"surface"}`, `replay: "safe"`. It calls `pidroid:surface`'s `update`, and its output is `Updated <n> pinned surface(s).`
 - **Fixtures** (`core/schema/a2ui/fixtures/<name>.json`): `{ "ui": "<a2ui>…</a2ui>", "messages": [...], "expectText": ["…"] }`. The runtime test checks `compileUi(ui).messages` equals `messages`; Task 14 renders `messages` in Flutter.
 
@@ -742,7 +758,7 @@ object DeviceProvider {
 - Modify: `harness-adapter.ts` (conversations by id; `submit` takes a conversation; the feed follows the selected one; `entriesBefore` reads the selected conversation; `transcript` and `debugToolResults` take an optional `conversationId`, P18; park detection per submission, F11), `ui-feed.ts` (pushes carry `conversationId`; `startUiFeed`/`stopUiFeed` per conversation), `entry.ts`, `agent.rs` (host fn `ui_conversations`; `Agent::{create_conversation, select_conversation, set_conversation_meta}`; `submit` takes the conversation), `ui/conversation.rs` (`UiPush.conversation_id`), `ui/app.rs` (selection, list watch, the generation guard), `ui/api/{mod,types}.rs`, `tests/fixtures/host_table.txt`, `tests/ui_conversation.rs`, `ui/lib/gateway/{gateway,rust_gateway}.dart` and `ui/test/fake_gateway.dart` (P14: `conversations()` stream, `newConversation`, `openConversation`, `setConversationMeta`), `ui/test/shell_test.dart` (completes Task 9's `chat_route_opens_conversation`)
 
 **Interfaces:**
-- Consumes: `pidroid:db` (Task 1); Durable `Harness.createConversation({ownership: {kind: "ownerless"}, agent})`, `Harness.conversation(id)`.
+- Consumes: Pi Durable `defineDoc` (a session document); Durable `Harness.createConversation({ownership: {kind: "ownerless"}, agent})`, `Harness.conversation(id)`.
 - Produces:
 
 ```ts
@@ -753,8 +769,9 @@ setConversationMeta(id: string, patch: { title?: string; pinned?: boolean }): Pr
 submit(text: string, requestId: string, conversationId?: string, attachments?: string[]): Promise<SubmitOutcome>;   // default: root; attachments: Task 11
 transcript(conversationId?: string): Promise<TranscriptLine[]>;           // default: root
 debugToolResults(conversationId?: string): Promise<string[]>;
-// conversation-meta: table conversations(id TEXT PRIMARY KEY, title TEXT NOT NULL, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)
-//   touch(id, firstText) on every submit; pushes hostCall("ui_conversations", {items}) after each change and at boot
+// conversation-meta: ConversationsDoc = defineDoc({kind: "pidroid.conversations", version: 1, scope: "session", initial: () => ({items: []})})
+//   items: {id, title, createdMs, updatedMs, pinned}[] (at most 500; the oldest unpinned dropped beyond that);
+//   touch(id, firstText) commits on every submit; pushes hostCall("ui_conversations", {items}) after each change and at boot
 ```
 
 ```rust
@@ -890,7 +907,7 @@ impl App { pub async fn retry_notice(&self, id: i64) -> Result<(), AppError>; } 
 ### Task 13: Tool views from the built-ins' manifests to the UI
 
 **Files:**
-- Modify: `runtime-js/build.mjs` (writes `dist/tool-views.json`), each built-in's `package.json` (views from Tasks 7–9, P11; `fs-tools` declares `read`, `write`, `edit` with icon `file` and summary `{args.path}`), `ui-feed.ts` (tool results and slots carry `ext`, `ver` from `details._pidroid`, lifted **before** the `MAX_UI_JSON` cut can drop `details`, F13/P2), `ui/conversation.rs` (`FeedEntry`/`FeedSlot` accept `ext`, `ver`; `UiToolCall` and `UiSlot` gain them), `a2ui.rs` (`TOOL_VIEWS`, `tool_views()`), `ui/app.rs`, `ui/api/{mod,types}.rs`, `ui/lib/gateway/*.dart`
+- Modify: `runtime-js/build.mjs` (writes `dist/tool-views.json` after checking each view with `validatePayload`), each built-in's `package.json` (views from Tasks 7–9, P11; `fs-tools` declares `read`, `write`, `edit` with icon `file` and summary `{args.path}`), `ui-feed.ts` (tool results and slots carry `ext`, `ver` from `details._pidroid`, lifted **before** the `MAX_UI_JSON` cut can drop `details`, F13/P2), `ui/conversation.rs` (`FeedEntry`/`FeedSlot` accept `ext`, `ver`; `UiToolCall` and `UiSlot` gain them), `a2ui.rs` (`TOOL_VIEWS`, `tool_views()`), `ui/app.rs`, `ui/api/{mod,types}.rs`, `ui/lib/gateway/*.dart`
 - Test: `core/pidroid-core/tests/tool_views.rs` (`[[test]]`, test-hooks), `ui/conversation.rs` unit tests, `runtime-js/test/ui-feed.test.mjs`
 
 **Interfaces:**
@@ -907,7 +924,8 @@ Future<List<UiToolView>> toolViews();
 ```
 
 - [ ] **Step 1: Write the failing tests.**
-  - `tool_views.rs`: `embedded_views_valid` (every view's `components` passes `validate_components`, its icon is in the fixed set, and its summary placeholders start `args.` or `details.`); `write_row_carries_stamp` (the tool-write turn's `Tool` item has `ext == Some("fs-tools")` and `ver == Some("1.0.0")`).
+  - `tool_views.rs`: `embedded_views_valid` (every view's `components` passes Rust's shape and size checks, its icon is in the fixed set, and its summary placeholders start `args.` or `details.`); `write_row_carries_stamp` (the tool-write turn's `Tool` item has `ext == Some("fs-tools")` and `ver == Some("1.0.0")`).
+  - `runtime-js/test/tool-views.test.mjs` `invalid_view_fails_build`: a fixture view with a `Chart` component makes the collection step throw an error naming the tool.
   - `ui-feed.test.mjs` `stamp_lifted`: a tool result with `details._pidroid` yields `ext` and `ver` on the entry; `stamp_survives_cut`: with 100 KiB details (dropped by the cap), `ext` and `ver` are still set.
   - `ui/conversation.rs` `slot_carries_stamp`.
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm test && npm run build && cd ../core && cargo test -p pidroid-core --features test-hooks --test tool_views --lib ui::conversation`. Expected: FAIL.
@@ -1187,7 +1205,7 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - Media load only through Rust: fs grants for VFS paths, and egress for URLs (`net:` grants, SSRF filter). They are staged as cache files that Flutter plays or shows, and a refusal never prompts.
   - `openUrl` goes behind `device:intents.open` (G2).
   - *Cost: a video downloads in full (≤ 64 MiB) before it plays.*
-- **1d-R4 (conversation list in `pidroid:db`; first-line titles).** Meta is display data from the runtime, kept in the conversation-meta namespace; titles come from the first user line, not a model call. *Cost: plainer titles; a model-written title (through `pidroid:model`) is a small follow-up.*
+- **1d-R4 (conversation list in a Durable session document; first-line titles; owner 2026-11-27).** Meta is display data from the runtime, kept in conversation-meta's session document; titles come from the first user line, not a model call. *Cost: plainer titles; a model-written title (through `api.models` in a hook) is a small follow-up.*
 - **1d-R5 (device minimal).** `share`, `intents.open` (http(s) only, Task 15) and `notify.post` only; agent notifications have no action buttons; background starts become a notification the user taps. *Cost: agent-defined notification actions wait.*
 - **1d-R6 (`/resources` mount, `fs:/resources:read` allow; owner-approved).**
   - One read-only mount holds the bundled docs, examples, skills and package sources (`.map` files excluded).
@@ -1208,8 +1226,6 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R16 (accepted residuals).**
   - A URL query can carry data to an always-granted origin; this is inherent to `net:` grants.
   - A slow built-in can still trip the CPU slice on input past the F15 bounds and rerun until `restart_limit`.
-  - A `db:` revoke does not close handles already open.
-  - `model_check` is advisory, since provider egress is open to the whole runtime and only the budget binds it.
   - *Cost: as stated; all inside spec §7.3's "no per-extension enforcement".*
 - **1d-R10 (stamp key).** The `{ext, ver}` stamp lives in `details._pidroid`. *Cost: a tool's own `_pidroid` key would be overwritten (none exist).*
 
