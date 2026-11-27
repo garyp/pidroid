@@ -370,13 +370,26 @@ async fn html_conversion_bounded() {
 /// 100,000 nested `<div>`s and `<ol><li>`s (a tree builder's scope checks are quadratic in the
 /// depth), misnested `<b><i>` and distinct `<b a=N>` floods (formatting-element reconstruction),
 /// a table flood, a 1 MiB attribute, 40 KB tag names, 130-character names 256 deep then text (the
-/// JS converter's review probe), a `<hr>` flood and a `<` flood. Each answers promptly, within
-/// the output budget, with no runtime restart.
+/// JS converter's review probe), a `<hr>` flood, a `<` flood, and (second review) a tag with
+/// ~100k attributes, deep quotes and lists around `pre` line breaks, and `<script/>`. Each
+/// answers promptly, within the output budget, with no runtime restart.
 #[tokio::test]
 async fn hostile_html_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let k = 512 * 1024;
     let fill = |s: &str| s.repeat(k / s.len());
+    let attrs = || {
+        let mut x = String::from("<div ");
+        let mut i = 0u32;
+        while x.len() < k - 10 {
+            for d in [1, 26, 676, 17576] {
+                x.push((b'a' + (i / d % 26) as u8) as char);
+            }
+            x.push(' ');
+            i += 1;
+        }
+        x
+    };
     let bodies = [
         "<div>".repeat(100_000) + "deep",
         "<ol><li>".repeat(100_000) + "deep",
@@ -391,6 +404,16 @@ async fn hostile_html_bounded() {
         fill("&amp;&#x27;"),
         fill("<hr>"),
         fill("<"),
+        // Review 2: ~100k distinct attributes in one tag (html5ever checks each new attribute
+        // against the tag's earlier ones), closed and unterminated.
+        attrs() + ">x",
+        attrs(),
+        // Review 2: prefixing containers around `pre` line breaks (each line repeats every
+        // prefix): 127 nested quotes, 63 nested lists.
+        "<blockquote>".repeat(127) + "<pre>" + &fill("a\n"),
+        "<ol><li>".repeat(63) + "<pre>" + &fill("a\n"),
+        // Review 2: a self-closing `<script/>` still has content, which is dropped.
+        format!("<script/>{}</script><p>shown", "secret ".repeat(1000)),
     ];
     let n = bodies.len();
     let calls: Vec<String> = (0..n)
@@ -403,8 +426,9 @@ async fn hostile_html_bounded() {
         .collect();
     let model = model(&calls).await;
     // Routes need `'static` paths.
-    const PATHS: [&str; 11] = [
-        "/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10",
+    const PATHS: [&str; 16] = [
+        "/0", "/1", "/2", "/3", "/4", "/5", "/6", "/7", "/8", "/9", "/10", "/11", "/12", "/13",
+        "/14", "/15",
     ];
     let routes = bodies
         .iter()
@@ -449,6 +473,14 @@ async fn hostile_html_bounded() {
     assert!(results[8].contains("&'&'&'"));
     assert!(results[9].contains("---"));
     assert!(results[10].contains("<<<<") && results[10].contains("[output cut at 64 KB]"));
+    assert!(results[11].ends_with("\nx"), "{:?}", tail(&results[11]));
+    assert!(results[13].contains("> > > a"), "{:?}", tail(&results[13]));
+    assert!(results[14].contains("a\n"), "{:?}", tail(&results[14]));
+    assert!(
+        results[15].ends_with("\nshown") && !results[15].contains("secret"),
+        "{:?}",
+        tail(&results[15])
+    );
     assert!(!agent.debug_runtime_restarted().await);
     within("close", agent.close()).await.unwrap();
 }

@@ -112,9 +112,13 @@ export class TextBudget {
 
 type Body = { data: Uint8Array; bytes: number; truncated: boolean };
 
-/** The body's first `limit` bytes (kept only with `keep`); `bytes` read, `truncated` when the body had more. */
-async function readBody(res: Response, limit: number, keep: boolean): Promise<Body> {
-  const chunks: Uint8Array[] = [];
+/**
+ * Reads the body's first `limit` bytes, keeping only the first `keep` of them in one buffer (each chunk is copied
+ * once, into it; the rest is only counted). `bytes` read, `truncated` when the body had more than `limit`.
+ */
+async function readBody(res: Response, limit: number, keep: number): Promise<Body> {
+  const buf = new Uint8Array(Math.min(keep, limit));
+  let stored = 0;
   let bytes = 0;
   let truncated = false;
   if (res.body !== null) {
@@ -123,23 +127,21 @@ async function readBody(res: Response, limit: number, keep: boolean): Promise<Bo
       const { done, value } = await reader.read();
       if (done) break;
       const take = Math.min(value.length, limit - bytes);
-      if (keep && take > 0) chunks.push(take === value.length ? value : value.subarray(0, take));
+      const store = Math.min(take, buf.length - stored);
+      if (store > 0) {
+        buf.set(store === value.length ? value : value.subarray(0, store), stored);
+        stored += store;
+      }
       bytes += take;
       if (take < value.length || bytes >= limit) {
-        // Past the limit: whether more follows is only known by reading on, so stop and say it may be cut.
+        // At the limit: whether more follows is only known by reading on.
         truncated = take < value.length || !(await reader.read()).done;
         await reader.cancel().catch(() => {});
         break;
       }
     }
   }
-  const data = new Uint8Array(keep ? bytes : 0);
-  let at = 0;
-  for (const c of chunks) {
-    data.set(c, at);
-    at += c.length;
-  }
-  return { data, bytes, truncated };
+  return { data: buf.subarray(0, stored), bytes, truncated };
 }
 
 /** `text` cut to `MAX_ERROR_CHARS`. */
@@ -216,7 +218,8 @@ const webFetch = defineTool({
     const kind = bodyKind(mime);
     let body: Body;
     try {
-      body = await readBody(res, limit, kind !== "binary");
+      // Only what can be shown is kept: the HTML Rust converts, the text that fits the output budget.
+      body = await readBody(res, limit, kind === "html" ? MAX_HTML_BYTES : kind === "text" ? MAX_OUTPUT_BYTES : 0);
     } catch (e) {
       if (context.abortSignal?.aborted) throw e;
       return failed(errorText(e));

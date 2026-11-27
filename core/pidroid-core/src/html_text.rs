@@ -22,7 +22,14 @@
 //!   opens and close tags that match nothing open are dropped;
 //! - at most [`MAX_ELEMENTS`] elements are written (a space stands in for later ones), and at
 //!   most two line breaks or rules in a row, which bounds html2text's memory (about a kilobyte
-//!   per node).
+//!   per node); each line break inside `pre` counts as an element too;
+//! - prefixing containers (`blockquote`, `ul`, `ol`, `li`), whose prefix html2text repeats on every
+//!   line inside them, nest at most [`MAX_PREFIX_DEPTH`] deep, which bounds the output to a few
+//!   MB.
+//!
+//! Before the tokenizer, [`limit_tags`] cuts every tag to [`MAX_TAG_BYTES`]: html5ever checks
+//! each attribute against the tag's earlier ones, quadratic in the attributes of one tag (one
+//! `<div` with 100k attributes took 6 s in a release build).
 //!
 //! The tree builder only ever closes elements implicitly (a `p` before a block, an `li` before an
 //! `li`), never opens one, so its stack stays at most `MAX_DEPTH` deep and every scan is bounded.
@@ -65,6 +72,12 @@ pub const MAX_DEPTH: usize = 128;
 /// The most elements written: html2text needs about a kilobyte per node, and a page of nothing but
 /// `<p>x` would otherwise make a hundred thousand.
 pub const MAX_ELEMENTS: usize = 16_384;
+/// The most bytes of one tag the tokenizer sees: html5ever checks each new attribute against the
+/// tag's earlier ones, which is quadratic in the attributes of one tag ([`limit_tags`]).
+pub const MAX_TAG_BYTES: usize = 2048;
+/// The deepest nesting of elements html2text prefixes every line of (`blockquote`, `ul`, `ol`,
+/// `li`): each level repeats its prefix on every line, so their depth multiplies the output.
+pub const MAX_PREFIX_DEPTH: usize = 16;
 /// The render width: wide enough that text is practically never wrapped.
 const WIDTH: usize = 10_000;
 
@@ -72,7 +85,7 @@ const WIDTH: usize = 10_000;
 /// deeper than [`MAX_DEPTH`] were dropped.
 pub fn html_to_text(html: &[u8]) -> (String, bool) {
     let html = String::from_utf8_lossy(&html[..html.len().min(MAX_HTML_BYTES)]);
-    let (html, nesting_cut) = outline(&html);
+    let (html, nesting_cut) = outline(&limit_tags(&html));
     let config = html2text::config::with_decorator(WebDecorator::default())
         .allow_width_overflow()
         .no_table_borders()
@@ -137,6 +150,83 @@ fn role(name: &str) -> Role {
     }
 }
 
+/// Whether html2text repeats a prefix of `name` on every line inside it.
+fn prefixes(name: &str) -> bool {
+    matches!(name, "blockquote" | "ul" | "ol" | "li")
+}
+
+/// `html` with every tag cut to its first [`MAX_TAG_BYTES`]: past that, the rest of the tag (its
+/// later attributes) is dropped, an open quoted value is closed and the tag ends with `>`. One
+/// linear pass over the bytes, reading tags as the tokenizer does: a tag starts at `<` (or `</`)
+/// followed by an ASCII letter and ends at the first `>` outside a quoted attribute value; a
+/// value is quoted when `"` or `'` follows its `=` (after optional whitespace). An unterminated
+/// tag runs to the end (the tokenizer drops it anyway). Elsewhere (text, comments, raw text) the
+/// pass may cut a long stretch that only looks like a tag; it only ever removes bytes there.
+pub fn limit_tags(html: &str) -> String {
+    let b = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut i = 0;
+    let mut copied = 0;
+    while i < b.len() {
+        let starts = b[i] == b'<'
+            && (b.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
+                || (b.get(i + 1) == Some(&b'/') && b.get(i + 2).is_some_and(u8::is_ascii_alphabetic)));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        // Scan the tag: `quote` is the open value's quote; `after_eq` an `=` was just read.
+        let start = i;
+        let mut j = i + 1;
+        let mut quote: Option<u8> = None;
+        let mut after_eq = false;
+        // Where the tag was cut, with the quote open there.
+        let mut cut: Option<(usize, Option<u8>)> = None;
+        let end = loop {
+            if j >= b.len() {
+                break None;
+            }
+            if cut.is_none() && j - start >= MAX_TAG_BYTES {
+                let mut at = j;
+                while !html.is_char_boundary(at) {
+                    at -= 1;
+                }
+                cut = Some((at, quote));
+            }
+            let c = b[j];
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == b'>' => break Some(j),
+                None if after_eq && (c == b'"' || c == b'\'') => {
+                    quote = Some(c);
+                    after_eq = false;
+                }
+                None if c == b'=' => after_eq = true,
+                None if c.is_ascii_whitespace() => {}
+                None => after_eq = false,
+            }
+            j += 1;
+        };
+        match (cut, end) {
+            (Some((at, open)), end) => {
+                out.push_str(&html[copied..at]);
+                if let Some(q) = open {
+                    out.push(q as char);
+                }
+                out.push('>');
+                // Past an unterminated tag there is nothing more.
+                copied = end.map_or(b.len(), |e| e + 1);
+                i = copied;
+            }
+            (None, Some(e)) => i = e + 1,
+            (None, None) => i = b.len(),
+        }
+    }
+    out.push_str(&html[copied..]);
+    out
+}
+
 /// `text` escaped for HTML text content.
 fn escape_into(out: &mut String, text: &str) {
     for c in text.chars() {
@@ -164,6 +254,13 @@ struct Outline {
     elements: usize,
     /// Line breaks and rules written since the last text; more than two in a row are dropped.
     breaks: usize,
+    /// How many kept elements open are `pre` (their text keeps its line breaks).
+    pre: usize,
+    /// How many kept elements open prefix their lines ([`prefixes`]); at most
+    /// [`MAX_PREFIX_DEPTH`].
+    prefixers: usize,
+    /// Line breaks in a row in `pre` text.
+    pre_breaks: usize,
 }
 
 impl Outline {
@@ -175,6 +272,17 @@ impl Outline {
         }
         self.out.push(' ');
         false
+    }
+
+    /// Closes the innermost kept element.
+    fn close_top(&mut self) {
+        if let Some((_, n)) = self.stack.pop() {
+            self.pre -= usize::from(n == "pre");
+            self.prefixers -= usize::from(prefixes(n));
+            self.out.push_str("</");
+            self.out.push_str(n);
+            self.out.push('>');
+        }
     }
 
     /// Writes `markup`, a line break or rule, unless two already follow the last text.
@@ -195,7 +303,26 @@ impl TokenSink for OutlineSink {
         let mut o = self.0.borrow_mut();
         match token {
             Token::CharacterTokens(t) => {
-                if !o.in_raw {
+                if o.in_raw {
+                } else if o.pre > 0 {
+                    // Each line break in `pre` is a line of output: it counts as an element, and
+                    // more than two in a row are dropped.
+                    for c in t.chars() {
+                        if c == '\n' {
+                            if o.pre_breaks < 2 && o.room() {
+                                o.pre_breaks += 1;
+                                o.out.push('\n');
+                            }
+                            continue;
+                        }
+                        if !c.is_whitespace() {
+                            o.breaks = 0;
+                            o.pre_breaks = 0;
+                        }
+                        let mut buf = [0u8; 4];
+                        escape_into(&mut o.out, c.encode_utf8(&mut buf));
+                    }
+                } else {
                     if !t.trim().is_empty() {
                         o.breaks = 0;
                     }
@@ -210,11 +337,7 @@ impl TokenSink for OutlineSink {
                         Role::Keep(_) => {
                             if let Some(at) = o.stack.iter().rposition(|(n, _)| *n == tag.name) {
                                 while o.stack.len() > at {
-                                    if let Some((_, n)) = o.stack.pop() {
-                                        o.out.push_str("</");
-                                        o.out.push_str(n);
-                                        o.out.push('>');
-                                    }
+                                    o.close_top();
                                 }
                             }
                         }
@@ -233,10 +356,15 @@ impl TokenSink for OutlineSink {
                 }
                 match role {
                     Role::Keep(name) => {
-                        if o.stack.len() >= MAX_DEPTH {
+                        let prefixer = prefixes(name);
+                        if o.stack.len() >= MAX_DEPTH
+                            || (prefixer && o.prefixers >= MAX_PREFIX_DEPTH)
+                        {
                             o.nesting_cut = true;
                         } else if o.room() {
                             o.stack.push((tag.name.clone(), name));
+                            o.pre += usize::from(name == "pre");
+                            o.prefixers += usize::from(prefixer);
                             o.out.push('<');
                             o.out.push_str(name);
                             o.out.push('>');
@@ -258,11 +386,10 @@ impl TokenSink for OutlineSink {
                             o.links.push(href);
                         }
                     }
+                    // `<script/>` too: HTML ignores the slash, so the content still follows.
                     Role::DropRaw(kind) => {
-                        if !tag.self_closing {
-                            o.in_raw = true;
-                            return TokenSinkResult::RawData(kind);
-                        }
+                        o.in_raw = true;
+                        return TokenSinkResult::RawData(kind);
                     }
                     Role::Unwrap => {}
                 }
@@ -291,10 +418,8 @@ pub fn outline(html: &str) -> (String, bool) {
     let _ = tok.feed(&input);
     tok.end();
     let mut o = tok.sink.0.into_inner();
-    while let Some((_, n)) = o.stack.pop() {
-        o.out.push_str("</");
-        o.out.push_str(n);
-        o.out.push('>');
+    while !o.stack.is_empty() {
+        o.close_top();
     }
     (o.out, o.nesting_cut)
 }
@@ -482,6 +607,78 @@ mod tests {
         assert_eq!(o.matches("</div>").count(), MAX_DEPTH);
         let (o, _) = outline("<table><tr><td>a<td>b</table><hr><a href=\"/x\">y</a>");
         assert_eq!(o, "<div><div> a b</div></div><p>---</p>y [/x]");
+    }
+
+    #[test]
+    fn tags_limited() {
+        let long = "x".repeat(MAX_TAG_BYTES);
+        // Within the limit: unchanged.
+        let html = format!("<a href=\"{}\">t</a> 1 < 2", &long[..100]);
+        assert_eq!(limit_tags(&html), html);
+        // Cut inside a quoted value: the quote and the tag are closed, later attributes dropped.
+        let out = limit_tags(&format!("<a href=\"{long}\" b=c>t</a>"));
+        assert_eq!(out.len(), MAX_TAG_BYTES + 2 + "t</a>".len());
+        assert!(out.ends_with("x\">t</a>"), "{}", &out[out.len() - 20..]);
+        // Unquoted, and `>` inside a quoted value does not end the tag.
+        let out = limit_tags(&format!("<div a='>' {long}>t"));
+        assert!(out.ends_with("x>t") && out.starts_with("<div a='>' x"));
+        // An unterminated long tag: nothing after the cut.
+        let out = limit_tags(&format!("x<div {long}"));
+        assert_eq!(out.len(), MAX_TAG_BYTES + 2);
+        // Cut at a character boundary.
+        let out = limit_tags(&format!("<p {}>é", "é".repeat(MAX_TAG_BYTES)));
+        assert!(out.ends_with(">é"));
+    }
+
+    #[test]
+    fn self_closing_raw_text_dropped() {
+        let (t, _) = html_to_text(b"<script/>secret()</script><style/>p{}</style><p>shown");
+        assert_eq!(t, "shown");
+    }
+
+    /// The worst shapes found (Task 8 reviews): many attributes in one tag (html5ever checks each
+    /// against the earlier ones), deep prefixing containers around `pre` line breaks (each line
+    /// repeats every prefix), deep lists, misnesting, `<` floods. Each page converts within a few
+    /// seconds even in a debug build, and its text stays within a few MB.
+    #[test]
+    fn hostile_pages_bounded() {
+        let k = 512 * 1024;
+        let fill = |s: &str| s.repeat(k / s.len());
+        let attrs = |close: bool| {
+            let mut x = String::from("<div ");
+            let mut i = 0u32;
+            while x.len() < k - 10 {
+                for d in [1, 26, 676, 17576] {
+                    x.push((b'a' + (i / d % 26) as u8) as char);
+                }
+                x.push(' ');
+                i += 1;
+            }
+            if close {
+                x.push_str(">x");
+            }
+            x
+        };
+        let pages = [
+            attrs(true),
+            attrs(false),
+            "<blockquote>".repeat(127) + &fill("<pre>a\nb</pre>"),
+            "<blockquote>".repeat(127) + "<pre>" + &fill("\n"),
+            "<blockquote>".repeat(127) + "<pre>" + &fill("a\n"),
+            "<ol><li>".repeat(63) + "<pre>" + &fill("a\n"),
+            "<blockquote><ol><li>".repeat(43) + &fill("x<br>y "),
+            "<ul><li>".repeat(64) + &fill("w<br>"),
+            "<div>".repeat(100_000) + "x",
+            fill("<b><i>x</b></i>"),
+            fill("<"),
+        ];
+        for (i, page) in pages.iter().enumerate() {
+            let started = std::time::Instant::now();
+            let (text, _) = html_to_text(page.as_bytes());
+            let took = started.elapsed();
+            assert!(took < std::time::Duration::from_secs(5), "page {i} took {took:?}");
+            assert!(text.len() < 4 << 20, "page {i}: {} bytes of text", text.len());
+        }
     }
 
     #[test]
