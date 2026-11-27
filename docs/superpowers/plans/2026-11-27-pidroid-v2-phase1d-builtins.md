@@ -684,7 +684,7 @@ export function grepText(text: string, re: RegExp, context: number): { line: num
 
 **Files:**
 - Create (as reworked by Task 8b; the JS `html-text.ts` and `html-to-text` are gone): `core/html-text` (the converter crate: html2text, `child_main`, the Android JNI entry behind feature `jni`), `core/html-wire` (its wire format), `core/pidroid-core/src/html_text.rs` (`HtmlTextRunner`, `ChildRunner`), `src/bin/pidroid-html-text.rs`, `ui/android/.../html/{HtmlTextService,HtmlTextClient,HtmlTextNative}.kt` and `IHtmlText.aidl`, `runtime-js/src/builtins/web-fetch/{index.ts,package.json}`, `runtime-js/test/web-fetch.test.mjs`, `core/pidroid-core/tests/web_fetch.rs` (`[[test]]`, test-hooks), `tests/fixtures/anthropic_tool_web_fetch.sse`
-- Modify: `harness-adapter.ts` (install), `runtime-js/package.json` (`html-to-text` 10.0.1), `core/pidroid-core/src/shims/*` (`atob`/`btoa`, only if QuickJS-ng lacks them: `shims_atob` in `tests/shims.rs`)
+- Modify: `harness-adapter.ts` (install), `core/pidroid-core/src/shims/*` (`atob`/`btoa`, only if QuickJS-ng lacks them: `shims_atob` in `tests/shims.rs`)
 
 **Interfaces:**
 - Consumes: global `fetch` (Rust egress: grants, SSRF filter, manual redirects re-checked per hop).
