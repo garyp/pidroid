@@ -22,6 +22,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.concurrent.thread
 
 /**
@@ -83,7 +85,7 @@ object HtmlTextClient {
         }
     }
 
-    private val lock = Any()
+    private val lock = ReentrantLock()
     private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "html-binding") }
     private val main = Handler(Looper.getMainLooper())
     private var binding: Binding? = null
@@ -95,13 +97,25 @@ object HtmlTextClient {
     var lastBindMs = 0L
         private set
 
-    private val idleUnbind = Runnable { synchronized(lock) { unbind("idle") } }
+    /**
+     * Runs on the main thread, so it never waits for the lock: a call holding it reposts this when
+     * it ends.
+     */
+    private val idleUnbind = Runnable {
+        if (lock.tryLock()) {
+            try {
+                unbind("idle")
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
 
     /**
      * Converts [html] in the isolated service: at most [maxOut] bytes of text (wire format), within
      * [timeoutMs] from this call's start (binding included).
      */
-    fun convert(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply = synchronized(lock) {
+    fun convert(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply = lock.withLock {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         main.removeCallbacks(idleUnbind)
         try {
@@ -112,7 +126,7 @@ object HtmlTextClient {
     }
 
     /** Drops the warm binding (the self-tests measure a cold bind). */
-    fun unbindForTest() = synchronized(lock) { unbind("test") }
+    fun unbindForTest() = lock.withLock { unbind("test") }
 
     private fun call(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long, deadline: Long): HtmlTextReply {
         val b = binding?.takeIf { !it.dead } ?: bind(context)

@@ -44,9 +44,11 @@ use crate::runtime::{HostFn, HostTable, Message};
 pub const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
 /// The most text returned.
 pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
-/// How long one conversion may take, process start and data transfer included. Real 4 MiB
-/// pages convert in under 0.4 s (dense synthetic ones in under 0.9 s) in a release build on a
-/// desktop; the emulator figures, cold service bind included, are in the Task 8b report.
+/// How long one conversion may take, process start (or service bind) and data transfer included.
+/// Measured (task-8b-report.md): real 4 MiB pages take at most 0.4 s on a desktop (release) and
+/// 0.6 s on the run.cloud emulator with a cold service bind; a dense synthetic 4 MiB article
+/// 0.8 s and 1.5 s. 3 s leaves a 2x margin over the emulator's worst ordinary case for slower
+/// phones, while a hostile page costs at most 3 s of one core.
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The child process's address space cap (`RLIMIT_AS`, desktop). Real 4 MiB pages peak at about
 /// 160 MB of address space and the densest synthetic 4 MiB page measured at about 350 MB

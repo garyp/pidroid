@@ -29,6 +29,10 @@
 //! origin (a loopback mock); it needs a build with the `test-hooks` feature and is refused
 //! otherwise.
 //!
+//! `web_fetch` converts HTML in a child process, the `pidroid-html-text` binary, which must sit
+//! next to this one: build both (`cargo build -p pidroid-cli -p pidroid-core --bins`).
+//! Without it, HTML pages give the model "This page could not be converted to text."
+//!
 //! The read-only `budget` command prints the model budget of the current local day as one JSON
 //! line, `{"day", "requests", "bytes", "limits": {"daily_requests", "daily_bytes"}}`, without
 //! starting the agent; the caps are changed only from the trusted UI. `usage` boots the agent
