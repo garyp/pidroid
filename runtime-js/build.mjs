@@ -4,7 +4,6 @@
 // `pidroid:*` modules resolve per built-in extension (build-plugin.mjs).
 import { build } from "esbuild";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -25,10 +24,8 @@ await checkBuiltins("src/builtins");
 
 fs.mkdirSync("dist", { recursive: true });
 
-// The A2UI catalog for Rust (surface checks) and the Flutter catalog test: `pidroidCatalog()` itself, bundled for
-// Node, so the document and the runtime's catalog cannot drift. With it, the web_core common-types document its
-// `$ref`s name (`common_types.json`, relative to the catalog's `$id`), under that resolved `$id`, so its own
-// `catalog.json#/...` refs land on this catalog.
+// The A2UI catalog for the Flutter catalog test: `pidroidCatalog()` itself, bundled for Node, so the document and the
+// runtime's catalog cannot drift.
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-catalog-"));
   try {
@@ -44,10 +41,6 @@ fs.mkdirSync("dist", { recursive: true });
     const { pidroidCatalog } = await import(pathToFileURL(out).href);
     const doc = pidroidCatalog().transformedCatalog.toJson();
     fs.writeFileSync("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
-    const webCore = path.dirname(createRequire(import.meta.url).resolve("@a2ui/web_core"));
-    const common = JSON.parse(fs.readFileSync(path.join(webCore, "v1_0", "schemas", "common_types.json"), "utf8"));
-    common.$id = new URL("common_types.json", doc.$id).href;
-    fs.writeFileSync("dist/a2ui-common-types.json", JSON.stringify(common, null, 2) + "\n");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -6,8 +6,8 @@
 //! read with a fresh read-only connection ([`read_home`]), also before any agent starts, so it
 //! renders without the runtime. A missing file is an empty Home.
 //!
-//! Only the trusted UI pins and unpins ([`SurfaceStore::pin`] checks the catalog, shape, size
-//! and every component against its catalog schema, [`crate::a2ui::validate_components`]). The
+//! Only the trusted UI pins and unpins ([`SurfaceStore::pin`] checks the catalog id, shape and
+//! size, [`crate::a2ui::validate_components`]; the renderer checks components strictly). The
 //! runtime can only refresh pinned data, through `pidroid:surface`
 //! ([`SurfaceStore::update_data`]): addressed by the A2UI `surfaceId` a surface was pinned from
 //! (its `surface_key`), scoped to the pin's conversation when the caller names one (F12),

@@ -34,7 +34,7 @@ void main() {
     });
   });
 
-  // The catalog Rust checks surfaces against (`runtime-js/dist/a2ui-catalog.json`, written by
+  // The catalog the agent's payloads are validated against (`runtime-js/dist/a2ui-catalog.json`, written by
   // `npm run build` from the runtime's `pidroidCatalog()`) is the one this renderer draws.
   test('renderer_matches_catalog', () {
     final file = File('../runtime-js/dist/a2ui-catalog.json');

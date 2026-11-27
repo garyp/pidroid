@@ -2496,7 +2496,6 @@ dependencies = [
  "ignore",
  "ipnet",
  "jni",
- "jsonschema",
  "libc",
  "log",
  "notify",

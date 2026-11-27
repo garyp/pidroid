@@ -166,16 +166,6 @@ async fn pin_checks() {
         ("data an array", data("[]"), "data is not a JSON object"),
         ("data not JSON", data("{"), "data is not a JSON object"),
         (
-            "catalog schema",
-            comps(r#"[{"id":"root","component":"Text"}]"#),
-            r#"component "root" (Text)"#,
-        ),
-        (
-            "not in the catalog",
-            comps(r#"[{"id":"root","component":"Chart","data":[1,2]}]"#),
-            r#""Chart" is not in the catalog"#,
-        ),
-        (
             "bad surface key",
             with(&|s| s.surface_key = "no spaces".into()),
             "surface key",
