@@ -1,0 +1,19 @@
+{
+  "name": "web-fetch",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "web_fetch": {
+        "displayName": "Fetch web page",
+        "icon": "web",
+        "summary": "{args.url}",
+        "components": [
+          { "id": "root", "component": "Column", "children": ["status", "type"] },
+          { "id": "status", "component": "Text", "text": { "path": "/details/statusText" } },
+          { "id": "type", "component": "Text", "text": { "path": "/details/contentType" } }
+        ]
+      }
+    }
+  }
+}

@@ -185,3 +185,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "fs_search"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "web_fetch"
+required-features = ["test-hooks"]

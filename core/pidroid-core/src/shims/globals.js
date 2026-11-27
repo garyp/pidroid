@@ -1234,7 +1234,10 @@
   // A body nobody reads to the end or cancels is released when it is collected.
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
+  // `init.pidroidCall` (not in the Fetch standard): the tool call (task id) the fetch belongs to, passed to Rust as
+  // `fetch_open`'s `call` so that call's leases cover it (ruling O9). Only a string is passed on.
   async function fetch(input, init) {
+    const call = typeof init?.pidroidCall === "string" ? init.pidroidCall : undefined;
     const req = new Request(input, init);
     const signal = req[kSignal];
     signal?.throwIfAborted();
@@ -1270,6 +1273,7 @@
         headers: req.headers[kHeaderList],
         body: body === null ? null : { $buf: 0 },
         requestId,
+        ...(call === undefined ? {} : { call }),
       }, body === null ? [] : [body]).then(
         ([r]) => {
           id = r.id;

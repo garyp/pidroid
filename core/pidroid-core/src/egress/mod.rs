@@ -24,7 +24,8 @@
 //!
 //! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (a
 //! task id); every hop is then authorized for that call, so a lease of the call covers each hop
-//! it matches, of every fetch of the call. Plain `fetch()` names none.
+//! it matches, of every fetch of the call. Plain `fetch()` names none; the shim's `fetch` passes
+//! a string `init.pidroidCall` as `call` (the `web_fetch` built-in does).
 //!
 //! **Redirect hops.** The [`Authorized`] values of one `fetch_open` stay in that call, on the
 //! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a grant

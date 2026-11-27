@@ -74,6 +74,19 @@ declareCapabilities(
   args => (typeof args.reason === "string" ? args.reason : undefined),
 );
 
+/**
+ * `web_fetch` (Task 8): `net:<origin>` for a GET of the exact URL, normalized as `fetch` and Rust's egress will see it,
+ * so an `Allow once` lease on the call covers that one fetch (and no redirect to another URL). A URL that does not
+ * parse, or is not http(s), declares nothing; the tool then refuses it without fetching.
+ */
+export function declareWebFetch(args: JsonObject): CapabilityRequestJson[] {
+  if (typeof args.url !== "string" || !URL.canParse(args.url)) return [];
+  const url = new URL(args.url);
+  if (url.protocol !== "https:" && url.protocol !== "http:") return [];
+  return [{ kind: "net", origin: url.origin, method: "GET", url: url.href }];
+}
+declareCapabilities("web_fetch", declareWebFetch);
+
 // `update_surface_data` (the a2ui built-in) writes pinned surfaces' data: `surface:write` (default allow, spec §7.4).
 declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
 

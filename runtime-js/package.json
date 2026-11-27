@@ -17,9 +17,12 @@
     "@earendil-works/chord": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-durable": "1.6.1",
-    "@earendil-works/pi-schema": "1.6.1"
+    "@earendil-works/pi-schema": "1.6.1",
+    "html-to-text": "10.0.1",
+    "htmlparser2": "10.1.0"
   },
   "devDependencies": {
+    "@types/html-to-text": "9.0.4",
     "esbuild": "0.28.2",
     "js-yaml": "5.5.0",
     "json-schema-to-typescript": "16.0.0",

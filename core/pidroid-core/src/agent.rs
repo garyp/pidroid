@@ -228,6 +228,11 @@ pub struct AgentConfig {
     /// 50 to 100).
     #[cfg(feature = "test-hooks")]
     pub debug_ui_window_min: Option<u32>,
+    /// Test-only: host -> address pairs the egress's SSRF resolver answers instead of a real
+    /// lookup ([`EgressConfig::dns_overrides`]), so a test can point a name at a private
+    /// address.
+    #[cfg(feature = "test-hooks")]
+    pub debug_dns_overrides: Vec<(String, std::net::IpAddr)>,
 }
 
 impl AgentConfig {
@@ -254,6 +259,8 @@ impl AgentConfig {
             debug_boot_from_source: false,
             #[cfg(feature = "test-hooks")]
             debug_ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            debug_dns_overrides: Vec::new(),
         }
     }
 }
@@ -400,6 +407,9 @@ struct Settings {
     /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
     #[cfg(feature = "test-hooks")]
     boot_from_source: bool,
+    /// Test-only: the egress's DNS overrides.
+    #[cfg(feature = "test-hooks")]
+    dns_overrides: Vec<(String, std::net::IpAddr)>,
     shared: Option<Arc<dyn SharedFs>>,
 }
 
@@ -510,6 +520,8 @@ impl Agent {
             watch_backend: WatchBackend::Native,
             #[cfg(feature = "test-hooks")]
             boot_from_source: cfg.debug_boot_from_source,
+            #[cfg(feature = "test-hooks")]
+            dns_overrides: cfg.debug_dns_overrides,
         };
         let parts = build_parts(&settings, 0).await?;
         let settings = Arc::new(settings);
@@ -1052,6 +1064,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         secrets: settings.egress_secrets.clone(),
         model_origin: Some(settings.provider.origin.clone()),
         origin_rewrites: settings.origin_rewrites.clone(),
+        #[cfg(feature = "test-hooks")]
+        dns_overrides: settings.dns_overrides.clone(),
         budget: Some(settings.budget.clone()),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
