@@ -1,6 +1,6 @@
-//! Attachments and share-in (plan 1d Task 11): files Kotlin staged from other apps'
-//! `content://` URIs move into `/inbox/attachments/`, under a sanitized name
-//! (Review Focus 2), and a submission names them by VFS path.
+//! Attachments (plan 1d Tasks 11, 11b; share-in is deferred to after v1): files Kotlin staged
+//! from the composer's pickers (other apps' `content://` URIs) move into `/inbox/attachments/`,
+//! under a sanitized name (Review Focus 2), and a submission names them by VFS path.
 //!
 //! F3: the source must be a regular file directly inside the staging directory Kotlin copies
 //! into (`<cache>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI

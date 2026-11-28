@@ -6,7 +6,8 @@
 // "Tools"; `dist/images/fit.d.ts`), which reads the real type from the bytes and decodes every image, so a damaged
 // one never reaches the transcript; its notes (a resize, a conversion) go to the model. Any other file, and an image
 // that cannot be prepared, becomes a path line the model can `read`. The content is
-// `[{type: "text", text: [text, ...notes, ...pathLines].join("\n")}, ...images]`.
+// `[{type: "text", text: [text, ...notes, ...pathLines].join("\n")}, ...imageRefs]`: each fitted image is stored as a
+// reference to its path and put back into requests by `image-budget` (Task 11b).
 //
 // Ours (upstream has no attachment helper beyond `fitImage`): which paths are images (by extension, else by the
 // first bytes, so an image with no extension is still shown), the path lines, the size cap, which keeps anything over
@@ -15,13 +16,13 @@
 // so one message never makes a request too large; an image past it becomes a path line with a note.
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import type { UserInput } from "@earendil-works/pi-durable";
-import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Model, TextContent } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { MAX_IMAGE_BYTES, hostImageProcessor } from "../../image-processor.ts";
-import { MAX_REQUEST_IMAGE_BYTES } from "../../image-budget.ts";
+import { MAX_REQUEST_IMAGE_BYTES, imageRef, remember } from "../../image-budget.ts";
 
 /** The section's text (rendered as `<attachments>…</attachments>`). */
 export const ATTACHMENTS_SECTION =
@@ -40,7 +41,7 @@ export const SUBMISSION_IMAGE_BYTES = MAX_REQUEST_IMAGE_BYTES;
 /** Below this much budget left, an image is not prepared at all (it could not fit in a useful size). */
 const MIN_IMAGE_BYTES = 64 << 10;
 
-/** Image types by file extension (AVIF is decoded by the platform in the converter process on Android; HEIF is refused). */
+/** Image types by file extension (HEIF and AVIF are refused by the converter: "cannot be converted on this device"). */
 const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -114,7 +115,7 @@ export async function userContent(
   let budget = SUBMISSION_IMAGE_BYTES;
   const notes: string[] = [];
   const lines: string[] = [];
-  const images: ImageContent[] = [];
+  const images: TextContent[] = [];
   for (const path of paths) {
     const info = await env.fileInfo(path, context);
     if (!info.ok || info.value.kind !== "file") throw new Error(`invalid: attachment ${shown(path)} cannot be read`);
@@ -128,7 +129,9 @@ export async function userContent(
       const fitted = await fitImage(bytes.value, mime, { ...limits, maxBytes: Math.min(limits.maxBytes, budget) }, hostImageProcessor);
       if (fitted.kind === "fitted") {
         budget -= fitted.image.data.length;
-        images.push(fitted.image);
+        // Stored as a reference; `image-budget` puts the image back into each request (Task 11b).
+        remember(path, fitted.image);
+        images.push(imageRef(path));
         notes.push(...fitted.notes);
         lines.push(`Attached image: ${path} (${size} bytes)`);
         continue;
@@ -143,6 +146,32 @@ export async function userContent(
   }
   const joined = [...(text === "" ? [] : [text]), ...notes, ...lines].join("\n");
   return [{ type: "text", text: joined }, ...images];
+}
+
+/**
+ * The attachment at `path` fitted again for `model` within `maxBytes` of base64 (an `image-budget` reference missing
+ * from its cache); `undefined` when it is not a readable image under `/inbox` or cannot be prepared.
+ */
+export async function refitAttachment(
+  path: string,
+  maxBytes: number,
+  model: Model<Api> | undefined,
+  env: ExecutionEnv,
+  context: Context,
+): Promise<ImageContent | undefined> {
+  if (!path.startsWith("/inbox/")) return undefined;
+  const info = await env.fileInfo(path, context);
+  if (!info.ok || info.value.kind !== "file" || info.value.size > MAX_IMAGE_BYTES) return undefined;
+  const bytes = await env.readBinaryFile(path, context);
+  if (!bytes.ok) return undefined;
+  const limits = imageLimits(model);
+  const fitted = await fitImage(
+    bytes.value,
+    imageTypeOf(path) ?? "application/octet-stream",
+    { ...limits, maxBytes: Math.min(limits.maxBytes, maxBytes) },
+    hostImageProcessor,
+  );
+  return fitted.kind === "fitted" ? fitted.image : undefined;
 }
 
 export const Attachments = defineExtension({

@@ -551,15 +551,17 @@ async fn hostile_images_bounded() {
     assert!(!restarted);
 }
 
-/// Many large images over one conversation (Task 11b): eight messages of two noisy photos each,
-/// fitted to the 8 MiB per message (about 4.4 + 3.6 MiB of base64), so the history holds about
-/// 64 MiB of images. Every message is answered (no request runs past the runtime's CPU slice)
-/// and every request stays under the 32 MiB a host call carries: the `image-budget` hook leaves
-/// the oldest images out of each request, with their paths.
+/// Many large images over one conversation (Task 11b): 35 messages of two noisy photos each,
+/// fitted to the 8 MiB per message (about 4.4 + 3.6 MiB of base64), about 280 MiB of images in
+/// all. Stored images are references (`image-budget`), so the history stays small in the
+/// runtime's heap: every message is answered, the runtime is never restarted, and every request
+/// carries at most the 8 MiB request budget of images (plus its text), the oldest left out with
+/// their paths. Before references, this broke at turn 26 (heap exhausted, the runtime could not
+/// restart).
 #[tokio::test]
 async fn many_large_images_keep_working() {
     let d = dirs();
-    let turns = 8;
+    let turns = 35;
     let scripts: Vec<Vec<Step>> = (0..turns).map(|_| script(HELLO)).collect();
     let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let app = started(&d, &server, false).await;
@@ -579,13 +581,18 @@ async fn many_large_images_keep_working() {
         first.get_or_insert(paths[0].clone());
         within("submit", app.submit_text("look", paths))
             .await
-            .unwrap();
+            .unwrap_or_else(|e| panic!("turn {t}: {e:?}"));
     }
+    let restarted = app
+        .with_agent(async |a| a.debug_runtime_restarted().await)
+        .await
+        .unwrap();
+    assert!(!restarted);
     let requests = server.requests();
     assert_eq!(requests.len(), turns);
     for (i, r) in requests.iter().enumerate() {
         assert!(
-            r.body.len() < 32 << 20,
+            r.body.len() < (8 << 20) + (1 << 20),
             "request {i}: {} bytes",
             r.body.len()
         );

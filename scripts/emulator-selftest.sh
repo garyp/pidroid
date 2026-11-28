@@ -2,8 +2,7 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf,
-#     imageperf (uploads every *.jpg/*.png in $PIDROID_IMAGEPERF_DIR to the gallery first)
+#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
@@ -97,16 +96,6 @@ cleanup() {
   rm -f "$LOG" "${RAW:-}"
 }
 trap cleanup EXIT
-
-# Suite imageperf (measurement only): large test images reach the device through the gallery
-# (`upload-media`), which the debug build reads with READ_MEDIA_IMAGES.
-if [ "$SUITE" = imageperf ]; then
-  : "${PIDROID_IMAGEPERF_DIR:?set PIDROID_IMAGEPERF_DIR to a directory of .jpg/.png images}"
-  for f in "$PIDROID_IMAGEPERF_DIR"/*.jpg "$PIDROID_IMAGEPERF_DIR"/*.png; do
-    [ -f "$f" ] && "$RC" android upload-media "$EMU" "$f" >&2
-  done
-  "$RC" android permissions grant "$EMU" photos --app "$PACKAGE" >&2
-fi
 
 # Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS
 # while it is not granted, and that dialog must not cover the run; the `notify` suite posts.

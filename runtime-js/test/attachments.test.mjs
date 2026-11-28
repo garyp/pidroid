@@ -86,7 +86,8 @@ test("image_fitted_with_notes_and_path", async () => {
   const env = fakeEnv({ "/inbox/attachments/s/photo.jpg": PNG });
   const content = await userContent("what is this", ["/inbox/attachments/s/photo.jpg"], undefined, env, {});
   assert.equal(content.length, 2);
-  assert.deepEqual(content[1], { type: "image", data: "QUJD", mimeType: "image/jpeg" });
+  // Stored as a reference to the path; `image-budget` puts the fitted image back into requests.
+  assert.deepEqual(content[1], { type: "text", text: "[PiDroid image: /inbox/attachments/s/photo.jpg]" });
   const text = content[0].text;
   assert.match(text, /^what is this\n/);
   assert.match(text, /Resized from 4000x3000 to 2000x1500\. Multiply coordinates by 2\.00/);

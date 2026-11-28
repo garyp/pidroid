@@ -26,8 +26,8 @@ import { hostSqliteDatabase } from "./storage.ts";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { DEFAULT_CWD, VfsExecutionEnv, vfsEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
-import { ImageBudget } from "./image-budget.ts";
-import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, userContent } from "./builtins/attachments/index.ts";
+import { createImageBudget } from "./image-budget.ts";
+import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, refitAttachment, userContent } from "./builtins/attachments/index.ts";
 import attachmentsPkg from "./builtins/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
@@ -188,8 +188,9 @@ export async function boot(cfg: BootConfig): Promise<string> {
   // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
   // (pi-durable README "Tools", `dist/images/fit.d.ts`), whichever tool made them.
   registry.install(createFitImagesExtension(hostImageProcessor));
-  // Each request's images within a budget (Task 11b): the oldest become path placeholders.
-  registry.install(ImageBudget);
+  // Images stored as references, each request's put back within a budget (Task 11b); right after `fit-images`, so
+  // its `afterTool` sees fitted images.
+  registry.install(createImageBudget((path, maxBytes) => refitAttachment(path, maxBytes, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT)));
   installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
   installBuiltin(registry, "docs", docsPkg.version, Docs);
@@ -355,6 +356,12 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
   return undefined;
 }
 
+/** The configured model (v1 has one), for image limits. */
+function configuredModel() {
+  const ref = agentOptions?.model;
+  return ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
+}
+
 /**
  * Submits user input to listed conversation `conversationId` (default: root), idempotent per `requestId` there:
  * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
@@ -381,9 +388,7 @@ export async function submit(
   let content: UserInput = text;
   let entry: InputEntry | undefined;
   if (paths.length > 0) {
-    const ref = agentOptions?.model;
-    const model = ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
-    content = await userContent(text, paths, model, new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
+    content = await userContent(text, paths, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
     entry = { kind: USER_INPUT_KIND, data: { attachments: [...paths] } };
   }
   const id = await harness.commit(async tx => {

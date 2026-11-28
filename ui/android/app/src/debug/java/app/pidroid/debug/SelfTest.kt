@@ -153,7 +153,6 @@ object SelfTest {
         // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
         HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
-        IMAGE_PERF to listOf("image_gallery_latency" to ::imageGalleryLatency),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
@@ -246,10 +245,9 @@ object SelfTest {
 
     private const val PERF = "perf"
     private const val HTML_PERF = "htmlperf"
-    private const val IMAGE_PERF = "imageperf"
 
     private fun testsOf(suite: String) =
-        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF && it != IMAGE_PERF }.values.flatten() else suites[suite]
+        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF }.values.flatten() else suites[suite]
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -1535,42 +1533,6 @@ object SelfTest {
             p.delete()
             ConvertClient.unbindForTest()
         }
-    }
-
-    /**
-     * Suite `imageperf`: the images scripts/emulator-selftest.sh uploaded to the gallery (a real
-     * 50 MP baseline JPEG and a 50 MP progressive JPEG of 99 scans, say), each copied to the cache
-     * and prepared cold (fresh process) and warm with the production deadline. Measurement only.
-     */
-    private fun imageGalleryLatency(ctx: Ctx) {
-        val c = ctx.context
-        val found = mutableListOf<Pair<String, android.net.Uri>>()
-        c.contentResolver.query(
-            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            arrayOf(android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DISPLAY_NAME),
-            null, null, null,
-        )?.use { cur ->
-            while (cur.moveToNext()) {
-                found += cur.getString(1) to android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cur.getLong(0))
-            }
-        }
-        check(found.isNotEmpty()) { "no gallery images" }
-        val out = mutableListOf<String>()
-        for ((name, uri) in found) {
-            val f = File(c.cacheDir, "imageperf-$name")
-            try {
-                c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
-                ConvertClient.unbindForTest()
-                Thread.sleep(500)
-                val cold = coreImage(f)
-                val warm = coreImage(f)
-                out += "$name (${f.length()} bytes): cold ${cold.getLong("ms")} ms, warm ${warm.getLong("ms")} ms, ${cold.optString("refused", if (cold.has("dataLen")) "prepared" else "undecodable")}"
-            } finally {
-                f.delete()
-            }
-        }
-        ConvertClient.unbindForTest()
-        info("image_gallery_latency", out.joinToString("; "))
     }
 
     // --- suite restore (export, inspect and restore, spec §7.4) ---
