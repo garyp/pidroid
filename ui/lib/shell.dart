@@ -52,6 +52,16 @@ class PidroidApp extends StatelessWidget {
   }
 }
 
+/// Most files staged for one message (Rust refuses more).
+const maxAttachments = 8;
+
+/// A refused submission's snackbar: Rust's message for the refusals it words for the user
+/// (`invalid`, `not_running`, `limit`), fixed text for anything else (Task 12's rule).
+String sendFailure(Object e) => switch (e) {
+  UiError(code: 'invalid' || 'not_running' || 'limit') => e.message,
+  _ => "Couldn't send that; try again.",
+};
+
 /// The tabs, in [NavigationBar] order.
 enum _Tab { home, inbox, chat, settings }
 
@@ -199,7 +209,8 @@ class _PidroidShellState extends State<PidroidShell> {
   /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
-  /// reported as `The turn failed: …`.
+  /// reported with fixed text: its reason is runtime text, shown in the feed inside an
+  /// `AgentContentFrame` (Task 12's rule, as for Retry).
   Future<void> _send(String text, List<StagedAttachment> files) async {
     setState(() {
       _tab = _Tab.chat;
@@ -212,11 +223,11 @@ class _PidroidShellState extends State<PidroidShell> {
         attachments: [for (final f in files) f.vfsPath],
       );
     } catch (e) {
-      _tell(e is UiError ? e.message : '$e');
+      _tell(sendFailure(e));
       rethrow;
     }
     if (result.status == UiSubmitStatus.failed) {
-      _tell('The turn failed: ${result.error ?? 'unknown error'}');
+      _tell('The turn failed; see the conversation.');
     }
   }
 
@@ -232,6 +243,10 @@ class _PidroidShellState extends State<PidroidShell> {
       return;
     }
     for (final f in picked) {
+      if (_composer.attachments.value.length >= maxAttachments) {
+        _tell('At most $maxAttachments attachments per message.');
+        return;
+      }
       try {
         final path = await _gateway.importAttachment(
           'attachments',
@@ -270,8 +285,27 @@ class _PidroidShellState extends State<PidroidShell> {
     _Tab.settings => SettingsPage(gateway: _gateway, host: widget.host),
   };
 
+  /// Chat shows an open conversation (not the list or the status placeholder).
+  bool get _inConversation =>
+      _tab == _Tab.chat && !_chatList && _status.status == 'running';
+
   @override
   Widget build(BuildContext context) {
+    // System and predictive Back inside a conversation returns to the list (PopScope).
+    return PopScope(
+      canPop: !_inConversation,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _inConversation) setState(() => _chatList = true);
+      },
+      child: _scaffold(context),
+    );
+  }
+
+  Widget _scaffold(BuildContext context) {
+    // The composer sends to the conversation Rust shows: not from Settings or the list.
+    final composer =
+        _tab != _Tab.settings &&
+        !(_tab == _Tab.chat && _chatList && _status.status == 'running');
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -285,7 +319,7 @@ class _PidroidShellState extends State<PidroidShell> {
                 ),
               ),
             ),
-            if (_tab != _Tab.settings)
+            if (composer)
               Composer(state: _composer, onSend: _send, onAttach: _attach),
           ],
         ),

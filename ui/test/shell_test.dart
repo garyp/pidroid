@@ -245,4 +245,22 @@ void main() {
     expect(gateway.calls, contains('openConversation(2)'));
     expect(find.byType(BackButton), findsOneWidget);
   });
+
+  testWidgets('back_in_conversation_returns_to_list', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    expect(find.byType(BackButton), findsOneWidget);
+    expect(find.byTooltip('Send'), findsOneWidget);
+    // System (or predictive) Back: the list, not out of the app.
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pump();
+    expect(find.text('New conversation'), findsOneWidget);
+    // No composer on the list: sending is from an open conversation.
+    expect(find.byTooltip('Send'), findsNothing);
+    final hadExit = await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(hadExit, isFalse, reason: 'Back on the list leaves the app');
+  });
 }

@@ -32,10 +32,9 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
     expect(gateway.calls, contains('submit(hello)'));
-    expect(
-      find.text('The turn failed: model_error: Server Busy'),
-      findsOneWidget,
-    );
+    // Fixed text: the reason is runtime text, shown in the feed's agent box only.
+    expect(find.text('The turn failed; see the conversation.'), findsOneWidget);
+    expect(find.textContaining('Server Busy'), findsNothing);
     expect(composerText(tester).text, isEmpty);
   });
 
@@ -171,5 +170,38 @@ void main() {
     await pickFiles(tester);
     expect(find.text('The file is over 64 MiB.'), findsOneWidget);
     expect(find.byType(InputChip), findsNothing);
+  });
+
+  testWidgets('other_refusal_shows_fixed_text', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['submit'] = const UiError(
+        code: 'failed',
+        message: 'js error: something internal',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.text("Couldn't send that; try again."), findsOneWidget);
+    expect(find.textContaining('internal'), findsNothing);
+    expect(composerText(tester).text, 'hello');
+  });
+
+  testWidgets('at_most_eight_staged', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        for (var i = 0; i < 6; i++)
+          StagedFile(name: 'f$i.txt', path: '/stage/a$i', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    await pickFiles(tester);
+    expect(find.byType(InputChip), findsNWidgets(8));
+    expect(
+      gateway.calls.where((c) => c.startsWith('importAttachment')).length,
+      8,
+    );
+    expect(find.text('At most 8 attachments per message.'), findsOneWidget);
   });
 }

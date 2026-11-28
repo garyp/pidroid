@@ -103,7 +103,7 @@ class _ConversationListPageState extends State<ConversationListPage> {
             ),
             ListTile(
               leading: Icon(
-                row.pinned ? Icons.push_pin_outlined : Icons.push_pin,
+                row.pinned ? Icons.push_pin : Icons.push_pin_outlined,
               ),
               title: Text(row.pinned ? 'Unpin' : 'Pin'),
               onTap: () => Navigator.pop(context, 'pin'),
