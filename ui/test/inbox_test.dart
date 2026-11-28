@@ -164,11 +164,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, ['retryNotice(9)']);
     expect(
-      find.text(
-        'invalid: The conversation is busy. Try again when it is idle.',
-      ),
+      find.text('The retry failed; see the conversation.'),
       findsOneWidget,
     );
+    expect(find.textContaining('busy'), findsNothing);
     gateway.failOn.clear();
     await tester.tap(
       find.descendant(of: failed, matching: find.text('Dismiss')),

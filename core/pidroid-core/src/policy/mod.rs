@@ -239,16 +239,38 @@ impl PolicyStore {
         Ok(id)
     }
 
-    /// Adds a notice unless one of the same `kind` and `key` was ever added, dismissed or not.
-    /// Returns the new notice's id, or `None` if it was a duplicate.
-    pub fn add_notice_once(
+    /// Adds the `RunFailed` notice `detail` for task `task` of conversation `conversation`,
+    /// unless one for `task` was ever added (dismissed or not) or one for `conversation` is
+    /// undismissed. Returns the new notice's id, or `None` when nothing was added.
+    pub fn add_run_failed_notice(
         &self,
-        kind: NoticeKind,
-        key: &str,
+        conversation: &str,
+        task: &str,
         detail: Value,
     ) -> Result<Option<i64>, PolicyError> {
-        // No day: the key alone dedupes.
-        self.add_notice_once_per_day(kind, key, "", detail)
+        let kind = NoticeKind::RunFailed;
+        let key = dedupe_key(kind, task, "");
+        let id = self.with_tx(|tx| {
+            let open: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notices WHERE kind = ?1 AND dismissed = 0 \
+                 AND json_extract(detail_json, '$.conversationId') = ?2)",
+                params![kind.as_str(), conversation],
+                |r| r.get(0),
+            )?;
+            if open {
+                return Ok(None);
+            }
+            let added = tx.execute(
+                "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![now_ms(), kind.as_str(), key, detail.to_string()],
+            )?;
+            Ok((added == 1).then(|| tx.last_insert_rowid()))
+        })?;
+        if id.is_some() {
+            self.notices_changed();
+        }
+        Ok(id)
     }
 
     /// Adds the `CapabilityRequired` notice for `capability` (`detail`), once per capability

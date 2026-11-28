@@ -11,6 +11,7 @@ import '../safe_markdown.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
+import '../trusted/notice_card.dart' show retryFailed;
 import 'overlay.dart';
 import 'tool_row.dart';
 
@@ -96,15 +97,15 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  /// Retries the shown conversation's failed run; a refusal (busy, nothing to retry) shows.
+  /// Retries the shown conversation's failed run; a failure shows a fixed text.
   Future<void> _retry(String conversationId) async {
     setState(() => _retrying = true);
     try {
       await _gateway.retryConversation(conversationId);
-    } on UiError catch (e) {
+    } on UiError {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(SnackBar(content: Text(e.message)));
+            ?.showSnackBar(const SnackBar(content: Text(retryFailed)));
       }
     } finally {
       if (mounted) setState(() => _retrying = false);
@@ -187,7 +188,8 @@ class _ConversationPageState extends State<ConversationPage> {
             style: status?.copyWith(color: theme.colorScheme.error),
           ),
         ),
-      // PiDroid's own button (Rust decides whether there is anything to retry).
+      // PiDroid's own button; the runtime's `pi.live` check decides whether there is anything
+      // to retry.
       if (_live.failure != null && !_live.busy)
         Align(
           key: const ValueKey('retry-run'),

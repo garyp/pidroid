@@ -462,20 +462,23 @@ impl App {
             .await
         {
             Ok(_) => Ok(()),
-            Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("Busy:") => Err(
-                AppError::Invalid("The conversation is busy. Try again when it is idle.".into()),
-            ),
-            Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("Nothing to retry") => {
-                Err(AppError::Invalid("Nothing to retry".into()))
+            Err(AgentError::Runtime(RuntimeError::Js(m))) if js_message(&m).starts_with("Busy:") => {
+                Err(AppError::Invalid(RETRY_BUSY.into()))
+            }
+            Err(AgentError::Runtime(RuntimeError::Js(m)))
+                if js_message(&m).starts_with(NOTHING_TO_RETRY) =>
+            {
+                Err(AppError::Invalid(NOTHING_TO_RETRY.into()))
             }
             Err(e) => Err(not_found(e)),
         }
     }
 
     /// Retries the conversation of `RunFailed` notice `id` ([`App::retry_conversation`]), then
-    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind. A retry that
-    /// was refused (`Invalid`, the agent not running) keeps the notice; one that ran and failed
-    /// again dismisses it (that run gets its own notice).
+    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind. Only a busy
+    /// conversation or a stopped agent keeps the notice (try again later); `Nothing to retry`
+    /// (the failure is resolved) dismisses it and succeeds; any other outcome dismisses it and
+    /// is returned (a run that failed again gets its own notice).
     pub async fn retry_notice(&self, id: i64) -> Result<(), AppError> {
         let conversation = {
             let slot = self.agent.read().await;
@@ -486,10 +489,12 @@ impl App {
                 .and_then(|n| notice_conversation(n).map(str::to_owned))
                 .ok_or_else(|| AppError::Invalid("only a failed-run notice can be retried".into()))?
         };
-        let res = self.retry_conversation(&conversation).await;
-        if let Err(AppError::Invalid(_) | AppError::NotRunning(_)) = res {
-            return res;
-        }
+        let res = match self.retry_conversation(&conversation).await {
+            Err(AppError::Invalid(m)) if m == RETRY_BUSY => return Err(AppError::Invalid(m)),
+            res @ Err(AppError::NotRunning(_)) => return res,
+            Err(AppError::Invalid(m)) if m == NOTHING_TO_RETRY => Ok(()),
+            res => res,
+        };
         self.dismiss_notice(id).await?;
         res
     }
@@ -526,6 +531,16 @@ impl App {
         .await
         .map_err(|e| AppError::Io(format!("import: {e}")))?
     }
+}
+
+/// [`App::retry_conversation`] on a busy conversation.
+const RETRY_BUSY: &str = "The conversation is busy. Try again when it is idle.";
+/// [`App::retry_conversation`] on a conversation without a failed run.
+const NOTHING_TO_RETRY: &str = "Nothing to retry";
+
+/// A JS error's message without the `Error: ` its text starts with.
+fn js_message(m: &str) -> &str {
+    m.strip_prefix("Error: ").unwrap_or(m)
 }
 
 /// A fresh request id: `"ui_"` and 16 random hex digits.
@@ -910,5 +925,16 @@ mod tests {
         assert_eq!(texts, ["t10", "t11"]);
         assert_eq!(c.conversation_id, "1");
         assert!(!feed.live.borrow().busy, "shown busy forever");
+    }
+
+    /// Only the JS error's leading text names a refusal: provider text inside another error
+    /// (`Unanswered: model_error: Server Busy: …`) does not.
+    #[test]
+    fn retry_refusals_by_prefix() {
+        assert!(js_message("Error: Busy: the conversation is busy").starts_with("Busy:"));
+        assert!(js_message("Busy: x").starts_with("Busy:"));
+        let other = "Error: Unanswered: model_error: Server Busy: Nothing to retry";
+        assert!(!js_message(other).starts_with("Busy:"));
+        assert!(!js_message(other).starts_with(NOTHING_TO_RETRY));
     }
 }

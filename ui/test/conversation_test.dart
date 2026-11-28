@@ -249,6 +249,17 @@ void main() {
     await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(gateway.calls, ['retryConversation(5)']);
+    gateway.failOn['retryConversation'] = const UiError(
+      code: 'failed',
+      message: 'Unanswered: model_error: forged provider text',
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('The retry failed; see the conversation.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('forged'), findsNothing);
 
     // While a run works, no Retry.
     gateway.liveController.add(

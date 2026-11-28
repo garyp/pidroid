@@ -7,6 +7,9 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'trusted_frame.dart';
 
+/// What a failed Retry shows, in the Inbox and the conversation (never the error's text).
+const retryFailed = 'The retry failed; see the conversation.';
+
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
 /// **Allow for 1 hour** and **Always allow**. A `RunFailed` notice can retry its
@@ -39,14 +42,15 @@ class _NoticeCardState extends State<NoticeCard> {
     if (old.notice.id != _notice.id) _busy = false;
   }
 
-  Future<void> _run(Future<void> Function() call) async {
+  /// Runs [call]; a [UiError] shows [failure] when given (a fixed text), else its message.
+  Future<void> _run(Future<void> Function() call, {String? failure}) async {
     if (_busy) return;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await call();
     } on UiError catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text(e.message)));
+      messenger?.showSnackBar(SnackBar(content: Text(failure ?? e.message)));
     } finally {
       // On success the notice leaves the list; re-enabling then is harmless.
       if (mounted) setState(() => _busy = false);
@@ -96,7 +100,10 @@ class _NoticeCardState extends State<NoticeCard> {
               FilledButton(
                 onPressed: _busy
                     ? null
-                    : () => _run(() => gateway.retryNotice(id)),
+                    : () => _run(
+                        () => gateway.retryNotice(id),
+                        failure: retryFailed,
+                      ),
                 child: const Text('Retry'),
               ),
             if (_grants) ...[

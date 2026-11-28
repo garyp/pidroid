@@ -82,6 +82,9 @@ async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
         RecordingPlatform::new(),
     ));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // `run_failed` takes listed conversations only.
+    let mut list = app.watch_conversations();
+    until("root listed", &mut list, |l| !l.is_empty()).await;
     app
 }
 
@@ -320,6 +323,27 @@ async fn busy_and_nothing_to_retry() {
         }
         r => panic!("{r:?}"),
     }
+    // From the Inbox: busy keeps the notice.
+    host_call(
+        &app,
+        "run_failed",
+        json!({"conversationId": ROOT, "taskId": "9", "reason": "faulted"}),
+    )
+    .await
+    .unwrap();
+    let notices = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    let res = within("retry notice busy", app.retry_notice(notices[0].id)).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    let left = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(left.len(), 1, "kept: {left:?}");
     gate.notify_one();
     assert_eq!(
         within("turn", turn).await.unwrap().unwrap(),
@@ -344,6 +368,8 @@ async fn run_failed_args_checked() {
         json!({"conversationId": "1<", "taskId": "5", "reason": "faulted"}),
         json!({"conversationId": "1", "taskId": "5\n<b>", "reason": "faulted"}),
         json!({"conversationId": "1", "reason": "faulted"}),
+        // Not listed.
+        json!({"conversationId": "999", "taskId": "5", "reason": "faulted"}),
     ] {
         let res = host_call(&app, "run_failed", bad.clone()).await;
         assert!(res.is_err(), "{bad}: {res:?}");
@@ -367,9 +393,30 @@ async fn run_failed_args_checked() {
         n[0].body,
         "The reply kept crashing PiDroid and was stopped. Retry it, or dismiss."
     );
-    // Nothing to retry in root: the notice stays.
-    let res = within("retry notice", app.retry_notice(n[0].id)).await;
-    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    // At most one undismissed notice per conversation: another failed run adds none.
+    let other = json!({"conversationId": "1", "taskId": "6", "reason": "faulted"});
+    host_call(&app, "run_failed", other.clone()).await.unwrap();
+    let notices = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    // Nothing to retry in root: the failure is resolved, so the notice is dismissed.
+    within("retry notice", app.retry_notice(n[0].id))
+        .await
+        .unwrap();
+    until("dismissed", &mut inbox, |i| run_failed(i).is_empty()).await;
+    // Dismissed: the conversation's next failed run gets a notice; task 5's never again.
+    host_call(&app, "run_failed", good).await.unwrap();
+    host_call(&app, "run_failed", other).await.unwrap();
+    let i = until("next notice", &mut inbox, |i| !run_failed(i).is_empty()).await;
+    let n = run_failed(&i);
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!(
+        n[0].body,
+        "The reply stopped because of an error. Retry it, or dismiss."
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

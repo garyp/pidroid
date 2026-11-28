@@ -59,7 +59,7 @@ use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
-use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
+use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
@@ -1266,7 +1266,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         "ui_conversations".into(),
         ui_conversations_fn(settings.conversations.clone()),
     );
-    host.insert("run_failed".into(), run_failed_fn(settings.policy.clone()));
+    host.insert(
+        "run_failed".into(),
+        run_failed_fn(settings.policy.clone(), settings.conversations.clone()),
+    );
     host.insert(
         "user_instructions_get".into(),
         user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
@@ -1468,12 +1471,17 @@ const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"]
 
 /// Host function `run_failed` `{conversationId, taskId, reason}` -> `{}`: the runtime saw
 /// conversation `conversationId`'s run end with `pi.live.runFailure` (task `taskId`, `reason` one
-/// of [`RETRYABLE_REASONS`]). Adds one `RunFailed` notice per failed run (deduped by `taskId`).
-/// Only these checked values are stored, and the card's text is Rust's (F5: no free runtime text
-/// reaches it).
-fn run_failed_fn(policy: Arc<PolicyStore>) -> HostFn {
+/// of [`RETRYABLE_REASONS`]). Adds a `RunFailed` notice once per failed run (`taskId`), and only
+/// while that conversation has no undismissed one. `conversationId` must be in the conversation
+/// list last pushed (`ui_conversations`). Only these checked values are stored, and the card's
+/// text is Rust's (F5: no free runtime text reaches it).
+fn run_failed_fn(
+    policy: Arc<PolicyStore>,
+    list: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
+) -> HostFn {
     json_host_fn(move |json: String| {
         let policy = policy.clone();
+        let list = list.clone();
         async move {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad run_failed arguments: {e}"))?;
@@ -1481,6 +1489,13 @@ fn run_failed_fn(policy: Arc<PolicyStore>) -> HostFn {
                 .as_str()
                 .filter(|id| valid_conversation_id(id))
                 .ok_or("BadHandle: run_failed needs a decimal conversationId")?;
+            let listed = list
+                .borrow()
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|r| r.id == conversation));
+            if !listed {
+                return Err("NotFound: run_failed names an unlisted conversation".to_string());
+            }
             let task = v["taskId"]
                 .as_str()
                 .filter(|id| {
@@ -1496,7 +1511,7 @@ fn run_failed_fn(policy: Arc<PolicyStore>) -> HostFn {
                 .ok_or("BadHandle: run_failed reason is interrupted, restart_limit or faulted")?;
             let detail = json!({"conversationId": conversation, "taskId": task, "reason": reason});
             policy
-                .add_notice_once(NoticeKind::RunFailed, task, detail)
+                .add_run_failed_notice(conversation, task, detail)
                 .map_err(|e| format!("SqlError: {e}"))?;
             Ok("{}".to_string())
         }
