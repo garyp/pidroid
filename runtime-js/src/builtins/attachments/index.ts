@@ -1,5 +1,5 @@
-// The `attachments` built-in (plan 1d Task 11): the files the user attaches in the composer or shares in from another
-// app, which Rust has moved into `/inbox/attachments/` or `/inbox/shared/` (F2, F3) and named in the submission.
+// The `attachments` built-in (plan 1d Tasks 11, 11b): the files the user attaches in the composer, which Rust has moved
+// into `/inbox/attachments/` (F2, F3) and named in the submission. (Share-in from other apps is deferred to after v1.)
 //
 // `userContent` builds the user message as pi-durable's `test/examples/47-fit-images.ts` does: each image is fitted to
 // the model's limits before submit with `fitImage(bytes, mime, imageLimits(model), processor)` (pi-durable README
@@ -9,8 +9,10 @@
 // `[{type: "text", text: [text, ...notes, ...pathLines].join("\n")}, ...images]`.
 //
 // Ours (upstream has no attachment helper beyond `fitImage`): which paths are images (by extension, else by the
-// first bytes, so an image with no extension is still shown), the path lines, and the size cap, which keeps
-// anything over one host call's bytes (`MAX_IMAGE_BYTES`) out of the QuickJS heap.
+// first bytes, so an image with no extension is still shown), the path lines, the size cap, which keeps anything over
+// one host call's bytes (`MAX_IMAGE_BYTES`) out of the QuickJS heap, and the submission's image budget
+// (`SUBMISSION_IMAGE_BYTES`): each image is fitted to what is left of it (`fitImage`'s `limits` is a plain parameter),
+// so one message never makes a request too large; an image past it becomes a path line with a note.
 import { defineExtension, section } from "@earendil-works/pi-durable";
 import type { UserInput } from "@earendil-works/pi-durable";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
@@ -19,10 +21,11 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { fitImage } from "@earendil-works/pi-durable/images/fit";
 import { imageLimits } from "@earendil-works/pi-durable/tools";
 import { MAX_IMAGE_BYTES, hostImageProcessor } from "../../image-processor.ts";
+import { MAX_REQUEST_IMAGE_BYTES } from "../../image-budget.ts";
 
 /** The section's text (rendered as `<attachments>…</attachments>`). */
 export const ATTACHMENTS_SECTION =
-  "Files the user attaches or shares land in /inbox (read-only for you); read them with the read tool.";
+  "Files the user attaches land in /inbox (read-only for you); read them with the read tool.";
 
 /** The entry kind of a user input with attachments; `data.attachments` lists their paths. */
 export const USER_INPUT_KIND = "pidroid.user-input";
@@ -30,7 +33,14 @@ export const USER_INPUT_KIND = "pidroid.user-input";
 /** Most attachments per submission (Rust checks it too). */
 export const MAX_ATTACHMENTS = 8;
 
-/** Image types by file extension (HEIF/AVIF arrive as JPEG from Kotlin, under their own name). */
+/** Most base64 bytes of images in one submission: one request's image budget (`image-budget.ts`), so a message's
+ * images all reach its first request. */
+export const SUBMISSION_IMAGE_BYTES = MAX_REQUEST_IMAGE_BYTES;
+
+/** Below this much budget left, an image is not prepared at all (it could not fit in a useful size). */
+const MIN_IMAGE_BYTES = 64 << 10;
+
+/** Image types by file extension (AVIF is decoded by the platform in the converter process on Android; HEIF is refused). */
 const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -50,14 +60,19 @@ export function imageTypeOf(path: string): string | undefined {
   return dot > 0 ? IMAGE_TYPES[name.slice(dot + 1).toLowerCase()] : undefined;
 }
 
+/** The `ftyp` major brands of HEIF and AVIF images (pidroid-convert-wire `heif_type`). */
+const HEIF_BRANDS = new Set(["heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1", "avif", "avis"]);
+
 function startsWith(b: Uint8Array, at: number, sig: readonly number[] | string): boolean {
   const bytes = typeof sig === "string" ? [...sig].map(c => c.charCodeAt(0)) : sig;
   return b.length >= at + bytes.length && bytes.every((x, i) => b[at + i] === x);
 }
 
-/** Whether `header` (a file's first bytes) starts like a PNG, JPEG, GIF, WebP or BMP. */
+/** Whether `header` (a file's first bytes) starts like a PNG, JPEG, GIF, WebP, BMP, or a HEIF/AVIF `ftyp` box. */
 export function looksLikeImage(header: Uint8Array): boolean {
+  const brand = String.fromCharCode(...header.subarray(8, 12));
   return (
+    (startsWith(header, 4, "ftyp") && HEIF_BRANDS.has(brand)) ||
     startsWith(header, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ||
     startsWith(header, 0, [0xff, 0xd8, 0xff]) ||
     startsWith(header, 0, "GIF87a") ||
@@ -96,6 +111,7 @@ export async function userContent(
   context: Context,
 ): Promise<UserInput> {
   const limits = imageLimits(model);
+  let budget = SUBMISSION_IMAGE_BYTES;
   const notes: string[] = [];
   const lines: string[] = [];
   const images: ImageContent[] = [];
@@ -106,19 +122,22 @@ export async function userContent(
     const declared = imageTypeOf(path);
     const image = declared !== undefined || (size > 0 && looksLikeImage(await head(env, path, 32, context)));
     const mime = declared ?? "application/octet-stream";
-    if (image && size <= MAX_IMAGE_BYTES) {
+    if (image && size <= MAX_IMAGE_BYTES && budget >= MIN_IMAGE_BYTES) {
       const bytes = await env.readBinaryFile(path, context);
       if (!bytes.ok) throw new Error(`invalid: attachment ${shown(path)} cannot be read`);
-      const fitted = await fitImage(bytes.value, mime, limits, hostImageProcessor);
+      const fitted = await fitImage(bytes.value, mime, { ...limits, maxBytes: Math.min(limits.maxBytes, budget) }, hostImageProcessor);
       if (fitted.kind === "fitted") {
+        budget -= fitted.image.data.length;
         images.push(fitted.image);
         notes.push(...fitted.notes);
         lines.push(`Attached image: ${path} (${size} bytes)`);
         continue;
       }
       notes.push(fitted.note);
-    } else if (image) {
+    } else if (image && size > MAX_IMAGE_BYTES) {
       notes.push(`An image (${mime}) of ${size} bytes is too large to prepare for the model and was left out.`);
+    } else if (image) {
+      notes.push(`An image (${mime}) was left out: this message's images already use the image budget; read the file to see it.`);
     }
     lines.push(`Attached file: ${path} (${size} bytes)`);
   }

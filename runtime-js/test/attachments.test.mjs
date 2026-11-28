@@ -29,7 +29,7 @@ await build({
   // pi-durable's tools and fit modules pull in the env (no Node built-ins at runtime here).
   external: ["node:*"],
 });
-const { userContent, looksLikeImage, imageTypeOf, ATTACHMENTS_SECTION, boundedEnv, MAX_IMAGE_BYTES } = await import(
+const { userContent, looksLikeImage, imageTypeOf, ATTACHMENTS_SECTION, SUBMISSION_IMAGE_BYTES, boundedEnv, MAX_IMAGE_BYTES } = await import(
   pathToFileURL(out).href
 );
 
@@ -99,42 +99,76 @@ test("image_fitted_with_notes_and_path", async () => {
 
 test("damaged_image_is_a_path_line", async () => {
   fakeHost({});
-  const env = fakeEnv({ "/inbox/shared/s/bad.png": PNG });
-  const content = await userContent("", ["/inbox/shared/s/bad.png"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/s/bad.png": PNG });
+  const content = await userContent("", ["/inbox/attachments/s/bad.png"], undefined, env, {});
   assert.equal(content.length, 1);
   assert.equal(
     content[0].text,
-    "An image (image/png) cannot be prepared for the model and was left out.\nAttached file: /inbox/shared/s/bad.png (24 bytes)",
+    "An image (image/png) cannot be prepared for the model and was left out.\nAttached file: /inbox/attachments/s/bad.png (24 bytes)",
   );
 });
 
 test("file_and_unnamed_image", async () => {
   const calls = fakeHost({ data: "QUJD", mimeType: "image/png" });
-  const env = fakeEnv({ "/inbox/shared/s/doc.pdf": PDF, "/inbox/shared/s/picture": PNG });
-  const content = await userContent("look", ["/inbox/shared/s/doc.pdf", "/inbox/shared/s/picture"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/s/doc.pdf": PDF, "/inbox/attachments/s/picture": PNG });
+  const content = await userContent("look", ["/inbox/attachments/s/doc.pdf", "/inbox/attachments/s/picture"], undefined, env, {});
   assert.equal(content.length, 2, "the PNG without an extension is still an image");
   assert.equal(
     content[0].text,
-    "look\nAttached file: /inbox/shared/s/doc.pdf (21 bytes)\nAttached image: /inbox/shared/s/picture (24 bytes)",
+    "look\nAttached file: /inbox/attachments/s/doc.pdf (21 bytes)\nAttached image: /inbox/attachments/s/picture (24 bytes)",
   );
   assert.equal(calls.length, 1);
-  assert.deepEqual(env.reads, ["/inbox/shared/s/picture"], "the PDF is never read whole");
+  assert.deepEqual(env.reads, ["/inbox/attachments/s/picture"], "the PDF is never read whole");
 });
 
 test("too_large_image_never_read", async () => {
   const calls = fakeHost(RESIZED);
-  const env = fakeEnv({ "/inbox/shared/s/huge.png": MAX_IMAGE_BYTES + 1 });
-  const content = await userContent("x", ["/inbox/shared/s/huge.png"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/s/huge.png": MAX_IMAGE_BYTES + 1 });
+  const content = await userContent("x", ["/inbox/attachments/s/huge.png"], undefined, env, {});
   assert.equal(content.length, 1);
   assert.match(content[0].text, /too large to prepare/);
-  assert.match(content[0].text, /Attached file: \/inbox\/shared\/s\/huge\.png/);
+  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/s\/huge\.png/);
   assert.equal(calls.length, 0);
   assert.deepEqual(env.reads, []);
 });
 
+test("refusal_reason_in_the_note", async () => {
+  fakeHost({ error: "image/heic images cannot be converted on this device" });
+  const env = fakeEnv({ "/inbox/attachments/s/p.heic": PNG });
+  const content = await userContent("", ["/inbox/attachments/s/p.heic"], undefined, env, {});
+  assert.equal(
+    content[0].text,
+    "An image (image/heic) cannot be prepared for the model and was left out: image/heic images cannot be converted on this device.\n" +
+      "Attached file: /inbox/attachments/s/p.heic (24 bytes)",
+  );
+});
+
+/** Each image is fitted to what is left of the submission's budget; past it, a path line with a note. */
+test("submission_image_budget", async () => {
+  const big = "A".repeat(3 << 20);
+  const calls = fakeHost({ data: big, mimeType: "image/jpeg" });
+  const files = {};
+  const paths = [];
+  for (let i = 0; i < 4; i++) {
+    files[`/inbox/attachments/s/${i}.jpg`] = PNG;
+    paths.push(`/inbox/attachments/s/${i}.jpg`);
+  }
+  const content = await userContent("four", paths, undefined, fakeEnv(files), {});
+  // 8 MiB: two 3 MiB images, the third asked for at most the 2 MiB left (the fake ignores it),
+  // the fourth not prepared at all.
+  assert.equal(SUBMISSION_IMAGE_BYTES, 8 << 20);
+  assert.deepEqual(
+    calls.map(c => c.args.limits.maxBytes),
+    [4.5 * 1024 * 1024, 4.5 * 1024 * 1024, 2 << 20],
+  );
+  assert.equal(content.length, 1 + 3);
+  assert.match(content[0].text, /left out: this message's images already use the image budget/);
+  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/s\/3\.jpg/);
+});
+
 test("missing_attachment_throws_invalid", async () => {
   fakeHost(RESIZED);
-  await assert.rejects(userContent("x", ["/inbox/shared/s/gone"], undefined, fakeEnv({}), {}), /^Error: invalid: /);
+  await assert.rejects(userContent("x", ["/inbox/attachments/s/gone"], undefined, fakeEnv({}), {}), /^Error: invalid: /);
 });
 
 test("types_and_section", () => {
@@ -144,9 +178,12 @@ test("types_and_section", () => {
   assert.equal(imageTypeOf("/inbox/a/b/.png"), undefined);
   assert.ok(looksLikeImage(PNG));
   assert.ok(!looksLikeImage(PDF));
+  const ftyp = brand => Uint8Array.from([0, 0, 0, 0x18, ...new TextEncoder().encode(`ftyp${brand}`)]);
+  assert.ok(looksLikeImage(ftyp("heic")) && looksLikeImage(ftyp("avif")), "HEIF/AVIF without an extension");
+  assert.ok(!looksLikeImage(ftyp("isom")), "an MP4 video");
   assert.equal(
     ATTACHMENTS_SECTION,
-    "Files the user attaches or shares land in /inbox (read-only for you); read them with the read tool.",
+    "Files the user attaches land in /inbox (read-only for you); read them with the read tool.",
   );
 });
 

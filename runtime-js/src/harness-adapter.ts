@@ -26,6 +26,7 @@ import { hostSqliteDatabase } from "./storage.ts";
 import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { DEFAULT_CWD, VfsExecutionEnv, vfsEnv } from "./vfs-env.ts";
 import { hostImageProcessor } from "./image-processor.ts";
+import { ImageBudget } from "./image-budget.ts";
 import { Attachments, MAX_ATTACHMENTS, USER_INPUT_KIND, imageTypeOf, userContent } from "./builtins/attachments/index.ts";
 import attachmentsPkg from "./builtins/attachments/package.json";
 import { FsTools } from "./builtins/fs-tools/index.ts";
@@ -187,6 +188,8 @@ export async function boot(cfg: BootConfig): Promise<string> {
   // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
   // (pi-durable README "Tools", `dist/images/fit.d.ts`), whichever tool made them.
   registry.install(createFitImagesExtension(hostImageProcessor));
+  // Each request's images within a budget (Task 11b): the oldest become path placeholders.
+  registry.install(ImageBudget);
   installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
   installBuiltin(registry, "docs", docsPkg.version, Docs);

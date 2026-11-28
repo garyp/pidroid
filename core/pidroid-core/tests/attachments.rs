@@ -1,8 +1,9 @@
-//! Attachments and share-in (plan 1d Task 11): files Kotlin staged move into `/inbox` under a
-//! sanitized name (Review Focus 2) and only from the staging directory (F3); a submission's
-//! images reach the model fitted by pi-durable's `fitImage` through the host processor
-//! (`image_prepare`), other files as path lines; `read` and every tool result fit images too
-//! (`createReadTool({ images })`, `createFitImagesExtension`).
+//! Attachments (plan 1d Tasks 11, 11b; share-in is deferred to after v1): files Kotlin staged
+//! move into `/inbox` under a sanitized name (Review Focus 2) and only from the staging
+//! directory (F3); a submission's images reach the model fitted by pi-durable's `fitImage`
+//! through the host processor (`image_prepare`, decoded in the converter's child process), other
+//! files as path lines; `read` and every tool result fit images too (`createReadTool({ images
+//! })`, `createFitImagesExtension`); each request's images stay within the `image-budget`.
 
 mod common;
 
@@ -501,4 +502,101 @@ async fn import_refuses_outside_staging() {
     assert!(nested.exists() && d.staging.join("att2").exists());
     let inbox = d.data.join("vfs/inbox/attachments");
     assert!(!inbox.exists() || tree(&inbox).len() <= 1, "nothing moved");
+}
+
+/// Hostile images as attachments (Task 11b): a decompression bomb and a 3 KB progressive JPEG
+/// of 99 scans claiming 50 MP are prepared or left out with a note, each within the converter's
+/// deadline (they decode in its child process, never in the core), and the runtime is never
+/// restarted.
+#[tokio::test]
+async fn hostile_images_bounded() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let mut bomb = Vec::new();
+    DynamicImage::ImageLuma8(image::GrayImage::new(7000, 7000))
+        .write_to(&mut Cursor::new(&mut bomb), ImageFormat::Png)
+        .unwrap();
+    let mut prog = include_bytes!("fixtures/progressive-99-scans.jpg").to_vec();
+    let sof = (0..prog.len() - 1)
+        .find(|&i| prog[i] == 0xFF && prog[i + 1] == 0xC2)
+        .unwrap();
+    prog[sof + 5..sof + 7].copy_from_slice(&6250u16.to_be_bytes());
+    prog[sof + 7..sof + 9].copy_from_slice(&8000u16.to_be_bytes());
+    let mut paths = Vec::new();
+    for (name, bytes) in [("bomb.png", &bomb), ("prog.jpg", &prog)] {
+        let src = stage(&d, bytes);
+        paths.push(
+            app.import_attachment("attachments", name, &src)
+                .await
+                .unwrap(),
+        );
+    }
+    let started = std::time::Instant::now();
+    within("submit", app.submit_text("look", paths.clone()))
+        .await
+        .unwrap();
+    // Two images, each within the deadline plus a second, and the model's turn.
+    let bound = 2 * (pidroid_core::images::PREPARE_TIMEOUT + Duration::from_secs(1));
+    assert!(started.elapsed() < bound, "{:?}", started.elapsed());
+    let blocks = last_user_content(&server, 0);
+    let text = text_of(&blocks);
+    for p in &paths {
+        assert!(text.contains(p.as_str()), "{text}");
+    }
+    let restarted = app
+        .with_agent(async |a| a.debug_runtime_restarted().await)
+        .await
+        .unwrap();
+    assert!(!restarted);
+}
+
+/// Many large images over one conversation (Task 11b): eight messages of two noisy photos each,
+/// fitted to the 8 MiB per message (about 4.4 + 3.6 MiB of base64), so the history holds about
+/// 64 MiB of images. Every message is answered (no request runs past the runtime's CPU slice)
+/// and every request stays under the 32 MiB a host call carries: the `image-budget` hook leaves
+/// the oldest images out of each request, with their paths.
+#[tokio::test]
+async fn many_large_images_keep_working() {
+    let d = dirs();
+    let turns = 8;
+    let scripts: Vec<Vec<Step>> = (0..turns).map(|_| script(HELLO)).collect();
+    let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
+    let app = started(&d, &server, false).await;
+    let photo = noisy_png(1300, 1300);
+    let mut first = None;
+    for t in 0..turns {
+        let mut paths = Vec::new();
+        for k in 0..2 {
+            let src = stage(&d, &photo);
+            let name = format!("t{t}-{k}.png");
+            paths.push(
+                app.import_attachment("attachments", &name, &src)
+                    .await
+                    .unwrap(),
+            );
+        }
+        first.get_or_insert(paths[0].clone());
+        within("submit", app.submit_text("look", paths))
+            .await
+            .unwrap();
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), turns);
+    for (i, r) in requests.iter().enumerate() {
+        assert!(
+            r.body.len() < 32 << 20,
+            "request {i}: {} bytes",
+            r.body.len()
+        );
+    }
+    // The last request left the first message's images out, naming their files.
+    let last = String::from_utf8_lossy(&requests[turns - 1].body).to_string();
+    let first = first.unwrap();
+    assert!(
+        last.contains(&format!(
+            "left out of this request to keep it within the size limits: {first}"
+        )),
+        "no placeholder for {first}"
+    );
 }
