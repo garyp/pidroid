@@ -59,7 +59,7 @@ use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
-use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
+use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
@@ -650,8 +650,8 @@ impl Agent {
     ///
     /// The runtime's `wake_changed` reports and the value `resume` publishes are not ordered
     /// with each other: a report sent just before `resume` returns may land after it. The next
-    /// `onWake` corrects it. In 1b the values come from the trusted bundle and are not capped
-    /// (a cap on total awake time is a Phase 2 entry condition).
+    /// `onWake` corrects it. `App` caps the awake time it allows from these hints
+    /// ([`crate::waker::AWAKE_CAP_MS`] with no UI attached).
     pub fn wake_state(&self) -> watch::Receiver<WakeState> {
         self.settings.wake.subscribe()
     }
@@ -714,6 +714,12 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub fn debug_hold_resume(&self, gate: Option<Arc<tokio::sync::Notify>>) {
         *self.hold_resume.lock().unwrap() = gate;
+    }
+
+    /// Test-only: publishes `wake` as the runtime's latest report would ([`Agent::wake_state`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_wake(&self, wake: WakeState) {
+        self.settings.wake.send_replace(wake);
     }
 
     /// Test-only: the next `n` commits to Durable's database made while [`AgentState::Running`]
@@ -840,6 +846,11 @@ impl Agent {
     /// The newest `limit` audit rows, newest first.
     pub(crate) fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
         self.settings.policy.audit_tail(limit)
+    }
+
+    /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
+    pub(crate) fn add_notice(&self, kind: NoticeKind, detail: Value) -> Result<i64, PolicyError> {
+        self.settings.policy.add_notice(kind, detail)
     }
 
     /// Dismisses Inbox notice `id` (an unknown or dismissed one: nothing happens).

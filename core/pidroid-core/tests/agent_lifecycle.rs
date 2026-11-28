@@ -362,6 +362,29 @@ async fn wake_reported_during_turn() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// The `debug_set_wake` hook (the awake-cap tests' active work) publishes like a runtime report,
+/// and the next resume replaces it with the runtime's own answer.
+#[tokio::test]
+async fn debug_set_wake_publishes_until_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = within(
+        "start",
+        Agent::start(test_config(dir.path(), "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let active = WakeState {
+        active: true,
+        at_ms: None,
+    };
+    agent.debug_set_wake(active);
+    assert_eq!(*agent.wake_state().borrow(), active);
+    let resumed = within("resume", agent.resume()).await.unwrap();
+    assert!(!resumed.active, "{resumed:?}");
+    assert_eq!(*agent.wake_state().borrow(), resumed);
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn parked_turn_reports_inactive() {
     let server = ScriptedServer::start(vec![(

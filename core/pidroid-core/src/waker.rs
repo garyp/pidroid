@@ -14,6 +14,14 @@ pub const GRACE_MS: u64 = 120_000;
 pub const HEARTBEAT_MS: u64 = 60_000;
 /// The longest each wakelock acquire holds (ms); every applied plan renews it.
 pub const WAKELOCK_CAP_MS: u64 = 600_000;
+/// Background work stays awake at most this long (ms) with no UI attached; then it pauses until
+/// the user opens the app or taps **Keep going** (`App::keep_going`).
+pub const AWAKE_CAP_MS: u64 = 3_600_000;
+/// After this many resume failures in a row (other than a runtime restart), the plan stops
+/// holding the wakelock and only arms the alarm [`FAILED_RESUME_RETRY_MS`] ahead.
+pub const MAX_FAILED_RESUMES: u32 = 3;
+/// How far ahead (ms) the alarm retries a resume that keeps failing.
+pub const FAILED_RESUME_RETRY_MS: u64 = 3_600_000;
 
 /// What the platform keeps armed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +96,14 @@ pub trait Platform: Send + Sync {
     fn approvals(&self, pending: &[PendingApproval]) {
         let _ = pending;
     }
+
+    /// The awake cap paused background work (`true`) or that pause cleared (`false`): Android
+    /// posts or removes the "paused" notification with its **Keep going** action. Called once
+    /// per change, from inside `App`'s plan application: return promptly, never call back into
+    /// `App` synchronously.
+    fn awake_paused(&self, paused: bool) {
+        let _ = paused;
+    }
 }
 
 /// Test-only: a [`Platform`] that records every plan applied.
@@ -99,6 +115,8 @@ pub struct RecordingPlatform {
     pub backstops: Mutex<Vec<u64>>,
     /// The approval ids of every [`Platform::approvals`] call.
     pub approvals: Mutex<Vec<Vec<String>>>,
+    /// Every [`Platform::awake_paused`] call.
+    pub awake_paused: Mutex<Vec<bool>>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -121,5 +139,9 @@ impl Platform for RecordingPlatform {
     fn approvals(&self, pending: &[PendingApproval]) {
         let ids = pending.iter().map(|p| p.id.0.clone()).collect();
         self.approvals.lock().unwrap().push(ids);
+    }
+
+    fn awake_paused(&self, paused: bool) {
+        self.awake_paused.lock().unwrap().push(paused);
     }
 }

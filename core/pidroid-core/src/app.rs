@@ -37,6 +37,22 @@
 //! [`WakePlan::OFF`], and [`App::alarm`] does not boot again from `Failed` ([`App::wake`]), so
 //! the work waits until the user opens the app ([`App::app_opened`] retries). Accepted: it is
 //! rare, and after a restore the main app is relaunched anyway.
+//!
+//! **Awake cap** (plan 2a Task 3). The wake state is a hint from the runtime, so Rust bounds how
+//! long it keeps the process awake. While the wake is active and no UI is attached
+//! ([`App::set_ui_visible`]: the app process is in the foreground), a window runs; after
+//! [`AWAKE_CAP_MS`] of it the work is paused as after a user Stop (the plan is
+//! [`WakePlan::OFF`] and nothing resumes), with an `AwakePaused` notice and
+//! [`Platform::awake_paused`] (Android's notification with **Keep going**). Opening the app
+//! ([`App::app_opened`]) or [`App::keep_going`] clears the pause, and the next window starts
+//! then. The pause is in memory only (preflight P16): after a process death the window starts
+//! over. That is accepted: it is a battery guard, not a boundary, and the OFF plan cancels the
+//! alarm, so nothing restarts the process by itself.
+//!
+//! **Failed resumes.** After [`MAX_FAILED_RESUMES`] resumes in a row fail (other than with
+//! [`AgentError::RuntimeRestarted`], which is retried in place), the plan treats the wake as
+//! idle with a sleep [`FAILED_RESUME_RETRY_MS`] after the last failure: no service or wakelock,
+//! one alarm that tries again. A successful resume resets the count.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -54,7 +70,11 @@ use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::{UiInbox, UiSurface};
 use crate::ui::ConvFeed;
-use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
+use crate::policy::NoticeKind;
+use crate::waker::{
+    plan, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
+    MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
+};
 
 /// The task id prefix of a surface link's approval ([`App::open_link`]): `ui-open:<16 hex>`.
 pub const UI_OPEN_PREFIX: &str = "ui-open:";
@@ -192,6 +212,13 @@ pub struct App {
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
     status: watch::Sender<AppStatus>,
     paused: AtomicBool,
+    /// The awake cap state (module doc), guarded together.
+    awake: Mutex<AwakeCap>,
+    /// Whether a UI is attached (the app process is in the foreground).
+    ui_visible: AtomicBool,
+    /// Resume failures in a row (module doc), and, once they reach [`MAX_FAILED_RESUMES`],
+    /// when the alarm tries again.
+    failed_resumes: Mutex<(u32, Option<u64>)>,
     last_plan: Mutex<Option<WakePlan>>,
     boot_ms: Mutex<Option<f64>>,
     /// Serializes boots, key stores and shutdowns.
@@ -215,6 +242,20 @@ pub struct App {
     /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
     #[cfg(feature = "test-hooks")]
     panic_next_resume: AtomicBool,
+    /// Test-only: this many next resumes fail with `BadResult` ([`App::debug_fail_next_resumes`]).
+    #[cfg(feature = "test-hooks")]
+    fail_next_resumes: AtomicU32,
+}
+
+/// The awake cap's state ([`App`] module doc).
+#[derive(Default)]
+struct AwakeCap {
+    /// When the current window started: the wake turned active with no UI attached.
+    since_ms: Option<u64>,
+    /// The cap paused the work.
+    paused: bool,
+    /// The pause's `AwakePaused` notice, dismissed when the pause clears.
+    notice: Option<i64>,
 }
 
 impl App {
@@ -231,6 +272,9 @@ impl App {
             wake: Mutex::new(None),
             status: watch::Sender::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
+            awake: Mutex::new(AwakeCap::default()),
+            ui_visible: AtomicBool::new(false),
+            failed_resumes: Mutex::new((0, None)),
             last_plan: Mutex::new(None),
             boot_ms: Mutex::new(None),
             boot_lock: tokio::sync::Mutex::new(()),
@@ -244,6 +288,8 @@ impl App {
             ui_open: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             panic_next_resume: AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            fail_next_resumes: AtomicU32::new(0),
         })
     }
 
@@ -288,14 +334,61 @@ impl App {
         }
     }
 
-    /// The user opened the app: unpauses, boots the agent if it is not running (from
-    /// `Paused`, `MissingKey` or `Failed`) and wakes it.
+    /// The user opened the app: unpauses (a user Stop and the awake cap's pause), boots the
+    /// agent if it is not running (from `Paused`, `MissingKey` or `Failed`) and wakes it. The
+    /// app is visible from now on ([`App::set_ui_visible`]).
     pub async fn app_opened(self: &Arc<Self>) -> AppStatus {
         self.paused.store(false, Ordering::SeqCst);
+        self.ui_visible.store(true, Ordering::SeqCst);
+        self.clear_awake_pause().await;
         self.boot().await;
         self.wake();
         self.reapply().await;
         self.status()
+    }
+
+    /// The user tapped **Keep going** on the awake cap's notification: clears that pause
+    /// (only that one; a user Stop stays), wakes the agent and starts a new window. Without a
+    /// pause it changes nothing.
+    pub async fn keep_going(self: &Arc<Self>) {
+        if self.clear_awake_pause().await {
+            self.wake();
+            self.reapply().await;
+        }
+    }
+
+    /// Whether a UI is attached: Android reports the app process entering (`true`) and
+    /// leaving (`false`) the foreground. Work with a UI attached is never capped; the window
+    /// starts when the UI goes away. Returns at once.
+    pub fn set_ui_visible(&self, visible: bool) {
+        if self.ui_visible.swap(visible, Ordering::SeqCst) != visible {
+            self.kick.send_replace(());
+        }
+    }
+
+    /// Ends the awake cap's pause, if there is one: removes its notification and dismisses
+    /// its notice. Returns whether there was one. Holds `apply_lock`, so it never runs while
+    /// [`App::awake_cap`] is pausing.
+    async fn clear_awake_pause(&self) -> bool {
+        let _apply = self.apply_lock.lock().await;
+        let notice = {
+            let mut cap = self.awake.lock().unwrap();
+            if !std::mem::take(&mut cap.paused) {
+                return false;
+            }
+            cap.since_ms = None;
+            cap.notice.take()
+        };
+        log::info!(target: LOG, "awake cap: pause cleared");
+        self.cfg.platform.awake_paused(false);
+        // The waker task stopped ticking with the OFF plan.
+        self.kick.send_replace(());
+        if let (Some(id), Some(agent)) = (notice, self.agent.read().await.as_ref()) {
+            if let Err(e) = agent.dismiss_notice(id) {
+                log::error!(target: LOG, "dismissing the awake notice: {e}");
+            }
+        }
+        true
     }
 
     pub fn status(&self) -> AppStatus {
@@ -501,6 +594,26 @@ impl App {
         self.panic_next_resume.store(true, Ordering::SeqCst);
     }
 
+    /// Test-only: the next `n` resumes fail with [`AgentError::BadResult`] (counted, without
+    /// calling the runtime).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_next_resumes(&self, n: u32) {
+        self.fail_next_resumes.store(n, Ordering::SeqCst);
+    }
+
+    /// Test-only: the awake cap pauses the work now, as if its window had run out (the
+    /// emulator's `keep_going_resumes`). Nothing happens while already paused.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_awake_pause(&self) {
+        {
+            let _apply = self.apply_lock.lock().await;
+            if !self.awake.lock().unwrap().paused {
+                self.enter_awake_pause().await;
+            }
+        }
+        self.reapply().await;
+    }
+
     /// Test-only: runs `f` on the running agent.
     #[cfg(feature = "test-hooks")]
     pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
@@ -616,12 +729,15 @@ impl App {
         true
     }
 
-    /// Resumes the agent in the background, unless paused, `Failed` (its agent is not closed
-    /// yet), not running or a resume already runs (that one finishes the work this one would
-    /// do).
+    /// Resumes the agent in the background, unless paused (also by the awake cap), `Failed`
+    /// (its agent is not closed yet), not running or a resume already runs (that one finishes
+    /// the work this one would do).
     fn wake(self: &Arc<Self>) {
         let Some(rt) = self.rt.get() else { return };
-        if self.paused.load(Ordering::SeqCst) || matches!(self.status(), AppStatus::Failed(_)) {
+        if self.paused.load(Ordering::SeqCst)
+            || self.awake.lock().unwrap().paused
+            || matches!(self.status(), AppStatus::Failed(_))
+        {
             // No resume will settle the boot; the plan (off) applies as it is.
             self.unsettled.store(false, Ordering::SeqCst);
             return;
@@ -645,9 +761,10 @@ impl App {
     /// restarted under it. Any other failure is logged and reported, never retried;
     /// [`AgentError::Terminal`] also makes the status `Failed` (so the plan turns `OFF`).
     ///
-    /// A resume that keeps failing (say with `BadResult`) leaves the last wake in place: if
-    /// that was active, the heartbeat alarm resumes again every [`crate::waker::HEARTBEAT_MS`].
-    /// Accepted in 1b.
+    /// A resume that fails (say with `BadResult`) leaves the last wake in place: if that was
+    /// active, the heartbeat alarm resumes again every [`HEARTBEAT_MS`]. After
+    /// [`MAX_FAILED_RESUMES`] failures in a row the plan backs off (module doc); a success
+    /// resets the count.
     async fn resume(&self) {
         let slot = self.agent.read().await;
         let Some(agent) = slot.as_ref() else { return };
@@ -657,8 +774,23 @@ impl App {
             if self.panic_next_resume.swap(false, Ordering::SeqCst) {
                 panic!("debug: resume panicked");
             }
-            match agent.resume().await {
-                Ok(_) => return,
+            #[cfg(feature = "test-hooks")]
+            let failed = self
+                .fail_next_resumes
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            #[cfg(not(feature = "test-hooks"))]
+            let failed = false;
+            let result = if failed {
+                Err(AgentError::BadResult("debug: resume failed".into()))
+            } else {
+                agent.resume().await
+            };
+            match result {
+                Ok(_) => {
+                    *self.failed_resumes.lock().unwrap() = (0, None);
+                    return;
+                }
                 Err(AgentError::RuntimeRestarted) if attempt < RESUME_RETRIES => {
                     log::warn!(target: LOG, "resume: runtime restarted; resuming again");
                 }
@@ -669,6 +801,14 @@ impl App {
                 }
                 Err(e) => {
                     log::error!(target: LOG, "resume failed: {e}");
+                    if !matches!(e, AgentError::RuntimeRestarted) {
+                        let mut failed = self.failed_resumes.lock().unwrap();
+                        failed.0 = failed.0.saturating_add(1);
+                        if failed.0 >= MAX_FAILED_RESUMES {
+                            let now = self.cfg.agent.clock.now_ms();
+                            failed.1 = Some(now.saturating_add(FAILED_RESUME_RETRY_MS));
+                        }
+                    }
                     let report = json!({"error": e.to_string()});
                     if let Err(e) = agent.report("resume_failed", &report) {
                         log::error!(target: LOG, "reporting a failed resume: {e}");
@@ -686,16 +826,23 @@ impl App {
     async fn reapply(&self) -> WakePlan {
         let _apply = self.apply_lock.lock().await;
         let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let now = self.cfg.agent.clock.now_ms();
         let next = match wake {
-            Some(wake) if self.status() == AppStatus::Running => plan(
-                wake,
-                self.cfg.agent.clock.now_ms(),
-                self.paused.load(Ordering::SeqCst),
-            ),
+            Some(wake) if self.status() == AppStatus::Running => {
+                let wake = match self.failed_resumes.lock().unwrap().1 {
+                    Some(retry_at) => WakeState {
+                        active: false,
+                        at_ms: Some(retry_at),
+                    },
+                    None => wake,
+                };
+                let paused = self.paused.load(Ordering::SeqCst);
+                let capped = self.awake_cap(wake, now, paused).await;
+                plan(wake, now, paused || capped)
+            }
             _ => WakePlan::OFF,
         };
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
-            let now = self.cfg.agent.clock.now_ms();
             self.cfg.platform.backstop(now.saturating_add(HEARTBEAT_MS));
             return self.last_plan().unwrap_or(WakePlan::OFF);
         }
@@ -712,6 +859,48 @@ impl App {
             }
         }
         next
+    }
+
+    /// The awake cap (module doc) for `wake` at `now`; returns whether the work is paused by
+    /// it. Starts the window when active work has no UI attached, ends it otherwise, and
+    /// pauses once the window reaches [`AWAKE_CAP_MS`]. The caller holds `apply_lock`.
+    async fn awake_cap(&self, wake: WakeState, now: u64, user_paused: bool) -> bool {
+        {
+            let mut cap = self.awake.lock().unwrap();
+            if cap.paused {
+                return true;
+            }
+            if !wake.active || user_paused || self.ui_visible.load(Ordering::SeqCst) {
+                cap.since_ms = None;
+                return false;
+            }
+            let since = *cap.since_ms.get_or_insert(now);
+            if now.saturating_sub(since) < AWAKE_CAP_MS {
+                return false;
+            }
+        }
+        self.enter_awake_pause().await;
+        true
+    }
+
+    /// Pauses the work for the awake cap: the notification and the `AwakePaused` notice. The
+    /// caller holds `apply_lock`.
+    async fn enter_awake_pause(&self) {
+        {
+            let mut cap = self.awake.lock().unwrap();
+            cap.since_ms = None;
+            cap.paused = true;
+        }
+        log::warn!(target: LOG, "awake cap: background work paused after {AWAKE_CAP_MS} ms");
+        self.cfg.platform.awake_paused(true);
+        let notice = match self.agent.read().await.as_ref() {
+            Some(agent) => agent
+                .add_notice(NoticeKind::AwakePaused, json!({"capMs": AWAKE_CAP_MS}))
+                .map_err(|e| log::error!(target: LOG, "awake notice: {e}"))
+                .ok(),
+            None => None,
+        };
+        self.awake.lock().unwrap().notice = notice;
     }
 
     /// The waker task: applies a plan on every status change, every change of the agent's

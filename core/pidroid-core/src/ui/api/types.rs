@@ -252,7 +252,7 @@ pub struct UiNotice {
     pub id: i64,
     pub at_ms: i64,
     /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
-    /// `StorageTerminal` or `RunFailed` (which can retry its conversation).
+    /// `StorageTerminal`, `RunFailed` (which can retry its conversation) or `AwakePaused`.
     pub kind: String,
     pub title: String,
     pub body: String,

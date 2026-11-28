@@ -1,7 +1,8 @@
 //! Upcalls into Kotlin's `app.pidroid.core.HostBridge`: the Keystore that wraps the data key
 //! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
 //! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`), and
-//! the approval notifications ([`Platform::approvals`]: `showApprovals`), and the converter
+//! the approval notifications ([`Platform::approvals`]: `showApprovals`) and the awake cap's
+//! notification ([`Platform::awake_paused`]: `awakePaused`), and the converter
 //! in the isolated `ConvertService` ([`Converter`]: `convert`), and `pidroid:device`'s
 //! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
@@ -187,6 +188,23 @@ impl Platform for AndroidBridge {
         });
         if let Err(e) = res {
             log::error!("showApprovals ({} pending) failed: {e}", pending.len());
+        }
+    }
+
+    /// `HostBridge.awakePaused(paused)`: posts or removes the awake cap's notification.
+    fn awake_paused(&self, paused: bool) {
+        let res = upcall(&self.vm, |env| {
+            env.call_method(
+                self.bridge.as_ref(),
+                jni_str!("awakePaused"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(paused)],
+            )
+            .and_then(|v| v.v())
+            .map_err(|e| caught(env, e))
+        });
+        if let Err(e) = res {
+            log::error!("awakePaused {paused} failed: {e}");
         }
     }
 }

@@ -211,6 +211,11 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())
         }
         "grantAlways" => grant_always(core()?, parse(op, args)?),
+        "awakePause" => {
+            let core = core()?;
+            core.rt.block_on(core.app.debug_awake_pause());
+            Ok(json!({}))
+        }
         "vfs" => vfs(core()?, parse(op, args)?),
         "pending" => pending(core()?),
         "htmlText" => html_text(core()?, parse(op, args)?),

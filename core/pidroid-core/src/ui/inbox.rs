@@ -78,6 +78,12 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 format!("{why} Retry it, or dismiss."),
             )
         }
+        NoticeKind::AwakePaused => (
+            "Background work paused".into(),
+            "PiDroid paused background work after an hour without the app open, to save \
+             battery. Open PiDroid, or tap Keep going in its notification, to continue."
+                .into(),
+        ),
     }
 }
 
@@ -395,6 +401,9 @@ mod tests {
             "PiDroid stopped after storage failed 3 times. Export a backup in Settings → \
              Backup, then restart the app."
         );
+        let paused = notice_text(&notice(NoticeKind::AwakePaused, json!({})));
+        assert_eq!(paused.0, "Background work paused");
+        assert!(paused.1.contains("Keep going"), "{}", paused.1);
         assert_eq!(
             notice_view(&notice(NoticeKind::BudgetCap, json!({}))).capability,
             None

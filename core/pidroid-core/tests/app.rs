@@ -10,10 +10,12 @@ use std::time::Duration;
 use common::{config_without_key, test_config, TEST_KEY};
 use pidroid_core::agent::{AgentConfig, AgentError, AgentState, SubmitOutcome, WakeState};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
-use pidroid_core::broker::{Clock, SystemClock};
+use pidroid_core::broker::{Clock, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
+use pidroid_core::policy::NoticeKind;
 use pidroid_core::waker::{
-    plan, RecordingPlatform, WakePlan, GRACE_MS, HEARTBEAT_MS, WAKELOCK_CAP_MS,
+    plan, RecordingPlatform, WakePlan, AWAKE_CAP_MS, GRACE_MS, HEARTBEAT_MS, MAX_FAILED_RESUMES,
+    WAKELOCK_CAP_MS,
 };
 use test_support::{ScriptedServer, Step};
 
@@ -765,4 +767,205 @@ fn app_error_user_messages() {
     );
     let other = AppError::BadTreeName("a/b".into());
     assert_eq!(other.user_message(), other.to_string());
+}
+
+// --- Plan 2a Task 3: the background awake cap and bounded failed resumes ---
+
+const T0: u64 = 1_795_000_000_000;
+const MIN: u64 = 60_000;
+const ACTIVE: WakeState = WakeState {
+    active: true,
+    at_ms: None,
+};
+
+/// An app on a [`ManualClock`] at [`T0`], ticking every 50 ms, started (no model calls), whose
+/// first resume has settled.
+async fn manual_app(dir: &Path) -> (Arc<App>, Arc<RecordingPlatform>, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(T0));
+    let mut cfg = test_config(dir, NO_SERVER);
+    cfg.clock = clock.clone();
+    let (app, platform) = app_with(cfg, Duration::from_millis(50));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    (app, platform, clock)
+}
+
+/// The awake plan (service, wakelock, heartbeat alarm) at clock time `now`.
+fn awake_at(now: u64) -> WakePlan {
+    WakePlan {
+        service: true,
+        wakelock_ms: Some(WAKELOCK_CAP_MS),
+        alarm_at_ms: Some(now + HEARTBEAT_MS),
+    }
+}
+
+/// Publishes an active wake, as the runtime's report of running work would.
+async fn set_active(app: &App) {
+    app.with_agent(async |a| a.debug_set_wake(ACTIVE))
+        .await
+        .unwrap();
+}
+
+async fn awake_notices(app: &App) -> usize {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|n| n.kind == NoticeKind::AwakePaused)
+        .count()
+}
+
+fn awake_paused(p: &RecordingPlatform) -> Vec<bool> {
+    p.awake_paused.lock().unwrap().clone()
+}
+
+/// Moves `clock` to `T0 + at` and waits for the tick's plan.
+async fn at(app: &App, clock: &ManualClock, at: u64, want: WakePlan) {
+    clock.set_ms(T0 + at);
+    last_plan_becomes(app, want).await;
+}
+
+#[tokio::test]
+async fn background_work_pauses_after_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    at(&app, &clock, 59 * MIN, awake_at(T0 + 59 * MIN)).await;
+    assert_eq!(awake_notices(&app).await, 0);
+    at(&app, &clock, AWAKE_CAP_MS + 1_000, WakePlan::OFF).await;
+    assert_eq!(awake_notices(&app).await, 1);
+    assert_eq!(awake_paused(&platform), vec![true]);
+    // A later tick or alarm does not resume while paused.
+    app.alarm();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    // Opening the app clears the pause, its notice and its notification, and resumes.
+    let calls = app.debug_resume_calls();
+    assert_eq!(within("open", app.app_opened()).await, AppStatus::Running);
+    assert_eq!(awake_paused(&platform), vec![true, false]);
+    assert_eq!(awake_notices(&app).await, 0);
+    within("resume after open", async {
+        while app.debug_resume_calls() == calls {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn attached_ui_is_not_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    app.set_ui_visible(true);
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    for m in [30, 61, 90, 120] {
+        at(&app, &clock, m * MIN, awake_at(T0 + m * MIN)).await;
+    }
+    assert_eq!(awake_notices(&app).await, 0);
+    assert!(awake_paused(&platform).is_empty());
+    // Leaving the app starts the window then, not when the work started.
+    app.set_ui_visible(false);
+    at(&app, &clock, 121 * MIN, awake_at(T0 + 121 * MIN)).await;
+    at(&app, &clock, 180 * MIN, awake_at(T0 + 180 * MIN)).await;
+    at(&app, &clock, 181 * MIN, WakePlan::OFF).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn keep_going_restarts_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    // The resume Keep going starts waits here, so the work stays active meanwhile.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let g = gate.clone();
+    app.with_agent(async |a| a.debug_hold_resume(Some(g)))
+        .await
+        .unwrap();
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    at(&app, &clock, AWAKE_CAP_MS, WakePlan::OFF).await;
+    assert_eq!(awake_paused(&platform), vec![true]);
+    clock.set_ms(T0 + 70 * MIN);
+    within("keep going", app.keep_going()).await;
+    assert_eq!(app.last_plan(), Some(awake_at(T0 + 70 * MIN)));
+    assert_eq!(awake_paused(&platform), vec![true, false]);
+    assert_eq!(awake_notices(&app).await, 0);
+    // A new 60-minute window from Keep going.
+    at(&app, &clock, 129 * MIN, awake_at(T0 + 129 * MIN)).await;
+    at(&app, &clock, 130 * MIN, WakePlan::OFF).await;
+    assert_eq!(awake_paused(&platform), vec![true, false, true]);
+    // Keep going without a pause changes nothing.
+    app.with_agent(async |a| a.debug_hold_resume(None))
+        .await
+        .unwrap();
+    gate.notify_one();
+    within("open", app.app_opened()).await;
+    within("keep going", app.keep_going()).await;
+    assert_eq!(awake_paused(&platform), vec![true, false, true, false]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_resumes_stop_renewing_the_wakelock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p, _clock) = manual_app(dir.path()).await;
+    app.set_ui_visible(true);
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    app.debug_fail_next_resumes(MAX_FAILED_RESUMES);
+    for n in 1..=MAX_FAILED_RESUMES {
+        let calls = app.debug_resume_calls();
+        app.alarm();
+        resume_settled_after(&app, calls).await;
+        if n < MAX_FAILED_RESUMES {
+            // The last wake (active) stays in place: the heartbeat resumes again.
+            assert_eq!(app.last_plan(), Some(awake_at(T0)), "after failure {n}");
+        }
+    }
+    let backoff = WakePlan {
+        service: false,
+        wakelock_ms: None,
+        alarm_at_ms: Some(T0 + 3_600_000),
+    };
+    last_plan_becomes(&app, backoff).await;
+    // A successful resume resets the count: the runtime's wake drives the plan again.
+    let calls = app.debug_resume_calls();
+    app.alarm();
+    resume_settled_after(&app, calls).await;
+    last_plan_becomes(&app, WakePlan::OFF).await;
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Waits until a resume started after `calls` resume calls has finished.
+async fn resume_settled_after(app: &App, calls: u32) {
+    within("resume", async {
+        while app.debug_resume_calls() == calls {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    resume_calls_settled(app).await;
+}
+
+/// Preflight P16: the pause is in memory only; a new process (a new `App`) starts unpaused,
+/// with a fresh window.
+#[tokio::test]
+async fn awake_pause_is_in_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p, clock) = manual_app(dir.path()).await;
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    at(&app, &clock, AWAKE_CAP_MS, WakePlan::OFF).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let (app, platform, _clock) = manual_app(dir.path()).await;
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    assert!(awake_paused(&platform).is_empty());
+    within("shutdown", app.shutdown()).await.unwrap();
 }

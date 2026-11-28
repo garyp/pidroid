@@ -273,6 +273,43 @@ pub extern "system" fn Java_app_pidroid_core_Native_appOpened<'caller>(
     })
 }
 
+/// `String keepGoing()`: the awake cap's **Keep going** action (its receiver checked the
+/// unlock). Spawns [`App::keep_going`] and returns the current status at once.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_keepGoing<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |_| {
+        Ok(with_core(|core| {
+            let app = core.app.clone();
+            core.rt.spawn(async move { app.keep_going().await });
+            status_json(&core.app, &core.app.status())
+        }))
+    })
+}
+
+/// `void uiVisible(boolean visible)`: the app process entered or left the foreground
+/// (`ProcessLifecycleOwner`); [`App::set_ui_visible`]. Returns at once; any thread but an
+/// upcall's.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_core_Native_uiVisible<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+    visible: ::jni::sys::jboolean,
+) {
+    crate::init_android_logging();
+    unowned_env
+        .with_env(|_| -> Result<(), ::jni::errors::Error> {
+            match CORE.get() {
+                Some(core) => core.app.set_ui_visible(visible),
+                None => log::warn!("uiVisible: the core is not initialized"),
+            }
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `void alarm()`: the heartbeat alarm fired. [`App::alarm`] spawns a resume (unless paused,
 /// or before `App::start`, which wakes the agent itself) and returns at once. Without a core
 /// nothing here could apply a plan, so `PlatformReceiver` never calls this then: it turns

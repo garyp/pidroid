@@ -68,16 +68,20 @@ pub enum NoticeKind {
     /// A conversation's run ended without an answer for crashes or a fault (`pi.live.runFailure`),
     /// and can be retried; one per failed run.
     RunFailed,
+    /// Background work stayed awake [`crate::waker::AWAKE_CAP_MS`] with no UI attached and was
+    /// paused; dismissed when the pause clears.
+    AwakePaused,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 6] = [
+    const ALL: [NoticeKind; 7] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
         Self::BudgetCap,
         Self::StorageTerminal,
         Self::RunFailed,
+        Self::AwakePaused,
     ];
 
     /// The stored name.
@@ -89,6 +93,7 @@ impl NoticeKind {
             Self::BudgetCap => "BudgetCap",
             Self::StorageTerminal => "StorageTerminal",
             Self::RunFailed => "RunFailed",
+            Self::AwakePaused => "AwakePaused",
         }
     }
 
