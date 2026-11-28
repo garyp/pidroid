@@ -825,6 +825,13 @@ void journeys() {
     await tap(tester, find.widgetWithText(TextButton, 'Save'));
     final garden = listRow('Garden plans');
     await waitFor(tester, garden, timeout: const Duration(seconds: 5));
+    // The dialog's exit transition first: a long press during it does not reach the row.
+    await waitUntil(
+      tester,
+      () => find.byType(AlertDialog).evaluate().isEmpty,
+      'the rename dialog closed',
+    );
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.longPress(garden.first);
     await tester.pump(const Duration(milliseconds: 500));
     await tap(tester, find.text('Pin'));

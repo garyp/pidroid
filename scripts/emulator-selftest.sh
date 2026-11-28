@@ -27,7 +27,7 @@
 # once, in order, through the runcloud CLI (`drive` below), and logs `DRIVE-OK <n>` or
 # `DRIVE-FAIL <n>: <why>`. Any DRIVE-FAIL fails the run. Commands: `home`, `back`, `launch`,
 # `terminate`, `shade` (opens the notification shade), `tap <label>` and `expect <label>` (the
-# first accessibility node whose label, value or hint is <label>, or starts with it for
+# accessibility node whose label, value or hint is <label> (any case), or starts with it for
 # `~<label>`, or has role <role> for `#<role>`, within 20 s; the last such node, which draws on
 # top), `tap? <label>` (the same, but nothing happens when none shows within 6 s), `type <text>`, `upload <file>` (a repository file into the gallery),
 # `open <url>` and `sleep <s>`.
@@ -139,17 +139,18 @@ launch() {
   exit 1
 }
 
-# The center of the first accessibility node matching $1 (see the header), as normalized "x y".
+# The center of the (last) accessibility node matching $1 (see the header), as normalized "x y".
 find_node() {
   "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
     const want = process.argv[1];
     const prefix = want.startsWith("~");
-    const label = prefix ? want.slice(1) : want;
+    // Case-insensitive: some apps show (and report) button text in capitals.
+    const label = (prefix ? want.slice(1) : want).toLowerCase();
     let tree;
     try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
     const { width, height } = tree.screen;
     const texts = n => [n.label, n.value, n.native?.contentDescription, n.native?.hint, n.native?.text]
-      .filter(t => typeof t === "string").map(t => t.trim());
+      .filter(t => typeof t === "string").map(t => t.trim().toLowerCase());
     const hit = t => (prefix ? t.startsWith(label) : t === label);
     // `#<role>`: a node of that role (say `#text-field`).
     const match = n => (want.startsWith("#") ? n.role === want.slice(1) : texts(n).some(hit));
@@ -195,9 +196,9 @@ drive() {
       launch) launch ;;
       terminate) "$RC" android terminate-app "$EMU" "$PACKAGE" >&2 ;;
       shade)
-        "$RC" android swipe "$EMU" 0.5 0.003 0.5 0.6 >/dev/null
-        sleep 1
-        "$RC" android swipe "$EMU" 0.5 0.1 0.5 0.8 >/dev/null ;;
+        # One swipe from the top edge: the notifications (a second one would open the full
+        # Quick Settings over them).
+        "$RC" android swipe "$EMU" 0.5 0.003 0.5 0.6 >/dev/null ;;
       tap|expect)
         if ! xy="$(wait_node "$arg")"; then
           echo "DRIVE-FAIL $n: no node \"$arg\" within 20 s" | tee -a "$DRIVE_LOG" >&2
@@ -282,6 +283,7 @@ FILTER='
              ["AndroidRuntime", "HeifDecoderImpl", "ImageDecoder", "AvifDecoder", "CrabbyAvif"].includes(tag)) console.log("CONVERT-PROC " + (tag ? tag + ": " : "") + text.trim());
   }'
 PRINTED=0
+FOLLOWS=0
 STREAM_ENDED=
 while :; do
   node -e "$FILTER" "$RAW" >"$LOG"
@@ -305,6 +307,17 @@ while :; do
     exit 1
   fi
   if ! kill -0 "$LOGS_PID" 2>/dev/null; then
+    # The follower can end while the session goes on (seen: "terminated" mid-run): follow
+    # again, unless the session itself ended.
+    if [ "$FOLLOWS" -lt 5 ] && ! "$RC" android get "$EMU" --json | node -e '
+        const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        process.exit(j.releasedAt ? 0 : 1);'; then
+      FOLLOWS=$((FOLLOWS + 1))
+      echo "the log stream ended; following again ($FOLLOWS)" >&2
+      "$RC" android logs "$EMU" -f --json >>"$RAW" 2>&1 &
+      LOGS_PID=$!
+      continue
+    fi
     STREAM_ENDED=1
     break
   fi
