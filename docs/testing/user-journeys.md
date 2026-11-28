@@ -187,6 +187,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   returns from a conversation to the list, not out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
+- **Open question (test only):** in `ui:conversations_manage`, after **Pin** and **Rename** in
+  the list, a tap on that row in the same list did not open it (the core's `open_conversation`
+  answered at once when called directly, and a fresh list opens it); by hand on the emulator the
+  same steps open it. The test opens the conversation from a fresh list; the cause is not found.
 
 ### J15. A failed run, then Retry
 
@@ -272,6 +276,16 @@ native suites). After: the test that walks the journey now. `ui:` is a test in
 | J18 Export and restore | partly: `all/restore` `export_inspect_restore` (core and the restore screen with a debug passphrase; no Backup page or pickers) | `ui:export_restore` (and `all/restore`) |
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |
 | J20 User Stop | not (`--after-terminate` only records the exit reason) | `all/lifecycle` `user_stop_pauses` |
+
+### Run notes
+
+- Taps go to accessibility nodes the driver finds by label. Two run.cloud quirks are handled in
+  the script: a dialog window reports its own size as the screen (taps are normalized to the
+  display size read at launch), and the native restore screen reports bounds under its action
+  bar (it is driven by keyboard focus, `focus`/`key`, instead of taps).
+- A drive that waits while the app is in the background can meet Android's cached-app freezer
+  (`ActivityManager: freezing … app.pidroid.debug`); an approval notification was once missing
+  from the shade that way. A rerun passed.
 
 ### Not automated on run.cloud (owner's Pixel checklist, `ui/android/README.md`)
 

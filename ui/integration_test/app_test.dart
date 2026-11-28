@@ -915,11 +915,11 @@ void journeys() {
       throw StateError('the pinned conversation is not first');
     }
     final count = rows.evaluate().length;
-    // Open it from a fresh list (see the user-journeys doc, J14: in this test, taps on a row
-    // in the same list after its Pin and Rename do not open it): its new title in the app
-    // bar, its own entries.
-    await startApp(tester);
-    await tap(tester, find.text('Chat'));
+    // Open it from a new list (see the user-journeys doc, J14: in this test, taps on a row in
+    // the same list after its Pin and Rename do not open it): its new title in the app bar,
+    // its own entries.
+    // (A new list: into another conversation and back.)
+    await tap(tester, listRow('pidroid-tool-write please'));
     await tap(tester, find.byType(BackButton));
     await waitFor(tester, find.byType(SearchBar));
     await tap(tester, garden);
@@ -1338,8 +1338,7 @@ void journeys() {
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
       'sleep 3 ; tap Show roots ; tap PiDroid test docs ; tap pidroid-backup.age ; sleep 3 ; '
-      'focus #text-field ; type $_backupPass ; focus Check backup ; key enter ; sleep 6 ; '
-      'focus Replace all data ; key enter',
+      'passphrase $_backupPass ; focus Replace all data ; key enter',
     );
     await tap(tester, find.text('Backup'));
     await tester.pump(const Duration(milliseconds: 400));
