@@ -80,6 +80,33 @@ test("shapes_user_assistant_tool", () => {
   assert.deepEqual(shapeEntries([user("u", "plain")]), [{ id: "u", role: "user", text: "plain" }]);
 });
 
+/** Stored image references (`image-budget`) never show: dropped from user input, `[image]` in tool results. */
+test("image_references_hidden", () => {
+  const userInput = {
+    id: "u1",
+    conversationId: "c",
+    kind: "pidroid.user-input",
+    data: { attachments: ["/inbox/attachments/s/p.jpg"] },
+    model: [
+      {
+        role: "user",
+        timestamp: 1,
+        content: [
+          { type: "text", text: "look\nAttached image: /inbox/attachments/s/p.jpg (3 bytes)" },
+          { type: "text", text: "[PiDroid image: /inbox/attachments/s/p.jpg]" },
+        ],
+      },
+    ],
+  };
+  const tool = toolResult("t1", [
+    { type: "text", text: "Read image" },
+    { type: "text", text: "[PiDroid image: tool:abc:0:toolu_1]" },
+  ]);
+  const [u, t] = shapeEntries([userInput, tool]);
+  assert.equal(u.text, "look\nAttached image: /inbox/attachments/s/p.jpg (3 bytes)");
+  assert.equal(t.text, "Read image[image]");
+});
+
 test("aborted_and_error_assistant", () => {
   const [aborted, failed] = shapeEntries([
     assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),

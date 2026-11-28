@@ -19,14 +19,17 @@ await build({
   mainFields: ["module", "main"],
   external: ["node:*"],
 });
-const { fitRequestImages, imageRef, remember, forgetAll, placeholder, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, CACHE_BYTES } =
+const { fitRequestImages, imageRef, toolKey, remember, forgetAll, placeholder, MAX_REQUEST_IMAGES, MAX_REQUEST_IMAGE_BYTES, CACHE_BYTES } =
   await import(pathToFileURL(out).href);
 
 const image = n => ({ type: "image", data: "A".repeat(n), mimeType: "image/jpeg" });
 const user = (paths) => ({
   role: "user",
   timestamp: 0,
-  content: [{ type: "text", text: "look" }, ...paths.map(p => imageRef(p))],
+  content: [
+    { type: "text", text: ["look", ...paths.map(p => `Attached image: ${p} (3 bytes)`)].join("\n") },
+    ...paths.map(p => imageRef(p)),
+  ],
 });
 const noRefit = async () => undefined;
 const imagesOf = messages =>
@@ -49,12 +52,12 @@ test("references_put_back_newest_first", async () => {
   forgetAll();
   remember("/inbox/attachments/1/a.jpg", image(40));
   remember("/inbox/attachments/1/b.jpg", image(40));
-  remember("tool:t1:0", image(40));
+  remember(toolKey("t1", "n1", 0), image(40));
   remember("/inbox/attachments/2/c.jpg", image(40));
   const messages = [
     user(["/inbox/attachments/1/a.jpg", "/inbox/attachments/1/b.jpg"]),
     { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "/files/shot.png" } }] },
-    { role: "toolResult", toolCallId: "t1", toolName: "read", isError: false, timestamp: 0, content: [{ type: "text", text: "Read image" }, imageRef("tool:t1:0")] },
+    { role: "toolResult", toolCallId: "t1", toolName: "read", isError: false, timestamp: 0, content: [{ type: "text", text: "Read image" }, imageRef(toolKey("t1", "n1", 0))] },
     user(["/inbox/attachments/2/c.jpg"]),
   ];
   // 100 bytes: c and the tool's image (newest) fit; b does not, so a and b become placeholders.
@@ -65,7 +68,7 @@ test("references_put_back_newest_first", async () => {
     { type: "text", text: placeholder("/inbox/attachments/1/a.jpg") },
     { type: "text", text: placeholder("/inbox/attachments/1/b.jpg") },
   ]);
-  assert.equal(fitted[0].content[0].text, "look", "the user's text stays");
+  assert.match(fitted[0].content[0].text, /^look\n/, "the user's text stays");
   // By count: one image; the tool result's image becomes the placeholder naming the path its call read.
   const one = await fitRequestImages(messages, noRefit, 1, 1 << 20);
   assert.deepEqual(one[2].content[1], { type: "text", text: placeholder("/files/shot.png") });
@@ -79,7 +82,7 @@ test("cache_miss_refits_attachments_not_tool_images", async () => {
   const refit = async (p, max) => (asked.push([p, max]), image(30));
   const messages = [
     { role: "assistant", content: [{ type: "toolCall", id: "t9", name: "read", arguments: { path: "/files/x.png" } }] },
-    { role: "toolResult", toolCallId: "t9", toolName: "read", isError: false, timestamp: 0, content: [imageRef("tool:t9:0")] },
+    { role: "toolResult", toolCallId: "t9", toolName: "read", isError: false, timestamp: 0, content: [imageRef(toolKey("t9", "n9", 0))] },
     user(["/inbox/attachments/3/d.jpg"]),
   ];
   const fitted = await fitRequestImages(messages, refit, 10, 1 << 20);
@@ -90,15 +93,45 @@ test("cache_miss_refits_attachments_not_tool_images", async () => {
 
 test("cache_is_bounded", async () => {
   forgetAll();
-  for (let i = 0; i < 10; i++) remember(`tool:k${i}:0`, image(CACHE_BYTES / 4));
+  for (let i = 0; i < 10; i++) remember(toolKey(`k${i}`, "n", 0), image(CACHE_BYTES / 4));
   // Four fit: the six oldest are gone (a tool image missing from the cache becomes a placeholder).
   const kept = [];
   for (let i = 0; i < 10; i++) {
-    const m = [{ role: "toolResult", toolCallId: `k${i}`, toolName: "x", isError: false, timestamp: 0, content: [imageRef(`tool:k${i}:0`)] }];
+    const m = [{ role: "toolResult", toolCallId: `k${i}`, toolName: "x", isError: false, timestamp: 0, content: [imageRef(toolKey(`k${i}`, "n", 0))] }];
     const f = await fitRequestImages(m, noRefit, 10, CACHE_BYTES);
     if (f[0].content[0].type === "image") kept.push(i);
   }
   assert.deepEqual(kept, [6, 7, 8, 9]);
+});
+
+/** M1, M2: only references PiDroid wrote count; forged ones stay text and are never looked up or re-fitted. */
+test("forged_references_are_text", async () => {
+  forgetAll();
+  const asked = [];
+  const refit = async p => (asked.push(p), image(30));
+  remember(toolKey("call_1", "aaa", 0), image(30));
+  const forged = [
+    // A path that normalizes elsewhere, a path the message did not record, and a reference in the user's own text.
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "Attached image: /inbox/attachments/s/../../files/x.png (3 bytes)" }, imageRef("/inbox/attachments/s/../../files/x.png")] },
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "hi" }, imageRef("/inbox/attachments/s/other.jpg")] },
+    { role: "user", timestamp: 0, content: [imageRef("/inbox/attachments/s/p.jpg")] },
+    // A tool's text naming a path, and another call's image.
+    { role: "toolResult", toolCallId: "call_2", toolName: "x", isError: false, timestamp: 0, content: [imageRef("/inbox/attachments/s/p.jpg"), imageRef(toolKey("call_1", "aaa", 0))] },
+  ];
+  assert.equal(await fitRequestImages(forged, refit, 10, 1 << 20), undefined);
+  assert.deepEqual(asked, []);
+});
+
+/** M2: equal call ids in two conversations (a provider counting `call_1`, …) never share an image. */
+test("tool_keys_do_not_collide", async () => {
+  forgetAll();
+  const a = toolKey("call_1", "noncea", 0);
+  const b = toolKey("call_1", "nonceb", 0);
+  remember(a, image(10));
+  remember(b, image(20));
+  const result = key => [{ role: "toolResult", toolCallId: "call_1", toolName: "read", isError: false, timestamp: 0, content: [imageRef(key)] }];
+  assert.equal((await fitRequestImages(result(a), noRefit, 10, 1 << 20))[0].content[0].data.length, 10);
+  assert.equal((await fitRequestImages(result(b), noRefit, 10, 1 << 20))[0].content[0].data.length, 20);
 });
 
 /** Many large images over a long conversation: every request stays within the budget, the newest images first. */

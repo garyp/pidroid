@@ -7,7 +7,7 @@
 // the 256 MiB heap at turn 26, and the runtime could not even restart on it. Upstream has no option to keep stored
 // images out of the entries, so ours are never stored: an attachment's image block, and every tool result's image
 // (an `afterTool` hook installed right after `fit-images`, so it sees fitted images), is replaced by a reference text
-// block (`[PiDroid image: <key>]`, the key an attachment's VFS path or `tool:<call id>:<n>`), and the fitted image is
+// block (`[PiDroid image: <key>]`, the key an attachment's VFS path or `tool:<nonce>:<n>:<call id>`), and the fitted image is
 // kept in a small in-memory cache ([CACHE_BYTES]). A stored conversation then holds only text.
 //
 // **Sent within a budget.** A `beforeRequest` hook (pi-durable 1.6.1 `GenerationHooks.beforeRequest`: "Before every
@@ -47,8 +47,8 @@ export function imageRef(key: string): TextContent {
   return { type: "text", text: `${REF_PREFIX}${key}]` };
 }
 
-/** The key of a reference block, if `b` is one. */
-function refKey(b: { type: string; text?: string }): string | undefined {
+/** The key of a reference block, if `b` is one (the feed shows none of them). */
+export function refKey(b: { type: string; text?: string }): string | undefined {
   return b.type === "text" && b.text?.startsWith(REF_PREFIX) && b.text.endsWith("]")
     ? b.text.slice(REF_PREFIX.length, -1)
     : undefined;
@@ -59,6 +59,35 @@ export function placeholder(path: string | undefined): string {
   return path === undefined
     ? "[An earlier image was left out of this request to keep it within the size limits.]"
     : `[An earlier image was left out of this request to keep it within the size limits: ${path}. Read the file to see it again.]`;
+}
+
+/** An attachment reference's key: a path of the shape Rust's `check_attachments` enforces, nothing to normalize. */
+const ATTACHMENT_KEY = /^\/inbox\/attachments\/[^/\0\\]+\/[^/\0\\]+$/;
+
+/** Whether `key` is an attachment path the user message `m` recorded (its `Attached image: <path> (` lines). */
+function attachmentKey(key: string, recorded: string): boolean {
+  const segs = key.split("/");
+  return (
+    ATTACHMENT_KEY.test(key) &&
+    segs.every(s => s !== "." && s !== "..") &&
+    recorded.split("\n").some(line => line.startsWith(`Attached image: ${key} (`))
+  );
+}
+
+/** A tool image's key: its call id (checked against the result it is on), a nonce, and its index. */
+export function toolKey(callId: string, nonce: string, n: number): string {
+  return `tool:${nonce}:${n}:${callId}`;
+}
+
+/** The call id a tool key names, if `key` is one. */
+function toolKeyCall(key: string): string | undefined {
+  const m = /^tool:[0-9a-z]+:\d+:(.+)$/.exec(key);
+  return m?.[1];
+}
+
+/** A nonce per tool result, so equal call ids (in two conversations, or from a provider's counter) never collide. */
+function nonce(): string {
+  return `${Date.now().toString(36)}${Math.floor(Math.random() * 2 ** 48).toString(36)}`;
 }
 
 const cache = new Map<string, ImageContent>();
@@ -114,17 +143,26 @@ export async function fitRequestImages(
     const m = out[i]!;
     if ((m.role !== "user" && m.role !== "toolResult") || typeof m.content === "string") continue;
     const content = m.content as readonly (TextContent | ImageContent)[];
-    if (!content.some(b => b.type === "image" || refKey(b) !== undefined)) continue;
+    // A reference counts only where PiDroid writes them: a path the user message recorded (never its first block,
+    // the user's own text), or a tool key naming this very tool result's call (M1, M2). Anything else is text.
+    const recorded = m.role === "user" && content[0]?.type === "text" ? content[0].text : "";
+    const validKey = (b: TextContent | ImageContent, j: number): string | undefined => {
+      const k = refKey(b);
+      if (k === undefined) return undefined;
+      if (m.role === "user") return j > 0 && attachmentKey(k, recorded) ? k : undefined;
+      return toolKeyCall(k) === m.toolCallId ? k : undefined;
+    };
+    if (!content.some((b, j) => b.type === "image" || validKey(b, j) !== undefined)) continue;
     const kept = [...content];
     for (let j = content.length - 1; j >= 0; j--) {
       const b = content[j]!;
-      const key = refKey(b);
+      const key = validKey(b, j);
       if (b.type !== "image" && key === undefined) continue;
-      const path = key?.startsWith("/") ? key : m.role === "toolResult" ? callPaths.get(m.toolCallId) : undefined;
+      const path = m.role === "user" ? key : callPaths.get(m.toolCallId);
       let image: ImageContent | undefined = b.type === "image" ? b : undefined;
       if (key !== undefined && !full) {
         image = cache.get(key);
-        if (image === undefined && key.startsWith("/") && count < maxImages && maxBytes - bytes >= MIN_REFIT_BYTES) {
+        if (image === undefined && m.role === "user" && count < maxImages && maxBytes - bytes >= MIN_REFIT_BYTES) {
           image = await refit(key, maxBytes - bytes);
         }
         if (image !== undefined) remember(key, image);
@@ -159,9 +197,10 @@ export function createImageBudget(refit: Refit) {
           // Nested calls' results go to the program that made the call, not the model (as `fit-images`).
           if (call.parent !== undefined || !result.output?.some(b => b.type === "image")) return undefined;
           let n = 0;
+          const once = nonce();
           const output = result.output.map(b => {
             if (b.type !== "image") return b;
-            const key = `tool:${call.id}:${n++}`;
+            const key = toolKey(call.id, once, n++);
             remember(key, b);
             return imageRef(key);
           });

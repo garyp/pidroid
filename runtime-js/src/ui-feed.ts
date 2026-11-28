@@ -3,6 +3,7 @@
 // conversation (plan 1d Task 10). Rust caps, merges and assembles
 // it; it is the authority for every cap. The caps are applied here too (ruling R1), before anything is serialized, so a
 // megabyte tool output is not stringified again on every push.
+import { refKey } from "./image-budget.ts";
 import type { Conversation, ConversationView, ConversationWatch, ConversationWindow, Cursor, EntryId, EntryRecord, LiveState } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
@@ -142,10 +143,16 @@ export function utf8Length(s: string): number {
 
 type Block = { type: string; text?: string };
 
-/** The joined text blocks of `content`; an image block becomes `[image]` when `images`, other blocks are dropped. */
+/**
+ * The joined text blocks of `content`; an image block, or a stored image reference (`image-budget`), becomes `[image]`
+ * when `images`, else is dropped; other blocks are dropped.
+ */
 function joinText(content: string | readonly Block[], images: boolean): string {
   if (typeof content === "string") return content;
-  return content.map(b => (b.type === "text" ? (b.text ?? "") : images && b.type === "image" ? "[image]" : "")).join("");
+  const image = images ? "[image]" : "";
+  return content
+    .map(b => (b.type === "image" || refKey(b) !== undefined ? image : b.type === "text" ? (b.text ?? "") : ""))
+    .join("");
 }
 
 function shapeEntry(e: EntryRecord): FeedEntry | undefined {
