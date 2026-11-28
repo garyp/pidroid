@@ -187,13 +187,16 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   returns from a conversation to the list, not out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
-- **Open question (fails in the test):** in `ui:conversations_manage`, after **Pin** and
-  **Rename** from the list's long-press sheet, taps on rows of that same list (the renamed row,
-  then another row) no longer open a conversation, also a tap through the device's screen
-  (`DRIVE tap`) in one run; the core's `open_conversation` answers at once when called directly,
-  and a list built anew (after a conversation was opened and left) opens rows normally. By hand
-  on the emulator the same steps (long press, Pin, Rename, tap) open the conversation. Root cause
-  not found; the test fails at that step (search typing and filtering passed in earlier runs).
+- **Resolved (a test-binding artifact, not an app bug):** in `ui:conversations_manage`, after
+  **Pin** and **Rename** from the list's long-press sheet, taps on the pressed row did nothing.
+  The sheet opens while the test's finger is still down, and the `Navigator` cancels active
+  pointers on a push; under the live test binding that synthesized `PointerCancelEvent` counts
+  as a device event, which by default is dropped after it has used up the pointer's hit test,
+  so the recognizers never see it and the test's own pointer-up is dropped too. The row's tap
+  and long-press recognizers then stay on that dead pointer. On a real device the cancel
+  reaches them, so the app works by hand. The suite now propagates device events
+  (`ui/integration_test/live_binding.dart`), which also lets `DRIVE tap` reach the app;
+  regression test `ui/test/conversation_list_live_test.dart`.
 
 ### J15. A failed run, then Retry
 

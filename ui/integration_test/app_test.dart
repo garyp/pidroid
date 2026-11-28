@@ -42,6 +42,8 @@ import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 
+import 'live_binding.dart';
+
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
@@ -460,6 +462,7 @@ Future<void> back(WidgetTester tester) async {
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  configureLiveBinding(binding);
   // Opens libpidroid_core.so, which the process already loaded (the JNI init installed the App).
   setUpAll(() async {
     await RustLib.init();
@@ -915,13 +918,8 @@ void journeys() {
       throw StateError('the pinned conversation is not first');
     }
     final count = rows.evaluate().length;
-    // Open it from a new list (see the user-journeys doc, J14: in this test, taps on a row in
-    // the same list after its Pin and Rename do not open it): its new title in the app bar,
+    // Open it from the same list (J14; see live_binding.dart): its new title in the app bar,
     // its own entries.
-    // (A new list: into another conversation and back.)
-    await tap(tester, listRow('pidroid-tool-write please'));
-    await tap(tester, find.byType(BackButton));
-    await waitFor(tester, find.byType(SearchBar));
     await tap(tester, garden);
     await waitFor(
       tester,
