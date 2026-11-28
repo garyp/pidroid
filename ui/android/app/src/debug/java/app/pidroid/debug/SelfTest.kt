@@ -707,6 +707,7 @@ object SelfTest {
     private fun userStopPauses(ctx: Ctx) {
         storeTestKey()
         val before = transcript().size
+        val requests = mock().requests.get()
         try {
             mock().stallArmed.set(true)
             thread(name = "selftest-stopped-turn") {
@@ -716,7 +717,9 @@ object SelfTest {
                     Log.w(TAG, "the turn to be stopped ended: $e")
                 }
             }
-            waitFor(5_000, "the stalled turn's request") { mock().requests.get() > 0 && AgentService.running }
+            // (In `all` this runs in the process the alarm started, in the background, where the
+            // service may not start: only the model request is waited for.)
+            waitFor(10_000, "the stalled turn's request") { mock().requests.get() > requests }
             writePending(ctx, "user_stop_pauses") { put("before", before) }
             // The driver's commands (see scripts/emulator-selftest.sh): a Stop, then a start
             // that is not an app open.

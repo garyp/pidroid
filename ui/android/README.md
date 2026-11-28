@@ -483,7 +483,12 @@ screen (a process killed under a visible activity is relaunched at once, start r
 alarm starts the next process (start reason `ALARM`, asserted), which resumes the turn. The mock
 stalls the resumed turn too, so the continuation checks the service, the wakelock and a future
 alarm while it runs (the start cancelled or stopped nothing), then that the transcript gained
-exactly the stalled message and `Hello there.` within 90 s of the kill.
+exactly the stalled message and `Hello there.` within 90 s of the kill. Last,
+`user_stop_pauses` (the user Stop journey): during a stalled turn it asks the run's driver
+(`DRIVE`, below) to force-stop the app (`terminate-app`, recorded as `REASON_USER_REQUESTED`) and
+then to open `pidroid-debug://resume`, which starts the process without opening the app; the
+continuation checks that start is paused (status `paused`, no model request, no service, no
+alarm) for 8 s, then opens `MainActivity`, and the stopped turn is answered.
 
 Suite `saf` runs against the debug-only `TestDocumentsProvider` (authority
 `app.pidroid.debug.testdocs`, over `filesDir/testdocs`; the app reaches its own tree without a
@@ -538,6 +543,24 @@ the list has two rows; the first conversation still shows its own entries and no
 turn whose last message is a user message holding `pidroid-tool-write`, `pidroid-render-ui` or
 `pidroid-grep` (and no `tool_result`) with that tool call (`MockServer`). Text is set through
 each field's controller: the binding registers no test text input.
+
+After those, the user journeys (`docs/testing/user-journeys.md`, which maps each journey to its
+test): `instructions_reach_model`, `approval_deny_inline`, `approval_always_and_revoke`,
+`files_search`, `web_fetch_html`, `failed_run_retry`, `conversations_manage`,
+`approval_from_notification`, `notify_opens_conversation`, `share_text`, `surface_link`,
+`shared_folder`, `attachments_pick_and_send`, `budget_counts_requests` and `export_restore`. The
+mock adds the journey markers (`pidroid-call:<tool> <json>`, whose answer echoes the tool's
+result; `pidroid-probe:`, `pidroid-attach-echo`, `pidroid-fail-runs:`) and serves the test web
+pages under `/page/`, which the debug core reaches as `http://page.test`. What only the device's
+own UI can do (the system photo, document, folder and save pickers, the notification shade,
+Home, Back, the keyboard, the native restore screen) a test asks of the run's driver: it logs
+`DRIVE <n> <commands>` and `scripts/emulator-selftest.sh` carries them out with the runcloud CLI
+(`press-button`, `swipe`, `tap` on an accessibility node found by its label, `type-text`,
+`upload-media`, `launch-app`, `terminate-app`, `open-url`), logging `DRIVE-OK <n>` or
+`DRIVE-FAIL <n>` (which fails the run). `export_restore` ends its process (the restore relaunches
+the app): it writes `filesDir/selftest/ui-pending.json`, and the next start runs only its
+continuation. The debug channel `app.pidroid.debug/test` (`DebugHooks.configureEngine`) copies a
+debug asset (the HEIC photo) into the documents provider's tree.
 
 Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
 op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own

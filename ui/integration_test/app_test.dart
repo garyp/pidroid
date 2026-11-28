@@ -26,6 +26,7 @@ import 'dart:io';
 // Flutter 3.47 deprecated this library; see lib/shell.dart.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
@@ -239,11 +240,24 @@ Future<void> longPressFor(
       await waitFor(tester, shows, timeout: const Duration(seconds: 3));
       return;
     } on TimeoutException {
-      final texts = [
+      final all = [
         for (final e in find.byType(Text).evaluate())
           (e.widget as Text).data ?? '',
-      ].where((t) => t.isNotEmpty).take(30).join(' | ');
-      _log('INFO long press $i on $target showed no $shows; showing: $texts');
+      ].where((t) => t.isNotEmpty).toList();
+      // The newest routes (a sheet, a dialog) come last.
+      final texts = all.skip(all.length > 40 ? all.length - 40 : 0).join(' | ');
+      final at = tester.getCenter(target.first);
+      final hits = HitTestResult();
+      WidgetsBinding.instance.hitTestInView(hits, at, tester.view.viewId);
+      final top = hits.path
+          .take(6)
+          .map((e) => e.target.runtimeType)
+          .join(' < ');
+      _log(
+        'INFO long press $i at $at (${target.evaluate().length} matches; hit $top) '
+                'showed nothing new; showing: $texts'
+            .replaceAll(RegExp(r'\s+'), ' '),
+      );
       if (i == 3) rethrow;
     }
   }
@@ -344,6 +358,16 @@ Future<void> tap(WidgetTester tester, Finder finder) async {
   await tester.pump();
   await tester.tap(finder.first);
   await tester.pump();
+}
+
+/// Taps [finder], which opens another app's screen (a system picker): no frame after the tap,
+/// since none comes once that screen is in front (a pump would wait for ever); the caller
+/// waits with [awayAndBack].
+Future<void> tapAway(WidgetTester tester, Finder finder) async {
+  await waitFor(tester, finder, timeout: const Duration(seconds: 5));
+  await tester.ensureVisible(finder.first);
+  await tester.pump();
+  await tester.tap(finder.first);
 }
 
 /// Opens a Settings section from the Settings tab.
@@ -1093,7 +1117,7 @@ void journeys() {
     drive(
       'tap Show roots ; tap PiDroid test docs ; tap USE THIS FOLDER ; tap ALLOW',
     );
-    await tap(tester, find.text('Add folder'));
+    await tapAway(tester, find.text('Add folder'));
     await awayAndBack(tester, away);
     await waitFor(tester, find.text('/shared/testdocs'));
     await back(tester);
@@ -1161,7 +1185,7 @@ void journeys() {
       await tester.pump(const Duration(milliseconds: 300));
       final away = _lifecycle.away;
       drive(commands);
-      await tap(tester, find.text(menu));
+      await tapAway(tester, find.text(menu));
       await awayAndBack(tester, away);
       await waitUntil(
         tester,
@@ -1238,7 +1262,7 @@ void journeys() {
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
     drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; tap SAVE');
-    await tap(tester, find.text('Export…'));
+    await tapAway(tester, find.text('Export…'));
     await awayAndBack(tester, away);
     final fields = find.descendant(
       of: find.byType(AlertDialog),
@@ -1277,7 +1301,7 @@ void journeys() {
     await tap(tester, find.text('Backup'));
     await tester.pump(const Duration(milliseconds: 400));
     await tap(tester, find.text('Restore…'));
-    await tap(tester, find.widgetWithText(FilledButton, 'Restore'));
+    await tapAway(tester, find.widgetWithText(FilledButton, 'Restore'));
     // The restore ends this process; the next start runs the continuation.
     await waitOffscreen(
       () => false,
