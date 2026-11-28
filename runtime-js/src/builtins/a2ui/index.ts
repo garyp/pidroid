@@ -82,7 +82,7 @@ export const MAX_ERROR_TURNS = 2;
 export type UiTurn = {
   content: string;
   entry: { kind: typeof UI_ACTION_KIND; data: { surfaceKey: string; name: string; userMessage?: string } }
-    | { kind: typeof UI_ERROR_KIND; data: { surfaceKey: string; code: string; renderCallId: string } };
+    | { kind: typeof UI_ERROR_KIND; data: { surfaceKey: string; code: string; renderId: string } };
 };
 
 /**
@@ -103,7 +103,7 @@ let catalog: ReturnType<typeof runtimeCatalog>["transformedCatalog"] | undefined
  * `rendererFunctionResponse` (PiDroid calls no renderer functions). One processor per message, as upstream's README
  * allows ("build one per agent, or one per request"): it keeps no state.
  */
-export async function uiTurn(surfaceKey: string, message: unknown, renderCallId = ""): Promise<UiTurn | undefined> {
+export async function uiTurn(surfaceKey: string, message: unknown, renderId = ""): Promise<UiTurn | undefined> {
   catalog ??= runtimeCatalog().transformedCatalog;
   let turn: UiTurn | undefined;
   const processor = new RendererToAgentMessageProcessor({
@@ -121,7 +121,7 @@ export async function uiTurn(surfaceKey: string, message: unknown, renderCallId 
     onError: m => {
       turn = {
         content: framed("ui_error", m),
-        entry: { kind: UI_ERROR_KIND, data: { surfaceKey, code: m.error.code, renderCallId } },
+        entry: { kind: UI_ERROR_KIND, data: { surfaceKey, code: m.error.code, renderId } },
       };
     },
   });
@@ -137,26 +137,27 @@ export async function uiTurn(surfaceKey: string, message: unknown, renderCallId 
 export type UserSideInput = { kind: string; data?: unknown };
 
 /**
- * Whether error turn `error` (from surface `surfaceKey` as `render_ui` call `renderCallId` drew it) may follow
- * `inputs`: the conversation's newest user-side inputs, oldest first, queued ones last. `latestRender` is the newest
- * successful `render_ui` call that drew `surfaceKey` among the entries read (`undefined`: none there).
+ * Whether error turn `error` (from surface `surfaceKey` as render `renderId` drew it: the entry id of that `render_ui`
+ * result, since call ids can repeat or be empty) may follow `inputs`: the conversation's newest user-side inputs, oldest
+ * first, queued ones last. `latestRender` is the newest successful `render_ui` result that drew `surfaceKey` among the
+ * entries read (`undefined`: none there).
  *
  * - Only the newest render reports: an error from an older render, or one older than the entries read, is stale.
  * - Each render reports once (upstream `chat_session.dart` `_reported`, cleared each turn: here, each redraw is a new
- *   call): a surface mounted again (the conversation reopened, the app restarted) does not report again, and the
- *   model's redraw, a new call, may.
+ *   result): a surface mounted again (the conversation reopened, the app restarted) does not report again, and the
+ *   model's redraw, a new result, may.
  * - Not when the last `MAX_ERROR_TURNS` inputs are all error turns (upstream `maxErrorTurns`), so a surface that keeps
  *   failing cannot keep the model busy; the user's next turn or action resets it.
  */
 export function errorTurnAllowed(
   inputs: readonly UserSideInput[],
   latestRender: string | undefined,
-  error: { surfaceKey: string; renderCallId: string },
+  error: { surfaceKey: string; renderId: string },
 ): boolean {
-  if (latestRender === undefined || latestRender !== error.renderCallId) return false;
+  if (latestRender === undefined || latestRender !== error.renderId) return false;
   const reported = inputs.some(it => {
-    const d = it.data as { surfaceKey?: unknown; renderCallId?: unknown } | null | undefined;
-    return it.kind === UI_ERROR_KIND && d?.surfaceKey === error.surfaceKey && d?.renderCallId === error.renderCallId;
+    const d = it.data as { surfaceKey?: unknown; renderId?: unknown } | null | undefined;
+    return it.kind === UI_ERROR_KIND && d?.surfaceKey === error.surfaceKey && d?.renderId === error.renderId;
   });
   if (reported) return false;
   const last = inputs.slice(-MAX_ERROR_TURNS);
@@ -164,15 +165,15 @@ export function errorTurnAllowed(
 }
 
 /**
- * The call id of the newest successful `render_ui` result among `entries` (newest first) whose `surfaceIds` include
- * `surfaceKey`, or `undefined`.
+ * The entry id (as a string, as Rust's `UiToolCall.result_id` gives it) of the newest successful `render_ui` result
+ * among `entries` (newest first) whose `surfaceIds` include `surfaceKey`, or `undefined`.
  */
 export function latestRenderOf(entries: readonly EntryRecord[], surfaceKey: string): string | undefined {
   for (const e of entries) {
     const m = e.model?.[0];
     if (e.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "render_ui" || m.isError) continue;
     const ids = (m.details as { surfaceIds?: unknown } | undefined)?.surfaceIds;
-    if (Array.isArray(ids) && ids.includes(surfaceKey)) return m.toolCallId;
+    if (Array.isArray(ids) && ids.includes(surfaceKey)) return String(e.id);
   }
   return undefined;
 }

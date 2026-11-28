@@ -440,7 +440,7 @@ let uiAdmissions: Promise<unknown> = Promise.resolve();
 
 /**
  * Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`, checked by Rust) from surface
- * `surfaceKey` (an error: as `render_ui` call `renderCallId` drew it) to listed conversation `conversationId`
+ * `surfaceKey` (an error: as render `renderId`, a `render_ui` result's entry id, drew it) to listed conversation `conversationId`
  * (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
  * as data), queued as a follow-up while a run works (pi-durable README "Busy Conversations"), idempotent per
  * `requestId`; waits like `submit`. `dropped`: no turn, for a message the processor refuses or answers itself, and
@@ -451,12 +451,12 @@ export async function submitUiMessage(
   surfaceKey: string,
   message: unknown,
   requestId: string,
-  renderCallId?: string | null,
+  renderId?: string | null,
 ): Promise<SubmitOutcome | Dropped> {
   const { harness } = booted();
   if (typeof surfaceKey !== "string" || typeof requestId !== "string") throw new Error("invalid: bad arguments");
   const conversation = await conversationFor(conversationId ?? undefined);
-  const turn = await uiTurn(surfaceKey, message, typeof renderCallId === "string" ? renderCallId : "");
+  const turn = await uiTurn(surfaceKey, message, typeof renderId === "string" ? renderId : "");
   if (turn === undefined) return { status: "dropped" };
   const admit = async (): Promise<Submission | undefined> => {
     if (turn.entry.kind === UI_ERROR_KIND) {

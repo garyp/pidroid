@@ -1983,12 +1983,12 @@ impl SseDecode for crate::ui::api::types::UiRendererMessage {
         let mut var_surfaceKey = <String>::sse_decode(deserializer);
         let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         let mut var_messageJson = <String>::sse_decode(deserializer);
-        let mut var_renderCallId = <Option<String>>::sse_decode(deserializer);
+        let mut var_renderId = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiRendererMessage {
             surface_key: var_surfaceKey,
             conversation_id: var_conversationId,
             message_json: var_messageJson,
-            render_call_id: var_renderCallId,
+            render_id: var_renderId,
         };
     }
 }
@@ -2137,6 +2137,7 @@ impl SseDecode for crate::ui::api::types::UiToolCall {
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_argsJson = <Option<String>>::sse_decode(deserializer);
         let mut var_done = <bool>::sse_decode(deserializer);
+        let mut var_resultId = <Option<String>>::sse_decode(deserializer);
         let mut var_isError = <bool>::sse_decode(deserializer);
         let mut var_detailsJson = <Option<String>>::sse_decode(deserializer);
         let mut var_ext = <Option<String>>::sse_decode(deserializer);
@@ -2146,6 +2147,7 @@ impl SseDecode for crate::ui::api::types::UiToolCall {
             name: var_name,
             args_json: var_argsJson,
             done: var_done,
+            result_id: var_resultId,
             is_error: var_isError,
             details_json: var_detailsJson,
             ext: var_ext,
@@ -2621,7 +2623,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiRendererMessage 
             self.surface_key.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
             self.message_json.into_into_dart().into_dart(),
-            self.render_call_id.into_into_dart().into_dart(),
+            self.render_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2827,6 +2829,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiToolCall {
             self.name.into_into_dart().into_dart(),
             self.args_json.into_into_dart().into_dart(),
             self.done.into_into_dart().into_dart(),
+            self.result_id.into_into_dart().into_dart(),
             self.is_error.into_into_dart().into_dart(),
             self.details_json.into_into_dart().into_dart(),
             self.ext.into_into_dart().into_dart(),
@@ -3352,7 +3355,7 @@ impl SseEncode for crate::ui::api::types::UiRendererMessage {
         <String>::sse_encode(self.surface_key, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
         <String>::sse_encode(self.message_json, serializer);
-        <Option<String>>::sse_encode(self.render_call_id, serializer);
+        <Option<String>>::sse_encode(self.render_id, serializer);
     }
 }
 
@@ -3465,6 +3468,7 @@ impl SseEncode for crate::ui::api::types::UiToolCall {
         <String>::sse_encode(self.name, serializer);
         <Option<String>>::sse_encode(self.args_json, serializer);
         <bool>::sse_encode(self.done, serializer);
+        <Option<String>>::sse_encode(self.result_id, serializer);
         <bool>::sse_encode(self.is_error, serializer);
         <Option<String>>::sse_encode(self.details_json, serializer);
         <Option<String>>::sse_encode(self.ext, serializer);

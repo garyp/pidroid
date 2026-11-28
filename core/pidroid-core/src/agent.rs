@@ -886,7 +886,7 @@ impl Agent {
     /// checked by [`crate::app::App::submit_ui_message`]) from surface `surface_key` to
     /// conversation `conversation` (default: root) as a turn, upstream's renderer→agent path
     /// framed as data (plan 1d Task 16), and waits like [`Agent::submit`].
-    /// An error names `render_call_id`, the `render_ui` call that drew the surface.
+    /// An error names `render_id`, the entry id of the `render_ui` result that drew the surface.
     /// [`SubmitOutcome::Dropped`]: the runtime made no turn of it (a message upstream's
     /// processor refuses or answers itself; an error from a stale render, from a render that
     /// already reported, or past the error-turn cap).
@@ -896,13 +896,13 @@ impl Agent {
         surface_key: &str,
         message: &Value,
         request_id: &str,
-        render_call_id: Option<&str>,
+        render_id: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         let v = self
             .call(
                 "submitUiMessage",
-                json!([conversation, surface_key, message, request_id, render_call_id]),
+                json!([conversation, surface_key, message, request_id, render_id]),
             )
             .await?;
         match v["status"].as_str() {
@@ -1308,8 +1308,10 @@ impl Parts {
 /// Phase timings of the latest [`Agent::start`] (test hooks: the `bootTimes` measurement): the
 /// instant of the last mark and `(phase, ms)` per phase since.
 #[cfg(feature = "test-hooks")]
-static BOOT_PHASES: std::sync::Mutex<(Option<Instant>, Vec<(&'static str, f64)>)> =
-    std::sync::Mutex::new((None, Vec::new()));
+static BOOT_PHASES: std::sync::Mutex<BootPhases> = std::sync::Mutex::new((None, Vec::new()));
+/// [`BOOT_PHASES`]' value.
+#[cfg(feature = "test-hooks")]
+type BootPhases = (Option<Instant>, Vec<(&'static str, f64)>);
 
 /// Ends boot phase `name` (test hooks; nothing otherwise): the time since the previous mark,
 /// or since [`boot_phases_start`].

@@ -354,10 +354,10 @@ test("ui_action_turn_framed", async () => {
 
 test("ui_error_turn_framed", async () => {
   const error = { version: "1.0", error: { code: "VALIDATION_FAILED", surfaceId: "form", path: "/components/0", message: "bad" } };
-  const turn = await m.uiTurn("form", error, "toolu_1");
+  const turn = await m.uiTurn("form", error, "41");
   assert.deepEqual(turn.entry, {
     kind: "pidroid.ui-error",
-    data: { surfaceKey: "form", code: "VALIDATION_FAILED", renderCallId: "toolu_1" },
+    data: { surfaceKey: "form", code: "VALIDATION_FAILED", renderId: "41" },
   });
   assert.deepEqual(inside("ui_error", turn.content), { a2ui: { messages: [error] } });
 });
@@ -377,11 +377,11 @@ test("agent_function_call_is_not_a_turn", async () => {
   );
 });
 
-const errFrom = (surfaceKey, renderCallId) => ({ kind: "pidroid.ui-error", data: { surfaceKey, code: "VALIDATION_FAILED", renderCallId } });
+const errFrom = (surfaceKey, renderId) => ({ kind: "pidroid.ui-error", data: { surfaceKey, code: "VALIDATION_FAILED", renderId } });
 
 test("error_turns_capped", () => {
   const user = { kind: "pi.user" };
-  const next = { surfaceKey: "form", renderCallId: "r3" };
+  const next = { surfaceKey: "form", renderId: "r3" };
   assert.equal(m.errorTurnAllowed([], "r3", next), true);
   assert.equal(m.errorTurnAllowed([user, errFrom("form", "r1")], "r3", next), true);
   assert.equal(m.errorTurnAllowed([user, errFrom("form", "r1"), errFrom("form", "r2")], "r3", next), false);
@@ -391,10 +391,10 @@ test("error_turns_capped", () => {
 /** Each render reports once (upstream's `_reported`); a redraw may report again; a stale render never. */
 test("error_reported_once_per_render", () => {
   const inputs = [errFrom("form", "r1"), { kind: "pi.user" }];
-  assert.equal(m.errorTurnAllowed(inputs, "r1", { surfaceKey: "form", renderCallId: "r1" }), false);
-  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderCallId: "r2" }), true);
-  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderCallId: "r1" }), false, "stale render");
-  assert.equal(m.errorTurnAllowed([], undefined, { surfaceKey: "form", renderCallId: "r0" }), false, "render not read");
+  assert.equal(m.errorTurnAllowed(inputs, "r1", { surfaceKey: "form", renderId: "r1" }), false);
+  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderId: "r2" }), true);
+  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderId: "r1" }), false, "stale render");
+  assert.equal(m.errorTurnAllowed([], undefined, { surfaceKey: "form", renderId: "r0" }), false, "render not read");
 });
 
 test("latest_render_of", () => {
@@ -405,7 +405,14 @@ test("latest_render_of", () => {
     model: [{ role: "toolResult", toolCallId, toolName: "render_ui", content: [], isError, details: { surfaceIds }, timestamp: 1 }],
   });
   const newestFirst = [result(3, "bad", ["form"], true), result(2, "r2", ["other"]), result(1, "r1", ["form"])];
-  assert.equal(m.latestRenderOf(newestFirst, "form"), "r1");
-  assert.equal(m.latestRenderOf(newestFirst, "other"), "r2");
+  // The render is the result's entry id, not its call id.
+  assert.equal(m.latestRenderOf(newestFirst, "form"), "1");
+  assert.equal(m.latestRenderOf(newestFirst, "other"), "2");
   assert.equal(m.latestRenderOf(newestFirst, "none"), undefined);
+  // A reused call id, and an empty one: each result is its own render.
+  const reused = [result(9, "toolu_1", ["form"]), result(5, "toolu_1", ["form"])];
+  assert.equal(m.latestRenderOf(reused, "form"), "9");
+  assert.equal(m.errorTurnAllowed([errFrom("form", "5")], "9", { surfaceKey: "form", renderId: "9" }), true, "the redraw reports");
+  assert.equal(m.errorTurnAllowed([], "9", { surfaceKey: "form", renderId: "5" }), false, "the older render is stale");
+  assert.equal(m.latestRenderOf([result(7, "", ["form"])], "form"), "7");
 });

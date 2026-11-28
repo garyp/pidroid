@@ -130,17 +130,32 @@ fn msg(key: &str, conversation: Option<&str>, message: &Value) -> UiRendererMess
         surface_key: key.into(),
         conversation_id: conversation.map(str::to_owned),
         message_json: message.to_string(),
-        render_call_id: None,
+        render_id: None,
     }
 }
 
-/// Error `message` from surface `form` of the conversation shown, as `render_ui` call
-/// `render` drew it.
+/// Error `message` from surface `form` of the conversation shown, as render `render` (a
+/// `render_ui` result's entry id) drew it.
 fn err_msg(message: &Value, render: &str) -> UiRendererMessage {
     UiRendererMessage {
-        render_call_id: Some(render.into()),
+        render_id: Some(render.into()),
         ..msg("form", None, message)
     }
+}
+
+/// The renders of the conversation shown (each successful `render_ui` result's entry id,
+/// oldest first), once there are at least `n`.
+async fn renders(app: &App, n: usize) -> Vec<String> {
+    let ids = |c: &UiConversation| -> Vec<String> {
+        c.items
+            .iter()
+            .filter_map(|i| i.tool.as_ref())
+            .filter(|t| t.name == "render_ui" && t.done && !t.is_error)
+            .filter_map(|t| t.result_id.clone())
+            .collect()
+    };
+    let c = until_conv(&mut app.watch_conversation(), |c| ids(c).len() >= n).await;
+    ids(&c)
 }
 
 async fn transcript_of(app: &App, id: &str) -> Vec<(String, String)> {
@@ -235,7 +250,7 @@ async fn message_caps() {
     let cases = [
         // M5: an action names the surface it comes from (save's surfaceId is "form").
         ("other", save.clone()),
-        // An error names the render that drew its surface.
+        // An error names the render that drew its surface, by its result's entry id.
         ("form", error("/components/0")),
         ("form", big),
         ("form", old),
@@ -254,6 +269,16 @@ async fn message_caps() {
             matches!(err, AppError::Invalid(_) | AppError::Surface(_)),
             "{key}: {err:?}"
         );
+    }
+    // A render named by a call id, or by nothing, is not an entry id.
+    for render in ["toolu_1", ""] {
+        let err = within(
+            "refused",
+            app.submit_ui_message(err_msg(&error("/components/0"), render)),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "{render:?}: {err:?}");
     }
     assert!(server.requests().is_empty(), "a refusal started a turn");
     let out = within(
@@ -319,8 +344,9 @@ async fn error_turns_capped() {
     use SubmitOutcome::{Answered, Dropped};
     let e = error("/components/0");
     let mut outcomes = vec![];
-    for r in ["r1", "r2", "r3"] {
-        let out = within("error", app.submit_ui_message(err_msg(&e, r)))
+    for n in 1..=3 {
+        let r = renders(&app, n).await[n - 1].clone();
+        let out = within("error", app.submit_ui_message(err_msg(&e, &r)))
             .await
             .unwrap();
         outcomes.push(out);
@@ -342,7 +368,8 @@ async fn error_turns_capped() {
     within("submit", app.submit_text("try again", vec![]))
         .await
         .unwrap();
-    let out = within("error", app.submit_ui_message(err_msg(&e, "r3")))
+    let r3 = renders(&app, 3).await[2].clone();
+    let out = within("error", app.submit_ui_message(err_msg(&e, &r3)))
         .await
         .unwrap();
     assert_eq!(out, Answered);
@@ -370,7 +397,8 @@ async fn error_reported_once() {
         .await
         .unwrap();
     let e = error("/components/0");
-    let out = within("error", app.submit_ui_message(err_msg(&e, "r1")))
+    let r1 = renders(&app, 1).await[0].clone();
+    let out = within("error", app.submit_ui_message(err_msg(&e, &r1)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
@@ -380,7 +408,7 @@ async fn error_reported_once() {
     let mut again = error("/components/3");
     again["error"]["message"] = json!("Reworded.");
     for m in [&e, &again] {
-        let out = within("remount", app.submit_ui_message(err_msg(m, "r1")))
+        let out = within("remount", app.submit_ui_message(err_msg(m, &r1)))
             .await
             .unwrap();
         assert_eq!(out, SubmitOutcome::Dropped);
@@ -388,7 +416,7 @@ async fn error_reported_once() {
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
     let app = running(dir.path(), &server).await;
-    let out = within("after restart", app.submit_ui_message(err_msg(&e, "r1")))
+    let out = within("after restart", app.submit_ui_message(err_msg(&e, &r1)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
@@ -396,14 +424,50 @@ async fn error_reported_once() {
     within("redraw", app.submit_text("draw it again", vec![]))
         .await
         .unwrap();
-    let out = within("stale", app.submit_ui_message(err_msg(&e, "r1")))
+    let out = within("stale", app.submit_ui_message(err_msg(&e, &r1)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
-    let out = within("redrawn", app.submit_ui_message(err_msg(&e, "r2")))
+    let r2 = renders(&app, 2).await[1].clone();
+    let out = within("redrawn", app.submit_ui_message(err_msg(&e, &r2)))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
+    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A render is its `render_ui` result's entry, not its call id: call ids repeat across turns
+/// and can be empty (pi-ai's openai-completions writes `""` for a missing id). Two renders of
+/// `form` under the same empty call id: the redraw's error reports though the first render's
+/// already did, and the first render is stale.
+#[tokio::test]
+async fn reused_call_id_reports_the_redraw() {
+    let hello = HELLO.to_owned();
+    let answers = [render(""), hello.clone(), render(""), hello];
+    let server = server_seq(&answers).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within("draw", app.submit_text("show a form", vec![]))
+        .await
+        .unwrap();
+    let e = error("/components/0");
+    let first = renders(&app, 1).await[0].clone();
+    // Its turn's answer draws `form` again, under the same call id.
+    let out = within("error", app.submit_ui_message(err_msg(&e, &first)))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let ids = renders(&app, 2).await;
+    assert_ne!(ids[0], ids[1]);
+    let out = within("redraw", app.submit_ui_message(err_msg(&e, &ids[1])))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    let out = within("stale", app.submit_ui_message(err_msg(&e, &first)))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Dropped);
     assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -418,11 +482,12 @@ async fn error_sources() {
     let b = within("new", app.new_conversation()).await.unwrap();
     within("open A", app.open_conversation(ROOT)).await.unwrap();
     let e = error("/components/0");
-    // A tool view's, another conversation's, and one naming a render that drew nothing here.
+    // A tool view's, another conversation's, and one naming a render (an entry id) that drew
+    // nothing here.
     for m in [
         msg("tool:2:call_1", None, &e),
         msg("form", Some(&b), &e),
-        err_msg(&e, "toolu_never"),
+        err_msg(&e, "999999"),
     ] {
         let out = within("error", app.submit_ui_message(m)).await.unwrap();
         assert_eq!(out, SubmitOutcome::Dropped);

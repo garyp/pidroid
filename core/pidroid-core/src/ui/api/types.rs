@@ -67,9 +67,10 @@ pub struct UiRendererMessage {
     pub conversation_id: Option<String>,
     /// The message's `toJson()`, opaque to Rust beyond its size and shape.
     pub message_json: String,
-    /// For an error: the `render_ui` call id that drew the surface (at most 256 bytes); the
-    /// runtime reports each render once, and only the newest render of the surface.
-    pub render_call_id: Option<String>,
+    /// For an error: the render that drew the surface, the entry id of its `render_ui` result
+    /// ([`UiToolCall::result_id`]; call ids can repeat or be empty); the runtime reports each
+    /// render once, and only the newest render of the surface.
+    pub render_id: Option<String>,
 }
 
 /// What a conversation item shows.
@@ -91,6 +92,9 @@ pub struct UiToolCall {
     pub args_json: Option<String>,
     /// The call has a result.
     pub done: bool,
+    /// The result's entry id (decimal), when it has one: for `render_ui`, the render a surface
+    /// error names ([`UiRendererMessage::render_id`]).
+    pub result_id: Option<String>,
     pub is_error: bool,
     /// The result's `details` as JSON; `None` when absent or over `MAX_UI_JSON`.
     pub details_json: Option<String>,

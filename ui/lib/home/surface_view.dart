@@ -74,12 +74,13 @@ class SurfaceView extends StatefulWidget {
     this.surfaceKey,
     this.conversationId,
     this.forwardErrors = false,
-    this.renderCallId,
+    this.renderId,
   }) : assert((surface == null) != (messages == null));
 
-  /// The `render_ui` call that drew the surface, sent with each renderer error: the runtime
-  /// reports each render once, and only the newest render of the surface.
-  final String? renderCallId;
+  /// The render that drew the surface (its `render_ui` result's entry id), sent with each
+  /// renderer error: the runtime reports each render once, and only the newest render of the
+  /// surface.
+  final String? renderId;
 
   /// The surface key its messages carry: the A2UI `surfaceId`, or `tool:<callId>` for a tool
   /// view. Default: a stored surface's `surfaceKey`; null for wire messages sends nothing.
@@ -254,7 +255,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       surfaceKey: key,
       conversationId: conversationId,
       messageJson: jsonEncode(message.toJson()),
-      renderCallId: message is ErrorMessage ? widget.renderCallId : null,
+      renderId: message is ErrorMessage ? widget.renderId : null,
     );
     unawaited(_send(m, action: message is ActionMessage));
   }

@@ -22,9 +22,11 @@ UiItem renderUi(
   String title, {
   String surfaceId = 'main',
   String? key,
+  String? resultId,
 }) => toolItem(
   callId,
   key: key,
+  resultId: resultId,
   name: 'render_ui',
   argsJson: '{"ui":"<a2ui>…</a2ui>"}',
   text: 'Shown: main.',
@@ -110,13 +112,18 @@ void main() {
       tester,
       gateway,
       conv: conversation([
-        renderUi('', 'First', key: 'tool:2:'),
-        renderUi('', 'Second', key: 'tool:5:'),
+        renderUi('', 'First', key: 'tool:2:', resultId: '3'),
+        renderUi('', 'Second', key: 'tool:5:', resultId: '6'),
       ]),
     );
     expect(find.text('Replaced below'), findsOneWidget);
     expect(find.text('First'), findsNothing);
     expect(find.text('Second'), findsOneWidget);
+    // Its errors name the redraw's result entry, not the (empty, repeated) call id.
+    expect(
+      tester.widget<InlineSurface>(find.byType(InlineSurface)).renderId,
+      '6',
+    );
   });
 
   testWidgets('render_ui_error_is_fallback_row', (tester) async {

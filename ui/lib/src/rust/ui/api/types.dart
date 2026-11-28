@@ -546,15 +546,16 @@ class UiRendererMessage {
   /// The message's `toJson()`, opaque to Rust beyond its size and shape.
   final String messageJson;
 
-  /// For an error: the `render_ui` call id that drew the surface (at most 256 bytes); the
-  /// runtime reports each render once, and only the newest render of the surface.
-  final String? renderCallId;
+  /// For an error: the render that drew the surface, the entry id of its `render_ui` result
+  /// ([`UiToolCall::result_id`]; call ids can repeat or be empty); the runtime reports each
+  /// render once, and only the newest render of the surface.
+  final String? renderId;
 
   const UiRendererMessage({
     required this.surfaceKey,
     this.conversationId,
     required this.messageJson,
-    this.renderCallId,
+    this.renderId,
   });
 
   @override
@@ -562,7 +563,7 @@ class UiRendererMessage {
       surfaceKey.hashCode ^
       conversationId.hashCode ^
       messageJson.hashCode ^
-      renderCallId.hashCode;
+      renderId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -572,7 +573,7 @@ class UiRendererMessage {
           surfaceKey == other.surfaceKey &&
           conversationId == other.conversationId &&
           messageJson == other.messageJson &&
-          renderCallId == other.renderCallId;
+          renderId == other.renderId;
 }
 
 /// How long an answer or a grant lasts.
@@ -772,6 +773,10 @@ class UiToolCall {
 
   /// The call has a result.
   final bool done;
+
+  /// The result's entry id (decimal), when it has one: for `render_ui`, the render a surface
+  /// error names ([`UiRendererMessage::render_id`]).
+  final String? resultId;
   final bool isError;
 
   /// The result's `details` as JSON; `None` when absent or over `MAX_UI_JSON`.
@@ -787,6 +792,7 @@ class UiToolCall {
     required this.name,
     this.argsJson,
     required this.done,
+    this.resultId,
     required this.isError,
     this.detailsJson,
     this.ext,
@@ -799,6 +805,7 @@ class UiToolCall {
       name.hashCode ^
       argsJson.hashCode ^
       done.hashCode ^
+      resultId.hashCode ^
       isError.hashCode ^
       detailsJson.hashCode ^
       ext.hashCode ^
@@ -813,6 +820,7 @@ class UiToolCall {
           name == other.name &&
           argsJson == other.argsJson &&
           done == other.done &&
+          resultId == other.resultId &&
           isError == other.isError &&
           detailsJson == other.detailsJson &&
           ext == other.ext &&

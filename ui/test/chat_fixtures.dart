@@ -22,6 +22,7 @@ UiItem toolItem(
   String? detailsJson,
   int truncatedBytes = 0,
   String? key,
+  String? resultId,
 }) => UiItem(
   key: key ?? 'tool:$callId',
   kind: UiItemKind.tool,
@@ -31,6 +32,7 @@ UiItem toolItem(
     name: name,
     argsJson: argsJson,
     done: done,
+    resultId: resultId,
     isError: isError,
     detailsJson: detailsJson,
   ),

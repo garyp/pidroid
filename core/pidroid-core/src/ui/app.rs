@@ -480,8 +480,8 @@ impl App {
     /// another conversation than the one shown (only inline surfaces of the conversation shown
     /// report errors; the UI logs Home's in debug builds), and what the runtime drops (see
     /// [`crate::agent::Agent::submit_ui_message`]: an error from a render already reported or
-    /// not the newest, or past the cap). An error without a valid `render_call_id` (the
-    /// `render_ui` call that drew the surface) is [`AppError::Invalid`].
+    /// not the newest, or past the cap). An error without a valid `render_id` (the entry
+    /// id of the `render_ui` result that drew the surface) is [`AppError::Invalid`].
     pub async fn submit_ui_message(&self, m: UiRendererMessage) -> Result<SubmitOutcome, AppError> {
         check_surface_key(&m.surface_key)?;
         if let Some(c) = &m.conversation_id {
@@ -499,15 +499,16 @@ impl App {
             }
             return Ok(SubmitOutcome::Dropped);
         }
-        // An error names the `render_ui` call that drew the surface: the runtime reports each
-        // render once, and only the newest render of that surface.
+        // An error names the render that drew the surface (its `render_ui` result's entry id):
+        // the runtime reports each render once, and only the newest render of that surface.
         let render = if message.get("error").is_some() {
-            match m.render_call_id.as_deref() {
-                Some(c) if valid_call_id(c) => Some(c),
+            match m.render_id.as_deref() {
+                Some(r) if crate::ui::conversation::valid_entry_id(r) => Some(r),
                 _ => {
-                    return Err(AppError::Invalid(format!(
-                        "a surface error names the render_ui call (1 to {MAX_CALL_ID} bytes) that drew it"
-                    )))
+                    return Err(AppError::Invalid(
+                        "a surface error names the render_ui result (an entry id) that drew it"
+                            .into(),
+                    ))
                 }
             }
         } else {
@@ -675,10 +676,6 @@ pub const MAX_CALL_ID: usize = 256;
 /// A tool view's surface key: this and the call id.
 const TOOL_KEY_PREFIX: &str = "tool:";
 
-/// A tool call id: 1 to [`MAX_CALL_ID`] bytes without control characters.
-fn valid_call_id(call: &str) -> bool {
-    (1..=MAX_CALL_ID).contains(&call.len()) && !call.chars().any(char::is_control)
-}
 
 /// The longest tool view surface key after `tool:`: the item's entry id (at most 16 digits),
 /// `:` and its call id (a tool item's key, `ui::conversation`).

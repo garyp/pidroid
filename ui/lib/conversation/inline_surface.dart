@@ -96,13 +96,14 @@ class InlineSurface extends StatefulWidget {
     required this.messages,
     required this.conversationId,
     required this.gateway,
-    required this.renderCallId,
+    required this.renderId,
   });
 
   final String surfaceId;
 
-  /// The `render_ui` call whose messages these are (its renderer errors name it).
-  final String renderCallId;
+  /// The render whose messages these are, its `render_ui` result's entry id (its renderer
+  /// errors name it).
+  final String? renderId;
 
   /// The call's messages (all of them; those about [surfaceId] are used).
   final List<Map<String, Object?>> messages;
@@ -151,7 +152,7 @@ class _InlineSurfaceState extends State<InlineSurface>
           ? null
           : widget.conversationId,
       forwardErrors: true,
-      renderCallId: widget.renderCallId,
+      renderId: widget.renderId,
       footer: (model) => Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton.icon(

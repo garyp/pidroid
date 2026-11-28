@@ -1005,6 +1005,10 @@ fn tool_item(
     args_json: Option<String>,
     result: Option<&FeedEntry>,
 ) -> UiItem {
+    let result_id = match result {
+        Some(FeedEntry::ToolResult { id, .. }) => Some(id.clone()),
+        _ => None,
+    };
     let (text, done, is_error, details_json, ext, ver, cut) = match result {
         Some(FeedEntry::ToolResult {
             text,
@@ -1035,6 +1039,7 @@ fn tool_item(
             name: name.to_owned(),
             args_json,
             done,
+            result_id,
             is_error,
             details_json,
             ext,
@@ -1252,6 +1257,8 @@ mod tests {
             Some(r#"{"path":"/files/notes.md"}"#)
         );
         assert!(t.done && !t.is_error);
+        // The result's own entry (a render_ui result's names its render).
+        assert_eq!(t.result_id.as_deref(), Some("3"));
         assert_eq!(t.details_json.as_deref(), Some(r#"{"n":2}"#));
         // With text, the assistant entry keeps its own item; the call waits for its result.
         let mut h = ConvHolder::default();
@@ -1260,6 +1267,7 @@ mod tests {
         assert_eq!(keys(&c), ["1", "tool:1:toolu_9"]);
         assert_eq!(c.items[0].kind, UiItemKind::Assistant);
         assert!(!c.items[1].tool.as_ref().unwrap().done);
+        assert_eq!(c.items[1].tool.as_ref().unwrap().result_id, None);
     }
 
     /// Call ids repeat across turns (openai-completions writes `""` for a missing id): each
