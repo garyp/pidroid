@@ -21,13 +21,15 @@ import kotlin.concurrent.thread
  * HTML to text for `web_fetch` and image prepare for the model, every untrusted decode the app
  * makes (owner decision 2026-11-28, option A).
  *
- * HEIF (HEIC) and AVIF, which the `image` crate cannot read, are refused ("cannot be converted
- * on this device", by the Rust converter's sniffing): the platform `ImageDecoder` decodes them
- * through the media codec services, which the isolated sandbox cannot reach (measured on the
- * API 36 emulator, task-11b-report.md: SELinux denies `isolated_app` the
- * `media.resource_manager` service, `codec2_config_prop` and `/dev/hwbinder`, and the decoder
- * crashed this process after about 5 s, for a HEIC and an AVIF still). They are never decoded in
- * the app process (owner decision 2026-11-28).
+ * HEIF (HEIC) and AVIF, which the `image` crate cannot read, never reach this process as files:
+ * the platform decodes them through the media codec services, which the isolated sandbox cannot
+ * reach (measured on the API 36 emulator, task-11b-report.md: SELinux denies `isolated_app` the
+ * `media.resource_manager` service, `codec2_config_prop` and `/dev/hwbinder`, and `ImageDecoder`
+ * crashed this process after about 5 s, for a HEIC and an AVIF still). So the client first has
+ * the platform's media service decode them ([PlatformImages], `MediaMetadataRetriever`: the
+ * parse and decode run in the media server and codec processes, never in the app's code; owner
+ * decision 2026-11-28, option 1), and this process gets those pixels as a JPEG to fit and
+ * re-encode like any other.
  *
  * The converters have no limits of their own, so the process itself is the bound: the client
  * unbinds at its deadline (the system then kills an isolated process with no services left,

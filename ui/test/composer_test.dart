@@ -135,7 +135,9 @@ void main() {
     expect(gateway.calls, contains('submit(, /inbox/attachments/s/b.txt)'));
   });
 
-  testWidgets('heic_chip_warns', (tester) async {
+  // HEIC/AVIF convert on Android (the platform's media service decodes them; owner
+  // 2026-11-28), so their chips look like any other: no warning.
+  testWidgets('heic_chip_plain', (tester) async {
     final host = FakeHost()
       ..nextAttachments = [
         StagedFile(name: 'IMG_1.HEIC', path: '/stage/att1', mime: 'image/heic'),
@@ -149,11 +151,15 @@ void main() {
     expect(
       find.descendant(
         of: find.widgetWithText(InputChip, 'IMG_1.HEIC'),
-        matching: find.byIcon(Icons.warning_amber),
+        matching: find.byIcon(Icons.attach_file),
       ),
       findsOneWidget,
     );
-    expect(find.textContaining('HEIC or AVIF'), findsOneWidget);
+    expect(find.byIcon(Icons.warning_amber), findsNothing);
+    expect(
+      find.textContaining('HEIC'),
+      findsOneWidget,
+    ); // the chip's own name only
   });
 
   testWidgets('import_refusal_shows_message', (tester) async {

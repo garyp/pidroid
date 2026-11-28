@@ -14,15 +14,6 @@ class StagedAttachment {
   final String name;
   final String vfsPath;
   final String mime;
-
-  /// HEIC/HEIF or AVIF, which PiDroid cannot convert on this device yet (Task 11b: refused by
-  /// the isolated converter); the agent gets the file's path, not the picture.
-  bool get unconvertible {
-    const types = {'image/heic', 'image/heif', 'image/avif'};
-    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
-    return types.any(mime.toLowerCase().startsWith) ||
-        const {'heic', 'heif', 'avif'}.contains(ext);
-  }
 }
 
 /// What the composer holds, owned by the shell (lifted state), so it outlives the composer
@@ -94,7 +85,6 @@ class _ComposerWidgetState extends State<Composer> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(4, 4, 4, 8),
       child: Column(
@@ -116,14 +106,7 @@ class _ComposerWidgetState extends State<Composer> {
                           children: [
                             for (final f in files)
                               InputChip(
-                                avatar: Icon(
-                                  f.unconvertible
-                                      ? Icons.warning_amber
-                                      : Icons.attach_file,
-                                  color: f.unconvertible
-                                      ? theme.colorScheme.error
-                                      : null,
-                                ),
+                                avatar: const Icon(Icons.attach_file),
                                 label: Text(
                                   f.name,
                                   overflow: TextOverflow.ellipsis,
@@ -132,17 +115,6 @@ class _ComposerWidgetState extends State<Composer> {
                               ),
                           ],
                         ),
-                        if (files.any((f) => f.unconvertible))
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text(
-                              'PiDroid cannot convert HEIC or AVIF photos on this '
-                              'device: the agent gets the file, not the picture.',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.error,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),

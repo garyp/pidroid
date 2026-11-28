@@ -20,8 +20,8 @@ import 'package:pigeon/pigeon.dart';
 )
 /// A file Kotlin copied into the app's staging directory (`Attachments.stage`): [name] is the
 /// provider's display name (untrusted; Rust's `safe_name` cleans it on import), [path] the
-/// staging file (named by Kotlin, `att…`), [mime] the provider's type (`image/jpeg` for a
-/// converted HEIF or AVIF).
+/// staging file (named by Kotlin, `att…`), [mime] the provider's type (bytes are copied as
+/// they are; a HEIF or AVIF stays one until it is prepared for the model).
 class StagedFile {
   StagedFile({required this.name, required this.path, required this.mime});
   String name;

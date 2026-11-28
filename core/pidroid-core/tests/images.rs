@@ -101,11 +101,12 @@ fn hostile_images_bounded() {
     let (v, t) = timed(&progressive_claiming(8000, 6250));
     assert!(t < bound, "progressive took {t:?}");
     assert!(v.get("data").is_some() || v.get("error").is_some(), "{v}");
-    // HEIF is never decoded here (Android's service decodes it with the platform).
+    // HEIF is never decoded on the desktop (Android decodes it with the platform's media
+    // service before the converter), and the message says so.
     let (v, _) = timed(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic");
     assert_eq!(
         v["error"],
-        "image/heic images cannot be converted on this device"
+        "image/heic images can be converted only by PiDroid on Android, not on the desktop"
     );
 }
 

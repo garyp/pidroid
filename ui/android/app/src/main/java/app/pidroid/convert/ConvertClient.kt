@@ -43,7 +43,8 @@ class ConvertReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, @
 
 /**
  * The app side of the isolated converter (plan 1d Tasks 8b and 11b: HTML to text, image
- * prepare): binds [ConvertService] with
+ * prepare; a HEIF or AVIF is first decoded by the platform's media service, [PlatformImages]):
+ * binds [ConvertService] with
  * `Context.bindIsolatedService` (API 29; each binding gets a new instance name, so a rebind never
  * reaches a process that is still being torn down), keeps that binding warm between calls and
  * drops it after [IDLE_UNBIND_MS] without one. The input goes to the service through a pipe
@@ -146,7 +147,15 @@ object ConvertClient {
         }
         try {
             main.removeCallbacks(idleUnbind)
-            return call(context, op, params, input, readLimit, timeoutMs, deadline)
+            var data = input
+            // HEIF/AVIF: the platform's media service decodes them; the converter fits the pixels.
+            if (op == ConvertNative.IMAGE && PlatformImages.isHeifOrAvif(input)) {
+                when (val d = PlatformImages.decode(input, left(deadline))) {
+                    is PlatformImages.Outcome.Reply -> return d.reply
+                    is PlatformImages.Outcome.Jpeg -> data = d.bytes
+                }
+            }
+            return call(context, op, params, data, readLimit, timeoutMs, deadline)
         } finally {
             main.postDelayed(idleUnbind, IDLE_UNBIND_MS)
             lock.unlock()

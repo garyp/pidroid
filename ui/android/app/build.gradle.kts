@@ -173,6 +173,11 @@ val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_write.sse"),
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_render_ui.sse"),
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_grep.sse"),
+        // 4000x3000 stills for the platform HEIF/AVIF decode (suite images). Generated for
+        // PiDroid (a synthetic gradient with circles; Pillow + pillow-heif, ffmpeg libaom), no
+        // third-party image content.
+        repoRoot.resolve("core/pidroid-core/tests/fixtures/photo-12mp.heic"),
+        repoRoot.resolve("core/pidroid-core/tests/fixtures/photo-12mp.avif"),
     )
     // The Rust build's script writes the bundle (npm run build:conformance).
     dependsOn(buildRustDebug)

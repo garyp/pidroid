@@ -353,9 +353,12 @@ build unless it says otherwise:
     URI shows left to right in full). App text stays English.
 33. **Attachments and HEIC:** attach a 12 MP camera photo (JPEG) from the composer; a real-key
     turn describes it. Then attach a HEIC photo (the camera's HEIC setting, or any `.heic`
-    file): it is refused, not converted (the isolated converter has no HEIF decoder; owner
-    decision pending); record exactly what the chip and the turn show, and that nothing
-    crashes.
+    file) and, if the phone has one, an AVIF: each converts (the platform's media service
+    decodes it, `MediaMetadataRetriever`; owner 2026-11-28) and a real-key turn describes it.
+    Record the `PidroidConvert` `platform decode:` line (decode and JPEG times) and the `op`
+    line, and that nothing crashes. On the emulator a single-image AVIF above about 2000 px a
+    side gets no bitmap from the AV1 decoder (plan Task 11 as-built note): record whether a
+    full-size AVIF photo converts on the phone.
 34. **Measurements (record in `docs/perf/`):**
     - **JS boot:** repeat item 10 on this build (the 1d runtime bundle is about 3.7 MB; the run.cloud
       emulator's numbers are in plan 1d-R9). Also record the `boot_bytecode_preinstalled` line and
@@ -387,8 +390,12 @@ build unless it says otherwise:
 The composer's attach button opens the photo picker (`PickMultipleVisualMedia`, up to 8) or the
 document picker (`OpenMultipleDocuments`). `Attachments` copies each picked file byte for byte
 into `cacheDir/attachments-staging/`, and Rust imports it into `/inbox/attachments/`. Nothing is
-decoded in the app process: images, HEIF/AVIF included, are prepared for the model when the
-message is sent, in the isolated converter process (`convert.ConvertService`).
+decoded by the app's code: images are prepared for the model when the message is sent, in the
+isolated converter process (`convert.ConvertService`). HEIF/HEIC and AVIF, which the converter
+cannot read and whose platform decoder cannot run in an isolated process, are first decoded by
+the platform's media service (`convert.PlatformImages`, `MediaMetadataRetriever`: the parse and
+decode run in the media server and codec processes), and their pixels go to the converter as a
+JPEG.
 
 **Share-in from other apps (ACTION_SEND) is deferred to after v1 by the owner (2026-11-28).**
 

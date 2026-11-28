@@ -10,9 +10,11 @@
 //! so this core only sniffs the first bytes and hands them to a [`Converter`]
 //! ([`crate::convert`]): the `pidroid-convert` crate's `image::prepare` (the `image` crate's
 //! decoders, then scale, orient and re-encode as Photon does) in a desktop child process or
-//! Android's isolated `ConvertService`. HEIF and AVIF are refused ("cannot be converted on this
-//! device"): the `image` crate has no decoder for them, and Android's platform decoder cannot
-//! run in the isolated process (task-11b-report.md). The converter is killed after
+//! Android's isolated `ConvertService`. HEIF (HEIC) and AVIF, which the `image` crate cannot
+//! decode, are decoded on Android by the platform's media service (`MediaMetadataRetriever`,
+//! owner decision 2026-11-28; Kotlin `convert.PlatformImages`), and the pixels go through the
+//! same converter; the reply says `convertedFrom: image/heic|avif`. The desktop refuses them
+//! (no platform decoder there). The converter is killed after
 //! [`PREPARE_TIMEOUT`]; a timeout, a crash or a refusal reaches the model as a short reason in
 //! upstream's omission note.
 //!
@@ -56,7 +58,11 @@ fn reason(r: Refusal, mime: &str) -> Option<String> {
     match r {
         Refusal::Undecodable => None,
         Refusal::TooLarge => Some("the image is too large to prepare".into()),
-        Refusal::Unsupported => Some(format!("{mime} images cannot be converted on this device")),
+        Refusal::Unsupported => Some(if cfg!(target_os = "android") {
+            format!("{mime} images cannot be converted on this device")
+        } else {
+            format!("{mime} images can be converted only by PiDroid on Android, not on the desktop")
+        }),
         Refusal::TooSlow => Some("the image took too long to prepare".into()),
     }
 }
@@ -109,8 +115,10 @@ pub fn prepare_within(
     if bytes.len() > MAX_INPUT_BYTES {
         return json!({ "error": format!("the image is over {} MiB", MAX_INPUT_BYTES >> 20) });
     }
-    // Sniffed only for the message; the converter reads the type itself.
-    let mime = heif_type(bytes).map_or("this", |t| t.mime());
+    // Sniffed for the message and `convertedFrom` only; the converter reads the type itself. On
+    // Android a HEIF/AVIF reaches the converter as the platform's decoded pixels (a JPEG).
+    let heif = heif_type(bytes);
+    let mime = heif.map_or("this", |t| t.mime());
     let op = Op::Image {
         limits,
         timeout_ms: timeout.as_millis() as u64,
@@ -163,7 +171,7 @@ pub fn prepare_within(
             "to": {"width": tw, "height": th},
         });
     }
-    if let Some(from) = p.converted_from {
+    if let Some(from) = heif.or(p.converted_from) {
         v["convertedFrom"] = json!(from.mime());
     }
     v

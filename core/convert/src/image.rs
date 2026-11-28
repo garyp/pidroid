@@ -134,6 +134,9 @@ pub fn prepare(
     if pidroid_convert_wire::heif_type(bytes).is_some() {
         // The `image` crate has no HEIF or AVIF decoder, and Android's platform decoder cannot
         // run in the isolated process (it needs the media codec services; task-11b-report.md).
+        // On Android the app decodes them first with `MediaMetadataRetriever` (the parse and
+        // decode run in the media service) and sends the pixels here as a JPEG; only the
+        // desktop reaches this.
         return ImageOutcome::Refused(Refusal::Unsupported);
     }
     let Some(format) = sniff(bytes) else {

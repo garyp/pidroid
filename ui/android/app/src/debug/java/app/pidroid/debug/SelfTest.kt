@@ -84,7 +84,9 @@ object SelfTest {
             it.mkdirs()
         }
 
-        fun asset(name: String): String = context.assets.open(name).use { it.readBytes().decodeToString() }
+        fun asset(name: String): String = assetBytes(name).decodeToString()
+
+        fun assetBytes(name: String): ByteArray = context.assets.open(name).use { it.readBytes() }
     }
 
     private val suites: Map<String, List<Pair<String, (Ctx) -> Unit>>> = mapOf(
@@ -129,8 +131,9 @@ object SelfTest {
             "html_crash_mid_call" to ::htmlCrashMidCall,
             "html_latency_and_size" to ::htmlLatencyAndSize,
         ),
-        // Image prepare in the isolated ConvertService (Task 11b): every image decode, HEIF/AVIF
-        // included, happens there; hostile images are bounded and the app survives.
+        // Image prepare in the isolated ConvertService (Task 11b): every image decode happens
+        // there, except HEIF/AVIF, which the platform's media service decodes first
+        // (MediaMetadataRetriever); hostile images are bounded and the app survives.
         "images" to listOf(
             "image_ordinary_photo" to ::imageOrdinaryPhoto,
             "image_hostile_bounded" to ::imageHostileBounded,
@@ -156,6 +159,9 @@ object SelfTest {
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
         HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
+        // A probe, not part of `all` (report only): which other formats MediaMetadataRetriever
+        // decodes, and PNG vs JPEG for the decoded HEIF pixels.
+        MMR_PROBE to listOf("mmr_formats_probe" to ::mmrFormatsProbe),
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
@@ -249,9 +255,10 @@ object SelfTest {
 
     private const val PERF = "perf"
     private const val HTML_PERF = "htmlperf"
+    private const val MMR_PROBE = "mmrprobe"
 
     private fun testsOf(suite: String) =
-        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF }.values.flatten() else suites[suite]
+        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF && it != MMR_PROBE }.values.flatten() else suites[suite]
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -1487,7 +1494,8 @@ object SelfTest {
     /**
      * Hostile images: a decompression bomb (7000x7000 of zeros), a header claiming 100000x100000,
      * a 3 KB progressive JPEG of 99 scans claiming 50 MP, and an AVIF whose `ispe` claims
-     * 20000x20000 (refused unread, as every AVIF is). Each answers within the deadline plus a second, the app process lives on, and
+     * 20000x20000 (refused from its declared size before the platform decodes it). Each answers
+     * within the deadline plus a second, the app process lives on, and
      * the core has not failed.
      */
     private fun imageHostileBounded(ctx: Ctx) {
@@ -1511,6 +1519,7 @@ object SelfTest {
                 val ms = SystemClock.uptimeMillis() - t0
                 check(ms < PREPARE_TIMEOUT_MS + 1_000) { "$name took $ms ms: $r" }
                 check(r.has("dataLen") || r.has("refused") || r.length() == 1) { "$name: $r" }
+                if (name == "avif-huge-ispe") check(r.optString("refused") == "the image is too large to prepare") { "$name: $r" }
                 results += "$name (${bytes.size} bytes) ${if (r.has("refused")) r.getString("refused") else if (r.has("dataLen")) "prepared" else "undecodable"} in $ms ms"
             } finally {
                 f.delete()
@@ -1567,25 +1576,174 @@ object SelfTest {
     }
 
     /**
-     * HEIF and AVIF are never decoded in the app process, and the platform decoder cannot run in
-     * the isolated service (it needs the media codec services: SELinux denials, then a crash, on
-     * the API 36 emulator), so both are refused at once as not convertible on this device.
+     * HEIF and AVIF convert (owner decision 2026-11-28, option 1): the platform's media service
+     * decodes them (`MediaMetadataRetriever`, [app.pidroid.convert.PlatformImages]; the
+     * isolated service cannot reach the codecs), and the converter fits the pixels. The 640x480
+     * stills and a 2000x1500 AVIF come back whole as JPEGs with `convertedFrom`; a 4000x3000
+     * HEIC is scaled to 2000x1500. Each well within the deadline (the `PidroidConvert` log
+     * splits decode and JPEG time). A 4000x3000 single-image AVIF is recorded, not checked: the
+     * emulator's AV1 decoder returns no bitmap above about 2000 px a side (suite `mmrprobe`),
+     * which the model sees as an image that could not be prepared.
      */
     private fun imageHeifAvif(ctx: Ctx) {
         val results = mutableListOf<String>()
-        for ((name, b64) in listOf("heic" to HEIC_B64, "avif" to AVIF_B64)) {
-            val f = bytesFile(ctx, "selftest.$name", Base64.decode(b64, Base64.DEFAULT))
+        val cases = listOf(
+            Triple("heic", Base64.decode(HEIC_B64, Base64.DEFAULT), 640 to 480),
+            Triple("avif", Base64.decode(AVIF_B64, Base64.DEFAULT), 640 to 480),
+            Triple("heic", ctx.assetBytes("photo-12mp.heic"), 4000 to 3000),
+            Triple("avif", Base64.decode(PROBE_AVIFS.toMap().getValue("2000x1500"), Base64.DEFAULT), 2000 to 1500),
+        )
+        for ((type, bytes, size) in cases) {
+            val f = bytesFile(ctx, "selftest.$type", bytes)
             try {
-                val r = coreImage(f)
-                check(r.optString("refused") == "image/$name images cannot be converted on this device") { "$name: $r" }
-                check(r.getLong("ms") < 2_000) { "$name took ${r.getLong("ms")} ms" }
-                results += "$name refused in ${r.getLong("ms")} ms"
+                val cold = coreImage(f)
+                val label = "$type ${size.first}x${size.second}"
+                check(cold.optString("mimeType") == "image/jpeg" && cold.optString("convertedFrom") == "image/$type" && cold.getInt("dataLen") > 0) { "$label: $cold" }
+                if (size.first > 2000) {
+                    val to = cold.getJSONObject("resized").getJSONObject("to")
+                    check(to.getInt("width") == 2000 && to.getInt("height") == 1500) { "$label: $cold" }
+                } else {
+                    check(!cold.has("resized")) { "$label: $cold" }
+                }
+                check(cold.getLong("ms") < 5_000) { "$label took ${cold.getLong("ms")} ms" }
+                val warm = (1..3).map { coreImage(f).getLong("ms") }.sorted()
+                results += "$label (${bytes.size} bytes): ${cold.getLong("ms")} ms, warm $warm ms, ${cold.getInt("dataLen")} bytes of base64"
             } finally {
                 f.delete()
             }
         }
+        val big = bytesFile(ctx, "selftest-12mp.avif", ctx.assetBytes("photo-12mp.avif"))
+        try {
+            val r = coreImage(big)
+            check(r.getLong("ms") < 5_000) { "avif 4000x3000 took ${r.getLong("ms")} ms" }
+            results += "avif 4000x3000 (not checked): $r"
+        } finally {
+            big.delete()
+        }
         info("image_heif_avif", results.joinToString("; "))
     }
+
+    /**
+     * Report only (the owner decides later whether to decode every image this way): does
+     * `MediaMetadataRetriever` decode JPEG, PNG, WebP and GIF (a still and the first frame of an
+     * animation)? Each 1600x1200 image (GIFs 64x48) is made here, so nothing untrusted is read.
+     * Per format: the API used, the outcome, the MIME type and image count it reports, and the
+     * time. Then PNG vs JPEG for a decoded 4000x3000 HEIC (what [app.pidroid.convert.PlatformImages]
+     * hands the converter).
+     */
+    private fun mmrFormatsProbe(ctx: Ctx) {
+        fun encoded(format: Bitmap.CompressFormat): ByteArray {
+            val f = photo(ctx, "selftest-probe", 1600, 1200)
+            try {
+                val bm = android.graphics.BitmapFactory.decodeFile(f.path)
+                try {
+                    return ByteArrayOutputStream().also { check(bm.compress(format, 90, it)) }.toByteArray()
+                } finally {
+                    bm.recycle()
+                }
+            } finally {
+                f.delete()
+            }
+        }
+        val cases = listOf(
+            "jpeg" to encoded(Bitmap.CompressFormat.JPEG),
+            "png" to encoded(Bitmap.CompressFormat.PNG),
+            "webp-lossy" to encoded(Bitmap.CompressFormat.WEBP_LOSSY),
+            "webp-lossless" to encoded(Bitmap.CompressFormat.WEBP_LOSSLESS),
+            "gif-still" to Base64.decode(GIF_STILL_B64, Base64.DEFAULT),
+            "gif-animated" to Base64.decode(GIF_ANIMATED_B64, Base64.DEFAULT),
+        )
+        val lines = mutableListOf<String>()
+        for ((name, bytes) in cases) {
+            for (api in listOf("getPrimaryImage", "getImageAtIndex(0)", "getFrameAtIndex(0)")) {
+                val t0 = SystemClock.uptimeMillis()
+                val outcome = try {
+                    android.media.MediaMetadataRetriever().use { r ->
+                        r.setDataSource(ProbeSource(bytes))
+                        val mime = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+                        val count = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_IMAGE_COUNT)
+                        val params = android.media.MediaMetadataRetriever.BitmapParams().apply { preferredConfig = Bitmap.Config.ARGB_8888 }
+                        val bm = when (api) {
+                            "getPrimaryImage" -> r.getPrimaryImage(params)
+                            "getImageAtIndex(0)" -> r.getImageAtIndex(0, params)
+                            else -> r.getFrameAtIndex(0, params)
+                        }
+                        val got = if (bm == null) "null bitmap" else "works ${bm.width}x${bm.height}".also { bm.recycle() }
+                        "$got (mime=$mime, imageCount=$count)"
+                    }
+                } catch (e: Exception) {
+                    "error ${e.javaClass.simpleName}: ${e.message}"
+                }
+                lines += "$name ${bytes.size} bytes, $api: $outcome in ${SystemClock.uptimeMillis() - t0} ms"
+            }
+        }
+        // AVIF by size: which the platform decodes (the 4000x3000 one is the images suite's).
+        val avifs = PROBE_AVIFS.map { (size, b64) -> size to Base64.decode(b64, Base64.DEFAULT) } + ("4000x3000" to ctx.assetBytes("photo-12mp.avif"))
+        for ((size, bytes) in avifs) {
+            val t0 = SystemClock.uptimeMillis()
+            val outcome = try {
+                android.media.MediaMetadataRetriever().use { r ->
+                    r.setDataSource(ProbeSource(bytes))
+                    val w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_IMAGE_WIDTH)
+                    val h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_IMAGE_HEIGHT)
+                    val bm = r.getPrimaryImage()
+                    val got = if (bm == null) "null bitmap" else "works ${bm.width}x${bm.height}".also { bm.recycle() }
+                    "$got (declared ${w}x$h)"
+                }
+            } catch (e: Exception) {
+                "error ${e.javaClass.simpleName}: ${e.message}"
+            }
+            lines += "avif $size ${bytes.size} bytes, getPrimaryImage: $outcome in ${SystemClock.uptimeMillis() - t0} ms"
+        }
+        // PNG vs JPEG for the decoded pixels of a 4000x3000 HEIC.
+        android.media.MediaMetadataRetriever().use { r ->
+            r.setDataSource(ProbeSource(ctx.assetBytes("photo-12mp.heic")))
+            val t0 = SystemClock.uptimeMillis()
+            val bm = checkNotNull(r.getPrimaryImage()) { "no HEIC bitmap" }
+            val decodeMs = SystemClock.uptimeMillis() - t0
+            try {
+                for ((label, format, q) in listOf(Triple("jpeg-100", Bitmap.CompressFormat.JPEG, 100), Triple("png", Bitmap.CompressFormat.PNG, 100))) {
+                    val t1 = SystemClock.uptimeMillis()
+                    val out = ByteArrayOutputStream()
+                    check(bm.compress(format, q, out))
+                    lines += "heic 4000x3000 decoded in $decodeMs ms; $label ${out.size()} bytes in ${SystemClock.uptimeMillis() - t1} ms"
+                }
+            } finally {
+                bm.recycle()
+            }
+        }
+        for (l in lines) Log.i(TAG, "mmr_formats_probe: $l")
+        info("mmr_formats_probe", "${lines.size} lines")
+    }
+
+    /** A [android.media.MediaDataSource] over [b] (the probe's own images). */
+    private class ProbeSource(private val b: ByteArray) : android.media.MediaDataSource() {
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= b.size) return -1
+            val n = minOf(size.toLong(), b.size - position).toInt()
+            System.arraycopy(b, position.toInt(), buffer, offset, n)
+            return n
+        }
+
+        override fun getSize(): Long = b.size.toLong()
+
+        override fun close() {}
+    }
+
+    /** AVIF stills of a gradient at these sizes (ffmpeg libaom, crf 50), for the probe's size limit. */
+    private val PROBE_AVIFS = listOf(
+        "1920x1080" to "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAADJAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAeAAAAEOAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EIDAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAADRbWRhdAoHGiq7/DdoAjK9AUTIAAAFgF0AAcCBgCMgIpEl1/9S0BZOM8tIQ/jNc4Fss9iOMsN6uGgGzIAk48eWnoi+teVZqwko/Mp9BEis6hXMmjtNYjuP3bgjMHpMth2C0GjE64HFQMDL1k3mux/JXT/Q4hNmDitwysdVzB15+u3k4wzR5EGtBtgwBZXE1rYiVSn5g7RwBZZvZZCGuCBK/23IXvNI+rWmI4PtlHZfICy9jZ4ctDSbAu8dGOF+mJExizGZTDy+wXkpgvqZgA==",
+        "2000x1500" to "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAEbAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAfQAAAF3AAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EMDAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAEjbWRhdAoHGyq+fdvoAjKPAkTIABBABFl1wAOtS3/6HlMy50Y+CweK8b9yR6bxHpBKEDpz5+1Ix2Z8Up/tXt3en5qVQVrKPB/4pD2qD2Jot83/F3kgQBgFa6JjfFp4L57CCAnWQX4eLFlQWfKXNiHXVhYX0UsVgM8zf4SbvmoSS1XFHCB4kgbc7vCrbhplfy2bajgwQxQ4Dc9AxHaTwnIrUJKoiRZJ+AkHvUtBs/JVX0igMoA3IShsifAVmD+yl9TPu+kCyGUSzeJ1NyLflgsAD400RTV9bsZ3BCz07JfCGjEbr4r8xCZbw/OPCu2a5JjxI03ue7tNzhapDB0q5raGszQee3XmBWqInNb1HLUWLNAtfD8ExZix3lb8VxROyXA=",
+        "3840x2160" to "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAOBAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAA8AAAAIcAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EMDAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAOJbWRhdAoIGy77/hv6AIAy9AZEyAAggQRZddABCz6KniEuQL3727Wz6ND0aTDxQb9aQW3c8sB0mWhTlJUUXTNJpoKe5mYDoX6wtgXHz1k+DsmH3/9+aDLFi4t08OBJI86nKzAtrFRrLYj7hZ7ixidj3j3vmibTF0ZbKC5akCiSnuxTbpnas31x/LIh7at29Tt8KRV3m1e7sDEjn/XMgZWRqRGVZaTcA8s/kXLkGESchiJOv1zPVs84pfxZp/tox8BYybAQDi7trpvHTcePbNgDJz/e2tzh+zkP+LP1N4G8khWXTMACwemXbMmmurn8yaCFCk8S02VpZVV/FfKf+9+w/70df0RoDGxXvGHqbmL685s0U8nNOVryxvAYRC9f8QK/yUbnF8qVfzCkCL2iXr5zRXUlBa5Lho6ut9lxH9t2s64Vvn2UWmEf0Q0wgCS3TAAhAIJe6rI9T/yOzzYLktJXDmreQJEUkuhs8UWU2jPMEFPrhPR4tZdsDa31gE5n9Szxaxwbax5vzcXejJBPTBTT+Iq9qKrpAUzHwT5hZO2KzN3zS+6H+wIXBZYCDuFAGmUqodjBLZ/dxlcCB3S4u//xsJbXvDqy4+oNRq8Chk5OS7p4gKqYBJ80sNi3Mw4qKDyNKZ+NDdB2jc8WeXv20k4T4gl8kFDZPiereTK6Cy2TEmuodk8jXrRtzLxYjwVTZ2TQOI+po/Y86wTBwtztXpFxYgTGXpUy4MccT/uTCB1UhzTJZaU6HzeZeMwJdHG8PTkRExL1kNEjxapdrhmI+SXVEnOY/bnlmdRmfXL8xxs13cXHmb/vAI/v39lB8QTfhtH/aYOCbqjO9ItBvOJHYrp5zFdU20kUHMS2g9hCPSLz9n2ip4Pvb672o0A3MDoZd1947DOwKlXkZ08al6VW8USBQwqWJGQRAykfN+VrztDoNDp8EjGyX0VFOT5wyDA9qA9lL3yYAK4MRVHYRx/UZLNYjzEKz4Q3c8IS2gq+8TlRZ9906ca1y6UQZeoQC1GdlTQea303rIcptC18tPLDTA9zgCjDlo00isPXuR+VJCbzehjTFVwE06WLbc6KSK6DQAuptPbsBePaozgMdNpijHqd45hBqNUqHcxLBCMNUtzDjLyYkVr/3h5uxok25x5NTrVKdX3FibOXX0q3AJLMfLkhgb+1sGo3mmsFyqEKlcTkPbGwsi8aqA==",
+        "4096x2304" to "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAALBAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAABAAAAAJAAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EQDAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAALJbWRhdAoIHC7//j/6AIAytAVGXIABBBBFl10AANMADICpmxG6gF7v1WrIVUXWAA+y3vzSZheTwH0zY8rndFsGDBdi6sqnsOmZlbvzt1O2UeHxgRANYjNMghlufYIA5qIqiBonA1H8VRKzVSGumtOYEEKaxyesW9PvZwmFe7GfDEi4qiY9rhLUv1upzQBe8r3hflVRkkeNhgr9eDN/BKRcKPbRe8UbjCwjPD/WC4C0C768HRrKlhzfDlfGUGw420JZEQkJFoUnR7iZM6ybrleXtKCUKPBM/y7/looc+c3rsO1PnpQni/di9K+2Aw4pneq3U4AAqRy4T+1Le5ltOYXhXGBiZHMSHZIKUX8Q+dmL3SRtUEf266ApKQ4NPyNAT6QWhXH/VGjiKuD2QvqR9Z9phV9HYw0jjV3Z1Im8YaxiAF/sOV3vVPjYi/5Sx127eqIZ7ngo8qgQYtBGsyMiKf/Z+AnfO/5kjx9am2l/OknV5zYxaIBC55znoe3zSGT+nmkMAA7+J0EilxPJFzK3G3SO1rGp6/JA+JHtXfXCicpIfM5rN8oA1CDgNISF1PqzUXxIto/YZb2hMGY5xGKLs8nqXoh6/rSTj1Z1996uxRFu725mzPSdiz9GMTNrJF0+dfoYi05aQryzfYECBzW74A8nLdmQaYOGwHsYtsHGahmTbv4l4YLnjqopLuJyLBZXMeZ9luc9I8ndSHQChyY/8lcpCCH/+v2Nc1OMYzqBGRUT+sty44vgh7irQpmPW5CO+QAHWGzrJbRDYTDX4U0e8fNGRnN4+ZGN9kqdAQiuzmrNJRJty8CUDm3ffV2v72ymcQPN5kI7bb0I0rdqCvshpy2Tanw5M3YDUxrhJoY2frQAkYRnkaOqSh8dAnqUY5ZHXfn00zzoGCgKDCWUgsDEZ5GQRrJmQ+PkKV11+qO3jC3PnKN6vZKeQA==",
+        "4096x3072" to "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAM/AAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAABAAAAAMAAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EQDAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAANHbWRhdAoIHC7//v/6AIAysgZGpyAAQQQRZddAACkBAKlWgB9SR08CL6h8OOnxJpsLE3lIANUdxLTGJ0DgYFQTBEFLVGRESbn5tZiwFQcnM62Hp2LnIVuaTTYeACwJWHPDsDHDX8pEvlVbg2jhEJCAKtejspWIkeyb09+gIefi2ZjXm+7ssMn5oRSqBsUcnD/3VSBqVjspXzt/EJwgKfXg8Sxjoa8WRz47pN4YjncTCyF967ZJsfEyL1fcX+6gZEsYyc7IqY4VuvY66pfvdTkj2p2GYi/eFmJxcTcamOPErL4B+Wzgm8r1JIQLY183tRhWtfqItYqA6uZZNsIVFE5Govlyxt3Bsb+y40ECZhIOH4z4gDSp05xph3yOIKDtdT4MjW9oSsXLEYuayndbOlLXrpOXTgl5Z/6ug5Q3WjNp2ECFVWZK+UsGCCsAACDEABj1lWPqPoHMrGl5MwhHdsaXCMknHAyR4Q2VfX+5wVURoOEz/MqzuWA4AQCpVHkbmrnyurC4PjT8sm1qNrh2C4nOG0l2awBx6aZ7C6WUE6Fkkz6+0bYcNAlS68HEaq3ydUtzOOt65a2CJiXeg6u6GpcTwDki8sVL0asKkOskchfxK3ORMHLDG8RoeRrrrzwp+M0wVvV7Lyl+6xGN/Rp1NtuXq01tnRqlGKHdk9LWWmYmUgLWA5aqhyLab6ZRSWk4czwYbaao48FgWmTHrdQFScbFPn5qSqfSrkeoUc0+fuOQMVB+X/yLuhZQt24lBlgMMuTLcr5h83sUViAtERhJ155FDBtwLQIwKUp5A+QEIboChhfpnjpb4MGyZukVCJt8z93QwHU/q7EDFgelq5sw3Od22tqb6pH00uqGe91kQwZ2CVrPR4Rqw6oW16ahnCSJ9XVVt/3pqNgaLLOT4VznokhOYnAAIMQAGPWVXIJ+5rBeTI1VKRbBBDTy1KY6XtUzBpC9sDhdE9IHJI/rk3EaCtVsZr4h72Gv6Z8ziv0fX/mqdZRl+a929B5owLkry5/qQ3JtEI/wMUzP3bSTeGHbVS6acYjt3fRzsKo4E+gHuv9jwOhHRvvGXLRdsCDv/RN79mz1OvX62yDc48YMmxy/Fh+EquPSCw==",
+    )
+
+    /** A 64x48 GIF87a still (PIL), one colour. */
+    private const val GIF_STILL_B64 = "R0lGODdhQAAwAIEAAAAA/wAAAAAAAAAAACwAAAAAQAAwAEAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAA7"
+
+    /** A 64x48 GIF89a of two frames (PIL), looping. */
+    private const val GIF_ANIMATED_B64 = "R0lGODlhQAAwAIEAAAAA/wAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAQAAwAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAAh+QQBCgABACwAAAAAQAAwAIH/AAAAAAAAAAAAAAAIWgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh1KtKjRo0iTKl3KtGnRgAA7"
 
     /**
      * Measurements for the timeout: a 50 MP baseline JPEG and the 50 MP progressive JPEG of 99

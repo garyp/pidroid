@@ -41,7 +41,7 @@ export const SUBMISSION_IMAGE_BYTES = MAX_REQUEST_IMAGE_BYTES;
 /** Below this much budget left, an image is not prepared at all (it could not fit in a useful size). */
 const MIN_IMAGE_BYTES = 64 << 10;
 
-/** Image types by file extension (HEIF and AVIF are refused by the converter: "cannot be converted on this device"). */
+/** Image types by file extension (HEIF and AVIF convert on Android, where the platform decodes them; the desktop refuses them). */
 const IMAGE_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
