@@ -74,6 +74,10 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
+  /// The built-ins' tool views (`pidroid.toolViews`, embedded in the core at build time). A
+  /// tool row picks its view by its stamp (`ext`, `ver`) and tool name.
+  Future<List<UiToolView>> toolViews();
+
   /// The user's standing instructions (`""` when none are set).
   Future<String> instructions();
 

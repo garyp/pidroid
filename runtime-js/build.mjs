@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkBuiltins, pidroidModules } from "./build-plugin.mjs";
+import { checkBuiltins, collectToolViews, pidroidModules } from "./build-plugin.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 
 const conformance = process.argv.includes("--conformance");
@@ -36,7 +36,8 @@ const skills = [];
       stdin: {
         contents:
           'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";\n' +
-          'export { skillFiles, SKILL_NAME, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";\n',
+          'export { skillFiles, SKILL_NAME, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";\n' +
+          'export { validatePayload } from "@a2ui/agent";\n',
         resolveDir: ".",
         sourcefile: "a2ui-build.ts",
         loader: "ts",
@@ -51,6 +52,9 @@ const skills = [];
     const doc = a2ui.pidroidCatalog().transformedCatalog.toJson();
     fs.writeFileSync("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
     skills.push({ name: a2ui.SKILL_NAME, description: a2ui.SKILL_DESCRIPTION, files: a2ui.skillFiles() });
+    // The built-ins' tool views (spec §7.6), each view's components checked against the catalog; Rust embeds the file.
+    const views = collectToolViews("src/builtins", a2ui.pidroidCatalog().transformedCatalog, a2ui.validatePayload);
+    fs.writeFileSync("dist/tool-views.json", JSON.stringify(views, null, 2) + "\n");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

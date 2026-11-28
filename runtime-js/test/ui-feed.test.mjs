@@ -142,6 +142,33 @@ test("shape_live_slots", () => {
   });
 });
 
+test("stamp_lifted", () => {
+  const stamp = { _pidroid: { ext: "fs-tools", ver: "1.0.0" } };
+  const [entry] = shapeEntries([toolResult("e1", [{ type: "text", text: "ok" }], { details: { n: 2, ...stamp } })]);
+  assert.equal(entry.ext, "fs-tools");
+  assert.equal(entry.ver, "1.0.0");
+  const live = shapeLive({ tools: [{ callId: "c", name: "write", status: "running", details: stamp }] });
+  assert.equal(live.slots[0].ext, "fs-tools");
+  assert.equal(live.slots[0].ver, "1.0.0");
+  // Unstamped, or a stamp that is not two strings: no fields.
+  for (const details of [{ n: 1 }, { _pidroid: { ext: 1, ver: "1.0.0" } }, undefined]) {
+    const [e] = shapeEntries([toolResult("e2", "ok", { details })]);
+    assert.ok(!("ext" in e) && !("ver" in e), JSON.stringify(details));
+  }
+});
+
+test("stamp_survives_cut", () => {
+  const details = { blob: "x".repeat(100 * KIB), _pidroid: { ext: "fs-tools", ver: "1.0.0" } };
+  const [entry] = shapeEntries([toolResult("e1", "ok", { details })]);
+  assert.equal(entry.details, undefined, "dropped by the cap");
+  assert.ok(entry.truncatedBytes > 100 * KIB);
+  assert.equal(entry.ext, "fs-tools");
+  assert.equal(entry.ver, "1.0.0");
+  const live = shapeLive({ tools: [{ callId: "c", name: "write", status: "running", details }] });
+  assert.equal(live.slots[0].details, undefined);
+  assert.deepEqual([live.slots[0].ext, live.slots[0].ver], ["fs-tools", "1.0.0"]);
+});
+
 test("caps_before_serializing", () => {
   const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
   const [cut, dropped] = shapeEntries([

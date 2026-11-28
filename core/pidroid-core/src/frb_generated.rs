@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2103093622;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1522191645;
 
 // Section: executor
 
@@ -850,6 +850,41 @@ fn wire__crate__ui__api__submit_impl(
         },
     )
 }
+fn wire__crate__ui__api__tool_views_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "tool_views",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::ui::api::UiError>(
+                    (move || async move {
+                        let output_ok = crate::ui::api::tool_views().await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__ui__api__types__ui_conversation_default_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1491,6 +1526,20 @@ impl SseDecode for Vec<crate::ui::api::types::UiSurface> {
     }
 }
 
+impl SseDecode for Vec<crate::ui::api::types::UiToolView> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::ui::api::types::UiToolView>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Option<String> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1818,6 +1867,8 @@ impl SseDecode for crate::ui::api::types::UiSlot {
         let mut var_status = <String>::sse_decode(deserializer);
         let mut var_output = <Option<String>>::sse_decode(deserializer);
         let mut var_detailsJson = <Option<String>>::sse_decode(deserializer);
+        let mut var_ext = <Option<String>>::sse_decode(deserializer);
+        let mut var_ver = <Option<String>>::sse_decode(deserializer);
         let mut var_truncatedBytes = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiSlot {
             call_id: var_callId,
@@ -1826,6 +1877,8 @@ impl SseDecode for crate::ui::api::types::UiSlot {
             status: var_status,
             output: var_output,
             details_json: var_detailsJson,
+            ext: var_ext,
+            ver: var_ver,
             truncated_bytes: var_truncatedBytes,
         };
     }
@@ -1908,6 +1961,8 @@ impl SseDecode for crate::ui::api::types::UiToolCall {
         let mut var_done = <bool>::sse_decode(deserializer);
         let mut var_isError = <bool>::sse_decode(deserializer);
         let mut var_detailsJson = <Option<String>>::sse_decode(deserializer);
+        let mut var_ext = <Option<String>>::sse_decode(deserializer);
+        let mut var_ver = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiToolCall {
             call_id: var_callId,
             name: var_name,
@@ -1915,6 +1970,30 @@ impl SseDecode for crate::ui::api::types::UiToolCall {
             done: var_done,
             is_error: var_isError,
             details_json: var_detailsJson,
+            ext: var_ext,
+            ver: var_ver,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiToolView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_ext = <String>::sse_decode(deserializer);
+        let mut var_ver = <String>::sse_decode(deserializer);
+        let mut var_tool = <String>::sse_decode(deserializer);
+        let mut var_displayName = <String>::sse_decode(deserializer);
+        let mut var_icon = <String>::sse_decode(deserializer);
+        let mut var_summary = <String>::sse_decode(deserializer);
+        let mut var_componentsJson = <Option<String>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiToolView {
+            ext: var_ext,
+            ver: var_ver,
+            tool: var_tool,
+            display_name: var_displayName,
+            icon: var_icon,
+            summary: var_summary,
+            components_json: var_componentsJson,
         };
     }
 }
@@ -1957,21 +2036,22 @@ fn pde_ffi_dispatcher_primary_impl(
         20 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
         21 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
         22 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        23 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1984,7 +2064,7 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        26 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2343,6 +2423,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSlot {
             self.status.into_into_dart().into_dart(),
             self.output.into_into_dart().into_dart(),
             self.details_json.into_into_dart().into_dart(),
+            self.ext.into_into_dart().into_dart(),
+            self.ver.into_into_dart().into_dart(),
             self.truncated_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -2450,6 +2532,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiToolCall {
             self.done.into_into_dart().into_dart(),
             self.is_error.into_into_dart().into_dart(),
             self.details_json.into_into_dart().into_dart(),
+            self.ext.into_into_dart().into_dart(),
+            self.ver.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2462,6 +2546,32 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiToolCall>
     for crate::ui::api::types::UiToolCall
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiToolCall {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiToolView {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.ext.into_into_dart().into_dart(),
+            self.ver.into_into_dart().into_dart(),
+            self.tool.into_into_dart().into_dart(),
+            self.display_name.into_into_dart().into_dart(),
+            self.icon.into_into_dart().into_dart(),
+            self.summary.into_into_dart().into_dart(),
+            self.components_json.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiToolView
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiToolView>
+    for crate::ui::api::types::UiToolView
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiToolView {
         self
     }
 }
@@ -2687,6 +2797,16 @@ impl SseEncode for Vec<crate::ui::api::types::UiSurface> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::ui::api::types::UiSurface>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::ui::api::types::UiToolView> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::ui::api::types::UiToolView>::sse_encode(item, serializer);
         }
     }
 }
@@ -2931,6 +3051,8 @@ impl SseEncode for crate::ui::api::types::UiSlot {
         <String>::sse_encode(self.status, serializer);
         <Option<String>>::sse_encode(self.output, serializer);
         <Option<String>>::sse_encode(self.details_json, serializer);
+        <Option<String>>::sse_encode(self.ext, serializer);
+        <Option<String>>::sse_encode(self.ver, serializer);
         <i64>::sse_encode(self.truncated_bytes, serializer);
     }
 }
@@ -2994,6 +3116,21 @@ impl SseEncode for crate::ui::api::types::UiToolCall {
         <bool>::sse_encode(self.done, serializer);
         <bool>::sse_encode(self.is_error, serializer);
         <Option<String>>::sse_encode(self.details_json, serializer);
+        <Option<String>>::sse_encode(self.ext, serializer);
+        <Option<String>>::sse_encode(self.ver, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiToolView {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.ext, serializer);
+        <String>::sse_encode(self.ver, serializer);
+        <String>::sse_encode(self.tool, serializer);
+        <String>::sse_encode(self.display_name, serializer);
+        <String>::sse_encode(self.icon, serializer);
+        <String>::sse_encode(self.summary, serializer);
+        <Option<String>>::sse_encode(self.components_json, serializer);
     }
 }
 

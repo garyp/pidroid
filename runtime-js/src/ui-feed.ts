@@ -41,6 +41,8 @@ export type FeedEntry =
       text: string;
       details?: unknown;
       isError: boolean;
+      ext?: string;
+      ver?: string;
       truncatedBytes?: number;
     };
 export type FeedSlot = {
@@ -50,6 +52,8 @@ export type FeedSlot = {
   status: string;
   output?: string;
   details?: unknown;
+  ext?: string;
+  ver?: string;
   truncatedBytes?: number;
 };
 export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[] };
@@ -141,6 +145,16 @@ export function utf8Length(s: string): number {
   return n;
 }
 
+/**
+ * The built-in stamp of `details` (`_pidroid: {ext, ver}`, src/builtins/install.ts) as `ext` and `ver`, when both are
+ * strings. Read before `cut.json` can drop the details (F13), so a row whose details are over the cap keeps its view.
+ */
+function stampOf(details: unknown, cut: Cut): { ext?: string; ver?: string } {
+  const stamp = (details as { _pidroid?: { ext?: unknown; ver?: unknown } } | null | undefined)?._pidroid;
+  if (typeof stamp?.ext !== "string" || typeof stamp.ver !== "string") return {};
+  return { ext: cut.id(stamp.ext), ver: cut.id(stamp.ver) };
+}
+
 type Block = { type: string; text?: string };
 
 /**
@@ -178,6 +192,7 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   }
   if (e.kind === TOOL_RESULT && m.role === "toolResult") {
     const text = cut.text(joinText(m.content, true));
+    const stamp = stampOf(m.details, cut);
     const details = cut.json(m.details);
     return {
       id: String(e.id),
@@ -187,6 +202,7 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
       text,
       ...(details === undefined ? {} : { details }),
       isError: m.isError,
+      ...stamp,
       ...cut.field,
     };
   }
@@ -219,6 +235,7 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
     // Durable's task ID is a number; the broker stores `String(taskId)` (C3).
     if (s.taskId !== undefined) slot.taskId = String(s.taskId);
     if (s.output !== undefined) slot.output = cut.text(s.output);
+    Object.assign(slot, stampOf(s.details, cut));
     const details = cut.json(s.details);
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });

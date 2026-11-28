@@ -37,6 +37,7 @@ class FakeGateway implements Gateway {
   UiBudget? nextBudget;
   List<UiSecret> nextSecrets = [];
   String nextInstructions = '';
+  List<UiToolView> nextToolViews = const [];
   String nextConversationId = '2';
 
   /// When set, every Future method throws it.
@@ -191,6 +192,9 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
+
+  @override
+  Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);
 
   @override
   Future<String> instructions() => _call('instructions', nextInstructions);

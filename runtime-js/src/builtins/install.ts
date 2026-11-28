@@ -45,8 +45,17 @@ function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegist
   };
 }
 
+/** Each built-in tool's extension and version, by tool name, for the `stamp` extension's `afterTool` hook. */
+const builtinTools = new Map<string, { ext: string; ver: string }>();
+
+/** The built-in that installed tool `name`, if one did. */
+export function builtinOf(name: string): { ext: string; ver: string } | undefined {
+  return builtinTools.get(name);
+}
+
 /** Installs built-in `extension` (named `ext`) at `version`, with every tool stamped. */
 export function installBuiltin(registry: Registry, ext: string, version: string, extension: Extension): void {
   if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
+  for (const t of extension.tools ?? []) builtinTools.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
 }

@@ -77,6 +77,28 @@ pub struct UiToolCall {
     pub is_error: bool,
     /// The result's `details` as JSON; `None` when absent or over `MAX_UI_JSON`.
     pub details_json: Option<String>,
+    /// The built-in the result is stamped with (`details._pidroid`), for its [`UiToolView`];
+    /// `None` before the result, or unstamped. Runtime-reported like the rest.
+    pub ext: Option<String>,
+    pub ver: Option<String>,
+}
+
+/// A built-in tool's view (spec §7.6), from the `pidroid.toolViews` of the built-ins'
+/// `package.json`s, embedded at build time (`runtime-js/dist/tool-views.json`). Trusted
+/// metadata (PiDroid's own build), but `summary` and `components_json` render agent data:
+/// `summary` placeholders (`{args.<key>}`, `{details.<key>}`) take the call's top-level
+/// values, and the components bind `{args, details, output, status}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiToolView {
+    pub ext: String,
+    pub ver: String,
+    pub tool: String,
+    pub display_name: String,
+    /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`.
+    pub icon: String,
+    pub summary: String,
+    /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.
+    pub components_json: Option<String>,
 }
 
 /// One row of the conversation, oldest first.
@@ -147,6 +169,9 @@ pub struct UiSlot {
     /// Running output.
     pub output: Option<String>,
     pub details_json: Option<String>,
+    /// The built-in the slot's details are stamped with (`details._pidroid`), if any.
+    pub ext: Option<String>,
+    pub ver: Option<String>,
     /// Bytes the caps cut or dropped from this slot.
     pub truncated_bytes: i64,
 }

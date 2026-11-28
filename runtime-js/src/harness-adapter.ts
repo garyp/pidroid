@@ -2,7 +2,7 @@
 // ownerless conversations on the configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device`,
 // `conversation-meta` and `attachments` built-ins (installed with `installBuiltin`, which stamps their tool results),
-// and upstream's `fit-images` extension right after `approvals` (plan 1d Task 11). The UI feed
+// upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
@@ -49,6 +49,7 @@ import {
   watchConversations,
 } from "./builtins/conversation-meta/index.ts";
 import { installBuiltin } from "./builtins/install.ts";
+import { Stamp } from "./builtins/stamp/index.ts";
 import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
@@ -202,6 +203,9 @@ export async function boot(cfg: BootConfig): Promise<string> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg.version, Attachments);
   if (cfg.debugTools === true) registry.install(DebugTools);
+  // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
+  // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).
+  registry.install(Stamp);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

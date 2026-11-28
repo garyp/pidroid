@@ -17,7 +17,7 @@ use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
-    UiSurface, UiSurfaceInput,
+    UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
@@ -31,6 +31,12 @@ pub const MAX_ACTIVITY: usize = 1_000;
 const LOG: &str = "pidroid::ui";
 
 impl App {
+    /// The built-ins' tool views ([`crate::a2ui::tool_views`]), parsed once from the
+    /// embedded `dist/tool-views.json`.
+    pub fn tool_views(&self) -> Arc<Vec<UiToolView>> {
+        crate::a2ui::tool_views()
+    }
+
     /// Home: the pinned surfaces in order. [`App::start`] loads it before any boot; every pin,
     /// unpin and data update publishes it again.
     pub fn watch_home(&self) -> watch::Receiver<Arc<Vec<UiSurface>>> {

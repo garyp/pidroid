@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`
 
 /// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending
 /// approvals (never from what the runtime reports); every text is Rust's.
@@ -529,6 +529,10 @@ class UiSlot {
   final String? output;
   final String? detailsJson;
 
+  /// The built-in the slot's details are stamped with (`details._pidroid`), if any.
+  final String? ext;
+  final String? ver;
+
   /// Bytes the caps cut or dropped from this slot.
   final PlatformInt64 truncatedBytes;
 
@@ -539,6 +543,8 @@ class UiSlot {
     required this.status,
     this.output,
     this.detailsJson,
+    this.ext,
+    this.ver,
     required this.truncatedBytes,
   });
 
@@ -550,6 +556,8 @@ class UiSlot {
       status.hashCode ^
       output.hashCode ^
       detailsJson.hashCode ^
+      ext.hashCode ^
+      ver.hashCode ^
       truncatedBytes.hashCode;
 
   @override
@@ -563,6 +571,8 @@ class UiSlot {
           status == other.status &&
           output == other.output &&
           detailsJson == other.detailsJson &&
+          ext == other.ext &&
+          ver == other.ver &&
           truncatedBytes == other.truncatedBytes;
 }
 
@@ -671,6 +681,11 @@ class UiToolCall {
   /// The result's `details` as JSON; `None` when absent or over `MAX_UI_JSON`.
   final String? detailsJson;
 
+  /// The built-in the result is stamped with (`details._pidroid`), for its [`UiToolView`];
+  /// `None` before the result, or unstamped. Runtime-reported like the rest.
+  final String? ext;
+  final String? ver;
+
   const UiToolCall({
     required this.callId,
     required this.name,
@@ -678,6 +693,8 @@ class UiToolCall {
     required this.done,
     required this.isError,
     this.detailsJson,
+    this.ext,
+    this.ver,
   });
 
   @override
@@ -687,7 +704,9 @@ class UiToolCall {
       argsJson.hashCode ^
       done.hashCode ^
       isError.hashCode ^
-      detailsJson.hashCode;
+      detailsJson.hashCode ^
+      ext.hashCode ^
+      ver.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -699,5 +718,59 @@ class UiToolCall {
           argsJson == other.argsJson &&
           done == other.done &&
           isError == other.isError &&
-          detailsJson == other.detailsJson;
+          detailsJson == other.detailsJson &&
+          ext == other.ext &&
+          ver == other.ver;
+}
+
+/// A built-in tool's view (spec §7.6), from the `pidroid.toolViews` of the built-ins'
+/// `package.json`s, embedded at build time (`runtime-js/dist/tool-views.json`). Trusted
+/// metadata (PiDroid's own build), but `summary` and `components_json` render agent data:
+/// `summary` placeholders (`{args.<key>}`, `{details.<key>}`) take the call's top-level
+/// values, and the components bind `{args, details, output, status}`.
+class UiToolView {
+  final String ext;
+  final String ver;
+  final String tool;
+  final String displayName;
+
+  /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`.
+  final String icon;
+  final String summary;
+
+  /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.
+  final String? componentsJson;
+
+  const UiToolView({
+    required this.ext,
+    required this.ver,
+    required this.tool,
+    required this.displayName,
+    required this.icon,
+    required this.summary,
+    this.componentsJson,
+  });
+
+  @override
+  int get hashCode =>
+      ext.hashCode ^
+      ver.hashCode ^
+      tool.hashCode ^
+      displayName.hashCode ^
+      icon.hashCode ^
+      summary.hashCode ^
+      componentsJson.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiToolView &&
+          runtimeType == other.runtimeType &&
+          ext == other.ext &&
+          ver == other.ver &&
+          tool == other.tool &&
+          displayName == other.displayName &&
+          icon == other.icon &&
+          summary == other.summary &&
+          componentsJson == other.componentsJson;
 }

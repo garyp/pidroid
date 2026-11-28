@@ -135,3 +135,37 @@ export async function checkBuiltins(root) {
   }
   if (errors.length > 0) throw new Error(`built-in names disagree:\n${errors.join("\n")}`);
 }
+
+/**
+ * The tool views the built-ins under `root` declare (spec §7.6: `pidroid.toolViews` in each `package.json`), as
+ * `{ "<ext>@<ver>": { "<tool>": view } }`, for `dist/tool-views.json`. A view with `components` is checked as a
+ * renderer holding `catalog` would check a surface made of them (`validatePayload` from `@a2ui/agent`, passed in by the
+ * caller, which bundles it); the first that fails throws, naming its extension and tool. Rust checks the rest of each
+ * view (icon, summary placeholders, shape and size) in a test.
+ */
+export function collectToolViews(root, catalog, validatePayload) {
+  const absRoot = path.resolve(root);
+  const out = {};
+  const dirs = fs.readdirSync(absRoot, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name).sort();
+  for (const dir of dirs) {
+    const pkgPath = path.join(absRoot, dir, "package.json");
+    if (!fs.existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+    const views = pkg.pidroid?.toolViews;
+    if (views === undefined) continue;
+    const key = `${pkg.name}@${pkg.version}`;
+    for (const [tool, view] of Object.entries(views)) {
+      if (view.components === undefined) continue;
+      try {
+        validatePayload(
+          [catalog],
+          [{ version: "1.0", createSurface: { surfaceId: "tool-view", catalogId: catalog.id, components: view.components } }],
+        );
+      } catch (e) {
+        throw new Error(`${key} tool ${tool}: invalid view components: ${e.message}`);
+      }
+    }
+    out[key] = views;
+  }
+  return out;
+}

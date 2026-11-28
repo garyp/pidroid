@@ -6,9 +6,66 @@
 //! payloads are validated in JS with `@a2ui/agent`'s `validatePayload`, and the Flutter
 //! renderer is strict (`ValidationConfig.strict`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, LazyLock};
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
+
+use crate::ui::api::types::UiToolView;
+
+/// The built-ins' tool views (spec §7.6), as `runtime-js/build.mjs` writes them after checking
+/// each view's components with `@a2ui/agent`'s `validatePayload`: `{"<ext>@<ver>": {"<tool>":
+/// view}}`. `tests/tool_views.rs` checks the rest (icons, summaries, shape and size).
+pub const TOOL_VIEWS: &str = include_str!("../../../runtime-js/dist/tool-views.json");
+
+/// The icons a tool view may name.
+pub const TOOL_VIEW_ICONS: [&str; 8] = ["file", "search", "web", "share", "open", "bell", "ui", "tool"];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ToolViewDecl {
+    display_name: String,
+    icon: String,
+    summary: String,
+    #[serde(default)]
+    components: Option<Value>,
+}
+
+/// [`TOOL_VIEWS`] as a list, by extension then tool; parsed once. Empty (and logged) if the
+/// embedded file does not parse, which `tests/tool_views.rs` rules out.
+pub fn tool_views() -> Arc<Vec<UiToolView>> {
+    static VIEWS: LazyLock<Arc<Vec<UiToolView>>> = LazyLock::new(|| {
+        Arc::new(parse_tool_views(TOOL_VIEWS).unwrap_or_else(|e| {
+            log::error!(target: "pidroid::a2ui", "tool-views.json: {e}");
+            Vec::new()
+        }))
+    });
+    VIEWS.clone()
+}
+
+fn parse_tool_views(json: &str) -> Result<Vec<UiToolView>, String> {
+    let all: BTreeMap<String, BTreeMap<String, ToolViewDecl>> =
+        serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (key, views) in all {
+        let (ext, ver) = key
+            .split_once('@')
+            .ok_or_else(|| format!("key {key:?} is not <ext>@<ver>"))?;
+        for (tool, v) in views {
+            out.push(UiToolView {
+                ext: ext.to_owned(),
+                ver: ver.to_owned(),
+                tool,
+                display_name: v.display_name,
+                icon: v.icon,
+                summary: v.summary,
+                components_json: v.components.map(|c| c.to_string()),
+            });
+        }
+    }
+    Ok(out)
+}
 
 /// Longest pointer quoted in a reason, in characters.
 const MAX_REASON_CHARS: usize = 300;

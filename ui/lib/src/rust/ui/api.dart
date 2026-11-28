@@ -145,6 +145,10 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
+/// The built-ins' tool views (spec §7.6), embedded at build time.
+Future<List<UiToolView>> toolViews() =>
+    RustLib.instance.api.crateUiApiToolViews();
+
 /// The user's standing instructions (`""` when none are set).
 Future<String> instructions() => RustLib.instance.api.crateUiApiInstructions();
 

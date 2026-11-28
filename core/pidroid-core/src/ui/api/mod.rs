@@ -26,7 +26,7 @@ use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiScope,
-    UiSecret, UiSurface, UiSurfaceInput,
+    UiSecret, UiSurface, UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -433,6 +433,11 @@ pub async fn secrets() -> Result<Vec<UiSecret>, UiError> {
 /// Removes a secret (never the provider key).
 pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
+}
+
+/// The built-ins' tool views (spec §7.6), embedded at build time.
+pub async fn tool_views() -> Result<Vec<UiToolView>, UiError> {
+    Ok((*attached()?.app.tool_views()).clone())
 }
 
 /// The user's standing instructions (`""` when none are set).

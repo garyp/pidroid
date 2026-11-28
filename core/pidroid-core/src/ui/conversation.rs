@@ -102,6 +102,12 @@ pub enum FeedEntry {
         #[serde(default)]
         details: Option<Value>,
         is_error: bool,
+        /// The built-in stamp the runtime read from `details._pidroid` (kept when the cap
+        /// drops `details`).
+        #[serde(default)]
+        ext: Option<String>,
+        #[serde(default)]
+        ver: Option<String>,
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
     },
@@ -120,6 +126,11 @@ pub struct FeedSlot {
     pub output: Option<String>,
     #[serde(default)]
     pub details: Option<Value>,
+    /// As [`FeedEntry::ToolResult`]'s.
+    #[serde(default)]
+    pub ext: Option<String>,
+    #[serde(default)]
+    pub ver: Option<String>,
     #[serde(default, deserialize_with = "truncated")]
     pub truncated_bytes: u64,
 }
@@ -395,6 +406,12 @@ fn cap_json(v: &mut Value, cut: &mut u64) {
     }
 }
 
+fn cap_opt_id(s: &mut Option<String>, cut: &mut u64) {
+    if let Some(s) = s {
+        cap_id(s, cut);
+    }
+}
+
 fn cap_opt_json(v: &mut Option<Value>, cut: &mut u64) {
     if let Some(x) = v {
         cap_json(x, cut);
@@ -455,6 +472,8 @@ impl FeedEntry {
                 name,
                 text,
                 details,
+                ext,
+                ver,
                 ..
             } => {
                 id.len()
@@ -462,6 +481,8 @@ impl FeedEntry {
                     + name.len()
                     + text.len()
                     + details.as_ref().map_or(0, json_len)
+                    + ext.as_ref().map_or(0, String::len)
+                    + ver.as_ref().map_or(0, String::len)
             }
         }
     }
@@ -517,6 +538,8 @@ impl FeedEntry {
                 name,
                 text,
                 details,
+                ext,
+                ver,
                 truncated_bytes: cut,
                 ..
             } => {
@@ -524,6 +547,8 @@ impl FeedEntry {
                 cap_id(name, cut);
                 cap_text(text, cut);
                 cap_opt_json(details, cut);
+                cap_opt_id(ext, cut);
+                cap_opt_id(ver, cut);
             }
         }
     }
@@ -540,6 +565,8 @@ impl FeedSlot {
         cap_id(&mut self.status, cut);
         cap_opt_text(&mut self.output, cut);
         cap_opt_json(&mut self.details, cut);
+        cap_opt_id(&mut self.ext, cut);
+        cap_opt_id(&mut self.ver, cut);
     }
 }
 
@@ -579,6 +606,8 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
                 status: s.status,
                 output: s.output,
                 details_json: s.details.as_ref().and_then(json_text),
+                ext: s.ext,
+                ver: s.ver,
                 truncated_bytes: to_i64(s.truncated_bytes),
             })
             .collect(),
@@ -944,11 +973,13 @@ fn tool_item(
     args_json: Option<String>,
     result: Option<&FeedEntry>,
 ) -> UiItem {
-    let (text, done, is_error, details_json, cut) = match result {
+    let (text, done, is_error, details_json, ext, ver, cut) = match result {
         Some(FeedEntry::ToolResult {
             text,
             details,
             is_error,
+            ext,
+            ver,
             truncated_bytes,
             ..
         }) => (
@@ -956,9 +987,11 @@ fn tool_item(
             true,
             *is_error,
             details.as_ref().and_then(json_text),
+            ext.clone(),
+            ver.clone(),
             *truncated_bytes,
         ),
-        _ => (String::new(), false, false, None, 0),
+        _ => (String::new(), false, false, None, None, None, 0),
     };
     UiItem {
         key: format!("tool:{call_id}"),
@@ -972,6 +1005,8 @@ fn tool_item(
             done,
             is_error,
             details_json,
+            ext,
+            ver,
         }),
         truncated_bytes: to_i64(cut),
     }
@@ -1024,6 +1059,8 @@ mod tests {
             text: text.into(),
             details: Some(json!({"n": 2})),
             is_error: false,
+            ext: None,
+            ver: None,
             truncated_bytes: 0,
         }
     }
@@ -1296,6 +1333,35 @@ mod tests {
 
     fn live_json() -> Value {
         json!({"busy": false, "slots": []})
+    }
+
+    #[test]
+    fn slot_carries_stamp() {
+        let push = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "entries": [
+                {"role": "assistant", "id": "1", "text": "", "toolCalls": [{"id": "c1", "name": "write"}]},
+                {"role": "toolResult", "id": "2", "callId": "c1", "name": "write", "text": "ok",
+                 "isError": false, "ext": "fs-tools", "ver": "1.0.0"},
+            ], "live": {"busy": true, "slots": [
+                {"callId": "c2", "name": "write", "status": "running", "ext": "fs-tools", "ver": "1.0.0"},
+                {"callId": "c3", "name": "debug", "status": "running"},
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        let live = live_from(push.live);
+        assert_eq!(
+            (live.slots[0].ext.as_deref(), live.slots[0].ver.as_deref()),
+            (Some("fs-tools"), Some("1.0.0"))
+        );
+        assert_eq!((live.slots[1].ext.as_deref(), live.slots[1].ver.as_deref()), (None, None));
+        let mut h = ConvHolder::default();
+        h.merge_window(None, push.entries.unwrap().to_vec());
+        let t = h.snapshot().items[0].tool.clone().unwrap();
+        assert_eq!(
+            (t.ext.as_deref(), t.ver.as_deref()),
+            (Some("fs-tools"), Some("1.0.0"))
+        );
     }
 
     #[test]

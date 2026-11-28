@@ -118,6 +118,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSurface> dco_decode_list_ui_surface(dynamic raw);
 
   @protected
+  List<UiToolView> dco_decode_list_ui_tool_view(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -197,6 +200,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolCall dco_decode_ui_tool_call(dynamic raw);
+
+  @protected
+  UiToolView dco_decode_ui_tool_view(dynamic raw);
 
   @protected
   void dco_decode_unit(dynamic raw);
@@ -306,6 +312,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSurface> sse_decode_list_ui_surface(SseDeserializer deserializer);
 
   @protected
+  List<UiToolView> sse_decode_list_ui_tool_view(SseDeserializer deserializer);
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
@@ -389,6 +398,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolCall sse_decode_ui_tool_call(SseDeserializer deserializer);
+
+  @protected
+  UiToolView sse_decode_ui_tool_view(SseDeserializer deserializer);
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
@@ -523,6 +535,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_tool_view(
+    List<UiToolView> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -617,6 +635,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_tool_call(UiToolCall self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_tool_view(UiToolView self, SseSerializer serializer);
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
