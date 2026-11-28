@@ -628,3 +628,31 @@ async fn pidroid_context_names_the_call() {
     // The setter captured before its first call cannot replace the lookup either.
     assert!(seen[2].get("call").is_none(), "{seen:?}");
 }
+
+/// The host table has no prototype: a getter planted on `Object.prototype` for a host function
+/// the table lacks never runs with the table as `this`, so it cannot capture it.
+#[tokio::test]
+async fn host_table_lookup_ignores_object_prototype() {
+    let v = run(
+        r#"const proto = Object.getPrototypeOf(globalThis.__host);
+           let leaked = "none";
+           Object.defineProperty(Object.prototype, "fetch_open", {
+             configurable: true,
+             get() { leaked = this === globalThis.__host ? "table" : "other"; return undefined; },
+           });
+           let message;
+           try { await fetch("http://a.test/"); message = "ok"; } catch (e) { message = String(e.message); }
+           delete Object.prototype.fetch_open;
+           return { proto: proto === null, leaked, message };"#,
+    )
+    .await;
+    assert_eq!(v["proto"], true, "{v}");
+    assert_eq!(v["leaked"], "none", "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .contains("no fetch_open host function"),
+        "{v}"
+    );
+}

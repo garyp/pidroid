@@ -472,12 +472,15 @@ impl Engine {
 
 /// Installs `globalThis.__host` with one
 /// `(json: string, bufs?: Uint8Array[]) => Promise<[string, Uint8Array[]]>` per host function.
+/// The table has no prototype: a lookup of a missing name is `undefined`, never something
+/// (such as a getter) planted on `Object.prototype` that would run with the table as `this`.
 fn install_host<'js>(
     ctx: &Ctx<'js>,
     host: HashMap<String, HostFn>,
     slice: SliceClock,
 ) -> rquickjs::Result<()> {
     let obj = Object::new(ctx.clone())?;
+    obj.set_prototype(None)?;
     for (name, f) in host {
         obj.set(name, host_function(ctx, f, slice.clone())?)?;
     }

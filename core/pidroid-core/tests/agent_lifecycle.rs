@@ -512,3 +512,90 @@ async fn boot_times_source_vs_bytecode() {
         eprintln!("boot from {mode}: median {:?} of {times:?}", times[2]);
     }
 }
+
+/// A runtime that puts global `name` back on `globalThis` right after the bundle loads, as a
+/// bundle that failed to take it would leave it.
+struct Replants {
+    inner: Arc<dyn AgentRuntime>,
+    name: &'static str,
+}
+
+#[async_trait::async_trait]
+impl AgentRuntime for Replants {
+    async fn load_module(
+        &self,
+        name: &str,
+        source: String,
+        trust: pidroid_core::runtime::Trust,
+    ) -> Result<(), RuntimeError> {
+        self.inner.load_module(name, source, trust).await?;
+        if name == "agent" {
+            self.replant().await?;
+        }
+        Ok(())
+    }
+    async fn load_bytecode(
+        &self,
+        name: &str,
+        bytecode: &'static [u8],
+        trust: pidroid_core::runtime::Trust,
+    ) -> Result<(), RuntimeError> {
+        self.inner.load_bytecode(name, bytecode, trust).await?;
+        self.replant().await
+    }
+    async fn call(
+        &self,
+        module: &str,
+        export: &str,
+        args: pidroid_core::runtime::Message,
+    ) -> Result<pidroid_core::runtime::Message, RuntimeError> {
+        self.inner.call(module, export, args).await
+    }
+    async fn shutdown(&self) {
+        self.inner.shutdown().await
+    }
+    fn limits(&self) -> RuntimeLimits {
+        self.inner.limits()
+    }
+}
+
+impl Replants {
+    async fn replant(&self) -> Result<(), RuntimeError> {
+        let src = format!("globalThis.{} = () => {{}};", self.name);
+        self.inner
+            .load_module("replant", src, pidroid_core::runtime::Trust::Untrusted)
+            .await
+    }
+}
+
+struct ReplantFactory(&'static str);
+
+impl RuntimeFactory for ReplantFactory {
+    fn spawn(
+        &self,
+        limits: RuntimeLimits,
+        host: HostTable,
+    ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
+        Ok(Arc::new(Replants {
+            inner: QuickJsFactory.spawn(limits, host)?,
+            name: self.0,
+        }))
+    }
+}
+
+/// Start refuses a bundle that left the raw host table or the fetch shim's call-lookup setter
+/// on `globalThis` (`approvals.ts` skips registering silently when the setter is missing, so
+/// only this check catches a lookup that was never set).
+#[tokio::test]
+async fn start_refuses_globals_left_by_the_bundle() {
+    for name in ["__host", "__pidroidSetCallLookup"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(dir.path(), NO_SERVER);
+        cfg.runtime_factory = Arc::new(ReplantFactory(name));
+        let res = within("start", Agent::start(cfg)).await;
+        let err = res
+            .err()
+            .unwrap_or_else(|| panic!("{name}: start succeeded"));
+        assert!(err.to_string().contains("on globalThis"), "{name}: {err}");
+    }
+}

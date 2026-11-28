@@ -89,11 +89,13 @@ pub const HARNESS_DB: &str = "harness.db";
 
 const MODULE: &str = "agent";
 /// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
-/// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads). Nothing loaded later,
-/// extensions included, can then reach them except through the bundle's own modules.
+/// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads) and registered the fetch
+/// shim's call lookup (`runtime-js/src/approvals.ts`; the setter deletes itself). Nothing loaded
+/// later, extensions included, can then reach the host except through the bundle's own modules,
+/// or set the lookup.
 const HOST_CHECK: (&str, &str) = (
     "pidroid-host-check",
-    "export function gone() { return !(\"__host\" in globalThis); }",
+    "export function gone() { return !(\"__host\" in globalThis) && !(\"__pidroidSetCallLookup\" in globalThis); }",
 );
 /// Test-hooks builds only: loaded before the bundle, it keeps the raw host table in a module
 /// binding that [`Agent::debug_eval`] probes import as `__host`. Never a global after boot.
@@ -1518,7 +1520,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             .await?;
         if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
             return Err(RuntimeError::Js(
-                "the agent bundle left the raw host functions on globalThis".into(),
+                "the agent bundle left the raw host functions or the call-lookup setter on globalThis"
+                    .into(),
             )
             .into());
         }
