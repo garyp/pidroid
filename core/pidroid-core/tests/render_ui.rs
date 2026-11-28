@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::test_config;
-use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
+use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::runtime::Message;
 use pidroid_core::surfaces::BASIC_CATALOG_V1;
@@ -82,7 +82,10 @@ async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
 
 /// A running app over `dir` with the test key, its model requests going to `server`.
 async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
-    let cfg = test_config(dir, &server.origin());
+    running_with(test_config(dir, &server.origin())).await
+}
+
+async fn running_with(cfg: AgentConfig) -> Arc<App> {
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app
@@ -162,7 +165,13 @@ async fn render_ui_too_large_is_error() {
     let call = tool_call_sse("render_ui", &json!({ "ui": ui }));
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
-    let app = running(dir.path(), &server).await;
+    // This checks the details cap, not CPU speed: parsing 32 KiB of dense components takes
+    // about 1.25 s of thread CPU on the desktop test host alone (0.7 s on the emulator,
+    // `renderUiProbe`), and parallel tests on a shared host have pushed it past the 2 s
+    // slice. The slice itself is covered by tests/runtime_limits.rs.
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.limits.cpu_slice = Duration::from_secs(20);
+    let app = running_with(cfg).await;
     let outcome = within("submit", app.submit_text("show a big text", vec![]))
         .await
         .unwrap();

@@ -15,7 +15,8 @@
 //! ```
 //!
 //! Only one [`DataDir`] per root can be open at a time, across processes and within one: a
-//! second [`DataDir::open`] fails with [`DataDirError::Locked`] until the first is dropped.
+//! second [`DataDir::open`] fails with [`DataDirError::Locked`] (after a short wait, [`LOCK_WAIT`])
+//! until the first is dropped.
 //!
 //! A restore ([`crate::export::restore`]) swaps directories through `<root>/.replaced` and
 //! `<root>/.restore-staging`; [`DataDir::open`] rolls back one that was interrupted before it
@@ -24,6 +25,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rustix::fs::{flock, FlockOperation};
 use rustix::io::Errno;
@@ -67,6 +69,36 @@ pub struct DataDir {
     _lock: File,
 }
 
+/// How long [`DataDir::open`] waits for a held lock before it reports [`DataDirError::Locked`].
+///
+/// A flock belongs to the open file description, and a child that another thread forks shares
+/// every one of them until its exec (O_CLOEXEC only acts at the exec). The converter forks
+/// (`crate::convert::ChildRunner`, a `pre_exec` spawn), so a directory closed and reopened
+/// while it does stays locked by the child for that window, which grows with the process's
+/// size and the machine's load. A real holder keeps the lock past this wait.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+/// The poll interval within [`LOCK_WAIT`].
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+enum LockError {
+    Held,
+    Io(io::Error),
+}
+
+/// flock(2) `LOCK_EX | LOCK_NB` on `file`, retried for [`LOCK_WAIT`] while it is held (std's
+/// `File::try_lock` is "not supported" on Android).
+fn lock_exclusive(file: &File) -> Result<(), LockError> {
+    let end = Instant::now() + LOCK_WAIT;
+    loop {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(()),
+            Err(Errno::WOULDBLOCK) if Instant::now() < end => std::thread::sleep(LOCK_POLL),
+            Err(Errno::WOULDBLOCK) => return Err(LockError::Held),
+            Err(e) => return Err(LockError::Io(e.into())),
+        }
+    }
+}
+
 impl DataDir {
     /// Takes the lock on `<root>/LOCK` (creating `root` if needed), then creates the layout.
     pub fn open(root: PathBuf) -> Result<Self, DataDirError> {
@@ -81,12 +113,10 @@ impl DataDir {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| io(&lock_path, e))?;
-        // flock(2) (LOCK_EX | LOCK_NB): std's `File::try_lock` is "not supported" on Android.
-        match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => {}
-            Err(Errno::WOULDBLOCK) => return Err(DataDirError::Locked),
-            Err(e) => return Err(io(&lock_path, e.into())),
-        }
+        lock_exclusive(&lock).map_err(|e| match e {
+            LockError::Held => DataDirError::Locked,
+            LockError::Io(e) => io(&lock_path, e),
+        })?;
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };
         let mut dirs = vec![dir.db_dir(), dir.policy_dir(), dir.config_dir()];
@@ -242,6 +272,37 @@ mod tests {
         assert!(root.join("config").is_dir());
         assert!(!again.keys_dir().exists());
         assert_eq!(again.secrets_file(), root.join("keys/secrets.sealed"));
+    }
+
+    /// A child forked by another thread (the converter's `pre_exec` spawn) shares every open
+    /// file description until its exec, `LOCK`'s too: closing ours then leaves the flock held
+    /// by the child for that window. A reopen in it still succeeds once the child execs.
+    #[cfg(unix)]
+    #[test]
+    fn reopen_while_a_forked_child_holds_the_lock_fd() {
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("data");
+        let first = DataDir::open(root.clone()).unwrap();
+        let spawner = std::thread::spawn(|| {
+            let mut cmd = Command::new("true");
+            // SAFETY: nanosleep only (async-signal-safe), no allocation: a slow fork-to-exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Ok(())
+                });
+            }
+            cmd.status().unwrap()
+        });
+        // The child has forked (holding a copy of `first`'s LOCK fd) and not yet exec'd.
+        std::thread::sleep(Duration::from_millis(100));
+        drop(first);
+        let again = DataDir::open(root.clone());
+        assert!(again.is_ok(), "{again:?}");
+        assert!(spawner.join().unwrap().success());
     }
 
     #[test]
