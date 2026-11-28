@@ -358,11 +358,20 @@ build unless it says otherwise:
     crashes.
 34. **Measurements (record in `docs/perf/`):**
     - **JS boot:** repeat item 10 on this build (the 1d runtime bundle is about 3.7 MB; the run.cloud
-      emulator's numbers are in plan 1d-R9).
+      emulator's numbers are in plan 1d-R9). Also record the `boot_bytecode_preinstalled` line and
+      each line's `phases:` split (`resources` is the first-start `/resources` unpack, which an
+      ordinary restart skips). **Pass:** record the `boot_bytecode_preinstalled` median (the
+      ordinary restart) against the 300 ms guideline (OD-18): at most 300 ms passes; over it,
+      the owner decides (a narrow miss is theirs to accept), with the phase split showing where
+      the time goes.
     - **Converter, HTML:** on the debug build, `adb shell am start -a
       android.intent.action.VIEW -d pidroid-debug://selftest/html` and `adb logcat -s PidroidTest
       PidroidConvert`: `html_latency_and_size` gives cold and warm times for the 8 KiB page and
       the 1 MiB and 4 MiB articles, and each `op` line the isolated process's peak RSS (`VmHWM`).
+      **Pass:** the 4 MiB article converts (no `too complex`, no app crash), with its `VmHWM`
+      recorded next to the run.cloud emulator's ~560 MB (Task 18: 559–570 MB) and the device's
+      RAM; a conversion the low-memory killer ends, or a `VmHWM` far above ~560 MB, goes to the
+      owner (owner option a: no memory cap of our own).
     - **Converter, photos:** the same with `selftest/images`: `image_50mp_latency` gives cold and
       warm times for a 50 MP JPEG. For a real 12 MP photo, attach one on the device build (item
       33) and read its `PidroidConvert` `op` line (time and `VmHWM`), cold (first after a start)
