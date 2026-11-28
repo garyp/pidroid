@@ -71,7 +71,8 @@ object DebugHooks {
     /**
      * `MainActivity`: the UI journeys' test channel `app.pidroid.debug/test` (debug build only).
      * `copyAsset {asset, path}` copies a debug asset (a test photo) to `path`, which must be in
-     * the app's files or cache directory, for a journey to pick it in a system picker.
+     * the app's files or cache directory, for a journey to pick it in a system picker;
+     * `download {name, asset | text}` saves one in the shared Downloads (MediaStore).
      */
     fun configureEngine(activity: Activity, messenger: BinaryMessenger) {
         val app = activity.applicationContext
@@ -92,6 +93,27 @@ object DebugHooks {
                         } catch (e: IOException) {
                             result.error("failed", e.toString(), null)
                         }
+                    }
+                }
+                "download" -> {
+                    // A file in the shared Downloads collection (MediaStore), as if downloaded:
+                    // the attachment journey picks it in the document picker (the app's own
+                    // providers are refused there, F2).
+                    val name = call.argument<String>("name")
+                    val asset = call.argument<String>("asset")
+                    val text = call.argument<String>("text")
+                    try {
+                        val bytes = asset?.let { app.assets.open(it).use { s -> s.readBytes() } } ?: text?.toByteArray()
+                        requireNotNull(name); requireNotNull(bytes)
+                        val values = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                        }
+                        val uri = app.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IOException("MediaStore refused $name")
+                        app.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+                        result.success(uri.toString())
+                    } catch (e: Exception) {
+                        result.error("failed", e.toString(), null)
                     }
                 }
                 else -> result.notImplemented()

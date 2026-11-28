@@ -865,7 +865,7 @@ void journeys() {
     await tap(tester, find.text('Pin'));
     await waitFor(
       tester,
-      find.descendant(of: grep, matching: find.bySemanticsLabel('Pinned')),
+      find.descendant(of: grep, matching: find.byIcon(Icons.push_pin)),
       timeout: const Duration(seconds: 5),
     );
     // The sheet's exit transition first.
@@ -888,7 +888,7 @@ void journeys() {
     await waitFor(tester, garden, timeout: const Duration(seconds: 5));
     await waitFor(
       tester,
-      find.descendant(of: garden, matching: find.bySemanticsLabel('Pinned')),
+      find.descendant(of: garden, matching: find.byIcon(Icons.push_pin)),
       timeout: const Duration(seconds: 5),
     );
     final rows = find.descendant(
@@ -1177,12 +1177,15 @@ void journeys() {
     // A photo from the system photo picker, a HEIC photo and a text file from the document
     // picker: staged as chips, sent, and the model gets both photos as JPEG images (the HEIC
     // decoded by the platform, both prepared in the isolated converter) and the file's path.
-    final size = await _debug.invokeMethod<int>('copyAsset', {
+    // In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
+    await _debug.invokeMethod<String>('download', {
+      'name': 'photo-12mp.heic',
       'asset': 'photo-12mp.heic',
-      'path': '$_testdocs/photo-12mp.heic',
     });
-    if ((size ?? 0) == 0) throw StateError('the HEIC fixture was not copied');
-    File('$_testdocs/plan.txt').writeAsStringSync('Plant tomatoes in May.\n');
+    await _debug.invokeMethod<String>('download', {
+      'name': 'plan.txt',
+      'text': 'Plant tomatoes in May.\n',
+    });
     await startApp(tester);
     await openNewConversation(tester);
     final composer = composerOf(tester);
@@ -1209,12 +1212,12 @@ void journeys() {
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; sleep 2 ; tap photo-12mp.heic',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; tap photo-12mp.heic',
       2,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; sleep 2 ; tap plan.txt',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; tap plan.txt',
       3,
     );
     await waitUntil(

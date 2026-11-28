@@ -129,8 +129,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J9. Attach photos (including HEIC) and a file in the composer
 
-- **Preconditions:** a JPEG photo in the gallery; a HEIC photo and a text file in a documents
-  provider.
+- **Preconditions:** a JPEG photo in the gallery; a HEIC photo and a text file in Downloads (a
+  file from PiDroid's own providers is refused: F2).
 - **Steps:** Attach → Photos and videos (the system photo picker: pick the photo, Done);
   Attach → Files (the document picker: the HEIC, then the text file); three chips; Send.
 - **Expected:** the chips show the names; after Send the chips clear and the model gets two

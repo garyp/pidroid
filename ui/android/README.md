@@ -559,8 +559,9 @@ Home, Back, the keyboard, the native restore screen) a test asks of the run's dr
 `upload-media`, `launch-app`, `terminate-app`, `open-url`), logging `DRIVE-OK <n>` or
 `DRIVE-FAIL <n>` (which fails the run). `export_restore` ends its process (the restore relaunches
 the app): it writes `filesDir/selftest/ui-pending.json`, and the next start runs only its
-continuation. The debug channel `app.pidroid.debug/test` (`DebugHooks.configureEngine`) copies a
-debug asset (the HEIC photo) into the documents provider's tree.
+continuation. The debug channel `app.pidroid.debug/test` (`DebugHooks.configureEngine`) saves the
+attachment journey's HEIC photo and text file in the shared Downloads (MediaStore): the document
+picker's files from PiDroid's own providers are refused (F2).
 
 Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
 op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own
