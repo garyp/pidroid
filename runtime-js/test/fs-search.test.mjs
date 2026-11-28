@@ -227,6 +227,16 @@ test("walk_fallback", async () => {
   assert.equal(found.text, "t/a.txt\nt/sub/b.txt");
   const hits = await run("grep", { pattern: "needle", path: "/files/t" }, env);
   assert.equal(hits.text, "/files/t/a.txt:1: needle\n/files/t/sub/b.txt:1: needle");
+  // A bad glob is an error even on an empty directory (nothing to match), before the walk.
+  const empty = fakeEnv({});
+  empty.listFiles = env.listFiles;
+  let walked = false;
+  const listDir = empty.listDir;
+  empty.listDir = async p => ((walked = true), listDir(p));
+  empty.globMatch = async glob =>
+    glob === "a[" ? { ok: false, error: Object.assign(new Error("Invalid glob: unclosed"), { code: "invalid" }) } : { ok: true, value: [] };
+  await assert.rejects(run("find", { pattern: "a[" }, empty), /Invalid glob/);
+  assert.equal(walked, false);
 });
 
 test("tool views", () => {

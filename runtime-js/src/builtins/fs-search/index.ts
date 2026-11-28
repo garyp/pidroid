@@ -88,11 +88,14 @@ function byteOrder(a: string, b: string): number {
  * The files and directories under `dir` whose relative path matches `glob` (all without one), gitignore applied,
  * dotfiles included (upstream `--hidden`). Globs are matched in Rust (`globset`, `vfs/glob.rs`). Where the environment
  * cannot list (`not_supported`, as on `/shared`), a `listDir` walk: depth first, parents before their entries, siblings
- * in name order, at most `MAX_LIST_ENTRIES`, symbolic links not followed, no gitignore; then `vfs_glob_match`.
+ * in name order, at most `MAX_LIST_ENTRIES`, symbolic links not followed, no gitignore; then `vfs_glob_match` (the
+ * glob checked before the walk).
  */
 async function listUnder(env: SearchEnv, dir: string, glob: string | undefined, context: Context): Promise<FileListing> {
   const listed = await env.listFiles(dir, { hidden: true, gitignore: true, ...(glob === undefined ? {} : { glob }) }, context);
   if (listed.ok || listed.error.code !== "not_supported") return value(listed, dir);
+  // A bad glob is "Invalid glob" before the walk, even when it would find nothing to match.
+  if (glob !== undefined) value(await env.globMatch(glob, [], context));
   const entries: FileListEntry[] = [];
   const walk = async (rel: string): Promise<boolean> => {
     const listed = value(await env.listDir(rel === "" ? dir : join(dir, rel), context), dir);
