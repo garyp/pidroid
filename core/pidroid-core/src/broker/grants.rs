@@ -328,8 +328,9 @@ pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option
 /// The checks [`GrantAdmin::set`] applies to a grant before storing it (and a restore to every
 /// grant it keeps): no `Once` grant (only an approval mints a lease, ruling O9), a canonical
 /// capability, an `Exact` target that is a valid normalized use of it, an `Origin` target only
-/// for `device:intents.open` with a canonical origin, and deny or ask grants capability-wide
-/// only (ruling O3).
+/// for `device:intents.open` with a canonical origin, deny or ask grants capability-wide
+/// only (ruling O3), and no capability-wide allow of a [`card_only`](super::card_only)
+/// capability (its uses are approved on their cards; a capability-wide deny is fine).
 pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
     if spec.scope == GrantScope::Once {
@@ -339,6 +340,9 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
         return invalid("a deny or ask grant must be capability-wide".into());
     }
     let name = spec.capability.to_string();
+    if spec.mode == Mode::Allow && spec.target == Target::Any && super::card_only(&name) {
+        return invalid(format!("{name} is allowed one use at a time, never capability-wide"));
+    }
     if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
     {
         return invalid(format!("capability {name:?} is not canonical"));

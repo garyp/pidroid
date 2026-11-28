@@ -1242,3 +1242,38 @@ fn capability_notices_capped_per_day() {
     refuse(0);
     assert_eq!(capability_notices(&f.store), MAX_CAPABILITY_NOTICES + 1);
 }
+
+/// A card-only capability (`device:intents.open`, `device:share`) is approved one use at a
+/// time: no capability-wide allow (the CLI's `grants set` goes through `GrantAdmin::set`);
+/// a capability-wide deny or ask, and an origin allow for links, are fine.
+#[test]
+fn card_only_never_allowed_capability_wide() {
+    use pidroid_core::broker::capability::DeviceOp;
+    let f = fixture();
+    let admin = f.broker.admin();
+    let spec = |op, target, mode| GrantSpec {
+        capability: Capability::Device { op },
+        target,
+        mode,
+        scope: GrantScope::Always,
+    };
+    for op in [DeviceOp::IntentsOpen, DeviceOp::Share] {
+        assert!(matches!(
+            admin.set(spec(op, Target::Any, Mode::Allow)),
+            Err(BrokerError::InvalidGrant(_))
+        ));
+    }
+    assert!(admin.list().unwrap().is_empty());
+    for op in [DeviceOp::IntentsOpen, DeviceOp::Share] {
+        for mode in [Mode::Deny, Mode::Ask] {
+            admin.set(spec(op, Target::Any, mode)).unwrap();
+        }
+    }
+    let origin = Target::Origin("https://a.example".into());
+    admin
+        .set(spec(DeviceOp::IntentsOpen, origin, Mode::Allow))
+        .unwrap();
+    admin
+        .set(spec(DeviceOp::NotifyPost, Target::Any, Mode::Allow))
+        .unwrap();
+}

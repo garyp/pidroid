@@ -477,6 +477,11 @@ async fn bad_restores_change_nothing() {
              VALUES ('fs:/files:write', '{\"kind\":\"prefix\",\"path\":\"/files/a\"}', \
              'deny', 'always', 0);",
         ),
+        (
+            "capability-wide allow of a card-only capability",
+            "INSERT INTO grants(capability, target_json, mode, scope, created_ms) \
+             VALUES ('device:intents.open', '{\"kind\":\"any\"}', 'allow', 'always', 0);",
+        ),
     ];
     for (what, sql) in crafted {
         let out = dir.join("crafted.age");
