@@ -962,7 +962,10 @@ void journeys() {
     if (away != _lifecycle.away) {
       throw StateError('the app left the foreground');
     }
-    // Switch: the root conversation shows its own entries.
+    // Switch: the root conversation shows its own entries. A new app (the shell's state goes:
+    // `startApp` alone would keep it, the list and its search on screen, as pumping the same
+    // widget types again updates them in place).
+    await tester.pumpWidget(const SizedBox.shrink());
     await startApp(tester);
     await tap(tester, find.text('Chat'));
     await tap(tester, find.byType(BackButton));
