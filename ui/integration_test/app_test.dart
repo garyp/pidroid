@@ -249,12 +249,12 @@ Future<void> longPressFor(
       final at = tester.getCenter(target.first);
       final hits = HitTestResult();
       WidgetsBinding.instance.hitTestInView(hits, at, tester.view.viewId);
-      final top = hits.path
-          .take(6)
-          .map((e) => e.target.runtimeType)
-          .join(' < ');
+      final top = hits.path.map((e) => e.target.runtimeType).join(' < ');
+      final insets = tester.view.viewInsets.bottom;
+      final focus = FocusManager.instance.primaryFocus;
       _log(
-        'INFO long press $i at $at (${target.evaluate().length} matches; hit $top) '
+        'INFO long press $i at $at (${target.evaluate().length} matches; insets $insets; '
+                'focus $focus; hit $top) '
                 'showed nothing new; showing: $texts'
             .replaceAll(RegExp(r'\s+'), ' '),
       );
@@ -1202,12 +1202,12 @@ void journeys() {
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; tap photo-12mp.heic ; tap? SELECT ; tap? Select',
+      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; sleep 2 ; tap photo-12mp.heic',
       2,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; tap plan.txt ; tap? SELECT ; tap? Select',
+      'sleep 2 ; tap Show roots ; tap PiDroid test docs ; sleep 2 ; tap plan.txt',
       3,
     );
     await waitUntil(
@@ -1332,5 +1332,15 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
   final back_ = find.byType(BackButton);
   await waitFor(tester, back_);
   await tap(tester, back_);
-  await waitFor(tester, listRow('Garden plans'));
+  // The list is long by now: scroll to the row.
+  final list = find.descendant(
+    of: find.byType(ConversationListPage),
+    matching: find.byType(Scrollable),
+  );
+  await waitFor(tester, list);
+  await tester.scrollUntilVisible(
+    listRow('Garden plans'),
+    200,
+    scrollable: list.first,
+  );
 }

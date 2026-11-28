@@ -167,16 +167,24 @@ find_node() {
   ' "$1"
 }
 
-# Waits up to $2 s (default 20) for a node matching $1; prints its center.
+# Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in two
+# reads a second apart, so a dialog still animating in is not tapped); prints its center.
 wait_node() {
-  local i xy
+  local i xy last=""
   for i in $(seq 1 $(( ${2:-20} / 2 ))); do
     if xy="$(find_node "$1")"; then
-      echo "$xy"
-      return 0
+      if [ "$xy" = "$last" ]; then
+        echo "$xy"
+        return 0
+      fi
+      last="$xy"
+      sleep 1
+      continue
     fi
+    last=""
     sleep 2
   done
+  [ -n "$last" ] && { echo "$last"; return 0; }
   return 1
 }
 
