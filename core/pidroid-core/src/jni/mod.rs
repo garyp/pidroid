@@ -328,7 +328,8 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
 }
 
 /// `String importAttachment(String kind, String name, String src)`: [`App::import_attachment`]
-/// (share-in: `kind` `shared`, the staged file `src`, the provider's display name `name`).
+/// (`kind` `attachments`, the only kind: share-in is deferred; the staged file `src`, the
+/// provider's display name `name`).
 /// `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
 /// deletes `src`. Blocks.
 #[unsafe(no_mangle)]

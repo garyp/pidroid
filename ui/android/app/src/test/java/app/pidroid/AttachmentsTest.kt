@@ -10,7 +10,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 
-/** Share-in staging (plan 1d Task 11): F2 (which URIs are staged) and P0-3 (generated staging names). */
+/** Attachment staging (plan 1d Task 11: the composer's pickers; share-in is deferred): F2 (which URIs are staged) and P0-3 (generated staging names). */
 class AttachmentsTest {
     private val own = setOf("app.pidroid.files", "app.pidroid.debug.files", "app.pidroid.debug.documents")
 

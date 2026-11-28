@@ -38,7 +38,7 @@ object Native {
 
     /**
      * Moves [src], a file staged directly inside `cacheDir/attachments-staging/` (F3), into
-     * `/inbox/<kind>/…` (`kind`: `attachments` or `shared`) under [name], sanitized by Rust.
+     * `/inbox/<kind>/…` (`kind`: `attachments`, the only kind; share-in is deferred) under [name], sanitized by Rust.
      * `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
      * deletes [src]. Blocks.
      */

@@ -24,8 +24,8 @@ export function bind(ext: string): {
   share(args: { path: string } | { text: string; title?: string }, context?: Context): Promise<Shown>;
   /**
    * Posts an agent notification. `title` ≤ 100 characters and not starting "PiDroid"; `text` ≤ 1,000 characters;
-   * tapping it opens conversation `conversationId` (`^[A-Za-z0-9_-]{1,64}$`), or the Inbox without one. More than 20
-   * an hour rejects `LimitExceeded`.
+   * tapping it opens conversation `conversationId` (a decimal Durable conversation id, as Rust's `valid_conversation_id`
+   * checks), or the Inbox without one. More than 20 an hour rejects `LimitExceeded`.
    */
   notify(args: { title: string; text: string; conversationId?: string }, context?: Context): Promise<Shown>;
   /**
