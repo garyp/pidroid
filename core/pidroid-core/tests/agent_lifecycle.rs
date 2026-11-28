@@ -500,6 +500,11 @@ async fn boot_times_source_vs_bytecode() {
             let t0 = std::time::Instant::now();
             let agent = within("start", Agent::start(cfg)).await.unwrap();
             times.push(t0.elapsed());
+            let phases: Vec<String> = pidroid_core::agent::debug_boot_phases()
+                .iter()
+                .map(|(n, ms)| format!("{n}={ms:.1}"))
+                .collect();
+            eprintln!("  phases (ms): {}", phases.join(" "));
             within("close", agent.close()).await.unwrap();
         }
         times.sort();

@@ -517,8 +517,11 @@ impl Agent {
             return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
         cfg.provider.binding()?;
+        boot_phases_start();
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
+        boot_phase("data_dir");
         install_bundled_resources(&data_dir).await;
+        boot_phase("resources");
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
         let name = &cfg.provider.provider;
@@ -595,10 +598,12 @@ impl Agent {
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
         };
+        boot_phase("stores");
         let parts = build_parts(&settings, 0).await?;
         // O4: the oldest staged media go at start too.
         let media = settings.media.clone();
         let _ = tokio::task::spawn_blocking(move || media.evict()).await;
+        boot_phase("after_boot");
         let settings = Arc::new(settings);
         let parts = Arc::new(RwLock::new(parts));
         let recovery = tokio::spawn(recover(
@@ -1303,6 +1308,42 @@ impl Parts {
 /// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
 /// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
 /// the next start tries again (the stamp is written last).
+/// Phase timings of the latest [`Agent::start`] (test hooks: the `bootTimes` measurement): the
+/// instant of the last mark and `(phase, ms)` per phase since.
+#[cfg(feature = "test-hooks")]
+static BOOT_PHASES: std::sync::Mutex<(Option<Instant>, Vec<(&'static str, f64)>)> =
+    std::sync::Mutex::new((None, Vec::new()));
+
+/// Ends boot phase `name` (test hooks; nothing otherwise): the time since the previous mark,
+/// or since [`boot_phases_start`].
+fn boot_phase(name: &'static str) {
+    #[cfg(feature = "test-hooks")]
+    {
+        let mut g = BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some(t) = g.0 {
+            g.1.push((name, (now - t).as_secs_f64() * 1000.0));
+        }
+        g.0 = Some(now);
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = name;
+}
+
+/// Starts a fresh set of boot phases (test hooks).
+fn boot_phases_start() {
+    #[cfg(feature = "test-hooks")]
+    {
+        *BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), Vec::new());
+    }
+}
+
+/// The phases of the latest [`Agent::start`], in order (test hooks).
+#[cfg(feature = "test-hooks")]
+pub fn debug_boot_phases() -> Vec<(&'static str, f64)> {
+    BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+}
+
 async fn install_bundled_resources(data_dir: &DataDir) {
     let t0 = Instant::now();
     let vfs_root = data_dir.vfs_root();
@@ -1409,6 +1450,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
+    boot_phase("runtime_spawn");
     let mut parts = Parts {
         rt,
         host,
@@ -1430,6 +1472,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
                     .await?
             }
         }
+        boot_phase("load");
         let placeholder = provider.binding()?.placeholder();
         let mut cfg = json!({
             "dbName": HARNESS_DB,
@@ -1455,6 +1498,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         }
         let args = Message::json(json!([cfg]).to_string());
         let shown = rt.call(MODULE, "boot", args).await?;
+        boot_phase("js_boot");
         Ok::<_, AgentError>(serde_json::from_str::<String>(&shown.json).ok())
     })
     .await

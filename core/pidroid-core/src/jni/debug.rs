@@ -80,6 +80,9 @@ struct BootArgs {
     n: usize,
     /// Boot from the JS source (true) or the embedded bytecode (false).
     source: bool,
+    /// Unpack `/resources` into each fresh dir before the clock starts.
+    #[serde(default)]
+    preinstalled: bool,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +199,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "bootTimes" => boot_times(core()?, parse(op, args)?),
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
         "transcript" => transcript(core()?),
+        "renderUiProbe" => render_ui_probe(core()?),
         "clockOffset" => {
             // What the budget's local day uses (Q9): bionic's `localtime_r`, asked on every call.
             let at_ms = parse::<ClockArgs>(op, args)?.at_ms;
@@ -297,15 +301,18 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
     })
 }
 
-/// A measurement: `n` boots of a fresh agent from source or bytecode, `{"ms": [..], "median"}`.
-/// Each boot gets a fresh `$TMPDIR/boot-<i>` (the
-/// cache dir) holding `test-key` under a plain (kind 0) key, times `Agent::start` with the mock
+/// A measurement: `n` boots of a fresh agent from source or bytecode, `{"ms": [..], "median",
+/// "phases": [[<phase>, median ms]]}` (the phases of `Agent::start`, in order: `data_dir`,
+/// `resources`, `stores`, `runtime_spawn`, `load`, `js_boot`, `after_boot`). Each boot gets a
+/// fresh `$TMPDIR/boot-<i>` (the cache dir) holding `test-key` under a plain (kind 0) key, with
+/// `/resources` already unpacked when `preinstalled`, times `Agent::start` with the mock
 /// origin only, then closes the agent before the next boot (no drop race) and removes the dir.
 fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
     if a.n == 0 {
         return Err("bootTimes: n must be at least 1".into());
     }
     let mut ms = Vec::with_capacity(a.n);
+    let mut phases: Vec<(&'static str, Vec<f64>)> = Vec::new();
     for i in 0..a.n {
         let dir = std::env::temp_dir().join(format!("boot-{i}"));
         match std::fs::remove_dir_all(&dir) {
@@ -323,6 +330,9 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
             cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
         }
         store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+        if a.preinstalled {
+            crate::resources::install_resources(&dir.join("vfs")).map_err(|e| e.to_string())?;
+        }
         let elapsed = core.rt.block_on(async {
             let t0 = std::time::Instant::now();
             let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
@@ -331,11 +341,21 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
             Ok::<_, String>(elapsed)
         })?;
         ms.push(elapsed.as_secs_f64() * 1000.0);
+        for (name, t) in crate::agent::debug_boot_phases() {
+            match phases.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, ts)) => ts.push(t),
+                None => phases.push((name, vec![t])),
+            }
+        }
         if let Err(e) = std::fs::remove_dir_all(&dir) {
             log::warn!("bootTimes: {}: {e}", dir.display());
         }
     }
-    Ok(json!({ "ms": ms, "median": median(&ms) }))
+    let phases: Vec<Value> = phases
+        .iter()
+        .map(|(n, ts)| json!([n, median(ts)]))
+        .collect();
+    Ok(json!({ "ms": ms, "median": median(&ms), "phases": phases }))
 }
 
 /// The median of `xs` (the mean of the middle two for an even count); `xs` is not empty.
@@ -371,6 +391,58 @@ fn turn(core: &Core, text: &str) -> Result<Value, String> {
         Ok(json!({ "outcome": outcome, "transcript": transcript }))
     })
 }
+
+/// `render_ui`'s parse on 256 KiB Express inputs (its `MAX_UI_INPUT`), timed in the runtime
+/// (`debugCompileUi`) and around the call: `{"cases": [{name, bytes, jsMs, callMs, messages |
+/// error}]}`. Cases: `text`, one `Text` holding a 256 KiB string; `components`, a `Column` of
+/// `Text` components filling 256 KiB. Measured against the runtime's 2 s CPU slice.
+fn render_ui_probe(core: &Core) -> Result<Value, String> {
+    const MAX: usize = 256 * 1024;
+    let head = "<a2ui>\nsurface(\"big\")\n";
+    let tail = "</a2ui>";
+    let text = format!(
+        "{head}root = Text(\"{}\")\n{tail}",
+        "x".repeat(MAX - head.len() - tail.len() - 20)
+    );
+    let mut items = String::new();
+    let mut ids = Vec::new();
+    for i in 0.. {
+        let line = format!("t{i} = Text(\"item {i}\")\n");
+        // Room for the root line: about 6 bytes per child id.
+        if head.len() + items.len() + line.len() + (ids.len() + 1) * 7 + 32 + tail.len() > MAX {
+            break;
+        }
+        items.push_str(&line);
+        ids.push(format!("t{i}"));
+    }
+    let components = format!("{head}root = Column([{}])\n{items}{tail}", ids.join(", "));
+    let mut cases = Vec::new();
+    for (name, ui) in [("text", text), ("components", components)] {
+        let bytes = ui.len();
+        let args = json!([ui]).to_string();
+        let t0 = std::time::Instant::now();
+        let out = core
+            .rt
+            .block_on(core.app.with_agent(async |agent: &Agent| {
+                agent.debug_call(MODULE_NAME, "debugCompileUi", &args).await
+            }))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let call_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let v: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+        let mut case = json!({ "name": name, "bytes": bytes, "jsMs": v["ms"], "callMs": call_ms });
+        for k in ["messages", "error"] {
+            if !v[k].is_null() {
+                case[k] = v[k].clone();
+            }
+        }
+        cases.push(case);
+    }
+    Ok(json!({ "cases": cases }))
+}
+
+/// The bundle's module name (`agent.rs` `MODULE`).
+const MODULE_NAME: &str = "agent";
 
 /// The running agent's transcript: `{"transcript": [[role, text]]}`.
 fn transcript(core: &Core) -> Result<Value, String> {

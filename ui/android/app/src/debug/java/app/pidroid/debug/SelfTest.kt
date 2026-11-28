@@ -159,6 +159,8 @@ object SelfTest {
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
+            "boot_bytecode_preinstalled" to { ctx -> bootTimes(ctx, source = false, preinstalled = true) },
+            "render_ui_256k" to ::renderUi256k,
         ),
     )
 
@@ -334,16 +336,21 @@ object SelfTest {
 
     /**
      * Suite `perf`: `bootTimes` boots 5 fresh agents ([source] or bytecode) in
-     * `cacheDir/boot-<i>`, each closed before the next, and logs the times and their median.
+     * `cacheDir/boot-<i>` (with `/resources` unpacked before the clock starts when
+     * [preinstalled]), each closed before the next, and logs the times, their median and the
+     * median of each `Agent::start` phase.
      */
-    private fun bootTimes(ctx: Ctx, source: Boolean) {
-        val out = call("bootTimes", JSONObject().put("n", 5).put("source", source))
+    private fun bootTimes(ctx: Ctx, source: Boolean, preinstalled: Boolean = false) {
+        val out = call("bootTimes", JSONObject().put("n", 5).put("source", source).put("preinstalled", preinstalled))
         val ms = out.getJSONArray("ms").let { a -> (0 until a.length()).map { a.getDouble(it) } }
         check(ms.size == 5 && ms.all { it > 0 }) { "times $ms" }
+        val phases = out.getJSONArray("phases").let { a ->
+            (0 until a.length()).joinToString(" ") { val p = a.getJSONArray(it); "${p.getString(0)}=${"%.1f".format(p.getDouble(1))}" }
+        }
         info(
-            if (source) "boot_source" else "boot_bytecode",
+            (if (source) "boot_source" else "boot_bytecode") + (if (preinstalled) "_preinstalled" else ""),
             "ms=${ms.map { "%.1f".format(it) }} median=${"%.1f".format(out.getDouble("median"))} " +
-                "max=${"%.1f".format(ms.max())}",
+                "max=${"%.1f".format(ms.max())} phases: $phases",
         )
     }
 
