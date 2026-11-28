@@ -6,6 +6,7 @@ import android.util.Log
 import app.pidroid.DebugHooks
 import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.ApprovalNotifier
+import app.pidroid.notify.AwakeNotifier
 import org.json.JSONObject
 import java.io.File
 
@@ -22,7 +23,8 @@ object Core {
      * Installs the core: the approval notifications' lifecycle observer
      * ([ApprovalNotifier.register]), [DebugHooks.beforeInit] (the debug build may start the in-app mock),
      * the user-Stop check ([UserStop.checkAtStart]: a user Stop starts the core paused),
-     * then [Native.init] on the calling (main) thread, then [DebugHooks.afterInit] (the debug
+     * then [Native.init] on the calling (main) thread, then the foreground reports and a
+     * stale awake-cap notification's removal ([AwakeNotifier.register]), then [DebugHooks.afterInit] (the debug
      * build resumes a pending self-test). Cheap: one Keystore call, and the agent
      * boots in the background. Does nothing once the core is installed.
      */
@@ -44,6 +46,8 @@ object Core {
         ready = status.optString("status") != "failed"
         // Once per process: Native.init with its Keystore unwrap (or the first run's wrap).
         Log.i(TAG, "core init: $ms ms, $status")
+        // After Native.init: reports the foreground state to the core from now on.
+        AwakeNotifier.register(app)
         DebugHooks.afterInit(app)
     }
 

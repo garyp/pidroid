@@ -34,6 +34,8 @@ import app.pidroid.lifecycle.Waker
 import app.pidroid.lifecycle.UserStop
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.notify.ApprovalReceiver
+import app.pidroid.notify.AwakeNotifier
+import app.pidroid.notify.AwakeReceiver
 import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
@@ -114,6 +116,7 @@ object SelfTest {
             "notification_answer_reaches_core" to ::notificationAnswerReachesCore,
             "shown_only_in_background" to ::shownOnlyInBackground,
             "summary_repost_is_silent" to ::summaryRepostIsSilent,
+            "keep_going_resumes" to ::keepGoingResumes,
         ),
         // pidroid:device on Android (Task 9): the share chooser, agent notifications and their
         // PendingIntents. Nothing is launched.
@@ -953,6 +956,49 @@ object SelfTest {
         val only = grant.actions.orEmpty().toList()
         check(only.map { it.title.toString() } == listOf("Deny")) { "request_grant actions ${only.map { it.title }}" }
         checkAnswerAction(ctx, only[0], "apr_grant", allow = false)
+    }
+
+    /** Whether the awake cap's notification is showing. */
+    private fun awakeShown(ctx: Ctx): Boolean =
+        ctx.context.getSystemService(NotificationManager::class.java).activeNotifications
+            .any { it.tag == AwakeNotifier.NOTIFICATION_TAG && it.id == AwakeNotifier.NOTIFICATION_ID }
+
+    /**
+     * Plan 2a Task 3: the awake cap's notification, on channel `agent`, has one action, Keep
+     * going: unlock required, an immutable broadcast to the explicit [AwakeReceiver]. With the
+     * core paused (`awakePause`, as if the hour had run out) Rust posts it; a Keep going that
+     * arrives while locked is refused and leaves it; one delivered to the receiver clears the
+     * pause in Rust, which removes the notification, and the agent keeps running.
+     */
+    private fun keepGoingResumes(ctx: Ctx) {
+        val n = AwakeNotifier.build(ctx.context)
+        check(n.channelId == AgentService.CHANNEL) { "channel ${n.channelId}" }
+        check(n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == AwakeNotifier.TITLE) { "title" }
+        val actions = n.actions.orEmpty().toList()
+        check(actions.map { it.title.toString() } == listOf("Keep going")) { "actions ${actions.map { it.title }}" }
+        val action = actions[0]
+        check(action.isAuthenticationRequired) { "Keep going does not require unlock" }
+        val pi = action.actionIntent
+        check(pi.isImmutable && pi.isBroadcast) { "Keep going: PendingIntent $pi" }
+        check(AwakeNotifier.keepGoingIntent(ctx.context).component?.className == AwakeReceiver::class.java.name) { "intent target" }
+        check(AwakeNotifier.keepGoingPending(ctx.context, PendingIntent.FLAG_NO_CREATE) == pi) { "Keep going does not target AwakeReceiver" }
+        val open = n.contentIntent
+        check(open != null && open.isImmutable && open.isActivity) { "content intent $open" }
+
+        storeTestKey()
+        try {
+            call("awakePause")
+            waitFor(10_000, "the awake cap notification posted by the core") { awakeShown(ctx) }
+            check(!AwakeReceiver.keepGoing(locked = true) { Native.keepGoing() }) { "kept going while locked" }
+            Thread.sleep(500)
+            check(awakeShown(ctx)) { "the notification went away after a locked Keep going" }
+            AwakeReceiver().onReceive(ctx.context, AwakeNotifier.keepGoingIntent(ctx.context))
+            waitFor(10_000, "the core removing the notification after Keep going") { !awakeShown(ctx) }
+            val status = JSONObject(Native.status()).getString("status")
+            check(status == "running") { "status after Keep going: $status" }
+        } finally {
+            Native.keepGoing()
+        }
     }
 
     /** `HostBridge.showApprovals`'s JSON for [list] and [more] approvals past it. */

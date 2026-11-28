@@ -28,6 +28,21 @@ object Native {
     @JvmStatic
     external fun appOpened(): String
 
+    /**
+     * The awake cap's **Keep going** ([app.pidroid.notify.AwakeReceiver], device unlocked):
+     * clears that pause and starts a new 60-minute window in the background; returns the
+     * current status at once.
+     */
+    @JvmStatic
+    external fun keepGoing(): String
+
+    /**
+     * The app process entered ([visible] true) or left the foreground (`ProcessLifecycleOwner`):
+     * work with a UI attached is not capped. Returns at once.
+     */
+    @JvmStatic
+    external fun uiVisible(visible: Boolean)
+
     /** Stores the provider key and boots the agent. Blocks: call it off the main thread. */
     @JvmStatic
     external fun setProviderKey(key: String): String

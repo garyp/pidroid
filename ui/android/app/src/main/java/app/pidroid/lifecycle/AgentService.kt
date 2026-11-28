@@ -27,7 +27,8 @@ import app.pidroid.MainActivity
 class AgentService : Service() {
     companion object {
         private const val TAG = "Pidroid"
-        private const val CHANNEL = "agent"
+        /** The `agent` channel: this service's notification and the awake cap's ([app.pidroid.notify.AwakeNotifier]). */
+        const val CHANNEL = "agent"
         private const val NOTIFICATION_ID = 1
         private val main = Handler(Looper.getMainLooper())
 
@@ -61,6 +62,13 @@ class AgentService : Service() {
             instance?.stopSelf()
             instance = null
             running = false
+        }
+
+        /** Creates the [CHANNEL] channel (a no-op once it exists). */
+        fun createChannel(ctx: Context) {
+            ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL, "Agent activity", NotificationManager.IMPORTANCE_LOW),
+            )
         }
 
         private fun onMain(block: () -> Unit) {
@@ -100,10 +108,7 @@ class AgentService : Service() {
     }
 
     private fun notification(): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Agent activity", NotificationManager.IMPORTANCE_LOW),
-        )
+        createChannel(this)
         val open = PendingIntent.getActivity(
             this,
             0,

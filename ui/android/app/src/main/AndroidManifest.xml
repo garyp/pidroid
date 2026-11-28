@@ -92,5 +92,10 @@
         <receiver
             android:name=".notify.ApprovalReceiver"
             android:exported="false" />
+        <!-- The awake cap notification's "Keep going" (an explicit, immutable PendingIntent
+             only; AwakeNotifier). -->
+        <receiver
+            android:name=".notify.AwakeReceiver"
+            android:exported="false" />
     </application>
 </manifest>

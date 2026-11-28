@@ -7,6 +7,7 @@ import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
 import app.pidroid.notify.ApprovalNotifier
+import app.pidroid.notify.AwakeNotifier
 import app.pidroid.shared.SafArgs
 import app.pidroid.shared.SafFs
 import app.pidroid.shared.SafTrees
@@ -49,6 +50,14 @@ class HostBridge(context: Context) {
      */
     fun showApprovals(json: String) {
         ApprovalNotifier.show(context, json)
+    }
+
+    /**
+     * The awake cap paused background work ([paused] true: post the notification with
+     * **Keep going**) or the pause cleared (remove it) ([AwakeNotifier.show]).
+     */
+    fun awakePaused(paused: Boolean) {
+        AwakeNotifier.show(context, paused)
     }
 
     /** The `/shared` trees' names, a JSON array ([SafTrees.all]). */
