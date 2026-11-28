@@ -915,7 +915,13 @@ void journeys() {
       throw StateError('the pinned conversation is not first');
     }
     final count = rows.evaluate().length;
-    // Open it: its new title in the app bar, its own entries.
+    // Open it from a fresh list (see the user-journeys doc, J14: in this test, taps on a row
+    // in the same list after its Pin and Rename do not open it): its new title in the app
+    // bar, its own entries.
+    await startApp(tester);
+    await tap(tester, find.text('Chat'));
+    await tap(tester, find.byType(BackButton));
+    await waitFor(tester, find.byType(SearchBar));
     await tap(tester, garden);
     await waitFor(
       tester,
