@@ -1,8 +1,8 @@
 //! Upcalls into Kotlin's `app.pidroid.core.HostBridge`: the Keystore that wraps the data key
 //! ([`KeyWrapper`], kind 1), the platform that carries out wake plans ([`Platform`]) and the
 //! Storage Access Framework trees behind `/shared` ([`SharedFs`]: `safTrees`, `safCall`), and
-//! the approval notifications ([`Platform::approvals`]: `showApprovals`), and the HTML converter
-//! in the isolated `HtmlTextService` ([`HtmlTextRunner`]: `htmlText`), and `pidroid:device`'s
+//! the approval notifications ([`Platform::approvals`]: `showApprovals`), and the converter
+//! in the isolated `ConvertService` ([`Converter`]: `convert`), and `pidroid:device`'s
 //! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::broker::PendingApproval;
 use crate::device::{Device, DeviceOp};
-use crate::html_text::{ConvertError, HtmlTextRunner, Text};
+use crate::convert::{ConvertError, Converter, Op};
 use crate::secrets::{KeyWrapper, SecretError};
 use crate::vfs::{FsError, SharedEntry, SharedFs, SharedKind, SharedStat};
 use crate::waker::{Platform, WakePlan};
@@ -385,26 +385,44 @@ impl SharedFs for AndroidBridge {
     }
 }
 
-/// `HostBridge.htmlText(html, maxOut, timeoutMs)`: Kotlin's `HtmlTextClient` converts in the
-/// isolated `HtmlTextService` process and kills it at the deadline. The reply's `status`: 0 text
-/// (`bytes`, the converter's wire format), 1 timeout, 2 crashed, 3 failed (`message`).
-impl HtmlTextRunner for AndroidBridge {
-    fn convert(&self, html: &[u8], max_out: usize, timeout: Duration) -> Result<Text, ConvertError> {
-        let max = i32::try_from(max_out).unwrap_or(i32::MAX);
+/// `HostBridge.convert(op, params, input, readLimit, timeoutMs)`: Kotlin's `ConvertClient`
+/// converts in the isolated `ConvertService` process and kills it at the deadline. The reply's
+/// `status`: 0 done (`bytes`, the converter's wire format, its status byte checked by the
+/// caller), 1 timeout, 2 crashed, 3 failed (`message`).
+impl Converter for AndroidBridge {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        read_limit: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        let (code, params) = op.encode();
+        let limit = i32::try_from(read_limit).unwrap_or(i32::MAX);
         let ms = i64::try_from(timeout.as_millis()).unwrap_or(i64::MAX);
         let (status, bytes, message) = upcall(&self.vm, |env| {
-            let arg = env.byte_array_from_slice(html).map_err(|e| caught(env, e))?;
+            let arg = env.byte_array_from_slice(input).map_err(|e| caught(env, e))?;
+            let p = env
+                .new_long_array(params.len())
+                .map_err(|e| caught(env, e))?;
+            p.set_region(env, 0, &params).map_err(|e| caught(env, e))?;
             let res = env
                 .call_method(
                     self.bridge.as_ref(),
-                    jni_str!("htmlText"),
-                    jni_sig!("([BIJ)Lapp/pidroid/html/HtmlTextReply;"),
-                    &[JValue::Object(&arg), JValue::Int(max), JValue::Long(ms)],
+                    jni_str!("convert"),
+                    jni_sig!("(I[J[BIJ)Lapp/pidroid/convert/ConvertReply;"),
+                    &[
+                        JValue::Int(code),
+                        JValue::Object(&p),
+                        JValue::Object(&arg),
+                        JValue::Int(limit),
+                        JValue::Long(ms),
+                    ],
                 )
                 .and_then(|v| v.l())
                 .map_err(|e| caught(env, e))?;
             if res.is_null() {
-                return Err("htmlText returned null".to_string());
+                return Err("convert returned null".to_string());
             }
             let status = env
                 .get_field(&res, jni_str!("status"), jni_sig!("I"))
@@ -432,9 +450,9 @@ impl HtmlTextRunner for AndroidBridge {
             };
             Ok((status, bytes, message))
         })
-        .map_err(|e| ConvertError::Failed(format!("htmlText: {e}")))?;
+        .map_err(|e| ConvertError::Failed(format!("convert: {e}")))?;
         match status {
-            0 => crate::html_text::decode(bytes, max_out),
+            0 => Ok(bytes),
             1 => Err(ConvertError::Timeout),
             2 => Err(ConvertError::Crashed(message)),
             _ => Err(ConvertError::Failed(message)),

@@ -29,9 +29,10 @@
 //! origin (a loopback mock); it needs a build with the `test-hooks` feature and is refused
 //! otherwise.
 //!
-//! `web_fetch` converts HTML in a child process, the `pidroid-html-text` binary, which must sit
-//! next to this one: build both (`cargo build -p pidroid-cli -p pidroid-core --bins`).
-//! Without it, HTML pages give the model "This page could not be converted to text."
+//! `web_fetch`'s HTML and images for the model are converted in a child process, the
+//! `pidroid-convert` binary, which must sit next to this one: build both (`cargo build -p
+//! pidroid-cli -p pidroid-core --bins`). Without it, HTML pages give the model "This page could
+//! not be converted to text." and images are left out.
 //!
 //! The read-only `budget` command prints the model budget of the current local day as one JSON
 //! line, `{"day", "requests", "bytes", "limits": {"daily_requests", "daily_bytes"}}`, without

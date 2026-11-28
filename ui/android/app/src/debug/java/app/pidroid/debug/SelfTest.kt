@@ -6,27 +6,28 @@ import android.app.ApplicationStartInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.os.Process
-import android.provider.MediaStore
 import android.util.Base64
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.content.FileProvider
-import app.pidroid.Attachments
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.ResumedActivity
 import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
-import app.pidroid.html.HtmlTextClient
-import app.pidroid.html.HtmlTextReply
+import app.pidroid.convert.ConvertClient
+import app.pidroid.convert.ConvertNative
+import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.AgentService
 import app.pidroid.lifecycle.PlatformReceiver
 import app.pidroid.lifecycle.Waker
@@ -37,7 +38,12 @@ import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
+import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.TimeZone
@@ -115,12 +121,21 @@ object SelfTest {
             "notify_opens_conversation" to ::notifyOpensConversation,
             "distinct_pending_intents" to ::distinctPendingIntents,
         ),
-        // web_fetch's HTML converter in the isolated HtmlTextService (Task 8b).
+        // web_fetch's HTML converter in the isolated ConvertService (Task 8b).
         "html" to listOf(
             "html_ordinary_page" to ::htmlOrdinaryPage,
             "html_hostile_times_out" to ::htmlHostileTimesOut,
             "html_crash_mid_call" to ::htmlCrashMidCall,
             "html_latency_and_size" to ::htmlLatencyAndSize,
+        ),
+        // Image prepare in the isolated ConvertService (Task 11b): every image decode, HEIF/AVIF
+        // included, happens there; hostile images are bounded and the app survives.
+        "images" to listOf(
+            "image_ordinary_photo" to ::imageOrdinaryPhoto,
+            "image_hostile_bounded" to ::imageHostileBounded,
+            "image_timeout_kills" to ::imageTimeoutKills,
+            "image_heif_avif" to ::imageHeifAvif,
+            "image_50mp_latency" to ::image50mpLatency,
         ),
         "restore" to listOf(
             // Ends the process: the restore runs in `:restore`, which relaunches the app.
@@ -138,6 +153,7 @@ object SelfTest {
         // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
         HTML_PERF to listOf("html_real_pages" to ::htmlRealPages),
+        IMAGE_PERF to listOf("image_gallery_latency" to ::imageGalleryLatency),
         // A measurement, not part of `all`: 5 fresh-agent boots per mode (Task 11).
         PERF to listOf(
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
@@ -230,9 +246,10 @@ object SelfTest {
 
     private const val PERF = "perf"
     private const val HTML_PERF = "htmlperf"
+    private const val IMAGE_PERF = "imageperf"
 
     private fun testsOf(suite: String) =
-        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF }.values.flatten() else suites[suite]
+        if (suite == "all") suites.filterKeys { it != PERF && it != HTML_PERF && it != IMAGE_PERF }.values.flatten() else suites[suite]
 
     /** The run's last line; `expected` is [suite]'s test count (0 for an unknown suite). */
     private fun done(counts: Counts, suite: String) =
@@ -1168,16 +1185,10 @@ object SelfTest {
         }
     }
 
-    /** A 640x480 AVIF still (ffmpeg testsrc, libaom), which only the platform decoder can read. */
+    /** A 640x480 AVIF still (ffmpeg testsrc, libaom), which only the platform decoder can read (suite images). */
     private const val AVIF_B64 = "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"
 
-    /** The first bytes of [f] start a JPEG. */
-    private fun isJpeg(f: File): Boolean = f.inputStream().use { s ->
-        val b = ByteArray(3)
-        s.read(b) == 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()
-    }
-
-    // --- suite html (web_fetch's HTML to text in the isolated HtmlTextService, Task 8b) ---
+    // --- suite html (web_fetch's HTML to text in the isolated ConvertService, Task 8b) ---
 
     /** The article of core/pidroid-core/tests/html_cases (same bytes), repeated to about [n] bytes. */
     private fun article(n: Int): String {
@@ -1204,7 +1215,7 @@ object SelfTest {
         return b.append(">x").toString()
     }
 
-    /** `htmlText` through the core (Rust's `HtmlTextRunner`, the JNI upcall, the service). */
+    /** `htmlText` through the core (Rust's `Converter`, the JNI upcall, the service). */
     private fun coreHtmlText(html: String, maxOut: Int = 65536): JSONObject =
         call("htmlText", JSONObject().put("html", html).put("maxOut", maxOut))
 
@@ -1259,38 +1270,42 @@ object SelfTest {
     /**
      * Measurements for the report: cold bind, warm call and kill-to-rebind latency, and ordinary
      * 1 MiB and 4 MiB pages (time, generous deadline; the service logs its peak RSS, tag
-     * `PidroidHtml`). Each size starts in a fresh service process.
+     * `PidroidConvert`). Each size starts in a fresh service process.
      */
+    /** HTML to text straight through [ConvertClient] (64 KiB of text at most). */
+    private fun htmlConvert(ctx: Ctx, html: ByteArray, timeoutMs: Long): ConvertReply =
+        ConvertClient.convert(ctx.context, ConvertNative.HTML, longArrayOf(65536), html, 65537, timeoutMs)
+
     private fun htmlLatencyAndSize(ctx: Ctx) {
         val small = article(8 * 1024).toByteArray()
-        fun timed(html: ByteArray, timeoutMs: Long = 3_000): Pair<HtmlTextReply, Long> {
+        fun timed(html: ByteArray, timeoutMs: Long = 3_000): Pair<ConvertReply, Long> {
             val t0 = SystemClock.uptimeMillis()
-            val r = HtmlTextClient.convert(ctx.context, html, 65536, timeoutMs)
+            val r = htmlConvert(ctx, html, timeoutMs)
             return r to SystemClock.uptimeMillis() - t0
         }
         val colds = mutableListOf<Long>()
         val binds = mutableListOf<Long>()
         repeat(3) {
-            HtmlTextClient.unbindForTest()
+            ConvertClient.unbindForTest()
             Thread.sleep(500)
             val (r, ms) = timed(small)
-            check(r.status == HtmlTextReply.OK) { "cold: ${r.status} ${r.message}" }
+            check(r.status == ConvertReply.OK) { "cold: ${r.status} ${r.message}" }
             colds += ms
-            binds += HtmlTextClient.lastBindMs
+            binds += ConvertClient.lastBindMs
         }
-        val warm = (1..5).map { timed(small).also { (r, _) -> check(r.status == HtmlTextReply.OK) } .second }.sorted()
+        val warm = (1..5).map { timed(small).also { (r, _) -> check(r.status == ConvertReply.OK) } .second }.sorted()
         info("html_latency_and_size", "8 KiB page: cold $colds ms (bind wait $binds ms), warm median ${warm[2]} ms of $warm")
         for (mib in listOf(1, 4)) {
             val page = article(mib * 1024 * 1024).toByteArray()
-            HtmlTextClient.unbindForTest()
+            ConvertClient.unbindForTest()
             Thread.sleep(500)
             val (cold, coldMs) = timed(page, 30_000)
-            check(cold.status == HtmlTextReply.OK) { "$mib MiB cold: ${cold.status} ${cold.message}" }
+            check(cold.status == ConvertReply.OK) { "$mib MiB cold: ${cold.status} ${cold.message}" }
             val (w, warmMs) = timed(page, 30_000)
-            check(w.status == HtmlTextReply.OK) { "$mib MiB warm: ${w.status} ${w.message}" }
+            check(w.status == ConvertReply.OK) { "$mib MiB warm: ${w.status} ${w.message}" }
             info("html_latency_and_size", "$mib MiB article (${page.size} bytes): cold $coldMs ms, warm $warmMs ms")
         }
-        HtmlTextClient.unbindForTest()
+        ConvertClient.unbindForTest()
     }
 
     /**
@@ -1312,17 +1327,250 @@ object SelfTest {
                 info("html_real_pages", "$url: not fetched: $e")
                 continue
             }
-            HtmlTextClient.unbindForTest()
+            ConvertClient.unbindForTest()
             Thread.sleep(500)
             val t0 = SystemClock.uptimeMillis()
-            val r = HtmlTextClient.convert(ctx.context, html, 65536, 30_000)
+            val r = htmlConvert(ctx, html, 30_000)
             val ms = SystemClock.uptimeMillis() - t0
-            check(r.status == HtmlTextReply.OK) { "$page: ${r.status} ${r.message}" }
+            check(r.status == ConvertReply.OK) { "$page: ${r.status} ${r.message}" }
             info("html_real_pages", "$page (${html.size} bytes): cold $ms ms")
             converted++
         }
-        HtmlTextClient.unbindForTest()
+        ConvertClient.unbindForTest()
         check(converted > 0) { "no page could be fetched" }
+    }
+
+    // --- suite images (image prepare in the isolated ConvertService, Task 11b) ---
+
+    /** `image_prepare` through the core on the file at [f] (the debug op `imagePrepare`). */
+    private fun coreImage(f: File): JSONObject = call("imagePrepare", JSONObject().put("path", f.path))
+
+    /** The image op's deadline (Rust's `images::PREPARE_TIMEOUT`). */
+    private const val PREPARE_TIMEOUT_MS = 10_000L
+
+    /** A [w]x[h] gradient with some shapes, as a JPEG file in the cache dir (pixels are native). */
+    private fun photo(ctx: Ctx, name: String, w: Int, h: Int): File {
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val c = Canvas(bitmap)
+            val paint = Paint().apply { shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF2040A0.toInt(), 0xFFF0C030.toInt(), Shader.TileMode.CLAMP) }
+            c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+            val dots = Paint().apply { color = 0xFF10A040.toInt() }
+            for (i in 0 until 400) c.drawCircle((i * 7919 % w).toFloat(), (i * 104729 % h).toFloat(), (w / 60).toFloat(), dots)
+            val f = File(ctx.context.cacheDir, name)
+            f.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            return f
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun bytesFile(ctx: Ctx, name: String, bytes: ByteArray): File =
+        File(ctx.context.cacheDir, name).apply { writeBytes(bytes) }
+
+    /** A PNG chunk: length, type, data, CRC-32. */
+    private fun pngChunk(out: DataOutputStream, type: String, data: ByteArray) {
+        val t = type.toByteArray(Charsets.US_ASCII)
+        out.writeInt(data.size)
+        out.write(t)
+        out.write(data)
+        out.writeInt(CRC32().apply { update(t); update(data) }.value.toInt())
+    }
+
+    /** A grayscale PNG claiming [w]x[h]; with [zeros], its IDAT holds every row (a decompression bomb). */
+    private fun png(w: Int, h: Int, zeros: Boolean): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        val out = DataOutputStream(bytes)
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        val ihdr = ByteArrayOutputStream().also { b -> DataOutputStream(b).apply { writeInt(w); writeInt(h); write(byteArrayOf(8, 0, 0, 0, 0)) } }.toByteArray()
+        pngChunk(out, "IHDR", ihdr)
+        val idat = ByteArrayOutputStream()
+        DeflaterOutputStream(idat, Deflater(9)).use { z -> if (zeros) { val row = ByteArray(w + 1); repeat(h) { z.write(row) } } else z.write(0) }
+        pngChunk(out, "IDAT", idat.toByteArray())
+        pngChunk(out, "IEND", ByteArray(0))
+        return bytes.toByteArray()
+    }
+
+    /** A 64x64 progressive JPEG of 99 scans (core/pidroid-core/tests/fixtures/progressive-99-scans.jpg). */
+    private const val PROGRESSIVE_B64 = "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/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAgoH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAqkH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBApgH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAocH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAnYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAmUH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAlQH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAkMH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAjIH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAiEH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEBAhAH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCQoH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCakH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCZgH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCYcH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCXYH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCWUH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCVQH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCUMH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCTIH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCSEH/8QAFBEBAAAAAAAAAAAAAAAAAAAAQP/aAAgBAwEDCRAH/9k="
+
+    /** A 640x480 HEIC still (pillow-heif 1.9.0, x265), which only the platform decoder can read. */
+    private const val HEIC_B64 = "AAAAHGZ0eXBoZWljAAAAAG1pZjFoZWljbWlhZgAAAVdtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAABewABAAAAAAAAAgYAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAA5waXRtAAAAAAABAAAA12lwcnAAAAC4aXBjbwAAAHlodmNDAQNwAAAAkAAAAAAAWvAA/P34+AAADwNgAAEAGEABDAH//wNwAAADAJAAAAMAAAMAWroCQGEAAQAsQgEBA3AAAAMAkAAAAwAAAwBaoAUCAeFlupJKa5uAhoMCAAADADIAAAMAAhBiAAEAB0QBwXKwYkAAAAATY29scm5jbHgAAQANAAaAAAAAFGlzcGUAAAAAAAACgAAAAeAAAAAQcGl4aQAAAAADCAgIAAAAF2lwbWEAAAAAAAAAAQABBIECAwQAAAIObWRhdAAAAgIoAa8JxAgxhjMaphkbgCM2oj//96DfkfywVf/9FdJBT/xVTUTOXl5X4T7YAAASQAAeYAE8AAADAAADAAADABiwovY6+s43OYcACIWb8SZY4Ac1qSgoZuGuF2C5LNSMJDdmIQ3JO1IN3FLYwbjrLHMsEzGcVGbVn/wb8awQvxIElWhRL1O1bBQcuHwCCVu4QtK+fxSPIxT96OKla9dP9CFkp2uHX5gr8AM4W/xcwSS5CT9y3jolFWwzCbGGAAADAAADAAADADygp4AAR7hADBkVDHV59j7JQaIdI6Z0Yg6koHO5WTcAxheuACAgANAR1gsAA9gC6ALAAAAOuKeABJrGlf4oATAAPTzj4AzwAAADAAADAADxgJ2ACg+yBm+O3ssRhSOJKw6ZrbEOlu3Qz+Uv/vGGFxfmTw5q9CelP5VdsUMG2UcfC2/WqkAZz8kYMsmAAEbKwVNY5N5pB4eCgQJynNXCVvlnwL5Aq0HOlaBkEQd20CKVHHEhB/oOIa6NJRpUcWXRIUv5aSNXGrN9xCQlTmNQ//j4U8yPi7Hqzqmh1PHsP0zTeVstHDFklAuS1jOEnitgJ9gBZAAAAwEfkwAGXWCrHgVeQWIAAAMAAAMAAAMAAAMAAWWHAAADAAADAAADAAADAAADAAADAAADAAADAAf4AAADAAADAAADAAADABNw"
+
+    /** [PROGRESSIVE_B64] with its frame header claiming [w]x[h] (a 50 MP decode from 3 KB). */
+    private fun progressiveClaiming(w: Int, h: Int): ByteArray {
+        val b = Base64.decode(PROGRESSIVE_B64, Base64.DEFAULT)
+        val sof = (0 until b.size - 1).first { b[it] == 0xFF.toByte() && b[it + 1] == 0xC2.toByte() }
+        b[sof + 5] = (h shr 8).toByte(); b[sof + 6] = h.toByte()
+        b[sof + 7] = (w shr 8).toByte(); b[sof + 8] = w.toByte()
+        return b
+    }
+
+    /**
+     * An ordinary 4000x3000 photo is fitted to 2000x1500 in the service; cold (fresh process) and
+     * warm times for the report.
+     */
+    private fun imageOrdinaryPhoto(ctx: Ctx) {
+        val f = photo(ctx, "selftest-12mp.jpg", 4000, 3000)
+        try {
+            ConvertClient.unbindForTest()
+            Thread.sleep(500)
+            val cold = coreImage(f)
+            check(cold.optString("mimeType") == "image/jpeg" && cold.optInt("dataLen") > 0) { "cold: $cold" }
+            val to = cold.getJSONObject("resized").getJSONObject("to")
+            check(to.getInt("width") == 2000 && to.getInt("height") == 1500) { "resized $cold" }
+            val warm = (1..3).map { coreImage(f).getLong("ms") }.sorted()
+            info("image_ordinary_photo", "12 MP JPEG (${f.length()} bytes): cold ${cold.getLong("ms")} ms (bind ${ConvertClient.lastBindMs} ms), warm $warm ms, ${cold.getInt("dataLen")} bytes of base64")
+        } finally {
+            f.delete()
+        }
+    }
+
+    /**
+     * Hostile images: a decompression bomb (7000x7000 of zeros), a header claiming 100000x100000,
+     * a 3 KB progressive JPEG of 99 scans claiming 50 MP, and an AVIF whose `ispe` claims
+     * 20000x20000 (refused unread, as every AVIF is). Each answers within the deadline plus a second, the app process lives on, and
+     * the core has not failed.
+     */
+    private fun imageHostileBounded(ctx: Ctx) {
+        val pid = Process.myPid()
+        val avif = Base64.decode(AVIF_B64, Base64.DEFAULT).also { b ->
+            val i = (0 until b.size - 4).first { String(b, it, 4, Charsets.US_ASCII) == "ispe" } + 8
+            for ((k, v) in listOf(i to 20000, i + 4 to 20000)) for (j in 0 until 4) b[k + j] = (v shr (24 - 8 * j)).toByte()
+        }
+        val cases = listOf(
+            "bomb" to png(7000, 7000, zeros = true),
+            "huge-dimensions" to png(100_000, 100_000, zeros = false),
+            "progressive-50mp" to progressiveClaiming(8000, 6250),
+            "avif-huge-ispe" to avif,
+        )
+        val results = mutableListOf<String>()
+        for ((name, bytes) in cases) {
+            val f = bytesFile(ctx, "selftest-$name", bytes)
+            try {
+                val t0 = SystemClock.uptimeMillis()
+                val r = coreImage(f)
+                val ms = SystemClock.uptimeMillis() - t0
+                check(ms < PREPARE_TIMEOUT_MS + 1_000) { "$name took $ms ms: $r" }
+                check(r.has("dataLen") || r.has("refused") || r.length() == 1) { "$name: $r" }
+                results += "$name (${bytes.size} bytes) ${if (r.has("refused")) r.getString("refused") else if (r.has("dataLen")) "prepared" else "undecodable"} in $ms ms"
+            } finally {
+                f.delete()
+            }
+        }
+        check(Process.myPid() == pid) { "the app process changed" }
+        val status = JSONObject(Native.status()).getString("status")
+        check(status != "failed") { "core $status" }
+        info("image_hostile_bounded", results.joinToString("; "))
+    }
+
+    /**
+     * A converter past its deadline is killed: the 50 MP progressive JPEG with a 200 ms deadline
+     * times out within a second, the app lives on, and the next image converts in a fresh
+     * process (kill to rebind).
+     */
+    private fun imageTimeoutKills(ctx: Ctx) {
+        val pid = Process.myPid()
+        val params = longArrayOf(2000, 2000, 4_718_592, 200)
+        val t0 = SystemClock.uptimeMillis()
+        val r = ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(8000, 6250), 4 shl 20, 200)
+        val ms = SystemClock.uptimeMillis() - t0
+        check(r.status == ConvertReply.TIMEOUT || r.status == ConvertReply.OK) { "status ${r.status} ${r.message}" }
+        check(ms < 1_200) { "took $ms ms" }
+        val f = photo(ctx, "selftest-small.jpg", 800, 600)
+        try {
+            val t1 = SystemClock.uptimeMillis()
+            val after = coreImage(f)
+            check(after.optString("mimeType") == "image/jpeg") { "after: $after" }
+            check(Process.myPid() == pid) { "the app process changed" }
+            info("image_timeout_kills", "200 ms deadline: status ${r.status} after $ms ms; next image (rebind) ${SystemClock.uptimeMillis() - t1} ms")
+        } finally {
+            f.delete()
+        }
+    }
+
+    /**
+     * HEIF and AVIF are never decoded in the app process, and the platform decoder cannot run in
+     * the isolated service (it needs the media codec services: SELinux denials, then a crash, on
+     * the API 36 emulator), so both are refused at once as not convertible on this device.
+     */
+    private fun imageHeifAvif(ctx: Ctx) {
+        val results = mutableListOf<String>()
+        for ((name, b64) in listOf("heic" to HEIC_B64, "avif" to AVIF_B64)) {
+            val f = bytesFile(ctx, "selftest.$name", Base64.decode(b64, Base64.DEFAULT))
+            try {
+                val r = coreImage(f)
+                check(r.optString("refused") == "image/$name images cannot be converted on this device") { "$name: $r" }
+                check(r.getLong("ms") < 2_000) { "$name took ${r.getLong("ms")} ms" }
+                results += "$name refused in ${r.getLong("ms")} ms"
+            } finally {
+                f.delete()
+            }
+        }
+        info("image_heif_avif", results.joinToString("; "))
+    }
+
+    /**
+     * Measurements for the timeout: a 50 MP baseline JPEG and the 50 MP progressive JPEG of 99
+     * scans, each cold (fresh process) with the production deadline; the service logs its peak
+     * RSS (tag `PidroidConvert`).
+     */
+    private fun image50mpLatency(ctx: Ctx) {
+        val f = photo(ctx, "selftest-50mp.jpg", 8000, 6250)
+        val p = bytesFile(ctx, "selftest-prog50.jpg", progressiveClaiming(8000, 6250))
+        try {
+            val out = mutableListOf<String>()
+            for (file in listOf(f, p)) {
+                ConvertClient.unbindForTest()
+                Thread.sleep(500)
+                val r = coreImage(file)
+                check(r.has("dataLen")) { "${file.name}: $r" }
+                out += "${file.name} (${file.length()} bytes): cold ${r.getLong("ms")} ms"
+                val warm = coreImage(file)
+                out += "warm ${warm.getLong("ms")} ms"
+            }
+            info("image_50mp_latency", out.joinToString(", "))
+        } finally {
+            f.delete()
+            p.delete()
+            ConvertClient.unbindForTest()
+        }
+    }
+
+    /**
+     * Suite `imageperf`: the images scripts/emulator-selftest.sh uploaded to the gallery (a real
+     * 50 MP baseline JPEG and a 50 MP progressive JPEG of 99 scans, say), each copied to the cache
+     * and prepared cold (fresh process) and warm with the production deadline. Measurement only.
+     */
+    private fun imageGalleryLatency(ctx: Ctx) {
+        val c = ctx.context
+        val found = mutableListOf<Pair<String, android.net.Uri>>()
+        c.contentResolver.query(
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DISPLAY_NAME),
+            null, null, null,
+        )?.use { cur ->
+            while (cur.moveToNext()) {
+                found += cur.getString(1) to android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cur.getLong(0))
+            }
+        }
+        check(found.isNotEmpty()) { "no gallery images" }
+        val out = mutableListOf<String>()
+        for ((name, uri) in found) {
+            val f = File(c.cacheDir, "imageperf-$name")
+            try {
+                c.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                ConvertClient.unbindForTest()
+                Thread.sleep(500)
+                val cold = coreImage(f)
+                val warm = coreImage(f)
+                out += "$name (${f.length()} bytes): cold ${cold.getLong("ms")} ms, warm ${warm.getLong("ms")} ms, ${cold.optString("refused", if (cold.has("dataLen")) "prepared" else "undecodable")}"
+            } finally {
+                f.delete()
+            }
+        }
+        ConvertClient.unbindForTest()
+        info("image_gallery_latency", out.joinToString("; "))
     }
 
     // --- suite restore (export, inspect and restore, spec §7.4) ---

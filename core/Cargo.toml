@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pidroid-core", "pidroid-cli", "html-text", "html-wire", "test-support"]
+members = ["pidroid-core", "pidroid-cli", "convert", "convert-wire", "test-support"]
 
 [workspace.package]
 version = "0.0.0"
@@ -37,7 +37,7 @@ hyper-util = { version = "=0.1.21", features = ["tokio"] }
 http-body-util = "=0.1.5"
 globset = "=0.4.22"
 html2text = "=0.17.4"
-# Waits for the HTML converter child with a deadline (pidroid-core html_text.rs).
+# Waits for the converter child with a deadline (pidroid-core convert.rs).
 wait-timeout = "=0.2.1"
 ignore = "=0.4.35"
 regex = "=1.13.2"
@@ -55,7 +55,8 @@ walkdir = "=2.5.1"
 form_urlencoded = "=1.2.3"
 # No `rev-mappings`: only extension -> type is used.
 mime_guess = { version = "=2.0.5", default-features = false }
-# image_prepare (images.rs): pure-Rust decoders for the formats providers take, plus BMP; no rayon.
+# Image prepare, only in the converter crate (pidroid-convert, Task 11b): pure-Rust decoders for
+# the formats providers take, plus BMP; no rayon.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 time = { version = "=0.3.55", default-features = false }
 clap = { version = "=4.6.10", features = ["derive"] }
@@ -76,9 +77,9 @@ opt-level = 3
 [profile.dev.package.salsa20]
 opt-level = 3
 
-# The HTML converter (pidroid-html-text) runs under a 3 s deadline; unoptimised, html5ever and
-# html2text are several times slower, so debug test runs would time out on ordinary pages.
-[profile.dev.package.pidroid-html-text]
+# The converter (pidroid-convert) runs under a deadline; unoptimised, html5ever and html2text
+# are several times slower, so debug test runs would time out on ordinary pages.
+[profile.dev.package.pidroid-convert]
 opt-level = 3
 [profile.dev.package.html2text]
 opt-level = 3
@@ -89,8 +90,8 @@ opt-level = 3
 [profile.dev.package.tendril]
 opt-level = 3
 
-# image_prepare decodes, scales and re-encodes photos of up to 50 MP; unoptimised, a 12 MP
-# photo takes many seconds, so the attachment tests would crawl.
+# The converter decodes, scales and re-encodes photos of up to 50 MP; unoptimised, a 12 MP
+# photo takes many seconds, so the attachment tests would time out.
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.zune-jpeg]

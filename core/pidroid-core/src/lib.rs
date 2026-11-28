@@ -25,6 +25,7 @@ frb_hidden! {
     pub mod conformance;
     pub mod datadir;
     pub mod device;
+    pub mod convert;
     pub mod diag;
     pub mod egress;
     pub mod export;

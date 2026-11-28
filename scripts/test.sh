@@ -93,7 +93,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
   # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
-  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_html_text.so >/dev/null
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_convert.so >/dev/null
 
   echo "== android: the device build's library has no test-hook entry points =="
   so="$(mktemp)"
@@ -106,16 +106,31 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
     echo "FAIL: the release libpidroid_core.so exports debug (test-hooks) JNI symbols" >&2
     exit 1
   fi
-  # The HTML converter runs only in the isolated service's own library (Task 8b).
-  if grep Java_app_pidroid_html_ <<<"$syms"; then
-    echo "FAIL: libpidroid_core.so exports the HTML converter's JNI entry" >&2
+  # Untrusted content (HTML, images) is converted only in the isolated service's own library
+  # (Tasks 8b, 11b): libpidroid_core.so has no converter entry, no html2text and no image
+  # decoder. The release library is checked for the crates' strings (panic locations), the
+  # debug one (symbols kept) with llvm-nm as well.
+  if grep Java_app_pidroid_convert_ <<<"$syms"; then
+    echo "FAIL: libpidroid_core.so exports the converter's JNI entries" >&2
     exit 1
   fi
-  if "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" "$so" 2>/dev/null | grep html2text >/dev/null ||
-     grep -a -q 'html2text-0\.' "$so"; then
-    echo "FAIL: libpidroid_core.so contains html2text" >&2
-    exit 1
-  fi
+  dbg="$(mktemp)"
+  conv="$(mktemp)"
+  trap 'rm -f "$so" "$dbg" "$conv"' EXIT
+  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_core.so >"$dbg"
+  decoders='html2text|html5ever|image::codecs|zune_jpeg|zune_core|png::decoder|image_webp|gif::reader|fdeflate'
+  for lib in "$so" "$dbg"; do
+    if "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$lib" 2>/dev/null | grep -E "$decoders" >/dev/null ||
+       grep -a -q -E '(html2text|image|zune-jpeg|zune-core|png|image-webp|gif|fdeflate)-[0-9]+\.[0-9]+\.[0-9]+/src' "$lib"; then
+      echo "FAIL: libpidroid_core.so contains html2text or an image decoder ($lib)" >&2
+      exit 1
+    fi
+  done
+  # The positive check: the converter's own library has them.
+  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_convert.so >"$conv"
+  "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$conv" |
+    grep Java_app_pidroid_convert_ConvertNative_run >/dev/null
+  grep -a -q -E 'zune-jpeg-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv"
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

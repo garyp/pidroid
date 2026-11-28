@@ -1,0 +1,27 @@
+[package]
+name = "pidroid-convert"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Untrusted content conversion (plan 1d Tasks 8b, 11b): HTML to text for `web_fetch` and image
+# decoding, scaling and re-encoding for the model, run outside the security boundary: in a
+# child process on desktop (pidroid-core's `pidroid-convert` binary calls [`child_main`]) and in
+# Android's isolated `ConvertService` (this crate's `libpidroid_convert.so`). It must never
+# depend on pidroid-core.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# The JNI entries of libpidroid_convert.so. Only that library's own build enables it
+# (scripts/build-android-libs.sh builds it apart from pidroid-core), so the exported symbols
+# never reach libpidroid_core.so, which links this crate's wire format only.
+jni = ["dep:jni"]
+
+[dependencies]
+html2text = { workspace = true }
+image = { workspace = true }
+pidroid-convert-wire = { path = "../convert-wire" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { workspace = true, optional = true }

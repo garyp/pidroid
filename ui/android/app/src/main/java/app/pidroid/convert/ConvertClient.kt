@@ -1,4 +1,4 @@
-package app.pidroid.html
+package app.pidroid.convert
 
 import android.content.ComponentName
 import android.content.Context
@@ -27,10 +27,10 @@ import kotlin.concurrent.withLock
 import kotlin.concurrent.thread
 
 /**
- * A [HtmlTextClient.convert] result, read by Rust (`jni/bridge.rs`): [status] [OK] with [bytes]
+ * A [ConvertClient.convert] result, read by Rust (`jni/bridge.rs`): [status] [OK] with [bytes]
  * (the converter's wire format), or [TIMEOUT], [CRASHED] or [FAILED] with [message].
  */
-class HtmlTextReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, @JvmField val message: String?) {
+class ConvertReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, @JvmField val message: String?) {
     companion object {
         const val OK = 0
         const val TIMEOUT = 1
@@ -40,13 +40,14 @@ class HtmlTextReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, 
 }
 
 /**
- * The app side of the isolated HTML converter (plan 1d Task 8b): binds [HtmlTextService] with
+ * The app side of the isolated converter (plan 1d Tasks 8b and 11b: HTML to text, image
+ * prepare): binds [ConvertService] with
  * `Context.bindIsolatedService` (API 29; each binding gets a new instance name, so a rebind never
  * reaches a process that is still being torn down), keeps that binding warm between calls and
- * drops it after [IDLE_UNBIND_MS] without one. HTML goes to the service through a pipe
- * (`ParcelFileDescriptor.createPipe`), and text comes back through the reliable pipe the service
- * returns (`createReliablePipe`: `checkError()` tells a clean end from a remote error or crash);
- * no page bytes travel in a Parcel.
+ * drops it after [IDLE_UNBIND_MS] without one. The input goes to the service through a pipe
+ * (`ParcelFileDescriptor.createPipe`), and the output comes back through the reliable pipe the
+ * service returns (`createReliablePipe`: `checkError()` tells a clean end from a remote error or
+ * crash); no content travels in a Parcel.
  *
  * At the deadline the client stops reading and unbinds: an isolated process with no service
  * left is killed by the system (AOSP `OomAdjuster`: "isolated not needed"), and the service's
@@ -56,10 +57,10 @@ class HtmlTextReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, 
  *
  * Calls run one at a time; each blocks its caller (Rust calls from a blocking thread).
  */
-object HtmlTextClient {
-    private const val TAG = "PidroidHtml"
+object ConvertClient {
+    private const val TAG = "PidroidConvert"
 
-    /** The wire format's status bytes (`pidroid-html-wire`): complete, cut. */
+    /** The wire format's status bytes (`pidroid-convert-wire`): complete, cut. */
     private const val STATUS_COMPLETE: Byte = 0xFE.toByte()
     private const val STATUS_CUT: Byte = 0xFF.toByte()
 
@@ -68,13 +69,13 @@ object HtmlTextClient {
 
     /** One binding to one service instance. */
     private class Binding(val instance: String) : ServiceConnection {
-        val service = CompletableFuture<IHtmlText>()
+        val service = CompletableFuture<IConvert>()
 
         @Volatile
         var dead = false
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            service.complete(IHtmlText.Stub.asInterface(binder))
+            service.complete(IConvert.Stub.asInterface(binder))
         }
 
         override fun onServiceDisconnected(name: ComponentName) = died("disconnected")
@@ -91,7 +92,7 @@ object HtmlTextClient {
     }
 
     private val lock = ReentrantLock()
-    private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "html-binding") }
+    private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "convert-binding") }
     private val main = Handler(Looper.getMainLooper())
     private var binding: Binding? = null
     private var instances = 0
@@ -132,17 +133,18 @@ object HtmlTextClient {
     }
 
     /**
-     * Converts [html] in the isolated service: at most [maxOut] bytes of text (wire format), within
-     * [timeoutMs] from this call's start, waiting for an earlier call and binding included.
+     * Runs [op] with [params] on [input] in the isolated service: at most [readLimit] bytes of
+     * output (wire format), within [timeoutMs] from this call's start, waiting for an earlier
+     * call and binding included.
      */
-    fun convert(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply {
+    fun convert(context: Context, op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         if (!lock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) {
-            return HtmlTextReply(HtmlTextReply.TIMEOUT, null, "an earlier conversion held the converter for $timeoutMs ms")
+            return ConvertReply(ConvertReply.TIMEOUT, null, "an earlier conversion held the converter for $timeoutMs ms")
         }
         try {
             main.removeCallbacks(idleUnbind)
-            return call(context, html, maxOut, timeoutMs, deadline)
+            return call(context, op, params, input, readLimit, timeoutMs, deadline)
         } finally {
             main.postDelayed(idleUnbind, IDLE_UNBIND_MS)
             lock.unlock()
@@ -152,41 +154,41 @@ object HtmlTextClient {
     /** Drops the warm binding (the self-tests measure a cold bind). */
     fun unbindForTest() = lock.withLock { unbind("test") }
 
-    private fun call(context: Context, html: ByteArray, maxOut: Int, timeoutMs: Long, deadline: Long): HtmlTextReply {
+    private fun call(context: Context, op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long, deadline: Long): ConvertReply {
         val b = binding?.takeIf { !it.dead } ?: bind(context)
         val bindStart = SystemClock.uptimeMillis()
         val service = try {
             if (b.service.isDone) b.service.get() else b.service.get(left(deadline), TimeUnit.MILLISECONDS)
         } catch (e: TimeoutException) {
             unbind("bind timeout")
-            return HtmlTextReply(HtmlTextReply.TIMEOUT, null, "binding took over $timeoutMs ms")
+            return ConvertReply(ConvertReply.TIMEOUT, null, "binding took over $timeoutMs ms")
         } catch (e: ExecutionException) {
             unbind("bind failed")
-            return HtmlTextReply(HtmlTextReply.CRASHED, null, "bind: ${e.cause?.message}")
+            return ConvertReply(ConvertReply.CRASHED, null, "bind: ${e.cause?.message}")
         }
         lastBindMs = SystemClock.uptimeMillis() - bindStart
-        val (htmlRead, htmlWrite) = ParcelFileDescriptor.createPipe()
-        // Until the writer thread owns it, every way out closes the HTML write end.
+        val (inRead, inWrite) = ParcelFileDescriptor.createPipe()
+        // Until the writer thread owns it, every way out closes the input's write end.
         var writerOwns = false
         val text = try {
             val text = try {
-                htmlRead.use { service.convert(it, maxOut, timeoutMs) }
+                inRead.use { service.convert(op, params, it, input.size, timeoutMs) }
             } catch (e: RemoteException) {
                 // DeadObjectException included: the process died before or during the call.
                 unbind("call failed")
-                return HtmlTextReply(HtmlTextReply.CRASHED, null, "call: $e")
+                return ConvertReply(ConvertReply.CRASHED, null, "call: $e")
             }
             if (text == null) {
                 unbind("no pipe")
-                return HtmlTextReply(HtmlTextReply.FAILED, null, "the service returned no pipe")
+                return ConvertReply(ConvertReply.FAILED, null, "the service returned no pipe")
             }
             try {
                 // The writer ends on its own: done, or EPIPE once the service is gone.
-                thread(name = "html-write") {
+                thread(name = "convert-write") {
                     try {
-                        ParcelFileDescriptor.AutoCloseOutputStream(htmlWrite).use { it.write(html) }
+                        ParcelFileDescriptor.AutoCloseOutputStream(inWrite).use { it.write(input) }
                     } catch (e: IOException) {
-                        Log.i(TAG, "HTML write ended early: $e")
+                        Log.i(TAG, "input write ended early: $e")
                     }
                 }
                 writerOwns = true
@@ -196,32 +198,32 @@ object HtmlTextClient {
             }
             text
         } finally {
-            if (!writerOwns) htmlWrite.close()
+            if (!writerOwns) inWrite.close()
         }
         text.use {
-            val bytes = read(it, maxOut + 1, deadline)
+            val bytes = read(it, readLimit, deadline)
             if (bytes == null) {
                 unbind("timeout")
-                return HtmlTextReply(HtmlTextReply.TIMEOUT, null, "no text within $timeoutMs ms")
+                return ConvertReply(ConvertReply.TIMEOUT, null, "no output within $timeoutMs ms")
             }
             try {
                 it.checkError()
             } catch (e: IOException) {
                 val message = e.message ?: e.toString()
-                if (message.contains(HtmlTextService.FAILED_PREFIX)) {
-                    return HtmlTextReply(HtmlTextReply.FAILED, null, message)
+                if (message.contains(ConvertService.FAILED_PREFIX)) {
+                    return ConvertReply(ConvertReply.FAILED, null, message)
                 }
                 unbind("crashed")
-                return HtmlTextReply(HtmlTextReply.CRASHED, null, message)
+                return ConvertReply(ConvertReply.CRASHED, null, message)
             }
             // checkError() can miss a death (its status read does not wait), so the wire format's
             // final status byte decides: without it the converter did not finish.
             val last = bytes.lastOrNull()
             if (last != STATUS_COMPLETE && last != STATUS_CUT) {
                 unbind("incomplete")
-                return HtmlTextReply(HtmlTextReply.CRASHED, null, "the text ended without its status byte (${bytes.size} bytes)")
+                return ConvertReply(ConvertReply.CRASHED, null, "the output ended without its status byte (${bytes.size} bytes)")
             }
-            return HtmlTextReply(HtmlTextReply.OK, bytes, null)
+            return ConvertReply(ConvertReply.OK, bytes, null)
         }
     }
 
@@ -259,8 +261,8 @@ object HtmlTextClient {
     private fun bind(context: Context): Binding {
         unbind("rebind")
         app = context.applicationContext
-        val b = Binding("html${++instances}")
-        val intent = Intent(app, HtmlTextService::class.java)
+        val b = Binding("convert${++instances}")
+        val intent = Intent(app, ConvertService::class.java)
         // BIND_NOT_PERCEPTIBLE: below the app's importance, so the low-memory killer reclaims a
         // ballooning converter before the app (option a: no cap of our own).
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_NOT_PERCEPTIBLE

@@ -67,14 +67,14 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <!-- web_fetch's HTML to text (plan 1d Task 8b): html2text in an isolated process (no
-             permissions, no app data, only the Service API), its own native library, bound only by
-             HtmlTextClient. -->
+        <!-- Untrusted content conversion (plan 1d Tasks 8b, 11b): web_fetch's HTML to text and
+             every image decode for the model, in an isolated process (no permissions, no app
+             data, only the Service API), its own native library, bound only by ConvertClient. -->
         <service
-            android:name=".html.HtmlTextService"
+            android:name=".convert.ConvertService"
             android:exported="false"
             android:isolatedProcess="true"
-            android:process=":html" />
+            android:process=":convert" />
         <!-- pidroid:device `share` (DeviceProvider): content URIs for files under vfs/files,
              vfs/workspace and vfs/inbox only (res/xml/file_paths.xml), each readable only by the
              app the user picks, through the share intent's per-URI grant. -->

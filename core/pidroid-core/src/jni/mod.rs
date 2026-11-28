@@ -164,8 +164,8 @@ fn init(
     agent.clock = Arc::new(SystemClock);
     // `/shared`: the trees the user picked, through the Storage Access Framework.
     agent.shared = Some(bridge.clone());
-    // `web_fetch`'s HTML to text: the isolated `HtmlTextService` process (html_text.rs).
-    agent.html_text = bridge.clone();
+    // HTML to text and image prepare: the isolated `ConvertService` process (convert.rs).
+    agent.converter = bridge.clone();
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
     if let Some(to) = cfg.mock_origin.clone() {

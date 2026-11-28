@@ -5,10 +5,7 @@
 //! depth, size or time limits (html2text 0.17.4 `lib.rs`: `parse_html`, `dom_to_render_tree`,
 //! `render_to_string` take the whole document), and hostile markup makes them quadratic in time
 //! (attributes of one tag, open-element depth) or memory (deep prefixed blocks). So pidroid-core
-//! runs this code in a process it can kill: a child process on desktop (pidroid-core's
-//! `pidroid-html-text` binary, [`child_main`]) and Android's isolated `HtmlTextService`, which
-//! loads this crate's own `libpidroid_html_text.so` (never `libpidroid_core.so`). This crate must
-//! never depend on pidroid-core.
+//! runs this code in a process it can kill (see the crate docs).
 //!
 //! **Look** (the plan's html-to-text options as far as html2text goes): no wrapping (a wide
 //! render width with `allow_width_overflow`, so deep lists never fail `TooNarrow`), links as
@@ -16,19 +13,17 @@
 //! list items, `> ` quotes, runs of blank lines reduced to one. Omitted end tags (`<li>`, `<p>`,
 //! `<tr>`) are closed as HTML says, by html5ever's tree builder.
 //!
-//! **Wire format**: `pidroid-html-wire` ([`encode`], [`decode`]): the text, at most `max_out`
-//! bytes, then a status byte; a stream without one is a crash.
-
-use std::io::{Read, Write};
+//! **Wire format**: `pidroid_convert_wire::encode`: the text, at most `max_out` bytes, then a
+//! status byte; a stream without one is a crash.
 
 use html2text::render::{TaggedLine, TextDecorator};
+pub use pidroid_convert_wire::Text;
 
 /// The render width: wide enough that text is practically never wrapped.
 const WIDTH: usize = 10_000;
-pub use pidroid_html_wire::{decode, encode, Text, WireError, COMPLETE, CUT};
 
-/// The most HTML [`child_main`] reads: more than `web_fetch`'s 4 MiB body cap, so the parent's
-/// input is never cut here.
+/// The most HTML [`crate::child_main`] reads: more than `web_fetch`'s 4 MiB body cap, so the
+/// parent's input is never cut here.
 pub const MAX_INPUT_BYTES: u64 = 8 << 20;
 
 /// `html` (UTF-8; invalid bytes become U+FFFD) as plain text, cut to at most `max_out` bytes.
@@ -58,42 +53,6 @@ fn cut_to(mut s: String, max: usize) -> Text {
     }
     s.truncate(end);
     Text { text: s, cut: true }
-}
-
-/// The child process's `main`: `pidroid-html-text <max_out>` reads HTML from stdin (at most
-/// [`MAX_INPUT_BYTES`]) and writes [`encode`]'s output to stdout. Exits 0 on success, 2 on a bad
-/// argument, 3 when html2text fails (the message on stderr). The parent kills it at its deadline
-/// and caps its memory; nothing here limits either.
-pub fn child_main() -> std::process::ExitCode {
-    use std::process::ExitCode;
-    let max_out = match std::env::args().nth(1).map(|a| a.parse::<usize>()) {
-        Some(Ok(n)) => n,
-        _ => {
-            eprintln!("usage: pidroid-html-text <max_out>");
-            return ExitCode::from(2);
-        }
-    };
-    let mut html = Vec::new();
-    if let Err(e) = std::io::stdin()
-        .take(MAX_INPUT_BYTES)
-        .read_to_end(&mut html)
-    {
-        eprintln!("reading HTML: {e}");
-        return ExitCode::from(3);
-    }
-    let text = match convert(&html, max_out) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::from(3);
-        }
-    };
-    let mut out = std::io::stdout().lock();
-    if let Err(e) = out.write_all(&encode(&text)).and_then(|_| out.flush()) {
-        eprintln!("writing text: {e}");
-        return ExitCode::from(3);
-    }
-    ExitCode::SUCCESS
 }
 
 /// `text` with trailing spaces trimmed from each line, runs of blank lines reduced to one, and
@@ -205,9 +164,6 @@ impl TextDecorator for WebDecorator {
         Vec::new()
     }
 }
-
-#[cfg(all(target_os = "android", feature = "jni"))]
-mod android;
 
 #[cfg(test)]
 mod tests {

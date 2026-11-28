@@ -2,7 +2,8 @@
 # Runs the debug APK's in-app self-tests on a run.cloud Android emulator.
 #
 #   scripts/emulator-selftest.sh <suite>                    # `all` or a suite name, e.g. `core`
-#     suites in `all`: core, saf, notify, device, html, restore, lifecycle; on their own: perf, htmlperf
+#     suites in `all`: core, saf, notify, device, html, images, restore, lifecycle; on their own: perf, htmlperf,
+#     imageperf (uploads every *.jpg/*.png in $PIDROID_IMAGEPERF_DIR to the gallery first)
 #   scripts/emulator-selftest.sh ui                         # the Flutter UI test (below)
 #   scripts/emulator-selftest.sh --after-terminate <suite>  # stop the app first (Q7)
 #
@@ -97,6 +98,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Suite imageperf (measurement only): large test images reach the device through the gallery
+# (`upload-media`), which the debug build reads with READ_MEDIA_IMAGES.
+if [ "$SUITE" = imageperf ]; then
+  : "${PIDROID_IMAGEPERF_DIR:?set PIDROID_IMAGEPERF_DIR to a directory of .jpg/.png images}"
+  for f in "$PIDROID_IMAGEPERF_DIR"/*.jpg "$PIDROID_IMAGEPERF_DIR"/*.png; do
+    [ -f "$f" ] && "$RC" android upload-media "$EMU" "$f" >&2
+  done
+  "$RC" android permissions grant "$EMU" photos --app "$PACKAGE" >&2
+fi
+
 # Before the first launch, for every suite (C4, C12): MainActivity asks for POST_NOTIFICATIONS
 # while it is not granted, and that dialog must not cover the run; the `notify` suite posts.
 "$RC" android permissions grant "$EMU" notifications --app "$PACKAGE" >&2
@@ -166,13 +177,19 @@ FILTER='
     if (m) console.log(m[1]);
     else if (tag === "PidroidTest") console.log(text);
     else if (tag === "flutter" && text.startsWith("PidroidTest ")) console.log(text.slice(12));
-    // Sizes and times from the isolated HTML converter (suite html, tag PidroidHtml), as HTML <line>.
-    else if (tag === "PidroidHtml" || /\sPidroidHtml\s*: /.test(text)) console.log("HTML " + text.replace(/^.*PidroidHtml\s*: /, ""));
+    // Sizes, times and peak RSS from the isolated converter (suites html and images, tag
+    // PidroidConvert), as CONVERT <line>.
+    else if (tag === "PidroidConvert" || /\sPidroidConvert\s*: /.test(text)) console.log("CONVERT " + text.replace(/^.*PidroidConvert\s*: /, ""));
     // A crash of the app: the Java runtime ("FATAL EXCEPTION" then "Process: <pkg>, PID: n")
     // or a native fatal signal ("Fatal signal ... (<pkg>)", debuggerd ">>> <pkg> <<<").
     else if (/Process: app\.pidroid\.debug, PID/.test(text) ||
              /Fatal signal .*\(app\.pidroid\.debug\)/.test(text) ||
              />>> app\.pidroid\.debug <<</.test(text)) console.log("CRASH " + text.trim());
+    // (After the app crash check.) The isolated converter process (`<pkg>:convert`) dying or failing, which the tests expect
+    // for hostile input: its fatal signal, Java crash or SELinux denials, and the platform image
+    // decoder messages (as CONVERT-PROC <line>; never a failure of the run).
+    else if (/app\.pidroid\.debug:convert/.test(text) || /isolated_app/.test(text) ||
+             ["AndroidRuntime", "HeifDecoderImpl", "ImageDecoder", "AvifDecoder", "CrabbyAvif"].includes(tag)) console.log("CONVERT-PROC " + (tag ? tag + ": " : "") + text.trim());
   }'
 PRINTED=0
 STREAM_ENDED=

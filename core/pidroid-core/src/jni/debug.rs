@@ -15,7 +15,8 @@ use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
 use crate::broker::{Clock, GrantScope, GrantSpec, SystemClock, Target};
 use crate::conformance;
-use crate::html_text::{ConvertError, HtmlTextRunner, CONVERT_TIMEOUT};
+use crate::convert::{ConvertError, ImageLimits};
+use crate::html_text::CONVERT_TIMEOUT;
 use crate::runtime::Message;
 use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
 
@@ -118,13 +119,16 @@ struct HtmlTextArgs {
 }
 
 /// `htmlText {html, maxOut}`: the core's own HTML converter path (the Android bridge's
-/// `HtmlTextRunner`: JNI upcall, `HtmlTextClient`, the isolated service) with
+/// `Converter`: JNI upcall, `ConvertClient`, the isolated service) with
 /// [`CONVERT_TIMEOUT`]: `{text, cut, ms}` or `{failure: "timeout|crashed|failed", message, ms}`.
 fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
     let started = std::time::Instant::now();
-    let res = core
-        .bridge
-        .convert(a.html.as_bytes(), a.max_out, CONVERT_TIMEOUT);
+    let res = crate::html_text::convert(
+        core.bridge.as_ref(),
+        a.html.as_bytes(),
+        a.max_out,
+        CONVERT_TIMEOUT,
+    );
     let ms = started.elapsed().as_millis() as u64;
     Ok(match res {
         Ok(t) => json!({ "text": t.text, "cut": t.cut, "ms": ms }),
@@ -137,6 +141,42 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
             json!({ "failure": failure, "message": e.to_string(), "ms": ms })
         }
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ImagePrepareArgs {
+    /// A file in the app's own storage (a self-test fixture).
+    path: PathBuf,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    max_bytes: Option<usize>,
+}
+
+/// `imagePrepare {path, maxWidth?, maxHeight?, maxBytes?}`: `image_prepare`'s own path (the
+/// Android bridge's `Converter`: JNI upcall, `ConvertClient`, the isolated service) on the file
+/// at `path`, default limits 2000×2000 and 4.5 MiB: the reply with `data` replaced by its
+/// length (`dataLen`) and `error` renamed `refused` (an `error` would fail the debug call), plus
+/// `ms`.
+fn image_prepare(core: &Core, a: ImagePrepareArgs) -> Result<Value, String> {
+    let bytes = std::fs::read(&a.path).map_err(|e| format!("{}: {e}", a.path.display()))?;
+    let limits = ImageLimits {
+        max_width: a.max_width.unwrap_or(2000),
+        max_height: a.max_height.unwrap_or(2000),
+        max_bytes: a.max_bytes.unwrap_or(4_718_592),
+    };
+    let started = std::time::Instant::now();
+    let mut reply = crate::images::prepare(core.bridge.as_ref(), &bytes, limits);
+    let ms = started.elapsed().as_millis() as u64;
+    if let Some(data) = reply.get("data").and_then(Value::as_str).map(str::len) {
+        reply["dataLen"] = json!(data);
+        reply.as_object_mut().map(|o| o.remove("data"));
+    }
+    if let Some(e) = reply.as_object_mut().and_then(|o| o.remove("error")) {
+        reply["refused"] = e;
+    }
+    reply["ms"] = json!(ms);
+    Ok(reply)
 }
 
 fn call(op: &str, args: Value) -> Result<Value, String> {
@@ -169,6 +209,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "vfs" => vfs(core()?, parse(op, args)?),
         "pending" => pending(core()?),
         "htmlText" => html_text(core()?, parse(op, args)?),
+        "imagePrepare" => image_prepare(core()?, parse(op, args)?),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),

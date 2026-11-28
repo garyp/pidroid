@@ -3,8 +3,8 @@ package app.pidroid.core
 import android.content.Context
 import app.pidroid.ResumedActivity
 import app.pidroid.device.DeviceProvider
-import app.pidroid.html.HtmlTextClient
-import app.pidroid.html.HtmlTextReply
+import app.pidroid.convert.ConvertClient
+import app.pidroid.convert.ConvertReply
 import app.pidroid.lifecycle.Waker
 import app.pidroid.notify.ApprovalNotifier
 import app.pidroid.shared.SafArgs
@@ -62,11 +62,12 @@ class HostBridge(context: Context) {
         SafFs.call(context, op, tree, SafArgs.parse(argsJson), data)
 
     /**
-     * `web_fetch`'s HTML to text in the isolated `HtmlTextService` process ([HtmlTextClient]):
-     * at most [maxOut] bytes of text within [timeoutMs]. Blocks (Rust calls from a blocking thread).
+     * Untrusted content conversion (HTML to text, image prepare) in the isolated
+     * `ConvertService` process ([ConvertClient]): op [op] with [params] on [input], at most
+     * [readLimit] bytes of output within [timeoutMs]. Blocks (Rust calls from a blocking thread).
      */
-    fun htmlText(html: ByteArray, maxOut: Int, timeoutMs: Long): HtmlTextReply =
-        HtmlTextClient.convert(context, html, maxOut, timeoutMs)
+    fun convert(op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply =
+        ConvertClient.convert(context, op, params, input, readLimit, timeoutMs)
 
     /**
      * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]

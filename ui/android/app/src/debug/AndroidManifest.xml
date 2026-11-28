@@ -9,6 +9,9 @@
      emulator, Task 11). The device build keeps enforceIntentFilter alone. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!-- Suite imageperf (measurement only): reads the large test images that
+         scripts/emulator-selftest.sh uploads to the gallery. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <application
         android:intentMatchingFlags="enforceIntentFilter|allowNullAction"
         tools:replace="android:intentMatchingFlags">

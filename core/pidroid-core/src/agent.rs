@@ -58,7 +58,7 @@ use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, Sec
 use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
-use crate::html_text::{ChildRunner, HtmlTextRunner};
+use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
@@ -219,10 +219,11 @@ pub struct AgentConfig {
     /// The provider of `/shared` (the user's picked document trees); `None` (the default)
     /// leaves `/shared` out of the VFS.
     pub shared: Option<Arc<dyn SharedFs>>,
-    /// Where `web_fetch` converts HTML to text ([`crate::html_text`]); default: a child process
-    /// running `pidroid-html-text` from next to the current executable
-    /// ([`ChildRunner::beside_current_exe`]). Android passes its isolated service.
-    pub html_text: Arc<dyn HtmlTextRunner>,
+    /// Where untrusted content is converted ([`crate::convert`]: `web_fetch`'s HTML to text,
+    /// `image_prepare`); default: a child process running `pidroid-convert` from next to the
+    /// current executable ([`ChildRunner::beside_current_exe`]). Android passes its isolated
+    /// service.
+    pub converter: Arc<dyn Converter>,
     /// The device actions of `pidroid:device` ([`crate::device`]): Android passes its
     /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
     /// `Unsupported: no device provider`.
@@ -271,7 +272,7 @@ impl AgentConfig {
             storage_backoff: STORAGE_BACKOFF,
             close_timeout: CLOSE_TIMEOUT,
             shared: None,
-            html_text: Arc::new(ChildRunner::beside_current_exe()),
+            converter: Arc::new(ChildRunner::beside_current_exe()),
             device: None,
             conversation: None,
             #[cfg(feature = "test-hooks")]
@@ -444,8 +445,8 @@ struct Settings {
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
     shared: Option<Arc<dyn SharedFs>>,
-    /// The HTML converter of every runtime's `html_text`.
-    html_text: Arc<dyn HtmlTextRunner>,
+    /// The converter of every runtime's `html_text` and `image_prepare`.
+    converter: Arc<dyn Converter>,
     /// The platform's device actions, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
@@ -551,7 +552,7 @@ impl Agent {
             #[cfg(not(feature = "test-hooks"))]
             debug_tools: false,
             shared: cfg.shared,
-            html_text: cfg.html_text,
+            converter: cfg.converter,
             device: cfg.device,
             notify_window: Arc::new(NotifyWindow::default()),
             #[cfg(feature = "test-hooks")]
@@ -1231,8 +1232,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
     host.extend(settings.diag.clone().host_fns());
-    host.extend(crate::html_text::host_fns(settings.html_text.clone()));
-    host.extend(crate::images::host_fns());
+    host.extend(crate::html_text::host_fns(settings.converter.clone()));
+    host.extend(crate::images::host_fns(settings.converter.clone()));
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),

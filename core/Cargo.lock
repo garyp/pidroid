@@ -2659,6 +2659,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pidroid-convert"
+version = "0.0.0"
+dependencies = [
+ "html2text",
+ "image",
+ "jni",
+ "pidroid-convert-wire",
+]
+
+[[package]]
+name = "pidroid-convert-wire"
+version = "0.0.0"
+
+[[package]]
 name = "pidroid-core"
 version = "0.0.0"
 dependencies = [
@@ -2682,8 +2696,8 @@ dependencies = [
  "log",
  "mime_guess",
  "notify",
- "pidroid-html-text",
- "pidroid-html-wire",
+ "pidroid-convert",
+ "pidroid-convert-wire",
  "proptest",
  "regex",
  "reqwest",
@@ -2709,19 +2723,6 @@ dependencies = [
  "webpki-roots",
  "zeroize",
 ]
-
-[[package]]
-name = "pidroid-html-text"
-version = "0.0.0"
-dependencies = [
- "html2text",
- "jni",
- "pidroid-html-wire",
-]
-
-[[package]]
-name = "pidroid-html-wire"
-version = "0.0.0"
 
 [[package]]
 name = "pin-project"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds libpidroid_core.so and libpidroid_html_text.so (the isolated HTML converter, Task 8b)
+# Builds libpidroid_core.so and libpidroid_convert.so (the isolated converter, Tasks 8b, 11b)
 # for the Android app (called by the Gradle tasks buildRustDebug and
 # buildRustRelease; see ui/android/README.md).
 #
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #
-# <outDir> receives <abi>/libpidroid_core.so and <abi>/libpidroid_html_text.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# <outDir> receives <abi>/libpidroid_core.so and <abi>/libpidroid_convert.so; <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
 # no features (the device build). Both are --release builds.
 set -euo pipefail
@@ -58,6 +58,6 @@ cd "$ROOT/core"
 env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
   "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
   cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-core --lib "${FEATURES[@]}"
-# The converter's library in its own build: its `jni` feature (the exported JNI entry) must not
-# be unified into pidroid-core's build, so libpidroid_core.so never contains it.
-cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-html-text --lib --features jni
+# The converter's library in its own build: its `jni` feature (the exported JNI entries) must not
+# be unified into pidroid-core's build, so libpidroid_core.so never contains them.
+cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-convert --lib --features jni
