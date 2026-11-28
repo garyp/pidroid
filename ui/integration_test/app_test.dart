@@ -928,8 +928,18 @@ void journeys() {
     if (away != _lifecycle.away) {
       throw StateError('the app left the foreground');
     }
-    // With the keyboard up, a tap on the result (on the device's screen).
-    drive('tap ~Garden plans');
+    // Back closes the keyboard (the list stays filtered); then open the result.
+    drive('back');
+    await waitUntil(
+      tester,
+      () =>
+          tester.view.viewInsets.bottom == 0 &&
+          FocusManager.instance.primaryFocus?.context?.widget is! EditableText,
+      'the keyboard closed',
+      timeout: const Duration(seconds: 30),
+    ).catchError((Object e) => _log('INFO conversations_manage: $e'));
+    await tester.pump(const Duration(seconds: 1));
+    await tap(tester, garden);
     await waitFor(
       tester,
       find.descendant(
@@ -1301,9 +1311,13 @@ void journeys() {
       find.textContaining('Saved: '),
       timeout: const Duration(seconds: 60),
     );
-    if (!File('$_testdocs/pidroid-backup.age').existsSync()) {
+    final backup = File('$_testdocs/pidroid-backup.age');
+    if (!backup.existsSync() || backup.lengthSync() == 0) {
       throw StateError('no backup file in the picked folder');
     }
+    _log(
+      'INFO export_restore: ${backup.lengthSync()} bytes in the picked folder',
+    );
     await back(tester);
     final text = await openInstructions(tester, fromSettings: true);
     text.text = 'Be detailed.';
@@ -1318,9 +1332,10 @@ void journeys() {
     );
     away = _lifecycle.away;
     drive(
+      // The restore screen by keyboard: its window reports bounds under its action bar.
       'sleep 3 ; tap Show roots ; tap PiDroid test docs ; tap pidroid-backup.age ; sleep 3 ; '
-      'tap #text-field ; sleep 3 ; type $_backupPass ; tap Check backup ; sleep 5 ; '
-      'tap Replace all data',
+      'focus #text-field ; type $_backupPass ; focus Check backup ; key enter ; sleep 6 ; '
+      'focus Replace all data ; key enter',
     );
     await tap(tester, find.text('Backup'));
     await tester.pump(const Duration(milliseconds: 400));

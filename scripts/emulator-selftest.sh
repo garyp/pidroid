@@ -30,8 +30,9 @@
 # accessibility node whose label, value or hint is <label> (any case), or starts with it for
 # `~<label>`, or has role <role> for `#<role>`, within 20 s; the last such node, which draws on
 # top), `tap? <label>` (the same, but nothing happens when none shows within 6 s),
-# `type <text>`, `upload <file>` (a repository file into the gallery), `open <url>` and
-# `sleep <s>`.
+# `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
+# or role `#<role>`, has the focus), `upload <file>` (a repository file into the gallery),
+# `open <url>` and `sleep <s>`.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
@@ -226,6 +227,33 @@ drive() {
           "$RC" android tap "$EMU" $xy >/dev/null
         fi ;;
       type) "$RC" android type-text "$EMU" "$arg" >/dev/null ;;
+      key) "$RC" android press-key "$EMU" $arg >/dev/null ;;
+      focus)
+        # Tab until the focused node is <label> (some windows report bounds relative to their
+        # content, under an action bar, so a tap would miss): at most 8 presses.
+        local k ok=""
+        for k in 1 2 3 4 5 6 7 8; do
+          if "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
+              const want = process.argv[1].toLowerCase();
+              const t = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              let hit = false;
+              const w = n => {
+                const own = [n.label, n.value].filter(x => typeof x === "string").map(x => x.trim().toLowerCase());
+                if (n.states?.focused && (want.startsWith("#") ? n.role === want.slice(1) : own.includes(want))) hit = true;
+                (n.children ?? []).forEach(w);
+              };
+              (t.roots ?? []).forEach(w);
+              process.exit(hit ? 0 : 1);' "$arg"; then
+            ok=1
+            break
+          fi
+          "$RC" android press-key "$EMU" tab >/dev/null
+          sleep 1
+        done
+        if [ -z "$ok" ]; then
+          echo "DRIVE-FAIL $n: could not focus \"$arg\"" | tee -a "$DRIVE_LOG" >&2
+          return 1
+        fi ;;
       upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;
       open) "$RC" android open-url --id "$EMU" "$arg" >&2 ;;
       sleep) sleep "$arg" ;;
