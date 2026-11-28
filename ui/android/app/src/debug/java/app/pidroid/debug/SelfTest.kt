@@ -355,9 +355,10 @@ object SelfTest {
     }
 
     /**
-     * Suite `perf`: `render_ui`'s parse (`compileUi`) of two 256 KiB Express inputs (one long
-     * `Text`; a `Column` of many `Text`s), timed in the runtime and around the call, against the
-     * runtime's 2 s CPU slice.
+     * Suite `perf`: `render_ui`'s parse (`compileUi`) of Express inputs up to 256 KiB (one long
+     * `Text`; a `Column` of many `Text`s at 16, 64 and 256 KiB), timed in the runtime and around
+     * the call, against the runtime's 2 s CPU slice. A case over the slice is recorded, not
+     * failed (its `error` says so).
      */
     private fun renderUi256k(ctx: Ctx) {
         val cases = call("renderUiProbe", JSONObject()).getJSONArray("cases")

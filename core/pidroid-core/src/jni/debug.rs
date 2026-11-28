@@ -394,8 +394,8 @@ fn turn(core: &Core, text: &str) -> Result<Value, String> {
 
 /// `render_ui`'s parse on 256 KiB Express inputs (its `MAX_UI_INPUT`), timed in the runtime
 /// (`debugCompileUi`) and around the call: `{"cases": [{name, bytes, jsMs, callMs, messages |
-/// error}]}`. Cases: `text`, one `Text` holding a 256 KiB string; `components`, a `Column` of
-/// `Text` components filling 256 KiB. Measured against the runtime's 2 s CPU slice.
+/// error}]}`. Cases: `text`, one `Text` holding a 256 KiB string; `components_16k`,
+/// `components_64k` and `components`, a `Column` of `Text` components filling 16, 64 and 256 KiB. Measured against the runtime's 2 s CPU slice.
 fn render_ui_probe(core: &Core) -> Result<Value, String> {
     const MAX: usize = 256 * 1024;
     let head = "<a2ui>\nsurface(\"big\")\n";
@@ -404,18 +404,22 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
         "{head}root = Text(\"{}\")\n{tail}",
         "x".repeat(MAX - head.len() - tail.len() - 20)
     );
-    let mut items = String::new();
-    let mut ids = Vec::new();
-    for i in 0.. {
-        let line = format!("t{i} = Text(\"item {i}\")\n");
-        // Room for the root line: about 6 bytes per child id.
-        if head.len() + items.len() + line.len() + (ids.len() + 1) * 7 + 32 + tail.len() > MAX {
-            break;
+    // A `Column` of `Text` components filling `max` bytes.
+    let components = |max: usize| {
+        let mut items = String::new();
+        let mut ids = Vec::new();
+        for i in 0.. {
+            let line = format!("t{i} = Text(\"item {i}\")\n");
+            // Room for the root line: about 6 bytes per child id.
+            if head.len() + items.len() + line.len() + (ids.len() + 1) * 7 + 32 + tail.len() > max
+            {
+                break;
+            }
+            items.push_str(&line);
+            ids.push(format!("t{i}"));
         }
-        items.push_str(&line);
-        ids.push(format!("t{i}"));
-    }
-    let components = format!("{head}root = Column([{}])\n{items}{tail}", ids.join(", "));
+        format!("{head}root = Column([{}])\n{items}{tail}", ids.join(", "))
+    };
     // Its own agent, as `boot_times` starts one: the app's may have no key (suite `perf`).
     let dir = std::env::temp_dir().join("render-ui-probe");
     match std::fs::remove_dir_all(&dir) {
@@ -434,7 +438,13 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
     let cases = core.rt.block_on(async {
         let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
         let mut cases = Vec::new();
-        for (name, ui) in [("text", text), ("components", components)] {
+        let inputs = [
+            ("text", text),
+            ("components_16k", components(16 * 1024)),
+            ("components_64k", components(64 * 1024)),
+            ("components", components(MAX)),
+        ];
+        for (name, ui) in inputs {
             let bytes = ui.len();
             let args = json!([ui]).to_string();
             let t0 = std::time::Instant::now();
