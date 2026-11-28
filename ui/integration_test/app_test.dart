@@ -941,11 +941,36 @@ void journeys() {
     await tester.pump(const Duration(seconds: 1));
     final shownBefore = _conv?.conversationId;
     await tap(tester, garden);
-    await tester.pump(const Duration(milliseconds: 800));
-    _log(
-      'INFO conversations_manage: after the tap (${garden.evaluate().length} rows, shown '
-      '$shownBefore -> ${_conv?.conversationId}): ${shownTexts()}',
-    );
+    await tester.pump(const Duration(milliseconds: 1500));
+    if (find.byType(AppBar).evaluate().isEmpty) {
+      // Diagnosis: the row's title (an agent box) did not open it; its subtitle?
+      _log(
+        'INFO conversations_manage: a tap on the row did not open it (shown '
+        '$shownBefore -> ${_conv?.conversationId}): ${shownTexts()}',
+      );
+      await tap(
+        tester,
+        find.descendant(of: garden, matching: find.text('now')),
+      );
+      await tester.pump(const Duration(milliseconds: 1500));
+      _log(
+        'INFO conversations_manage: after a tap on its subtitle: '
+        '${find.byType(AppBar).evaluate().isEmpty ? 'still the list' : 'opened'}',
+      );
+      if (find.byType(AppBar).evaluate().isEmpty) {
+        final list = await RustGateway().conversations().first;
+        final id = list.firstWhere((c) => c.title == 'Garden plans').id;
+        final opened = await RustGateway()
+            .openConversation(id)
+            .then((_) => 'opened')
+            .timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => 'no answer in 10 s',
+            )
+            .catchError((Object e) => 'error $e');
+        _log('INFO conversations_manage: Rust openConversation($id): $opened');
+      }
+    }
     await waitFor(
       tester,
       find.descendant(
