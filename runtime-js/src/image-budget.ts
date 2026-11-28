@@ -61,8 +61,11 @@ export function placeholder(path: string | undefined): string {
     : `[An earlier image was left out of this request to keep it within the size limits: ${path}. Read the file to see it again.]`;
 }
 
-/** An attachment reference's key: a path of the shape Rust's `check_attachments` enforces, nothing to normalize. */
-const ATTACHMENT_KEY = /^\/inbox\/attachments\/[^/\0\\]+\/[^/\0\\]+$/;
+/**
+ * An attachment reference's key: a path of the shape Rust's `check_attachments` enforces,
+ * `/inbox/attachments/<conversation id>/<stamp>/<name>` (Task 0), nothing to normalize.
+ */
+const ATTACHMENT_KEY = /^\/inbox\/attachments\/[0-9]+\/[^/\0\\]+\/[^/\0\\]+$/;
 
 /** Whether `key` is an attachment path the user message `m` recorded (its `Attached image: <path> (` lines). */
 function attachmentKey(key: string, recorded: string): boolean {

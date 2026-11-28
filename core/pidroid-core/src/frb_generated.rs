@@ -290,14 +290,20 @@ fn wire__crate__ui__api__import_attachment_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_kind = <String>::sse_decode(&mut deserializer);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
             let api_name = <String>::sse_decode(&mut deserializer);
             let api_src = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok =
-                            crate::ui::api::import_attachment(api_kind, api_name, api_src).await?;
+                        let output_ok = crate::ui::api::import_attachment(
+                            api_kind,
+                            api_conversation_id,
+                            api_name,
+                            api_src,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,

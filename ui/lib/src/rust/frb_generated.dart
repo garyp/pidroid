@@ -102,6 +102,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateUiApiImportAttachment({
     required String kind,
+    required String conversationId,
     required String name,
     required String src,
   });
@@ -374,6 +375,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<String> crateUiApiImportAttachment({
     required String kind,
+    required String conversationId,
     required String name,
     required String src,
   }) {
@@ -382,6 +384,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(kind, serializer);
+          sse_encode_String(conversationId, serializer);
           sse_encode_String(name, serializer);
           sse_encode_String(src, serializer);
           pdeCallFfi(
@@ -396,7 +399,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiImportAttachmentConstMeta,
-        argValues: [kind, name, src],
+        argValues: [kind, conversationId, name, src],
         apiImpl: this,
       ),
     );
@@ -404,7 +407,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateUiApiImportAttachmentConstMeta => const TaskConstMeta(
     debugName: "import_attachment",
-    argNames: ["kind", "name", "src"],
+    argNames: ["kind", "conversationId", "name", "src"],
   );
 
   @override

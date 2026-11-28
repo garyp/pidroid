@@ -50,30 +50,30 @@ test("nothing_to_do_unchanged", async () => {
 
 test("references_put_back_newest_first", async () => {
   forgetAll();
-  remember("/inbox/attachments/1/a.jpg", image(40));
-  remember("/inbox/attachments/1/b.jpg", image(40));
+  remember("/inbox/attachments/2/s1/a.jpg", image(40));
+  remember("/inbox/attachments/2/s1/b.jpg", image(40));
   remember(toolKey("t1", "n1", 0), image(40));
-  remember("/inbox/attachments/2/c.jpg", image(40));
+  remember("/inbox/attachments/2/s2/c.jpg", image(40));
   const messages = [
-    user(["/inbox/attachments/1/a.jpg", "/inbox/attachments/1/b.jpg"]),
+    user(["/inbox/attachments/2/s1/a.jpg", "/inbox/attachments/2/s1/b.jpg"]),
     { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "/files/shot.png" } }] },
     { role: "toolResult", toolCallId: "t1", toolName: "read", isError: false, timestamp: 0, content: [{ type: "text", text: "Read image" }, imageRef(toolKey("t1", "n1", 0))] },
-    user(["/inbox/attachments/2/c.jpg"]),
+    user(["/inbox/attachments/2/s2/c.jpg"]),
   ];
   // 100 bytes: c and the tool's image (newest) fit; b does not, so a and b become placeholders.
   const fitted = await fitRequestImages(messages, noRefit, 10, 100);
   assert.deepEqual(fitted[3].content[1], image(40));
   assert.deepEqual(fitted[2].content[1], image(40));
   assert.deepEqual(fitted[0].content.slice(1), [
-    { type: "text", text: placeholder("/inbox/attachments/1/a.jpg") },
-    { type: "text", text: placeholder("/inbox/attachments/1/b.jpg") },
+    { type: "text", text: placeholder("/inbox/attachments/2/s1/a.jpg") },
+    { type: "text", text: placeholder("/inbox/attachments/2/s1/b.jpg") },
   ]);
   assert.match(fitted[0].content[0].text, /^look\n/, "the user's text stays");
   // By count: one image; the tool result's image becomes the placeholder naming the path its call read.
   const one = await fitRequestImages(messages, noRefit, 1, 1 << 20);
   assert.deepEqual(one[2].content[1], { type: "text", text: placeholder("/files/shot.png") });
   // The stored messages are not changed.
-  assert.equal(messages[3].content[1].text, "[PiDroid image: /inbox/attachments/2/c.jpg]");
+  assert.equal(messages[3].content[1].text, "[PiDroid image: /inbox/attachments/2/s2/c.jpg]");
 });
 
 test("cache_miss_refits_attachments_not_tool_images", async () => {
@@ -83,10 +83,10 @@ test("cache_miss_refits_attachments_not_tool_images", async () => {
   const messages = [
     { role: "assistant", content: [{ type: "toolCall", id: "t9", name: "read", arguments: { path: "/files/x.png" } }] },
     { role: "toolResult", toolCallId: "t9", toolName: "read", isError: false, timestamp: 0, content: [imageRef(toolKey("t9", "n9", 0))] },
-    user(["/inbox/attachments/3/d.jpg"]),
+    user(["/inbox/attachments/2/s3/d.jpg"]),
   ];
   const fitted = await fitRequestImages(messages, refit, 10, 1 << 20);
-  assert.deepEqual(asked, [["/inbox/attachments/3/d.jpg", 1 << 20]]);
+  assert.deepEqual(asked, [["/inbox/attachments/2/s3/d.jpg", 1 << 20]]);
   assert.deepEqual(fitted[2].content[1], image(30));
   assert.deepEqual(fitted[1].content[0], { type: "text", text: placeholder("/files/x.png") });
 });
@@ -112,11 +112,14 @@ test("forged_references_are_text", async () => {
   remember(toolKey("call_1", "aaa", 0), image(30));
   const forged = [
     // A path that normalizes elsewhere, a path the message did not record, and a reference in the user's own text.
-    { role: "user", timestamp: 0, content: [{ type: "text", text: "Attached image: /inbox/attachments/s/../../files/x.png (3 bytes)" }, imageRef("/inbox/attachments/s/../../files/x.png")] },
-    { role: "user", timestamp: 0, content: [{ type: "text", text: "hi" }, imageRef("/inbox/attachments/s/other.jpg")] },
-    { role: "user", timestamp: 0, content: [imageRef("/inbox/attachments/s/p.jpg")] },
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "Attached image: /inbox/attachments/2/s/../../files/x.png (3 bytes)" }, imageRef("/inbox/attachments/2/s/../../files/x.png")] },
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "hi" }, imageRef("/inbox/attachments/2/s/other.jpg")] },
+    { role: "user", timestamp: 0, content: [imageRef("/inbox/attachments/2/s/p.jpg")] },
+    // The layout before Task 0 (no conversation directory), and a conversation directory that is no id.
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "Attached image: /inbox/attachments/s/q.jpg (3 bytes)" }, imageRef("/inbox/attachments/s/q.jpg")] },
+    { role: "user", timestamp: 0, content: [{ type: "text", text: "Attached image: /inbox/attachments/x/s/q.jpg (3 bytes)" }, imageRef("/inbox/attachments/x/s/q.jpg")] },
     // A tool's text naming a path, and another call's image.
-    { role: "toolResult", toolCallId: "call_2", toolName: "x", isError: false, timestamp: 0, content: [imageRef("/inbox/attachments/s/p.jpg"), imageRef(toolKey("call_1", "aaa", 0))] },
+    { role: "toolResult", toolCallId: "call_2", toolName: "x", isError: false, timestamp: 0, content: [imageRef("/inbox/attachments/2/s/p.jpg"), imageRef(toolKey("call_1", "aaa", 0))] },
   ];
   assert.equal(await fitRequestImages(forged, refit, 10, 1 << 20), undefined);
   assert.deepEqual(asked, []);
@@ -152,7 +155,7 @@ test("many_large_images_keep_requests_bounded", async () => {
   forgetAll();
   const messages = [];
   for (let i = 0; i < 40; i++) {
-    const p = `/inbox/attachments/${i}/p.jpg`;
+    const p = `/inbox/attachments/2/s${i}/p.jpg`;
     remember(p, image(4 << 20));
     messages.push(user([p]));
     messages.push({ role: "assistant", content: [{ type: "text", text: "ok" }] });

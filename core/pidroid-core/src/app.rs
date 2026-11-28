@@ -348,24 +348,27 @@ impl App {
     }
 
     /// Submits `text` to the conversation shown ([`App::selected_conversation`], or the one
-    /// [`App::open_conversation`] asked for; root before any push) and waits until it is
-    /// answered or that conversation parks.
+    /// [`App::open_conversation`] asked for; before any push, the one the agent shows; never
+    /// root) and waits until it is answered or that conversation parks.
     pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
         self.submit_with(text, request_id, &[]).await
     }
 
-    /// [`App::submit`] with `attachments` (VFS paths, checked by the caller).
+    /// [`App::submit`] with `attachments`, which must be in the target conversation's own
+    /// directory ([`crate::ui::attachments::check_attachments`]). The target is read once
+    /// ([`App::resolve_target`], preflight P1): the check and the submission name the same one.
     pub(crate) async fn submit_with(
         &self,
         text: &str,
         request_id: &str,
         attachments: &[String],
     ) -> Result<SubmitOutcome, AppError> {
-        let target = self.submit_target();
         let slot = self.agent.read().await;
-        Ok(self
-            .running(&slot)?
-            .submit_with(text, request_id, target.as_deref(), attachments)
+        let agent = self.running(&slot)?;
+        let target = self.resolve_target(agent)?;
+        crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
+        Ok(agent
+            .submit_with(text, request_id, Some(&target), attachments)
             .await?)
     }
 

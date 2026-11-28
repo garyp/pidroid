@@ -1,6 +1,8 @@
 //! Attachments (plan 1d Tasks 11, 11b; share-in is deferred to after v1): files Kotlin staged
-//! from the composer's pickers (other apps' `content://` URIs) move into `/inbox/attachments/`,
-//! under a sanitized name (Review Focus 2), and a submission names them by VFS path.
+//! from the composer's pickers (other apps' `content://` URIs) move into
+//! `/inbox/attachments/<conversation id>/<stamp>/<name>`, under a sanitized name (Review Focus
+//! 2), and a submission of that conversation names them by VFS path. An attachment belongs to
+//! its conversation and is part of backups (owner 2026-11-28, plan 2a Task 0).
 //!
 //! F3: the source must be a regular file directly inside the staging directory Kotlin copies
 //! into (`<cache>/attachments-staging/`), opened with `O_NOFOLLOW`; a path from Dart or JNI
@@ -18,6 +20,7 @@ use unicode_general_category::{get_general_category, GeneralCategory};
 
 use crate::app::AppError;
 use crate::broker::Clock;
+use crate::ui::conversation::visible_conversation_id;
 
 /// Largest file one import takes (Global Constraints "Attachment import").
 pub const MAX_IMPORT_BYTES: u64 = 64 << 20;
@@ -29,7 +32,7 @@ pub const MAX_NAME_BYTES: usize = 120;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub const STAGING_DIR: &str = "attachments-staging";
 
-/// Where an import lands: `/inbox/attachments/` (picked in the composer). Share-in from other
+/// Where an import lands: `/inbox/attachments/<conversation id>/` (picked in the composer). Share-in from other
 /// apps (`/inbox/shared/`) is deferred to after v1 by the owner, so it is the only kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportKind {
@@ -151,20 +154,27 @@ fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metadata), AppEr
 }
 
 /// Moves staged `src` (F3: directly inside `staging`) into
-/// `<vfs_root>/inbox/<kind>/<stamp>/<safe name>` and returns its VFS path. Renames when
-/// source and target share a filesystem, else copies from the opened source and then deletes
-/// it. A refused `src` is left where it is (the caller deletes it).
+/// `<vfs_root>/inbox/<kind>/<conversation>/<stamp>/<safe name>` and returns its VFS path.
+/// `conversation` must be a conversation id other than root's ([`AppError::Invalid`]; whether it
+/// is listed is checked when it is submitted). Renames when source and target share a
+/// filesystem, else copies from the opened source and then deletes it. A refused `src` is left
+/// where it is (the caller deletes it).
 pub(crate) fn import(
     vfs_root: &Path,
     staging: &Path,
     clock: &dyn Clock,
     kind: ImportKind,
+    conversation: &str,
     name: &str,
     src: &Path,
 ) -> Result<String, AppError> {
+    check_conversation(conversation)?;
     let (mut file, meta) = open_staged(staging, src)?;
     let name = safe_name(name);
-    let kind_dir = vfs_root.join("inbox").join(kind.dir());
+    let kind_dir = vfs_root
+        .join("inbox")
+        .join(kind.dir())
+        .join(conversation);
     fs::create_dir_all(&kind_dir).map_err(|e| io_err("inbox", e))?;
     // A fresh directory per import, so equal names never meet.
     let (stamp, dir) = loop {
@@ -195,7 +205,7 @@ pub(crate) fn import(
         let _ = fs::remove_dir(&dir);
         return Err(e);
     }
-    Ok(format!("/inbox/{}/{stamp}/{name}", kind.dir()))
+    Ok(format!("/inbox/{}/{conversation}/{stamp}/{name}", kind.dir()))
 }
 
 fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(), AppError> {
@@ -224,10 +234,27 @@ fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(),
     }
 }
 
-/// Checks a submission's attachments: at most [`MAX_ATTACHMENTS`], each
-/// `/inbox/attachments/<stamp>/<name>` naming an existing
-/// regular file (not a link) under `vfs_root`.
-pub(crate) fn check_attachments(vfs_root: &Path, paths: &[String]) -> Result<(), AppError> {
+/// [`AppError::Invalid`] unless `id` is a conversation id other than root's (hidden: it takes no
+/// submissions).
+fn check_conversation(id: &str) -> Result<(), AppError> {
+    if visible_conversation_id(id) {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(format!(
+            "{:?} is not a conversation",
+            id.chars().take(64).collect::<String>()
+        )))
+    }
+}
+
+/// Checks the attachments of a submission to `conversation`: at most [`MAX_ATTACHMENTS`], each
+/// `/inbox/attachments/<conversation>/<stamp>/<name>` (that conversation's own directory)
+/// naming an existing regular file (not a link) under `vfs_root`.
+pub(crate) fn check_attachments(
+    vfs_root: &Path,
+    conversation: &str,
+    paths: &[String],
+) -> Result<(), AppError> {
     if paths.len() > MAX_ATTACHMENTS {
         return Err(AppError::LimitExceeded(format!(
             "{} attachments; at most {MAX_ATTACHMENTS} per message",
@@ -238,11 +265,12 @@ pub(crate) fn check_attachments(vfs_root: &Path, paths: &[String]) -> Result<(),
         let shown = p.chars().take(200).collect::<String>();
         let bad = || AppError::Invalid(format!("{shown:?} is not an attachment in /inbox"));
         let segs: Vec<&str> = p.split('/').collect();
-        let ok_shape = segs.len() == 5
+        let ok_shape = segs.len() == 6
             && segs[0].is_empty()
             && segs[1] == "inbox"
             && segs[2] == "attachments"
-            && segs[3..]
+            && segs[3] == conversation
+            && segs[4..]
                 .iter()
                 .all(|s| !s.is_empty() && *s != "." && *s != ".." && !s.contains(['\0', '\\']));
         if !ok_shape {
@@ -285,24 +313,32 @@ mod tests {
     fn attachment_paths() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        for c in ["7", "8"] {
+            fs::create_dir_all(root.join(format!("inbox/attachments/{c}/s1"))).unwrap();
+            fs::write(root.join(format!("inbox/attachments/{c}/s1/a.txt")), "x").unwrap();
+        }
         fs::create_dir_all(root.join("inbox/attachments/s1")).unwrap();
         fs::write(root.join("inbox/attachments/s1/a.txt"), "x").unwrap();
-        assert!(check_attachments(root, &["/inbox/attachments/s1/a.txt".into()]).is_ok());
+        let good = "/inbox/attachments/7/s1/a.txt";
+        assert!(check_attachments(root, "7", &[good.into()]).is_ok());
         for bad in [
             "/files/x",
             "/inbox/../files/x",
-            "/inbox/attachments/s1/../s1/a.txt",
-            "/inbox/attachments/s1/missing",
-            "/inbox/attachments/s1",
-            "inbox/attachments/s1/a.txt",
-            "/inbox/other/s1/a.txt",
+            "/inbox/attachments/7/s1/../s1/a.txt",
+            "/inbox/attachments/7/s1/missing",
+            "/inbox/attachments/7/s1",
+            "inbox/attachments/7/s1/a.txt",
+            "/inbox/other/7/s1/a.txt",
+            // Another conversation's, and the layout without a conversation directory.
+            "/inbox/attachments/8/s1/a.txt",
+            "/inbox/attachments/s1/a.txt",
         ] {
             assert!(
-                matches!(check_attachments(root, &[bad.into()]), Err(AppError::Invalid(_))),
+                matches!(check_attachments(root, "7", &[bad.into()]), Err(AppError::Invalid(_))),
                 "{bad}"
             );
         }
-        let nine = vec!["/inbox/attachments/s1/a.txt".to_string(); 9];
-        assert!(matches!(check_attachments(root, &nine), Err(AppError::LimitExceeded(_))));
+        let nine = vec![good.to_string(); 9];
+        assert!(matches!(check_attachments(root, "7", &nine), Err(AppError::LimitExceeded(_))));
     }
 }

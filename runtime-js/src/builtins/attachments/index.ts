@@ -1,5 +1,6 @@
 // The `attachments` built-in (plan 1d Tasks 11, 11b): the files the user attaches in the composer, which Rust has moved
-// into `/inbox/attachments/` (F2, F3) and named in the submission. (Share-in from other apps is deferred to after v1.)
+// into `/inbox/attachments/<conversation id>/<stamp>/<name>` (F2, F3; per conversation and in backups, plan 2a Task 0)
+// and named in the submission. (Share-in from other apps is deferred to after v1.)
 //
 // `userContent` builds the user message as pi-durable's `test/examples/47-fit-images.ts` does: each image is fitted to
 // the model's limits before submit with `fitImage(bytes, mime, imageLimits(model), processor)` (pi-durable README
@@ -26,7 +27,7 @@ import { MAX_REQUEST_IMAGE_BYTES, imageRef, remember } from "../../image-budget.
 
 /** The section's text (rendered as `<attachments>…</attachments>`). */
 export const ATTACHMENTS_SECTION =
-  "Files the user attaches land in /inbox (read-only for you); read them with the read tool.";
+  "Files the user attaches land in /inbox/attachments/<conversation id>/ (read-only for you); read them with the read tool.";
 
 /** The entry kind of a user input with attachments; `data.attachments` lists their paths. */
 export const USER_INPUT_KIND = "pidroid.user-input";

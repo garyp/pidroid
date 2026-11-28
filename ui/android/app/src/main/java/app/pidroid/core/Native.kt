@@ -38,12 +38,13 @@ object Native {
 
     /**
      * Moves [src], a file staged directly inside `cacheDir/attachments-staging/` (F3), into
-     * `/inbox/<kind>/…` (`kind`: `attachments`, the only kind; share-in is deferred) under [name], sanitized by Rust.
+     * `/inbox/<kind>/<conversationId>/…` (`kind`: `attachments`, the only kind; share-in is deferred) under
+     * [name], sanitized by Rust; the file belongs to conversation [conversationId].
      * `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
      * deletes [src]. Blocks.
      */
     @JvmStatic
-    external fun importAttachment(kind: String, name: String, src: String): String
+    external fun importAttachment(kind: String, conversationId: String, name: String, src: String): String
 
     /** Runs a turn. Blocks: call it off the main thread. `{"outcome":"answered|parked"}` or `{"error"}`. */
     @JvmStatic

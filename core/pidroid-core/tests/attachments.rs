@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
+/// The first listed conversation (Durable's root, 1, is hidden: Task 0).
+const FIRST: &str = "2";
 
 /// A fixture as one `Chunk` per SSE event, then `End`.
 fn script(fixture: &str) -> Vec<Step> {
@@ -224,18 +226,21 @@ async fn import_sanitizes_names() {
     ];
     for (name, want) in cases {
         let src = stage(&d, b"content");
-        let path = within("import", app.import_attachment("attachments", name, &src))
-            .await
-            .unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        let path = within(
+            "import",
+            app.import_attachment("attachments", FIRST, name, &src),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{name:?}: {e}"));
         let segs: Vec<&str> = path.split('/').collect();
-        assert_eq!(&segs[..3], ["", "inbox", "attachments"], "{path}");
-        assert_eq!(segs.len(), 5, "{path}");
-        let stamp = segs[3];
+        assert_eq!(&segs[..4], ["", "inbox", "attachments", FIRST], "{path}");
+        assert_eq!(segs.len(), 6, "{path}");
+        let stamp = segs[4];
         assert!(
             stamp.len() == 20 && stamp.as_bytes()[8] == b'-' && stamp.as_bytes()[15] == b'-',
             "stamp {stamp}"
         );
-        let landed = segs[4];
+        let landed = segs[5];
         if want.is_empty() {
             assert!(landed.len() <= 120 && !landed.is_empty(), "{landed}");
             assert!(landed.chars().all(|c| c == '😀'));
@@ -265,7 +270,7 @@ async fn import_sanitizes_names() {
     for kind in ["files", "shared"] {
         let src = stage(&d, b"x");
         assert!(matches!(
-            app.import_attachment(kind, "n.txt", &src).await,
+            app.import_attachment(kind, FIRST, "n.txt", &src).await,
             Err(AppError::Invalid(_))
         ));
         assert!(src.exists());
@@ -279,7 +284,7 @@ async fn image_reaches_model_fitted() {
     let app = started(&d, &server, false).await;
     let src = stage(&d, &jpeg(4000, 3000));
     let path = app
-        .import_attachment("attachments", "IMG_0001.jpg", &src)
+        .import_attachment("attachments", FIRST, "IMG_0001.jpg", &src)
         .await
         .unwrap();
     let out = within(
@@ -306,7 +311,7 @@ async fn image_reaches_model_fitted() {
         text.contains(&format!("Attached image: {path} (")),
         "{text}"
     );
-    assert!(path.starts_with("/inbox/attachments/"));
+    assert!(path.starts_with("/inbox/attachments/2/"));
     // The feed shows the input (a `pidroid.user-input` entry) as a user entry, its path lines
     // naming the attachment.
     let mut rx = app.watch_conversation();
@@ -339,7 +344,7 @@ async fn damaged_image_omitted() {
     let png = png_of(RgbImage::from_pixel(64, 64, Rgb([1, 2, 3])));
     let src = stage(&d, &png[..png.len() / 2]);
     let path = app
-        .import_attachment("attachments", "broken.png", &src)
+        .import_attachment("attachments", FIRST, "broken.png", &src)
         .await
         .unwrap();
     within("submit", app.submit_text("see", vec![path.clone()]))
@@ -362,7 +367,7 @@ async fn file_is_a_path_line() {
     let app = started(&d, &server, false).await;
     let src = stage(&d, b"%PDF-1.7\n% a report\n");
     let path = app
-        .import_attachment("attachments", "report.pdf", &src)
+        .import_attachment("attachments", FIRST, "report.pdf", &src)
         .await
         .unwrap();
     within("submit", app.submit_text("summarize", vec![path.clone()]))
@@ -440,7 +445,7 @@ async fn bad_attachment_paths_refused() {
     std::fs::write(d.data.join("vfs/files/x"), "x").unwrap();
     let src = stage(&d, b"ok");
     let good = app
-        .import_attachment("attachments", "ok.txt", &src)
+        .import_attachment("attachments", FIRST, "ok.txt", &src)
         .await
         .unwrap();
     for bad in [
@@ -467,7 +472,9 @@ async fn oversize_import_refused() {
         .unwrap()
         .set_len((64 << 20) + 1)
         .unwrap();
-    let res = app.import_attachment("attachments", "big.bin", &src).await;
+    let res = app
+        .import_attachment("attachments", FIRST, "big.bin", &src)
+        .await;
     assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
     assert!(src.exists(), "left for the caller to delete");
     assert!(
@@ -491,7 +498,7 @@ async fn import_refuses_outside_staging() {
     let dotted = d.staging.join("sub/../att2");
     std::fs::write(d.staging.join("att2"), "dotted").unwrap();
     for src in [&harness_db, &link, &nested, &dotted, &d.staging] {
-        let res = app.import_attachment("attachments", "x", src).await;
+        let res = app.import_attachment("attachments", FIRST, "x", src).await;
         assert!(matches!(res, Err(AppError::Invalid(_))), "{src:?}: {res:?}");
     }
     assert_eq!(std::fs::read(&harness_db).unwrap(), b"db");
@@ -527,7 +534,7 @@ async fn hostile_images_bounded() {
     for (name, bytes) in [("bomb.png", &bomb), ("prog.jpg", &prog)] {
         let src = stage(&d, bytes);
         paths.push(
-            app.import_attachment("attachments", name, &src)
+            app.import_attachment("attachments", FIRST, name, &src)
                 .await
                 .unwrap(),
         );
@@ -573,7 +580,7 @@ async fn many_large_images_keep_working() {
             let src = stage(&d, &photo);
             let name = format!("t{t}-{k}.png");
             paths.push(
-                app.import_attachment("attachments", &name, &src)
+                app.import_attachment("attachments", FIRST, &name, &src)
                     .await
                     .unwrap(),
             );
@@ -606,4 +613,46 @@ async fn many_large_images_keep_working() {
         )),
         "no placeholder for {first}"
     );
+}
+
+/// Task 0 (owner 2026-11-28; preflight P1): an attachment belongs to the conversation it was
+/// imported for (`/inbox/attachments/<conversation>/<stamp>/<name>`); another conversation's
+/// submission naming it is refused, and root takes none.
+#[tokio::test]
+async fn attachments_live_under_their_conversation() {
+    let d = dirs();
+    let server = model(None).await;
+    let app = started(&d, &server, false).await;
+    let a = within("new A", app.new_conversation()).await.unwrap();
+    // Creating B opens it.
+    within("new B", app.new_conversation()).await.unwrap();
+    let src = stage(&d, b"notes");
+    let path = app
+        .import_attachment("attachments", &a, "notes.txt", &src)
+        .await
+        .unwrap();
+    assert!(
+        path.starts_with(&format!("/inbox/attachments/{a}/")),
+        "{path}"
+    );
+    assert!(d.data.join("vfs").join(&path[1..]).is_file());
+    // B is shown: A's file is refused, nothing is submitted.
+    let res = within("submit in B", app.submit_text("hi", vec![path.clone()])).await;
+    assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
+    assert!(server.requests().is_empty());
+    within("open A", app.open_conversation(&a)).await.unwrap();
+    let out = within("submit in A", app.submit_text("hi", vec![path.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    assert!(text_of(&last_user_content(&server, 0)).contains(&path));
+    // Root, and a malformed id, take no import.
+    for bad in ["1", "x", "", "../2"] {
+        let src = stage(&d, b"x");
+        let res = app
+            .import_attachment("attachments", bad, "n.txt", &src)
+            .await;
+        assert!(matches!(res, Err(AppError::Invalid(_))), "{bad:?}: {res:?}");
+        assert!(src.exists());
+    }
 }

@@ -61,19 +61,23 @@ test("clean_title_bounded", () => {
 test("rows_registered_capped_and_touched", async () => {
   const doc = { items: [] };
   const tx = fakeTx(doc);
+  // Root (Durable's id 1) is a hidden system conversation (Task 0): never listed, never touched.
   await conversationCreated(tx, { id: 1 });
+  await conversationCreated(tx, { id: 2 });
   // Task-owned (subagent) conversations are not listed.
-  await conversationCreated(tx, { id: 2, owner: { conversationId: 1, taskId: 9 } });
-  assert.deepEqual(doc.items.map(r => r.id), ["1"]);
+  await conversationCreated(tx, { id: 3, owner: { conversationId: 2, taskId: 9 } });
+  assert.deepEqual(doc.items.map(r => r.id), ["2"]);
   assert.equal(doc.items[0].title, DEFAULT_TITLE);
-  await setMeta(tx, "1", { pinned: true });
+  await assert.rejects(touch(tx, "1", "hi"), /^Error: invalid: /);
+  assert.deepEqual(doc.items.map(r => r.id), ["2"]);
+  await setMeta(tx, "2", { pinned: true });
   for (let i = 0; i < MAX_CONVERSATIONS; i++) {
     await conversationCreated(tx, { id: 100 + i });
     doc.items[doc.items.length - 1].updatedMs = i;
   }
-  // Past the cap the oldest unpinned row goes; the pinned root stays.
+  // Past the cap the oldest unpinned row goes; the pinned one stays.
   assert.equal(doc.items.length, MAX_CONVERSATIONS);
-  assert.ok(doc.items.some(r => r.id === "1"));
+  assert.ok(doc.items.some(r => r.id === "2"));
   assert.ok(!doc.items.some(r => r.id === "100"));
   // The first submission with text titles it; later ones only bump updatedMs.
   const now = Date.now() + 60_000;

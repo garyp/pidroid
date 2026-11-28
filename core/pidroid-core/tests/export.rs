@@ -402,22 +402,30 @@ async fn bad_restores_change_nothing() {
         corrupt,
     );
 
-    let format2 = dir.join("format2.age");
-    rebuild(
-        &src.archive(),
-        &format2,
-        |p, d| {
-            Some(if p == "manifest.json" {
-                br#"{"format":2,"createdMs":1,"pidroidCore":"0.0.0"}"#.to_vec()
-            } else {
-                d
-            })
-        },
-        &[],
-    );
-    assert_untouched("format 2", &root, &before, restore(&root, &format2), |e| {
-        matches!(e, ExportError::UnsupportedFormat(2))
-    });
+    // Format 1 (before `vfs/inbox` was archived, Task 0) and a later one are refused.
+    for format in [1, 3] {
+        let other = dir.join(format!("format{format}.age"));
+        rebuild(
+            &src.archive(),
+            &other,
+            |p, d| {
+                Some(if p == "manifest.json" {
+                    format!(r#"{{"format":{format},"createdMs":1,"pidroidCore":"0.0.0"}}"#)
+                        .into_bytes()
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(
+            "other format",
+            &root,
+            &before,
+            restore(&root, &other),
+            |e| matches!(e, ExportError::UnsupportedFormat(n) if *n == format),
+        );
+    }
 
     let unsafe_entries = [
         (
@@ -620,6 +628,69 @@ async fn restore_keeps_device_secrets() {
     let policy = PolicyStore::open(&dir.policy_db()).unwrap();
     let secrets = SecretStore::open(dir.secrets_file(), cipher, policy);
     assert_eq!(secrets.list().unwrap(), vec![provider.binding().unwrap()]);
+}
+
+/// Task 0 (owner 2026-11-28): attachments are part of backups. `vfs/inbox` round-trips byte for
+/// byte, and an image reference in its conversation is fitted again from the restored file.
+#[tokio::test]
+async fn export_includes_inbox() {
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = hello_server(1).await;
+    let root = tmp.path().join("data");
+    let agent = within("start", Agent::start(test_config(&root, &server.origin())))
+        .await
+        .unwrap();
+    let conv = within("new", agent.create_conversation()).await.unwrap();
+    let mut jpeg = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([x as u8 * 4, y as u8 * 5, 90])
+    }))
+    .write_to(
+        &mut std::io::Cursor::new(&mut jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+    let rel = format!("inbox/attachments/{conv}/20261128-120000-abcd/photo.jpg");
+    let on_disk = root.join("vfs").join(&rel);
+    std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+    std::fs::write(&on_disk, &jpeg).unwrap();
+    let path = format!("/{rel}");
+    within(
+        "submit",
+        agent.submit_with("what is this", "r1", Some(&conv), &[path.clone()]),
+    )
+    .await
+    .unwrap();
+    let out = tmp.path().join("out.age");
+    let summary = within("export", agent.export(&out, PASS)).await.unwrap();
+    assert_eq!(summary.files, 1);
+    within("close", agent.close()).await.unwrap();
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(names.contains(&format!("vfs/{rel}")), "{names:?}");
+
+    let dest = tmp.path().join("restored");
+    let restored = restore(&dest, &out).unwrap();
+    assert_eq!(restored.files, 1);
+    assert_eq!(std::fs::read(dest.join("vfs").join(&rel)).unwrap(), jpeg);
+    // A fresh runtime has no fitted image cached: the next request fits it again from the file.
+    let server = hello_server(1).await;
+    let agent = within("start", Agent::start(test_config(&dest, &server.origin())))
+        .await
+        .unwrap();
+    within("submit", agent.submit("and now?", "r2", Some(&conv)))
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&server.requests()[0].body).unwrap();
+    let first = &body["messages"][0]["content"];
+    let images: Vec<_> = first
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["type"] == "image")
+        .collect();
+    assert_eq!(images.len(), 1, "{first}");
+    agent.close().await.unwrap();
 }
 
 #[tokio::test]

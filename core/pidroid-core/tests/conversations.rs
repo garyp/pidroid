@@ -24,8 +24,11 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 /// The hello fixture's answer.
 const HELLO_TEXT: &str = "Hello there.";
-/// The root conversation's id (Durable's `ROOT_CONVERSATION_ID`).
+/// The root conversation's id (Durable's `ROOT_CONVERSATION_ID`): hidden, never listed,
+/// selected or submitted to (Task 0, owner 2026-11-28).
 const ROOT: &str = "1";
+/// The first listed conversation, created at first boot.
+const FIRST: &str = "2";
 
 /// A fixture as one `Chunk` per SSE event, then `End`.
 fn script(fixture: &str) -> Vec<Step> {
@@ -100,14 +103,14 @@ async fn new_conversation_listed_and_titled() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let mut list = app.watch_conversations();
-    let first = until("root listed", &mut list, |l| l.len() == 1).await;
+    let first = until("first listed", &mut list, |l| l.len() == 1).await;
     assert_eq!(
         (first[0].id.as_str(), first[0].title.as_str()),
-        (ROOT, "New conversation")
+        (FIRST, "New conversation")
     );
 
     let id = within("new", app.new_conversation()).await.unwrap();
-    assert_ne!(id, ROOT);
+    assert_ne!(id, FIRST);
     let out = within("submit", app.submit_text("Plan the trip\nmore", vec![])).await;
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
     let l = until("titled", &mut list, |l| {
@@ -117,18 +120,18 @@ async fn new_conversation_listed_and_titled() {
     assert_eq!(l[0].id, id, "the newest first: {l:?}");
     assert!(l[0].updated_ms >= l[0].created_ms);
 
-    within("open root", app.open_conversation(ROOT))
+    within("open first", app.open_conversation(FIRST))
         .await
         .unwrap();
     within("submit", app.submit_text("hi", vec![]))
         .await
         .unwrap();
     let l = until("root titled", &mut list, |l| {
-        row(l, ROOT).is_some_and(|r| r.title == "hi")
+        row(l, FIRST).is_some_and(|r| r.title == "hi")
     })
     .await;
     assert_eq!(l.len(), 2, "{l:?}");
-    assert_eq!(l[0].id, ROOT, "updated last: {l:?}");
+    assert_eq!(l[0].id, FIRST, "updated last: {l:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -152,9 +155,11 @@ async fn submit_goes_to_selected() {
     until("B's turn", &mut conv, |c| kinds_texts(c) == turn("in B")).await;
     assert_eq!(app.selected_conversation().as_deref(), Some(b.as_str()));
 
-    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    within("open A", app.open_conversation(FIRST))
+        .await
+        .unwrap();
     let c = until("A shown", &mut conv, |c| {
-        c.conversation_id == ROOT && !c.items.is_empty()
+        c.conversation_id == FIRST && !c.items.is_empty()
     })
     .await;
     assert_eq!(kinds_texts(&c), turn("in A"));
@@ -167,7 +172,7 @@ async fn submit_goes_to_selected() {
 
     let tb = transcript_of(&app, &b).await;
     assert_eq!(tb[0], ("user".to_string(), "in B".to_string()));
-    let ta = transcript_of(&app, ROOT).await;
+    let ta = transcript_of(&app, FIRST).await;
     assert_eq!(ta.len(), 2, "{ta:?}");
     // Not a listed conversation: refused, nothing changes.
     let err = within("open", app.open_conversation("999"))
@@ -218,7 +223,7 @@ async fn stale_push_after_switch_ignored() {
     gate.notify_one();
     let out = within("A's turn", turn_a).await.unwrap().unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
-    let ta = transcript_of(&app, ROOT).await;
+    let ta = transcript_of(&app, FIRST).await;
     assert_eq!(
         ta,
         [
@@ -254,16 +259,16 @@ async fn rename_and_pin() {
     assert_eq!(l[0].id, b);
     within(
         "meta",
-        app.set_conversation_meta(ROOT, Some("X".into()), Some(true)),
+        app.set_conversation_meta(FIRST, Some("X".into()), Some(true)),
     )
     .await
     .unwrap();
     let l = until("X first", &mut list, |l| l[0].title == "X").await;
-    assert_eq!((l[0].id.as_str(), l[0].pinned), (ROOT, true));
+    assert_eq!((l[0].id.as_str(), l[0].pinned), (FIRST, true));
     // A title must be one plain line of 1 to 200 bytes; an unlisted id is refused.
     for bad in ["", "  ", "a\nb", "a\u{202E}b", &"x".repeat(201)] {
         let err = app
-            .set_conversation_meta(ROOT, Some(bad.to_string()), None)
+            .set_conversation_meta(FIRST, Some(bad.to_string()), None)
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::Invalid(_)), "{bad:?}: {err:?}");
@@ -274,12 +279,12 @@ async fn rename_and_pin() {
         .unwrap_err();
     assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
     // Unpinned again: the newest first.
-    within("unpin", app.set_conversation_meta(ROOT, None, Some(false)))
+    within("unpin", app.set_conversation_meta(FIRST, None, Some(false)))
         .await
         .unwrap();
     let l = until("unpinned", &mut list, |l| l.iter().all(|r| !r.pinned)).await;
     assert_eq!(l[0].id, b);
-    assert_eq!(row(&l, ROOT).unwrap().title, "X");
+    assert_eq!(row(&l, FIRST).unwrap().title, "X");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -294,7 +299,7 @@ async fn list_survives_restart() {
         .unwrap();
     within(
         "pin",
-        first.set_conversation_meta(ROOT, Some("Root".into()), Some(true)),
+        first.set_conversation_meta(FIRST, Some("Root".into()), Some(true)),
     )
     .await
     .unwrap();
@@ -417,7 +422,9 @@ async fn submit_answered_while_other_parked() {
         .unwrap();
     assert_eq!(out, SubmitOutcome::Parked);
     assert_eq!(app.pending_approvals().await.unwrap().len(), 1);
-    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    within("open A", app.open_conversation(FIRST))
+        .await
+        .unwrap();
     let out = within("submit A", app.submit_text("hello", vec![]))
         .await
         .unwrap();
@@ -510,7 +517,7 @@ async fn oversized_list_refused() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let mut list = app.watch_conversations();
-    let before = until("root listed", &mut list, |l| l.len() == 1).await;
+    let before = until("first listed", &mut list, |l| l.len() == 1).await;
     let items: Vec<_> = (1..=501)
         .map(|i| json!({"id": i.to_string(), "title": "t", "createdMs": 1, "updatedMs": 1, "pinned": false}))
         .collect();
@@ -540,7 +547,7 @@ async fn overlapping_opens_then_restart() {
     let app = running(dir.path(), &server, None).await;
     let b = within("new B", app.new_conversation()).await.unwrap();
     let c = within("new C", app.new_conversation()).await.unwrap();
-    within("open root", app.open_conversation(ROOT))
+    within("open first", app.open_conversation(FIRST))
         .await
         .unwrap();
     let mut conv = app.watch_conversation();
@@ -606,7 +613,7 @@ async fn failed_open_keeps_loaded_pages() {
     assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
     let after = app.watch_conversation().borrow().clone();
     assert_eq!(after.items, before.items);
-    assert_eq!(after.conversation_id, ROOT);
+    assert_eq!(after.conversation_id, FIRST);
     assert!(after.rev > before.rev);
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -622,7 +629,7 @@ async fn selection_survives_agent_restart() {
     within("submit B", app.submit_text("in B", vec![]))
         .await
         .unwrap();
-    within("open root", app.open_conversation(ROOT))
+    within("open first", app.open_conversation(FIRST))
         .await
         .unwrap();
     within("submit root", app.submit_text("in root", vec![]))
@@ -639,4 +646,106 @@ async fn selection_survives_agent_restart() {
         .unwrap();
     assert_eq!(transcript_of(&app, &b).await.len(), 4);
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Replaces the conversation list's rows with fresh ones for `ids` (test hook
+/// `debugSetConversationRows`, a stand-in for rows lost or written by an older build).
+async fn set_rows(app: &App, ids: &[&str]) {
+    let args = json!([ids]).to_string();
+    app.with_agent(async |a| {
+        a.debug_call("agent", "debugSetConversationRows", &args)
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// Task 0 (owner 2026-11-28): Durable's root conversation is a hidden system conversation. A
+/// fresh data dir lists one conversation, 2, selected; root can be neither opened nor
+/// submitted to, and a restart keeps showing 2.
+#[tokio::test]
+async fn root_is_hidden() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    let mut list = app.watch_conversations();
+    let l = until("listed", &mut list, |l| !l.is_empty()).await;
+    let ids: Vec<&str> = l.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, [FIRST]);
+    let mut conv = app.watch_conversation();
+    until("2 shown", &mut conv, |c| c.conversation_id == FIRST).await;
+    assert_eq!(app.selected_conversation().as_deref(), Some(FIRST));
+
+    let err = within("open root", app.open_conversation(ROOT))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    let res = app
+        .with_agent(async |a| a.submit("to root", "r_root", Some(ROOT)).await)
+        .await
+        .unwrap();
+    assert!(res.is_err(), "a submit to root was admitted: {res:?}");
+    // The composer's submit goes to 2.
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(transcript_of(&app, FIRST).await.len(), 2);
+    let l = until("titled", &mut list, |l| l[0].title == "hi").await;
+    assert_eq!(l.len(), 1, "{l:?}");
+
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = running(dir.path(), &server, None).await;
+    let mut conv = app.watch_conversation();
+    let c = until("2 again", &mut conv, |c| !c.items.is_empty()).await;
+    assert_eq!(c.conversation_id, FIRST);
+    assert_eq!(app.selected_conversation().as_deref(), Some(FIRST));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Task 0: when no conversation is listed, boot creates one and shows it, never root.
+#[tokio::test]
+async fn last_conversation_replaced() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    within("submit", app.submit_text("in 2", vec![]))
+        .await
+        .unwrap();
+    set_rows(&app, &[]).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(within("reopen", app.app_opened()).await, AppStatus::Running);
+    let mut list = app.watch_conversations();
+    let l = until("a new one", &mut list, |l| l.len() == 1 && l[0].id != FIRST).await;
+    let id = l[0].id.clone();
+    assert_ne!(id, ROOT);
+    let mut conv = app.watch_conversation();
+    until("shown", &mut conv, |c| c.conversation_id == id).await;
+    assert_eq!(app.selected_conversation().as_deref(), Some(id.as_str()));
+    within("submit", app.submit_text("in the new one", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(transcript_of(&app, &id).await.len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Task 0, no migration (CLAUDE.md): a conversation list that names root (an older layout) is
+/// refused with "delete the data directory".
+#[tokio::test]
+async fn listed_root_refused() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    set_rows(&app, &[ROOT, FIRST]).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    match within("start", app.start(false)).await {
+        AppStatus::Failed(err) => assert!(err.contains("delete the data directory"), "{err}"),
+        s => panic!("started: {s:?}"),
+    }
 }

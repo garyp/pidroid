@@ -70,7 +70,7 @@ use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore};
 use crate::ui::api::types::UiConversationMeta;
 use crate::ui::conversation::{
-    parse_conversations, valid_conversation_id, valid_entry_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
+    parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
@@ -101,7 +101,7 @@ const STORAGE_BACKOFF: [Duration; 3] = [
     Duration::from_secs(16),
 ];
 
-/// The model provider of the root conversation (OD-30).
+/// The model provider of every conversation (OD-30).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     /// The pi-ai provider name; also the name of its key's secret and of `model:<provider>`.
@@ -110,7 +110,7 @@ pub struct ProviderConfig {
     pub api: String,
     /// The provider's API origin.
     pub origin: String,
-    /// Model of the root conversation.
+    /// Model of every conversation.
     pub model_id: String,
     /// The environment name pi-ai reads the key from; JS answers it with the placeholder.
     pub api_key_env: String,
@@ -228,8 +228,9 @@ pub struct AgentConfig {
     /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
     /// `Unsupported: no device provider`.
     pub device: Option<Arc<dyn Device>>,
-    /// The conversation the runtime shows at boot (the UI's last selection); `None`, or one
-    /// that no longer exists: the most recently updated listed conversation, or root.
+    /// The conversation the runtime shows at boot (the UI's last selection); `None`, root's, or
+    /// one that is not listed: the most recently updated listed conversation, or a new one when
+    /// none is listed (never root, plan 2a Task 0).
     pub conversation: Option<String>,
     /// The app's cache directory, where surface media are staged (`<cache>/media/`,
     /// [`crate::media`]). Default: the process's temporary directory (1b points `TMPDIR` at
@@ -238,8 +239,8 @@ pub struct AgentConfig {
     /// Test-only: the media cache's cap in bytes instead of [`crate::media::CACHE_BYTES`].
     #[cfg(feature = "test-hooks")]
     pub debug_media_cache_bytes: Option<u64>,
-    /// Test-only: the root conversation's working directory (default `/workspace`). Takes
-    /// effect when the root conversation is created, so only on a fresh data directory.
+    /// Test-only: the working directory of the conversations the runtime creates (default
+    /// `/workspace`), the first one included on a fresh data directory.
     #[cfg(feature = "test-hooks")]
     pub debug_cwd: Option<String>,
     /// Test-only: VFS watches poll ([`WatchBackend::Polling`]) instead of using OS events.
@@ -447,7 +448,7 @@ struct Settings {
     /// The conversation the runtime shows: the one each boot reported, then each
     /// [`Agent::select_conversation`]; a restarted runtime boots showing it.
     selected: std::sync::Mutex<Option<String>>,
-    /// The root conversation's working directory; `None` keeps the runtime's default.
+    /// The working directory of new conversations; `None` keeps the runtime's default.
     cwd: Option<String>,
     watch_backend: WatchBackend,
     /// Boot from [`BUNDLE`] instead of [`BUNDLE_BYTECODE`].
@@ -484,7 +485,8 @@ struct Parts {
     restart_took: Option<Duration>,
 }
 
-/// A booted harness with a root conversation on the provider's model.
+/// A booted harness with its conversations on the provider's model (Durable's root is hidden:
+/// never listed, selected or submitted to).
 pub struct Agent {
     settings: Arc<Settings>,
     /// In an `Arc` so a restart task can own the write guard (see [`restart`]).
@@ -559,7 +561,8 @@ impl Agent {
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
-            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| valid_conversation_id(id))),
+            // Root is never selected (plan 2a Task 0): without a kept selection the runtime picks.
+            selected: std::sync::Mutex::new(cfg.conversation.filter(|id| visible_conversation_id(id))),
             #[cfg(feature = "test-hooks")]
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
@@ -845,7 +848,7 @@ impl Agent {
         &self.settings.surfaces
     }
 
-    /// Submits user input to conversation `conversation` (default: root; idempotent per
+    /// Submits user input to conversation `conversation` (default: the one shown; idempotent per
     /// `request_id` there) and waits until it is answered or that conversation parks (see
     /// [`SubmitOutcome::Parked`]). The admission and the list's title and update time are one
     /// commit. An unlisted conversation is a runtime `NotFound: …` error.
@@ -884,7 +887,7 @@ impl Agent {
 
     /// Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`,
     /// checked by [`crate::app::App::submit_ui_message`]) from surface `surface_key` to
-    /// conversation `conversation` (default: root) as a turn, upstream's renderer→agent path
+    /// conversation `conversation` (default: the one shown) as a turn, upstream's renderer→agent path
     /// framed as data (plan 1d Task 16), and waits like [`Agent::submit`].
     /// An error names `render_id`, the entry id of the `render_ui` result that drew the surface.
     /// [`SubmitOutcome::Dropped`]: the runtime made no turn of it (a message upstream's
@@ -950,7 +953,7 @@ impl Agent {
         Ok(wake)
     }
 
-    /// A new ownerless conversation with the root conversation's model and working directory,
+    /// A new ownerless conversation with the configured model and working directory,
     /// listed at once (it is not selected); its id.
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
         let v = self.call("createConversation", json!([])).await?;
@@ -1002,12 +1005,12 @@ impl Agent {
     }
 
     /// `(role, text)` of each user entry and each non-aborted, non-error assistant entry of the
-    /// root conversation.
+    /// conversation shown.
     pub async fn transcript(&self) -> Result<Vec<(String, String)>, AgentError> {
         self.transcript_of(None).await
     }
 
-    /// [`Agent::transcript`] of conversation `conversation` (default: root).
+    /// [`Agent::transcript`] of conversation `conversation` (default: the one shown).
     pub async fn transcript_of(
         &self,
         conversation: Option<&str>,
@@ -1515,9 +1518,10 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             let _ = close_parts(&mut parts).await;
             return Err(e);
         }
-        // The conversation the feed shows; untrusted, so only a well-formed id is kept.
+        // The conversation the feed shows; untrusted, so only a well-formed id (never root's)
+        // is kept.
         Ok(shown) => {
-            if let Some(id) = shown.filter(|id| valid_conversation_id(id)) {
+            if let Some(id) = shown.filter(|id| visible_conversation_id(id)) {
                 *settings.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
             }
         }

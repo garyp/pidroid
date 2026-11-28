@@ -6,7 +6,8 @@
 // 34-submit-in-commit.ts`):
 // - rows are registered by `conversationCreated`, which Durable runs in every commit that creates or forks a
 //   conversation (root, `createConversation()`, `fork()`, a tool's raw `tx.createConversation()`); task-owned
-//   (subagent) conversations are left out;
+//   (subagent) conversations and root are left out (root is a hidden system conversation, owner 2026-11-28: its
+//   creation only makes the document);
 // - a submission's title and `updatedMs` are written by `touch` in the same commit as its admission (the harness
 //   adapter's `submit`: `harness.commit(tx => { touch(...); return conversation.admit(tx, draft) })`), so after a
 //   crash the list never disagrees with the transcript;
@@ -16,7 +17,7 @@
 // Custom: Durable's `ConversationRecord` has no title or other metadata (`dist/types.d.ts`), so the list is our own
 // document. Titles are the first line of the first user text (1d-R4); Rust strips card-unsafe characters again and
 // caps every row (F14).
-import { defineDoc, defineExtension } from "@earendil-works/pi-durable";
+import { ROOT_CONVERSATION_ID, defineDoc, defineExtension } from "@earendil-works/pi-durable";
 import type { ConversationRecord, DocumentWatch, Harness, Tx } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "../../host.ts";
@@ -129,11 +130,13 @@ function addRow(items: ConversationMeta[], id: string, now: number): Conversatio
 
 /**
  * `HarnessOptions.conversationCreated`: lists every conversation the Harness creates or forks, except task-owned
- * (subagent) ones. Writes only the session document (table reads would throw `ReadAfterWrite`).
+ * (subagent) ones and root, whose creation only makes the document. Writes only the session document (table reads
+ * would throw `ReadAfterWrite`).
  */
 export async function conversationCreated(tx: Tx, record: ConversationRecord): Promise<void> {
   if (record.owner !== undefined) return;
   const doc = await tx.doc(ConversationsDoc);
+  if (record.id === ROOT_CONVERSATION_ID) return;
   addRow(doc.items as ConversationMeta[], String(record.id), Date.now());
 }
 
@@ -142,6 +145,7 @@ export async function conversationCreated(tx: Tx, record: ConversationRecord): P
  * has the default one (the first submission with text), and `updatedMs`. Call it before or after the admission.
  */
 export async function touch(tx: Tx, id: string, text: string, now = Date.now()): Promise<void> {
+  if (id === String(ROOT_CONVERSATION_ID)) throw new Error("invalid: nothing is submitted to the root conversation");
   const doc = await tx.doc(ConversationsDoc);
   const row = addRow(doc.items as ConversationMeta[], id, now);
   if (row.title === DEFAULT_TITLE) row.title = titleFromText(text);
@@ -192,7 +196,7 @@ async function push(list: Readonly<Conversations>): Promise<void> {
 
 /**
  * Starts pushing the list on every change (its first value at once), from a `watchDoc` listener. The document must
- * exist (the root conversation's creation makes it).
+ * exist (the root conversation's creation makes it, with no row).
  */
 export async function watchConversations(harness: Harness): Promise<void> {
   const watch = await harness.watchDoc(ConversationsDoc, BACKGROUND_CONTEXT);

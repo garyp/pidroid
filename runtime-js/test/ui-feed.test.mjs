@@ -86,14 +86,14 @@ test("image_references_hidden", () => {
     id: "u1",
     conversationId: "c",
     kind: "pidroid.user-input",
-    data: { attachments: ["/inbox/attachments/s/p.jpg"] },
+    data: { attachments: ["/inbox/attachments/2/s/p.jpg"] },
     model: [
       {
         role: "user",
         timestamp: 1,
         content: [
-          { type: "text", text: "look\nAttached image: /inbox/attachments/s/p.jpg (3 bytes)" },
-          { type: "text", text: "[PiDroid image: /inbox/attachments/s/p.jpg]" },
+          { type: "text", text: "look\nAttached image: /inbox/attachments/2/s/p.jpg (3 bytes)" },
+          { type: "text", text: "[PiDroid image: /inbox/attachments/2/s/p.jpg]" },
         ],
       },
     ],
@@ -103,7 +103,7 @@ test("image_references_hidden", () => {
     { type: "text", text: "[PiDroid image: tool:abc:0:toolu_1]" },
   ]);
   const [u, t] = shapeEntries([userInput, tool]);
-  assert.equal(u.text, "look\nAttached image: /inbox/attachments/s/p.jpg (3 bytes)");
+  assert.equal(u.text, "look\nAttached image: /inbox/attachments/2/s/p.jpg (3 bytes)");
   assert.equal(t.text, "Read image[image]");
 });
 

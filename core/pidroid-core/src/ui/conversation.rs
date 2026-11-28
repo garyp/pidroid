@@ -357,10 +357,20 @@ pub(crate) fn valid_entry_id(id: &str) -> bool {
         && id.parse::<u64>().is_ok_and(|n| n <= MAX_SAFE_INTEGER)
 }
 
+/// Durable's root conversation (`ROOT_CONVERSATION_ID`): a hidden system conversation that is
+/// never listed, selected or submitted to (owner 2026-11-28, plan 2a Task 0).
+pub(crate) const ROOT_CONVERSATION_ID: &str = "1";
+
 /// Whether `id` can be a Durable conversation id: a positive decimal safe integer, written as
 /// JavaScript's `String(n)` writes it (no sign, no leading zero).
 pub(crate) fn valid_conversation_id(id: &str) -> bool {
     valid_entry_id(id) && !id.starts_with('0')
+}
+
+/// Whether `id` can be a conversation the user sees: a conversation id ([`valid_conversation_id`])
+/// other than root's.
+pub(crate) fn visible_conversation_id(id: &str) -> bool {
+    valid_conversation_id(id) && id != ROOT_CONVERSATION_ID
 }
 
 fn check_entry_id(id: &str) -> Result<(), String> {

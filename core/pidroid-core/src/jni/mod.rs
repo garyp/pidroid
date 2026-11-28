@@ -336,9 +336,9 @@ pub extern "system" fn Java_app_pidroid_core_Native_submit<'caller>(
     })
 }
 
-/// `String importAttachment(String kind, String name, String src)`: [`App::import_attachment`]
-/// (`kind` `attachments`, the only kind: share-in is deferred; the staged file `src`, the
-/// provider's display name `name`).
+/// `String importAttachment(String kind, String conversationId, String name, String src)`:
+/// [`App::import_attachment`] (`kind` `attachments`, the only kind: share-in is deferred; the
+/// conversation it belongs to; the staged file `src`, the provider's display name `name`).
 /// `{"path"}` (the VFS path) or `{"error","message","notRunning"?}`; on an error the caller
 /// deletes `src`. Blocks.
 #[unsafe(no_mangle)]
@@ -346,17 +346,19 @@ pub extern "system" fn Java_app_pidroid_core_Native_importAttachment<'caller>(
     unowned_env: EnvUnowned<'caller>,
     _class: JObject<'caller>,
     kind: JString<'caller>,
+    conversation_id: JString<'caller>,
     name: JString<'caller>,
     src: JString<'caller>,
 ) -> JString<'caller> {
     entry(unowned_env, |env| {
         let kind = kind.try_to_string(env)?;
+        let conversation = conversation_id.try_to_string(env)?;
         let name = name.try_to_string(env)?;
         let src = PathBuf::from(src.try_to_string(env)?);
         Ok(with_core(|core| {
             match core
                 .rt
-                .block_on(core.app.import_attachment(&kind, &name, &src))
+                .block_on(core.app.import_attachment(&kind, &conversation, &name, &src))
             {
                 Ok(path) => json!({ "path": path }).to_string(),
                 Err(e) => app_error_json(&e),

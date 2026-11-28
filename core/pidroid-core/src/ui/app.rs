@@ -24,7 +24,7 @@ use crate::ui::api::types::{
     UiRendererMessage, UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
-    live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
+    live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
 use crate::ui::attachments;
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
@@ -345,7 +345,7 @@ impl App {
         self.feed.lock().shown.clone()
     }
 
-    /// Creates a conversation (with the root conversation's model and working directory) and
+    /// Creates a conversation (with the configured model and working directory) and
     /// opens it ([`App::open_conversation`]); returns its id.
     pub async fn new_conversation(&self) -> Result<String, AppError> {
         let id = {
@@ -447,21 +447,29 @@ impl App {
         Ok(added)
     }
 
-    /// The conversation a submission goes to: the one asked for or shown (`None`: root).
+    /// The conversation the UI asked for or shows (`None` before the first push).
     pub(crate) fn submit_target(&self) -> Option<String> {
         self.feed.lock().target().cloned()
     }
 
+    /// The conversation a submission goes to, read once (preflight P1): the one asked for or
+    /// shown, else the one `agent` shows; never root's (`Invalid`).
+    pub(crate) fn resolve_target(&self, agent: &crate::agent::Agent) -> Result<String, AppError> {
+        match self.submit_target().or_else(|| agent.selected_conversation()) {
+            Some(id) if visible_conversation_id(&id) => Ok(id),
+            _ => Err(AppError::Invalid("no conversation is shown".into())),
+        }
+    }
+
     /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
-    /// returned: each under `/inbox/attachments/`, existing, at most 8), to
-    /// the conversation shown, under a fresh request id (`"ui_"` and 16 random hex digits), and
-    /// waits until it is answered or parks. A refused attachment submits nothing.
+    /// returned: each in the target conversation's own `/inbox/attachments/<id>/`, existing, at
+    /// most 8), to the conversation shown, under a fresh request id (`"ui_"` and 16 random hex
+    /// digits), and waits until it is answered or parks. A refused attachment submits nothing.
     pub async fn submit_text(
         &self,
         text: &str,
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
-        attachments::check_attachments(&self.vfs_root(), &attachments)?;
         let id = request_id()?;
         self.submit_with(text, &id, &attachments).await
     }
@@ -473,8 +481,8 @@ impl App {
     /// [`MAX_ACTION_NAME`] bytes, its `context` an object, its `surfaceId` the surface key unless
     /// that is a tool view's) and `error` (an object); the surface key is a surface id or a tool
     /// item's key ([`check_surface_key`]); anything else is
-    /// [`AppError::Invalid`]. The turn goes to the given conversation, else the one shown, else
-    /// root, under request id `"act_"` and 16 random hex digits.
+    /// [`AppError::Invalid`]. The turn goes to the given conversation, else the one shown (never
+    /// root: the runtime refuses it), under request id `"act_"` and 16 random hex digits.
     ///
     /// [`SubmitOutcome::Dropped`] (no turn): an error from a tool view, or from a surface of
     /// another conversation than the one shown (only inline surfaces of the conversation shown
@@ -575,13 +583,15 @@ impl App {
     }
 
     /// `<data>/vfs`.
-    fn vfs_root(&self) -> std::path::PathBuf {
+    pub(crate) fn vfs_root(&self) -> std::path::PathBuf {
         self.cfg.agent.data_dir.join("vfs")
     }
 
-    /// Moves `src` into `/inbox/<kind>/<stamp>/<safe name>` and returns that VFS path; `kind`
-    /// is `attachments` (picked in the composer; the only kind, share-in is deferred), and
-    /// `name` the provider's display name, sanitized here (Review Focus 2). F3: `src` must be a
+    /// Moves `src` into `/inbox/<kind>/<conversation_id>/<stamp>/<safe name>` and returns that
+    /// VFS path; `kind` is `attachments` (picked in the composer; the only kind, share-in is
+    /// deferred), `conversation_id` the conversation shown (the file belongs to it: only its
+    /// submissions take it; root's is `Invalid`), and `name` the provider's display name,
+    /// sanitized here (Review Focus 2). F3: `src` must be a
     /// regular, non-symlink file directly inside [`AppConfig::attachments_staging`] (opened
     /// with `O_NOFOLLOW`), at most 64 MiB; anything else is [`AppError::Invalid`] and moves
     /// nothing (the caller deletes its staged file). Needs no running agent.
@@ -590,6 +600,7 @@ impl App {
     pub async fn import_attachment(
         &self,
         kind: &str,
+        conversation_id: &str,
         name: &str,
         src: &std::path::Path,
     ) -> Result<String, AppError> {
@@ -599,9 +610,9 @@ impl App {
         };
         let vfs_root = self.vfs_root();
         let clock = self.cfg.agent.clock.clone();
-        let (name, src) = (name.to_owned(), src.to_owned());
+        let (conversation, name, src) = (conversation_id.to_owned(), name.to_owned(), src.to_owned());
         tokio::task::spawn_blocking(move || {
-            attachments::import(&vfs_root, &staging, clock.as_ref(), kind, &name, &src)
+            attachments::import(&vfs_root, &staging, clock.as_ref(), kind, &conversation, &name, &src)
         })
         .await
         .map_err(|e| AppError::Io(format!("import: {e}")))?

@@ -3,16 +3,18 @@
 //! An export is an `age` passphrase (scrypt) file around a `tar` archive:
 //!
 //! ```text
-//! manifest.json        {"format":1,"createdMs":…,"pidroidCore":"<crate version>"}
+//! manifest.json        {"format":2,"createdMs":…,"pidroidCore":"<crate version>"}
 //! db/**.db             a backup-API snapshot of every facade database
 //! policy/policy.db     a backup-API snapshot of the policy database
 //! vfs/files/**         regular files and directories; symlinks are skipped
 //! vfs/extensions/**
+//! vfs/inbox/**         the attachments, `inbox/attachments/<conversation id>/…` (format 2)
 //! config/instructions.md   the user's instructions, when set (at most 32 KiB)
 //! ```
 //!
-//! `keys/` (the device key and `secrets.sealed`), `vfs/workspace` and `vfs/inbox` are never
-//! exported.
+//! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
+//! Attachments are part of backups (owner 2026-11-28, plan 2a Task 0): format 2 added
+//! `vfs/inbox`, and a format 1 archive is refused (no migration before release).
 //!
 //! An archive is untrusted input (the restore threat model of Task 17): it may be crafted or
 //! tampered with. [`restore`] unpacks it into `<root>/.restore-staging` accepting only regular
@@ -53,12 +55,12 @@ use crate::datadir::{
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
 /// The archive format this build writes and restores.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 const MANIFEST: &str = "manifest.json";
 const POLICY_DB: &str = "policy/policy.db";
 const SURFACES_DB: &str = "db/surfaces.db";
 /// The VFS mounts that are exported.
-const VFS_EXPORTED: [&str; 2] = ["vfs/files", "vfs/extensions"];
+const VFS_EXPORTED: [&str; 3] = ["vfs/files", "vfs/extensions", "vfs/inbox"];
 /// How long a snapshot waits between tries while its database is busy.
 const BUSY_PAUSE: Duration = Duration::from_millis(20);
 /// How long a snapshot keeps retrying a busy database before the export fails.
@@ -80,7 +82,7 @@ static TEST_WORK_FACTOR: AtomicU8 = AtomicU8::new(0);
 pub struct ExportSummary {
     /// The databases in the archive (`db/harness.db`, `policy/policy.db`, …).
     pub databases: Vec<String>,
-    /// Regular files under `vfs/files` and `vfs/extensions`.
+    /// Regular files under `vfs/files`, `vfs/extensions` and `vfs/inbox`.
     pub files: u64,
     /// Size of the archive written.
     pub bytes: u64,
@@ -508,8 +510,8 @@ fn private_dir(prefix: &str) -> tempfile::Builder<'_, 'static> {
 
 /// Replaces the data in `root` with `archive`'s, after checking it (see the module docs).
 /// Takes the lock: fails with [`ExportError::Locked`] while an agent runs there. Any failure
-/// leaves the data as it was; `keys/` is never touched. `vfs/workspace` and `vfs/inbox` are
-/// emptied.
+/// leaves the data as it was; `keys/` is never touched. `vfs/inbox` is replaced by the
+/// archive's; `vfs/workspace` is emptied.
 pub fn restore(
     root: &Path,
     archive: &Path,
@@ -787,7 +789,7 @@ fn check_entry(
         ["policy", "policy.db"] => !is_dir,
         // A directory named like a database would slip past the database checks.
         ["db", ..] => is_dir != rel.ends_with(".db"),
-        ["vfs", "files" | "extensions", ..] => true,
+        ["vfs", "files" | "extensions" | "inbox", ..] => true,
         [CONFIG] => is_dir,
         ["config", "instructions.md"] => !is_dir,
         _ => false,

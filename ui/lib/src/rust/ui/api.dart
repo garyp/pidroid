@@ -79,15 +79,19 @@ Future<UiSubmitResult> submitUiMessage({required UiRendererMessage m}) =>
     RustLib.instance.api.crateUiApiSubmitUiMessage(m: m);
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
-/// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` (the
-/// only kind: share-in is deferred to after v1). Returns its VFS path, which [`submit`] takes. A refusal moves nothing: the caller
+/// directory, F3) into `/inbox/<kind>/<conversation_id>/…` under `name` sanitized; `kind` is
+/// `attachments` (the only kind: share-in is deferred to after v1), `conversation_id` the
+/// conversation shown, whose submissions alone take the file. Returns its VFS path, which
+/// [`submit`] takes while that conversation is shown. A refusal moves nothing: the caller
 /// deletes `src`.
 Future<String> importAttachment({
   required String kind,
+  required String conversationId,
   required String name,
   required String src,
 }) => RustLib.instance.api.crateUiApiImportAttachment(
   kind: kind,
+  conversationId: conversationId,
   name: name,
   src: src,
 );

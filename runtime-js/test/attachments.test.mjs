@@ -83,15 +83,15 @@ const RESIZED = {
 
 test("image_fitted_with_notes_and_path", async () => {
   const calls = fakeHost(RESIZED);
-  const env = fakeEnv({ "/inbox/attachments/s/photo.jpg": PNG });
-  const content = await userContent("what is this", ["/inbox/attachments/s/photo.jpg"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/2/s/photo.jpg": PNG });
+  const content = await userContent("what is this", ["/inbox/attachments/2/s/photo.jpg"], undefined, env, {});
   assert.equal(content.length, 2);
   // Stored as a reference to the path; `image-budget` puts the fitted image back into requests.
-  assert.deepEqual(content[1], { type: "text", text: "[PiDroid image: /inbox/attachments/s/photo.jpg]" });
+  assert.deepEqual(content[1], { type: "text", text: "[PiDroid image: /inbox/attachments/2/s/photo.jpg]" });
   const text = content[0].text;
   assert.match(text, /^what is this\n/);
   assert.match(text, /Resized from 4000x3000 to 2000x1500\. Multiply coordinates by 2\.00/);
-  assert.match(text, /Attached image: \/inbox\/attachments\/s\/photo\.jpg \(24 bytes\)$/);
+  assert.match(text, /Attached image: \/inbox\/attachments\/2\/s\/photo\.jpg \(24 bytes\)$/);
   // The type is read from the bytes (fitImage), and the default limits go to the host.
   assert.equal(calls.length, 1);
   assert.equal(calls[0].args.mimeType, "image/png");
@@ -100,47 +100,47 @@ test("image_fitted_with_notes_and_path", async () => {
 
 test("damaged_image_is_a_path_line", async () => {
   fakeHost({});
-  const env = fakeEnv({ "/inbox/attachments/s/bad.png": PNG });
-  const content = await userContent("", ["/inbox/attachments/s/bad.png"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/2/s/bad.png": PNG });
+  const content = await userContent("", ["/inbox/attachments/2/s/bad.png"], undefined, env, {});
   assert.equal(content.length, 1);
   assert.equal(
     content[0].text,
-    "An image (image/png) cannot be prepared for the model and was left out.\nAttached file: /inbox/attachments/s/bad.png (24 bytes)",
+    "An image (image/png) cannot be prepared for the model and was left out.\nAttached file: /inbox/attachments/2/s/bad.png (24 bytes)",
   );
 });
 
 test("file_and_unnamed_image", async () => {
   const calls = fakeHost({ data: "QUJD", mimeType: "image/png" });
-  const env = fakeEnv({ "/inbox/attachments/s/doc.pdf": PDF, "/inbox/attachments/s/picture": PNG });
-  const content = await userContent("look", ["/inbox/attachments/s/doc.pdf", "/inbox/attachments/s/picture"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/2/s/doc.pdf": PDF, "/inbox/attachments/2/s/picture": PNG });
+  const content = await userContent("look", ["/inbox/attachments/2/s/doc.pdf", "/inbox/attachments/2/s/picture"], undefined, env, {});
   assert.equal(content.length, 2, "the PNG without an extension is still an image");
   assert.equal(
     content[0].text,
-    "look\nAttached file: /inbox/attachments/s/doc.pdf (21 bytes)\nAttached image: /inbox/attachments/s/picture (24 bytes)",
+    "look\nAttached file: /inbox/attachments/2/s/doc.pdf (21 bytes)\nAttached image: /inbox/attachments/2/s/picture (24 bytes)",
   );
   assert.equal(calls.length, 1);
-  assert.deepEqual(env.reads, ["/inbox/attachments/s/picture"], "the PDF is never read whole");
+  assert.deepEqual(env.reads, ["/inbox/attachments/2/s/picture"], "the PDF is never read whole");
 });
 
 test("too_large_image_never_read", async () => {
   const calls = fakeHost(RESIZED);
-  const env = fakeEnv({ "/inbox/attachments/s/huge.png": MAX_IMAGE_BYTES + 1 });
-  const content = await userContent("x", ["/inbox/attachments/s/huge.png"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/2/s/huge.png": MAX_IMAGE_BYTES + 1 });
+  const content = await userContent("x", ["/inbox/attachments/2/s/huge.png"], undefined, env, {});
   assert.equal(content.length, 1);
   assert.match(content[0].text, /too large to prepare/);
-  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/s\/huge\.png/);
+  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/2\/s\/huge\.png/);
   assert.equal(calls.length, 0);
   assert.deepEqual(env.reads, []);
 });
 
 test("refusal_reason_in_the_note", async () => {
   fakeHost({ error: "image/heic images cannot be converted on this device" });
-  const env = fakeEnv({ "/inbox/attachments/s/p.heic": PNG });
-  const content = await userContent("", ["/inbox/attachments/s/p.heic"], undefined, env, {});
+  const env = fakeEnv({ "/inbox/attachments/2/s/p.heic": PNG });
+  const content = await userContent("", ["/inbox/attachments/2/s/p.heic"], undefined, env, {});
   assert.equal(
     content[0].text,
     "An image (image/heic) cannot be prepared for the model and was left out: image/heic images cannot be converted on this device.\n" +
-      "Attached file: /inbox/attachments/s/p.heic (24 bytes)",
+      "Attached file: /inbox/attachments/2/s/p.heic (24 bytes)",
   );
 });
 
@@ -151,8 +151,8 @@ test("submission_image_budget", async () => {
   const files = {};
   const paths = [];
   for (let i = 0; i < 4; i++) {
-    files[`/inbox/attachments/s/${i}.jpg`] = PNG;
-    paths.push(`/inbox/attachments/s/${i}.jpg`);
+    files[`/inbox/attachments/2/s/${i}.jpg`] = PNG;
+    paths.push(`/inbox/attachments/2/s/${i}.jpg`);
   }
   const content = await userContent("four", paths, undefined, fakeEnv(files), {});
   // 8 MiB: two 3 MiB images, the third asked for at most the 2 MiB left (the fake ignores it),
@@ -164,12 +164,12 @@ test("submission_image_budget", async () => {
   );
   assert.equal(content.length, 1 + 3);
   assert.match(content[0].text, /left out: this message's images already use the image budget/);
-  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/s\/3\.jpg/);
+  assert.match(content[0].text, /Attached file: \/inbox\/attachments\/2\/s\/3\.jpg/);
 });
 
 test("missing_attachment_throws_invalid", async () => {
   fakeHost(RESIZED);
-  await assert.rejects(userContent("x", ["/inbox/attachments/s/gone"], undefined, fakeEnv({}), {}), /^Error: invalid: /);
+  await assert.rejects(userContent("x", ["/inbox/attachments/2/s/gone"], undefined, fakeEnv({}), {}), /^Error: invalid: /);
 });
 
 test("types_and_section", () => {
@@ -184,7 +184,7 @@ test("types_and_section", () => {
   assert.ok(!looksLikeImage(ftyp("isom")), "an MP4 video");
   assert.equal(
     ATTACHMENTS_SECTION,
-    "Files the user attaches land in /inbox (read-only for you); read them with the read tool.",
+    "Files the user attaches land in /inbox/attachments/<conversation id>/ (read-only for you); read them with the read tool.",
   );
 });
 

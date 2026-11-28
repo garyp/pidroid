@@ -6,6 +6,7 @@
 //! <root>/db/surfaces.db           Home's pinned surfaces; Rust only (the facade refuses it)
 //! <root>/policy/policy.db         Rust only; no facade can name it
 //! <root>/vfs/{files,inbox,workspace,extensions}/
+//!                                 attachments in inbox/attachments/<conversation id>/<stamp>/
 //! <root>/vfs/resources/           the bundled resources, unpacked at start (crate::resources);
 //!                                 read-only to the runtime, never exported or restored
 //! <root>/config/instructions.md  the user's standing instructions; outside the VFS, written only

@@ -1,10 +1,18 @@
-// The headless agent over Pi Durable: one Harness on host SQLite with a root conversation and any number of other
-// ownerless conversations on the configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
+// The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
+// configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device`,
 // `conversation-meta` and `attachments` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
+//
+// Root (owner 2026-11-28, plan 2a Task 0): Durable's reserved root conversation (`ROOT_CONVERSATION_ID` = 1,
+// pi-durable 1.6.1 `dist/types.d.ts`) is a hidden system conversation: never listed (`conversationCreated` skips it),
+// selected or submitted to (`conversationFor` refuses it), and holding no messages. Nothing creates it: `Harness.root()`
+// ("Return the reserved root conversation, creating it ... when absent", `dist/harness/types.d.ts`) is optional, id 1
+// stays reserved without it (the id sequence starts at 2, `dist/storage/sqlite/migrations.js` `next_id`), and creating it
+// would spend the next ids on its `pi.*` documents. Every visible conversation is a `Harness.createConversation()`
+// one; when none is listed, `boot` creates one (on a fresh data dir: 2).
 // The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
@@ -42,6 +50,7 @@ import { Device } from "./builtins/device/index.ts";
 import {
   ConversationMetaExtension,
   ConversationsDoc,
+  DEFAULT_TITLE,
   conversationCreated,
   newest,
   setMeta,
@@ -77,7 +86,7 @@ export type BootConfig = {
   apiKeyEnv: string;
   placeholder: string;
   retryBaseDelayMs?: number;
-  /** Test-only (Rust `AgentConfig::debug_cwd`): the root conversation's working directory; default `/workspace`. */
+  /** Test-only (Rust `AgentConfig::debug_cwd`): every conversation's working directory; default `/workspace`. */
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
@@ -85,7 +94,7 @@ export type BootConfig = {
   debugTools?: boolean;
   /**
    * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent, malformed or
-   * not listed: the most recently updated listed conversation, or root.
+   * not listed: the most recently updated listed conversation (one is created when none is listed); never root.
    */
   conversationId?: string;
 };
@@ -95,8 +104,7 @@ export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
-let root: Conversation | undefined;
-/** What every ownerless conversation is created with: the root conversation's model and working directory. */
+/** What every ownerless conversation is created with: the configured model and working directory. */
 let agentOptions: AgentChange | undefined;
 /** The Harness's models (the attachments' image limits come from the configured model). */
 let bootModels: ReturnType<typeof createModels> | undefined;
@@ -169,10 +177,13 @@ async function liveRestarts(h: Harness): Promise<number> {
   return tasks.reduce((n, t) => Math.max(n, t.record.restarts ?? 0), 0);
 }
 
-function booted(): { harness: Harness; root: Conversation } {
-  if (!harness || !root) throw new Error("not booted");
-  return { harness, root };
+function booted(): { harness: Harness } {
+  if (!harness) throw new Error("not booted");
+  return { harness };
 }
+
+/** Root's id as Rust and the UI carry it. */
+const ROOT_ID = String(ROOT_CONVERSATION_ID);
 
 /** Boots; resolves with the conversation the feed shows (Rust keeps it as its selection). */
 export async function boot(cfg: BootConfig): Promise<string> {
@@ -238,37 +249,41 @@ export async function boot(cfg: BootConfig): Promise<string> {
   // included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   try {
-    // No migration (CLAUDE.md): a Harness whose root predates the conversation list is refused.
-    const existing = await h.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
-    if (existing && (await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT)) === undefined) {
+    // No migration (CLAUDE.md): storage of a build that used root (created it, or listed it) is refused.
+    const before = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
+    if (
+      (await h.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT)) !== undefined ||
+      before?.items.some(it => it.id === ROOT_ID)
+    ) {
       throw new Error(
-        "the agent's storage has no conversation list (an older layout); there is no migration before release, so delete the data directory and start again",
+        "the agent's storage uses the root conversation (an older layout); there is no migration before release, so delete the data directory and start again",
       );
     }
     agentOptions = { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: cfg.cwd ?? "/workspace" };
-    root = await h.root(BACKGROUND_CONTEXT, { agent: agentOptions });
     harness = h;
     bindHarness(h);
     feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
+    // Every visible conversation is a created one: with none listed (a fresh data dir), the first is created.
+    if ((before?.items.length ?? 0) === 0) await createConversation();
     await watchConversations(h);
     // Rust's selection (a restarted runtime) wins; else the conversation updated last.
     const list = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
     const listed = async (id: string | undefined): Promise<Conversation | undefined> => {
-      if (id === undefined || !list?.items.some(it => it.id === id)) return undefined;
+      if (id === undefined || id === ROOT_ID || !list?.items.some(it => it.id === id)) return undefined;
       try {
         return await h.conversation(conversationIdOf(id), BACKGROUND_CONTEXT);
       } catch {
         return undefined;
       }
     };
-    const selected = (await listed(cfg.conversationId)) ?? (await listed(newest(list))) ?? root;
+    const selected = (await listed(cfg.conversationId)) ?? (await listed(newest(list)));
+    if (!selected) throw new Error("no conversation is listed");
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
   } catch (e) {
     await stopUiFeed().catch(() => {});
     await unwatchConversations().catch(() => {});
     harness = undefined;
-    root = undefined;
     bindHarness(undefined);
     armWakeTimer(undefined);
     telemetry = undefined;
@@ -293,13 +308,18 @@ function conversationIdOf(id: string): ConversationId {
 }
 
 /**
- * Listed conversation `id` (default: root). Throws `NotFound: …` when it is not listed (task-owned conversations
- * never are), `BadHandle: …` for a malformed id.
+ * Listed conversation `id` (default: the one the feed shows). Throws `NotFound: …` when it is not listed (root and
+ * task-owned conversations never are), `BadHandle: …` for a malformed id.
  */
 async function conversationFor(id?: string): Promise<Conversation> {
-  const { harness, root } = booted();
-  if (id === undefined) return root;
+  const { harness } = booted();
+  if (id === undefined) {
+    const shown = feedConversation();
+    if (!shown) throw new Error("NotFound: no conversation is shown");
+    return shown;
+  }
   const cid = conversationIdOf(id);
+  if (cid === ROOT_CONVERSATION_ID) throw new Error(`NotFound: no conversation ${JSON.stringify(id)}`);
   const list = await harness.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
   const listed = list?.items.some(it => it.id === String(cid)) === true;
   const conversation = listed ? await harness.conversation(cid, BACKGROUND_CONTEXT) : undefined;
@@ -307,7 +327,7 @@ async function conversationFor(id?: string): Promise<Conversation> {
   return conversation;
 }
 
-/** A new ownerless conversation with the root conversation's agent options, listed by `conversationCreated`; its id. */
+/** A new ownerless conversation with the configured agent options, listed by `conversationCreated`; its id. */
 export async function createConversation(): Promise<string> {
   const { harness } = booted();
   const c = await harness.createConversation(
@@ -347,8 +367,7 @@ export async function entriesBefore(
   limit: number,
   conversationId?: string,
 ): Promise<{ entries: FeedEntry[]; more: boolean }> {
-  const { root } = booted();
-  const conversation = conversationId === undefined ? (feedConversation() ?? root) : await conversationFor(conversationId);
+  const conversation = await conversationFor(conversationId);
   return entriesBeforeIn(conversation, id, limit);
 }
 
@@ -373,7 +392,7 @@ function configuredModel() {
 }
 
 /**
- * Submits user input to listed conversation `conversationId` (default: root), idempotent per `requestId` there:
+ * Submits user input to listed conversation `conversationId` (default: the one shown), idempotent per `requestId` there:
  * `answered` once it settles, `parked` once that conversation is parked (`isParked` on its own `pi.live`, F11) while
  * the submission is unsettled. An unanswered submission throws `Unanswered: …`; an unknown conversation `NotFound: …`.
  *
@@ -441,7 +460,7 @@ let uiAdmissions: Promise<unknown> = Promise.resolve();
 /**
  * Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`, checked by Rust) from surface
  * `surfaceKey` (an error: as render `renderId`, a `render_ui` result's entry id, drew it) to listed conversation `conversationId`
- * (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
+ * (`null`: the one shown) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
  * as data), queued as a follow-up while a run works (pi-durable README "Busy Conversations"), idempotent per
  * `requestId`; waits like `submit`. `dropped`: no turn, for a message the processor refuses or answers itself, and
  * for an error `errorTurnAllowed` refuses (a stale render, one already reported, past the cap).
@@ -595,7 +614,7 @@ function textOf(entry: EntryRecord): string {
     .join("");
 }
 
-/** `(role, text)` of each user-side entry (a surface's action and error turns included) and each answered assistant entry of conversation `conversationId` (default: root). */
+/** `(role, text)` of each user-side entry (a surface's action and error turns included) and each answered assistant entry of conversation `conversationId` (default: the one shown). */
 export async function transcript(conversationId?: string): Promise<TranscriptLine[]> {
   const conversation = await conversationFor(conversationId ?? undefined);
   const out: TranscriptLine[] = [];
@@ -616,7 +635,7 @@ export async function transcript(conversationId?: string): Promise<TranscriptLin
   return out;
 }
 
-/** Test-only: the text of every tool result in conversation `conversationId` (default: root), oldest first. */
+/** Test-only: the text of every tool result in conversation `conversationId` (default: the one shown), oldest first. */
 export async function debugToolResults(conversationId?: string): Promise<string[]> {
   const conversation = await conversationFor(conversationId ?? undefined);
   const out: string[] = [];
@@ -634,13 +653,13 @@ export async function debugToolResults(conversationId?: string): Promise<string[
   return out;
 }
 
-/** Test-only: the `details` of every tool result in the root conversation, oldest first (`null` when absent). */
+/** Test-only: the `details` of every tool result in the conversation shown, oldest first (`null` when absent). */
 export async function debugToolDetails(): Promise<unknown[]> {
-  const { root } = booted();
+  const conversation = await conversationFor();
   const out: unknown[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await root.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
       if (!ToolResultEntry.is(e)) continue;
       for (const m of e.model ?? []) {
@@ -653,7 +672,7 @@ export async function debugToolDetails(): Promise<unknown[]> {
 }
 
 /**
- * Test-only: forks listed conversation `conversationId` (default: root) at its newest entry, ownerless; the fork is
+ * Test-only: forks listed conversation `conversationId` (default: the one shown) at its newest entry, ownerless; the fork is
  * listed by `conversationCreated`. Returns its id.
  */
 export async function debugFork(conversationId?: string): Promise<string> {
@@ -679,10 +698,22 @@ export async function debugCreateTaskOwned(): Promise<string> {
   return String(record.id);
 }
 
-/** Test-only: aborts the root conversation's work, as a user cancelling the turn. */
+/** Test-only: aborts the work of the conversation shown, as a user cancelling the turn. */
 export async function debugAbort(): Promise<void> {
-  const { root } = booted();
-  await root.abort(BACKGROUND_CONTEXT);
+  await (await conversationFor()).abort(BACKGROUND_CONTEXT);
+}
+
+/**
+ * Test-only: replaces the conversation list's rows with fresh ones for `ids` (rows lost, or written by an older build
+ * that listed root). The conversations themselves stay.
+ */
+export async function debugSetConversationRows(ids: string[]): Promise<void> {
+  const { harness } = booted();
+  await harness.commit(async tx => {
+    const doc = await tx.doc(ConversationsDoc);
+    const now = Date.now();
+    doc.items.splice(0, doc.items.length, ...ids.map(id => ({ id, title: DEFAULT_TITLE, createdMs: now, updatedMs: now, pinned: false })));
+  }, BACKGROUND_CONTEXT);
 }
 
 /**
@@ -735,7 +766,6 @@ export async function close(): Promise<void> {
   await unwatchConversations().catch(() => {});
   const h = harness;
   harness = undefined;
-  root = undefined;
   agentOptions = undefined;
   bootModels = undefined;
   feedWindow = undefined;

@@ -27,6 +27,7 @@ export {
   setConversationMeta,
   debugFork,
   debugCreateTaskOwned,
+  debugSetConversationRows,
   retryConversation,
   submitUiMessage,
   debugReport,
