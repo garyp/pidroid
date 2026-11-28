@@ -33,6 +33,9 @@
                      activities; without it, it answers 422 "No Android app is registered". -->
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="pidroid-debug" android:host="selftest" />
+                <!-- `pidroid-debug://resume`: starts the process (a pending self-test then
+                     continues) without opening MainActivity and without running a suite. -->
+                <data android:scheme="pidroid-debug" android:host="resume" />
             </intent-filter>
         </activity>
         <!-- filesDir/testdocs as a documents provider (the picker lists it too). -->

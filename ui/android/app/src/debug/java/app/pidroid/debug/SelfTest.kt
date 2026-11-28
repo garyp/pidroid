@@ -154,6 +154,8 @@ object SelfTest {
             "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
             // Last: it ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
+            // Last: it needs the run's driver (scripts/emulator-selftest.sh) to stop the app.
+            "user_stop_pauses" to ::userStopPauses,
         ),
         // A measurement, not part of `all`: real pages of up to 4 MiB fetched from the network
         // and converted in a fresh service each (Task 8b; the service logs its peak RSS).
@@ -251,6 +253,7 @@ object SelfTest {
     private val continuations: Map<String, (Ctx, JSONObject) -> Unit> = mapOf(
         "kill_resume_via_alarm" to ::killResumeContinued,
         "export_inspect_restore" to ::exportInspectRestoreContinued,
+        "user_stop_pauses" to ::userStopContinued,
     )
 
     private const val PERF = "perf"
@@ -693,6 +696,66 @@ object SelfTest {
             "restart to answered ${answeredAt - startedAt} ms; kill to answered ${answeredAt - killedAt} ms",
         )
         check(answeredAt - killedAt < RECOVERY_MS) { "recovered ${answeredAt - killedAt} ms after the kill, not within $RECOVERY_MS" }
+    }
+
+    /**
+     * The user's Stop mid-turn (spec §7.1, the user journey "User Stop"): during a stalled turn
+     * the run's driver force-stops the app (`terminate-app`, which records
+     * `REASON_USER_REQUESTED`, as the Task Manager's Stop does) and then starts the process
+     * without opening the app (`pidroid-debug://resume`); [userStopContinued] runs there.
+     */
+    private fun userStopPauses(ctx: Ctx) {
+        storeTestKey()
+        val before = transcript().size
+        try {
+            mock().stallArmed.set(true)
+            thread(name = "selftest-stopped-turn") {
+                try {
+                    call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "the turn to be stopped ended: $e")
+                }
+            }
+            waitFor(5_000, "the stalled turn's request") { mock().requests.get() > 0 && AgentService.running }
+            writePending(ctx, "user_stop_pauses") { put("before", before) }
+            // The driver's commands (see scripts/emulator-selftest.sh): a Stop, then a start
+            // that is not an app open.
+            Log.i(TAG, "DRIVE ${System.currentTimeMillis()} terminate ; sleep 3 ; open pidroid-debug://resume")
+            Thread.sleep(60_000)
+            error("the app was not stopped within 60 s (is the run's driver running?)")
+        } catch (e: Throwable) {
+            pendingFile(ctx.context).delete()
+            throw e
+        }
+    }
+
+    /**
+     * After the Stop: this start is paused (the core neither resumes the turn nor calls the
+     * model, and arms nothing) until the app is opened; opening MainActivity resumes the turn,
+     * which is then answered.
+     */
+    private fun userStopContinued(ctx: Ctx, state: JSONObject) {
+        val before = state.getInt("before")
+        check(UserStop.isPaused(ctx.context)) { "the start after the Stop is not paused" }
+        Thread.sleep(8_000)
+        val status = JSONObject(Native.status())
+        check(status.optString("status") == "paused") { "status while paused: $status" }
+        check(mock().requests.get() == 0) { "${mock().requests.get()} model requests while paused" }
+        check(!AgentService.running && !Waker.isArmed(ctx.context)) {
+            "while paused: service running ${AgentService.running}, alarm armed ${Waker.isArmed(ctx.context)}"
+        }
+        // The user opens the app.
+        ctx.context.startActivity(Intent(ctx.context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor(30_000, "status running after the app opened") {
+            JSONObject(Native.status()).optString("status") == "running"
+        }
+        val want = listOf(listOf("user", MockServer.STALL_MARKER), listOf("assistant", "Hello there."))
+        var added: List<List<String>> = emptyList()
+        waitFor(60_000, "the stopped turn answered after the app opened", { "$added" }) {
+            added = transcript().drop(before)
+            added.any { it.firstOrNull() == "assistant" }
+        }
+        check(added == want) { "transcript since the Stop: $added, not $want" }
     }
 
     // --- suite saf (/shared over the Storage Access Framework, spec §7.4) ---
