@@ -70,8 +70,8 @@ Future<UiSubmit> submit({
     RustLib.instance.api.crateUiApiSubmit(text: text, attachments: attachments);
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
-/// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` or
-/// `shared`. Returns its VFS path, which [`submit`] takes. A refusal moves nothing: the caller
+/// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` (the
+/// only kind: share-in is deferred to after v1). Returns its VFS path, which [`submit`] takes. A refusal moves nothing: the caller
 /// deletes `src`.
 Future<String> importAttachment({
   required String kind,

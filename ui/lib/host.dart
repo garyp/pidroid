@@ -12,10 +12,8 @@ export 'src/host_api.g.dart' show StagedFile;
 /// main thread.
 abstract interface class Host {
   /// The route the app was opened with (`inbox` from a notification, `chat:<id>` from an agent
-  /// notification, `share:<json>` from another app's share, `export:<uri>` when a save
-  /// picker's answer outlived the call that asked for it), once; `null` otherwise.
-  /// `share:` carries `{"text"?, "files": [{"name", "path", "mime"}]}`: staged files, each
-  /// still to import with `Gateway.importAttachment('shared', …)`.
+  /// notification, `export:<uri>` when a save picker's answer outlived the call that asked
+  /// for it), once; `null` otherwise.
   Future<String?> takeRoute();
 
   /// Routes delivered later (`onNewIntent`, a late save picker answer).

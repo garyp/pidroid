@@ -64,9 +64,9 @@ void main() {
     final host = ChannelHost(api: _Api({}));
     final got = <String>[];
     final sub = host.routes().listen(got.add);
-    host.route('share:{"files":[]}');
+    host.route('chat:c1');
     await Future<void>.delayed(Duration.zero);
-    expect(got, ['share:{"files":[]}']);
+    expect(got, ['chat:c1']);
     await sub.cancel();
   });
 }

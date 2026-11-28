@@ -1,5 +1,5 @@
 //! Attachments and share-in (plan 1d Task 11): files Kotlin staged from other apps'
-//! `content://` URIs move into `/inbox/attachments/` or `/inbox/shared/`, under a sanitized name
+//! `content://` URIs move into `/inbox/attachments/`, under a sanitized name
 //! (Review Focus 2), and a submission names them by VFS path.
 //!
 //! F3: the source must be a regular file directly inside the staging directory Kotlin copies
@@ -29,21 +29,19 @@ pub const MAX_NAME_BYTES: usize = 120;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub const STAGING_DIR: &str = "attachments-staging";
 
-/// Where an import lands: `/inbox/attachments/` (picked in the composer) or `/inbox/shared/`
-/// (shared in from another app).
+/// Where an import lands: `/inbox/attachments/` (picked in the composer). Share-in from other
+/// apps (`/inbox/shared/`) is deferred to after v1 by the owner, so it is the only kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportKind {
     Attachments,
-    Shared,
 }
 
 impl ImportKind {
     pub fn parse(kind: &str) -> Result<Self, AppError> {
         match kind {
             "attachments" => Ok(Self::Attachments),
-            "shared" => Ok(Self::Shared),
             _ => Err(AppError::Invalid(format!(
-                "attachment kind {:?} is not attachments or shared",
+                "attachment kind {:?} is not attachments",
                 kind.chars().take(32).collect::<String>()
             ))),
         }
@@ -52,7 +50,6 @@ impl ImportKind {
     fn dir(self) -> &'static str {
         match self {
             Self::Attachments => "attachments",
-            Self::Shared => "shared",
         }
     }
 }
@@ -228,7 +225,7 @@ fn copy_then_delete(file: &mut File, src: &Path, target: &PathBuf) -> Result<(),
 }
 
 /// Checks a submission's attachments: at most [`MAX_ATTACHMENTS`], each
-/// `/inbox/attachments/<stamp>/<name>` or `/inbox/shared/<stamp>/<name>` naming an existing
+/// `/inbox/attachments/<stamp>/<name>` naming an existing
 /// regular file (not a link) under `vfs_root`.
 pub(crate) fn check_attachments(vfs_root: &Path, paths: &[String]) -> Result<(), AppError> {
     if paths.len() > MAX_ATTACHMENTS {
@@ -244,7 +241,7 @@ pub(crate) fn check_attachments(vfs_root: &Path, paths: &[String]) -> Result<(),
         let ok_shape = segs.len() == 5
             && segs[0].is_empty()
             && segs[1] == "inbox"
-            && (segs[2] == "attachments" || segs[2] == "shared")
+            && segs[2] == "attachments"
             && segs[3..]
                 .iter()
                 .all(|s| !s.is_empty() && *s != "." && *s != ".." && !s.contains(['\0', '\\']));
@@ -288,16 +285,16 @@ mod tests {
     fn attachment_paths() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("inbox/shared/s1")).unwrap();
-        fs::write(root.join("inbox/shared/s1/a.txt"), "x").unwrap();
-        assert!(check_attachments(root, &["/inbox/shared/s1/a.txt".into()]).is_ok());
+        fs::create_dir_all(root.join("inbox/attachments/s1")).unwrap();
+        fs::write(root.join("inbox/attachments/s1/a.txt"), "x").unwrap();
+        assert!(check_attachments(root, &["/inbox/attachments/s1/a.txt".into()]).is_ok());
         for bad in [
             "/files/x",
             "/inbox/../files/x",
-            "/inbox/shared/s1/../s1/a.txt",
-            "/inbox/shared/s1/missing",
-            "/inbox/shared/s1",
-            "inbox/shared/s1/a.txt",
+            "/inbox/attachments/s1/../s1/a.txt",
+            "/inbox/attachments/s1/missing",
+            "/inbox/attachments/s1",
+            "inbox/attachments/s1/a.txt",
             "/inbox/other/s1/a.txt",
         ] {
             assert!(
@@ -305,7 +302,7 @@ mod tests {
                 "{bad}"
             );
         }
-        let nine = vec!["/inbox/shared/s1/a.txt".to_string(); 9];
+        let nine = vec!["/inbox/attachments/s1/a.txt".to_string(); 9];
         assert!(matches!(check_attachments(root, &nine), Err(AppError::LimitExceeded(_))));
     }
 }

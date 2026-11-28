@@ -2,7 +2,6 @@ package app.pidroid
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -40,8 +39,7 @@ import java.util.concurrent.Executors
  * picker answers a recreated activity (the process died meanwhile), no Dart call waits for it:
  * the target becomes the route `export:<uri>`, so Backup opens on the passphrase prompt for it.
  * That route has no other source: an intent's route is only ever `inbox` or `chat:<id>`
- * ([deliverIntentRoute]); `share:<json>` is built here from a share intent's staged files
- * ([deliverShare], F2), and `exportTo` writes only to the URI the save picker returned
+ * ([deliverIntentRoute]), and `exportTo` writes only to the URI the save picker returned
  * ([exportTarget], [Routes]).
  */
 class HostChannel(private val activity: Activity) : PidroidHostApi {
@@ -120,28 +118,6 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
             return
         }
         deliverRoute(r)
-    }
-
-    /**
-     * A `SEND`/`SEND_MULTIPLE` [intent] from another app: its streams are staged
-     * ([Attachments.fromShare], F2: only other apps' `content:` URIs) and its text taken, then
-     * Dart gets the route `share:<json>`. Nothing is imported or sent until the user does.
-     */
-    fun deliverShare(intent: Intent) {
-        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
-        worker.execute {
-            val payload = try {
-                Attachments.fromShare(app, intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "host: a share could not be staged: ${e.javaClass.simpleName}")
-                null
-            }
-            if (payload == null) {
-                Log.i(TAG, "host: a share with nothing to take, ignored")
-                return@execute
-            }
-            main.post { deliverRoute(Routes.share(payload.toString())) }
-        }
     }
 
     /** Delivers [r] to Dart: pushed if Dart already took its start route, else kept for [takeRoute]. */

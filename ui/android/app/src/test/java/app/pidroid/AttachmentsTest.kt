@@ -79,14 +79,4 @@ class AttachmentsTest {
         }
         assertEquals(0, dir.list()!!.size)
     }
-
-    @Test
-    fun heifAndAvifSniffed() {
-        fun box(brand: String) = byteArrayOf(0, 0, 0, 0x18) + "ftyp$brand".toByteArray(Charsets.US_ASCII)
-        assertTrue(Attachments.isHeifOrAvif(box("heic")))
-        assertTrue(Attachments.isHeifOrAvif(box("mif1")))
-        assertTrue(Attachments.isHeifOrAvif(box("avif")))
-        assertFalse(Attachments.isHeifOrAvif(box("isom"))) // an MP4 video
-        assertFalse(Attachments.isHeifOrAvif(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())))
-    }
 }

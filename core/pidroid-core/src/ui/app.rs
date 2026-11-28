@@ -434,7 +434,7 @@ impl App {
     }
 
     /// Submits text from the composer, with `attachments` (VFS paths [`App::import_attachment`]
-    /// returned: each under `/inbox/attachments/` or `/inbox/shared/`, existing, at most 8), to
+    /// returned: each under `/inbox/attachments/`, existing, at most 8), to
     /// the conversation shown, under a fresh request id (`"ui_"` and 16 random hex digits), and
     /// waits until it is answered or parks. A refused attachment submits nothing.
     pub async fn submit_text(
@@ -458,7 +458,7 @@ impl App {
     }
 
     /// Moves `src` into `/inbox/<kind>/<stamp>/<safe name>` and returns that VFS path; `kind`
-    /// is `attachments` (picked in the composer) or `shared` (shared in from another app), and
+    /// is `attachments` (picked in the composer; the only kind, share-in is deferred), and
     /// `name` the provider's display name, sanitized here (Review Focus 2). F3: `src` must be a
     /// regular, non-symlink file directly inside [`AppConfig::attachments_staging`] (opened
     /// with `O_NOFOLLOW`), at most 64 MiB; anything else is [`AppError::Invalid`] and moves

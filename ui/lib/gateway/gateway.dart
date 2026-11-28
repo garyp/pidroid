@@ -39,7 +39,7 @@ abstract interface class Gateway {
   Future<UiSubmit> submit(String text, {List<String> attachments = const []});
 
   /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/…` under [name], sanitized
-  /// by Rust ([kind]: `attachments` for the composer's picker, `shared` for share-in);
+  /// by Rust ([kind]: `attachments`, the composer's picker; share-in is deferred to after v1);
   /// returns its VFS path for [submit]. Throws [UiError] (`invalid`: not a staged file, over
   /// 64 MiB); the staged file is then left for the host to delete.
   Future<String> importAttachment(String kind, String name, String path);

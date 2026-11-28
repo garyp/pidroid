@@ -7,25 +7,19 @@ package app.pidroid
  * conversation; an unknown id is ignored). Agent notifications send `chat:<id>`
  * (`DeviceProvider`). Everything else is built inside the app, never read from an extra:
  * `export:<uri>` comes only from this activity's own save picker ([HostChannel.onExportTarget]),
- * and an export only goes to the `content:` URI that picker returned; `share:<json>` is built only
- * by [HostChannel.deliverShare] from a SEND intent's staged files ([share], Task 11), never read
- * from an extra.
+ * and an export only goes to the `content:` URI that picker returned.
  */
 object Routes {
     const val INBOX = "inbox"
     const val CHAT_PREFIX = "chat:"
     const val EXPORT_PREFIX = "export:"
-    const val SHARE_PREFIX = "share:"
 
     private val CONVERSATION_ID = Regex("[A-Za-z0-9_-]{1,64}")
 
     /** The route that opens conversation [id], or null when [id] is not a conversation id. */
     fun chat(id: String): String? = if (CONVERSATION_ID.matches(id)) CHAT_PREFIX + id else null
 
-    /** The share route for [payload], `{"text"?, "files": [{name, path, mime}]}` as JSON (built by Kotlin only). */
-    fun share(payload: String): String = SHARE_PREFIX + payload
-
-    /** An intent extra's route: `inbox` or `chat:<id>`, or null for anything else (`export:` and `share:` included). */
+    /** An intent extra's route: `inbox` or `chat:<id>`, or null for anything else (`export:` included). */
     fun fromIntent(raw: String?): String? = when {
         raw == INBOX -> raw
         raw != null && raw.startsWith(CHAT_PREFIX) -> chat(raw.substring(CHAT_PREFIX.length))

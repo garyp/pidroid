@@ -887,6 +887,8 @@ impl App {
 
 ### Task 11: Attachments and share-in, with images fitted by Pi Durable's `images/fit` and a host-backed `ImageProcessor`
 
+> **Owner, 2026-11-28: share-in is deferred to after v1.** The SEND/SEND_MULTIPLE filters, the share route, `/inbox/shared` and their tests were removed in Task 11b; the composer's photo and document pickers stay. Task 11b also moved all image decoding (the Rust `image` crate and HEIF/AVIF through `ImageDecoder`) into the isolated converter process. Where this section describes share-in or decoding in the app process, Task 11b's report supersedes it.
+
 **Upstream pattern** (pi-durable README "Tools", around lines 298–317; `dist/images/fit.d.ts`; `dist/tools/image-processor.d.ts`; `test/examples/47-fit-images.ts`; upstream-pi.md §1.1; 1d-R25):
 - `fitImage(bytes, mimeType, imageLimits(model), processor)` fits an attachment **before submit**:
   - it reads the real type from the bytes;

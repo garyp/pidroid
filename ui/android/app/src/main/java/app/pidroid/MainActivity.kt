@@ -17,9 +17,8 @@ import io.flutter.embedding.engine.FlutterEngine
  * The Flutter UI's host (J2: a `FragmentActivity`, so the system pickers are Activity Result
  * contracts registered in [onCreate]). The UI reaches the Rust core through flutter_rust_bridge,
  * which attaches to the `App` that `Native.init` installed; this activity tells the core the app
- * was opened and hands the Pigeon host API to [HostChannel]. It is also the share target
- * (`SEND`/`SEND_MULTIPLE` of any type, Task 11): [HostChannel.deliverShare] stages what another
- * app shares (F2) and routes it to the composer, where nothing is sent until the user taps Send.
+ * was opened and hands the Pigeon host API to [HostChannel]. (Share-in from other apps is
+ * deferred to after v1 by the owner; the composer's pickers stay.)
  */
 class MainActivity : FlutterFragmentActivity() {
     /** Exists before Flutter configures its engine, which may happen during `super.onCreate`. */
@@ -60,8 +59,6 @@ class MainActivity : FlutterFragmentActivity() {
         host.restore(savedInstanceState)
         if (savedInstanceState == null) {
             host.deliverIntentRoute(intent.getStringExtra(EXTRA_ROUTE))
-            // Another app's share (SEND / SEND_MULTIPLE): staged, then the route `share:<json>`.
-            host.deliverShare(intent)
             // A recreated activity has a saved state, so the link recreates once.
             if (DebugHooks.isRecreateLink(intent)) recreate()
         }
@@ -71,7 +68,6 @@ class MainActivity : FlutterFragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         host.deliverIntentRoute(intent.getStringExtra(EXTRA_ROUTE))
-        host.deliverShare(intent)
         if (DebugHooks.isRecreateLink(intent)) recreate()
     }
 

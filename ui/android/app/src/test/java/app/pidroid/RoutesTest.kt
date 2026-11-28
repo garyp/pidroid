@@ -27,9 +27,6 @@ class RoutesTest {
         assertNull(Routes.fromIntent("chat:c 1"))
         assertNull(Routes.fromIntent("Chat:c1"))
         assertNull(Routes.fromIntent("share:{}"))
-        // `share:` is built by Kotlin from a share intent's staged files, never taken from an extra.
-        assertEquals("share:{\"files\":[]}", Routes.share("{\"files\":[]}"))
-        assertNull(Routes.fromIntent(Routes.share("{\"files\":[]}")))
         assertNull(Routes.fromIntent("export:content://x"))
     }
 

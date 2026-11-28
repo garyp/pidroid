@@ -114,8 +114,6 @@ object SelfTest {
             "background_posts_notification" to ::backgroundPostsNotification,
             "notify_opens_conversation" to ::notifyOpensConversation,
             "distinct_pending_intents" to ::distinctPendingIntents,
-            // Share-in (Task 11): F2, staging, the HEIF/AVIF conversion and the import.
-            "share_in_refuses_own_files" to ::shareInRefusesOwnFiles,
         ),
         // web_fetch's HTML converter in the isolated HtmlTextService (Task 8b).
         "html" to listOf(
@@ -1177,79 +1175,6 @@ object SelfTest {
     private fun isJpeg(f: File): Boolean = f.inputStream().use { s ->
         val b = ByteArray(3)
         s.read(b) == 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()
-    }
-
-    /**
-     * F2 (Task 11): a SEND intent whose stream is PiDroid's own FileProvider URI (also
-     * percent-encoded, or with a user prefix), or a `file:` URI of its private files, stages
-     * nothing. Another app's `content:` URI (a MediaStore download holding an AVIF) is staged
-     * under a generated `att…` name, converted to JPEG by `ImageDecoder` (software allocator), and
-     * Rust imports it into `/inbox/shared` (F3 refuses an unstaged path).
-     */
-    private fun shareInRefusesOwnFiles(ctx: Ctx) {
-        val c = ctx.context
-        val staging = Attachments.stagingDir(c)
-        staging.listFiles()?.forEach { it.delete() }
-        val secret = shareFile(ctx, "secret.txt")
-        val policy = File(c.filesDir, "pidroid/policy/policy.db")
-        val own = FileProvider.getUriForFile(c, "${c.packageName}.files", secret)
-        val encoded = Uri.parse(own.toString().replace("${c.packageName}.files", "${c.packageName.replace(".", "%2E")}.files"))
-        check(encoded.authority == "${c.packageName}.files") { "encoded authority ${encoded.authority}" }
-        val prefixed = Uri.parse(own.toString().replace("://", "://0@"))
-        fun send(vararg uris: Uri): Intent =
-            if (uris.size == 1) {
-                Intent(Intent.ACTION_SEND).setType("*/*").putExtra(Intent.EXTRA_STREAM, uris[0])
-            } else {
-                Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
-                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(*uris))
-            }
-        var media: Uri? = null
-        try {
-            for (uri in listOf(own, encoded, prefixed, Uri.fromFile(policy), Uri.fromFile(secret))) {
-                val out = Attachments.fromShare(c, send(uri))
-                check(out == null) { "staged $uri: $out" }
-            }
-            check(Attachments.fromShare(c, send(own, Uri.fromFile(policy))) == null) { "SEND_MULTIPLE staged our own files" }
-            check(staging.list().isNullOrEmpty()) { "staging holds ${staging.list()?.toList()}" }
-
-            // Another app's provider: MediaStore.
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, "selftest-share.avif")
-                put(MediaStore.Downloads.MIME_TYPE, "image/avif")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            media = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("MediaStore refused the insert")
-            c.contentResolver.openOutputStream(media)!!.use { it.write(Base64.decode(AVIF_B64, Base64.DEFAULT)) }
-            c.contentResolver.update(media, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            val share = send(media).putExtra(Intent.EXTRA_TEXT, "look at this")
-            val payload = Attachments.fromShare(c, share) ?: error("nothing staged from $media")
-            check(payload.optString("text") == "look at this") { "text $payload" }
-            val files = payload.getJSONArray("files")
-            check(files.length() == 1) { "files $files" }
-            val f = files.getJSONObject(0)
-            val staged = File(f.getString("path"))
-            check(staged.parentFile?.canonicalPath == staging.canonicalPath && staged.name.startsWith("att")) { "staged at $staged" }
-            check(f.getString("name").endsWith(".avif")) { "name ${f.getString("name")}" }
-            check(f.getString("mime") == "image/jpeg" && isJpeg(staged)) { "not converted: ${f.getString("mime")}" }
-            info("share_in_refuses_own_files", "AVIF converted to a ${staged.length()}-byte JPEG; staging holds ${staging.list()?.size} file(s)")
-            check(staging.list()?.size == 1) { "the AVIF original stayed: ${staging.list()?.toList()}" }
-
-            // Rust imports it (F3) and refuses an unstaged path.
-            val refused = JSONObject(Native.importAttachment("shared", "x", secret.path))
-            check(refused.has("error")) { "imported an unstaged file: $refused" }
-            val imported = JSONObject(Native.importAttachment("shared", f.getString("name"), staged.path))
-            val path = imported.optString("path")
-            check(path.startsWith("/inbox/shared/") && path.endsWith(".avif")) { "import $imported" }
-            check(!staged.exists()) { "the staged file stayed after its import" }
-            val landed = File(c.filesDir, "pidroid/vfs" + path)
-            check(landed.isFile && isJpeg(landed)) { "landed $landed" }
-            landed.parentFile?.deleteRecursively()
-        } finally {
-            secret.delete()
-            media?.let { c.contentResolver.delete(it, null, null) }
-            staging.listFiles()?.forEach { it.delete() }
-        }
     }
 
     // --- suite html (web_fetch's HTML to text in the isolated HtmlTextService, Task 8b) ---

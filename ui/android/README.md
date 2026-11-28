@@ -327,6 +327,16 @@ adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests:
     surface's TextField, chat text) offers the system toolbar's Share and process-text
     actions, which hand the text to another app. Note it; it is accepted for 1c.
 
+## Attachments
+
+The composer's attach button opens the photo picker (`PickMultipleVisualMedia`, up to 8) or the
+document picker (`OpenMultipleDocuments`). `Attachments` copies each picked file byte for byte
+into `cacheDir/attachments-staging/`, and Rust imports it into `/inbox/attachments/`. Nothing is
+decoded in the app process: images, HEIF/AVIF included, are prepared for the model when the
+message is sent, in the isolated converter process (`convert.ConvertService`).
+
+**Share-in from other apps (ACTION_SEND) is deferred to after v1 by the owner (2026-11-28).**
+
 ## `/shared` (spec §7.4)
 
 "Pick folder" (`ACTION_OPEN_DOCUMENT_TREE`) registers the tree in `shared/SafTrees` (prefs `saf`,

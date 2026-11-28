@@ -36,15 +36,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Share-in (Task 11): any type, since any file becomes a path line the agent can
-                 read; Attachments stages only other apps' content: URIs (F2), and nothing is
-                 sent until the user taps Send. -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
         </activity>
         <!-- Flutter's Android embedding version (the Flutter Gradle plugin checks it). -->
         <meta-data

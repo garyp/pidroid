@@ -260,22 +260,15 @@ async fn import_sanitizes_names() {
         std::fs::read(d.data.join("policy/policy.db")).unwrap(),
         b"secret"
     );
-    // `shared` lands in /inbox/shared; another kind is refused.
-    let src = stage(&d, b"x");
-    let path = app
-        .import_attachment("shared", "n.txt", &src)
-        .await
-        .unwrap();
-    assert!(
-        path.starts_with("/inbox/shared/") && path.ends_with("/n.txt"),
-        "{path}"
-    );
-    let src = stage(&d, b"x");
-    assert!(matches!(
-        app.import_attachment("files", "n.txt", &src).await,
-        Err(AppError::Invalid(_))
-    ));
-    assert!(src.exists());
+    // Another kind (`shared` included: share-in is deferred to after v1) is refused.
+    for kind in ["files", "shared"] {
+        let src = stage(&d, b"x");
+        assert!(matches!(
+            app.import_attachment(kind, "n.txt", &src).await,
+            Err(AppError::Invalid(_))
+        ));
+        assert!(src.exists());
+    }
 }
 
 #[tokio::test]
@@ -368,7 +361,7 @@ async fn file_is_a_path_line() {
     let app = started(&d, &server, false).await;
     let src = stage(&d, b"%PDF-1.7\n% a report\n");
     let path = app
-        .import_attachment("shared", "report.pdf", &src)
+        .import_attachment("attachments", "report.pdf", &src)
         .await
         .unwrap();
     within("submit", app.submit_text("summarize", vec![path.clone()]))
@@ -446,7 +439,7 @@ async fn bad_attachment_paths_refused() {
     std::fs::write(d.data.join("vfs/files/x"), "x").unwrap();
     let src = stage(&d, b"ok");
     let good = app
-        .import_attachment("shared", "ok.txt", &src)
+        .import_attachment("attachments", "ok.txt", &src)
         .await
         .unwrap();
     for bad in [
@@ -497,7 +490,7 @@ async fn import_refuses_outside_staging() {
     let dotted = d.staging.join("sub/../att2");
     std::fs::write(d.staging.join("att2"), "dotted").unwrap();
     for src in [&harness_db, &link, &nested, &dotted, &d.staging] {
-        let res = app.import_attachment("shared", "x", src).await;
+        let res = app.import_attachment("attachments", "x", src).await;
         assert!(matches!(res, Err(AppError::Invalid(_))), "{src:?}: {res:?}");
     }
     assert_eq!(std::fs::read(&harness_db).unwrap(), b"db");
@@ -506,6 +499,6 @@ async fn import_refuses_outside_staging() {
         .file_type()
         .is_symlink());
     assert!(nested.exists() && d.staging.join("att2").exists());
-    let inbox = d.data.join("vfs/inbox/shared");
+    let inbox = d.data.join("vfs/inbox/attachments");
     assert!(!inbox.exists() || tree(&inbox).len() <= 1, "nothing moved");
 }
