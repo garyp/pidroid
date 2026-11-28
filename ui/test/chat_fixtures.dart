@@ -21,8 +21,9 @@ UiItem toolItem(
   String text = '',
   String? detailsJson,
   int truncatedBytes = 0,
+  String? key,
 }) => UiItem(
-  key: 'tool:$callId',
+  key: key ?? 'tool:$callId',
   kind: UiItemKind.tool,
   text: text,
   tool: UiToolCall(

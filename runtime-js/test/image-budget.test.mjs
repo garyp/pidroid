@@ -134,6 +134,19 @@ test("tool_keys_do_not_collide", async () => {
   assert.equal((await fitRequestImages(result(b), noRefit, 10, 1 << 20))[0].content[0].data.length, 20);
 });
 
+test("repeated_call_ids_name_their_own_paths", async () => {
+  // Call ids repeat across turns (openai-completions writes "" for a missing id): each placeholder names the path
+  // its own call read.
+  for (const id of ["call_1", ""]) {
+    forgetAll();
+    const read = p => ({ role: "assistant", content: [{ type: "toolCall", id, name: "read", arguments: { path: p } }] });
+    const result = { role: "toolResult", toolCallId: id, toolName: "read", isError: false, timestamp: 0, content: [image(10)] };
+    const fitted = await fitRequestImages([read("/files/a.png"), result, read("/files/b.png"), result], noRefit, 0, 0);
+    assert.deepEqual(fitted[1].content[0], { type: "text", text: placeholder("/files/a.png") });
+    assert.deepEqual(fitted[3].content[0], { type: "text", text: placeholder("/files/b.png") });
+  }
+});
+
 /** Many large images over a long conversation: every request stays within the budget, the newest images first. */
 test("many_large_images_keep_requests_bounded", async () => {
   forgetAll();

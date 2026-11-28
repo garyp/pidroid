@@ -470,8 +470,8 @@ impl App {
     /// parks. Checked here: `message_json` is at most [`MAX_UI_MESSAGE`] bytes of a JSON object
     /// with `"version": "1.0"` and exactly one of `action` (its `name` a string of at most
     /// [`MAX_ACTION_NAME`] bytes, its `context` an object, its `surfaceId` the surface key unless
-    /// that is a tool view's) and `error` (an object); the surface key is a surface id or `tool:`
-    /// and a call id ([`check_surface_key`]); anything else is
+    /// that is a tool view's) and `error` (an object); the surface key is a surface id or a tool
+    /// item's key ([`check_surface_key`]); anything else is
     /// [`AppError::Invalid`]. The turn goes to the given conversation, else the one shown, else
     /// root, under request id `"act_"` and 16 random hex digits.
     ///
@@ -679,13 +679,19 @@ fn valid_call_id(call: &str) -> bool {
     (1..=MAX_CALL_ID).contains(&call.len()) && !call.chars().any(char::is_control)
 }
 
-/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and a call id of 1 to [`MAX_CALL_ID`]
-/// bytes without control characters (P6); else [`AppError::Invalid`].
+/// The longest tool view surface key after `tool:`: the item's entry id (at most 16 digits),
+/// `:` and its call id (a tool item's key, `ui::conversation`).
+const MAX_TOOL_KEY: usize = 17 + MAX_CALL_ID;
+
+/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and 1 to [`MAX_TOOL_KEY`] bytes without
+/// control characters (P6: a tool item's key); else [`AppError::Invalid`].
 fn check_surface_key(key: &str) -> Result<(), AppError> {
     match key.strip_prefix(TOOL_KEY_PREFIX) {
-        Some(call) if valid_call_id(call) => Ok(()),
+        Some(k) if (1..=MAX_TOOL_KEY).contains(&k.len()) && !k.chars().any(char::is_control) => {
+            Ok(())
+        }
         Some(_) => Err(AppError::Invalid(format!(
-            "a tool view's surface key is tool: and a call id of 1 to {MAX_CALL_ID} bytes"
+            "a tool view's surface key is tool: and 1 to {MAX_TOOL_KEY} bytes"
         ))),
         None => crate::surfaces::check_key("surface key", key).map_err(AppError::from),
     }

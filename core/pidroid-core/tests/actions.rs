@@ -228,7 +228,7 @@ async fn message_caps() {
     let mut both = save.clone();
     both["error"] = error("/components/0")["error"].clone();
     let long_name = action(&"n".repeat(129), json!({}), None);
-    let long_key = format!("tool:{}", "c".repeat(257));
+    let long_key = format!("tool:{}", "c".repeat(17 + 257));
     let call = json!({"version": "1.0", "callAgentFunction": {
         "surfaceId": "form", "functionCallId": "f1", "callFunction": {"call": "lookup", "args": {}}
     }});
@@ -258,7 +258,7 @@ async fn message_caps() {
     assert!(server.requests().is_empty(), "a refusal started a turn");
     let out = within(
         "tool view",
-        app.submit_ui_message(msg("tool:call_1", None, &save)),
+        app.submit_ui_message(msg("tool:2:call_1", None, &save)),
     )
     .await
     .unwrap();
@@ -420,7 +420,7 @@ async fn error_sources() {
     let e = error("/components/0");
     // A tool view's, another conversation's, and one naming a render that drew nothing here.
     for m in [
-        msg("tool:call_1", None, &e),
+        msg("tool:2:call_1", None, &e),
         msg("form", Some(&b), &e),
         err_msg(&e, "toolu_never"),
     ] {

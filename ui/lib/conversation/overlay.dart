@@ -19,9 +19,10 @@ class ChatRow {
 }
 
 /// The rows of [conv] with [live] laid over them: a not-done tool item takes the slot with
-/// its call id; a slot whose call is not among the items is a row of its own, after the
-/// items; a pending approval attaches to the row whose slot has its task id; the streamed
-/// answer is the last row. Approvals that attach nowhere are left to the Inbox.
+/// its call id (the newest item with that id); a slot whose call is not among the items is
+/// a row of its own, after the items; a pending approval attaches to the row whose slot has
+/// its task id; the streamed answer is the last row. Approvals that attach nowhere are left
+/// to the Inbox.
 List<ChatRow> overlay(
   UiConversation conv,
   UiLive live,
@@ -40,9 +41,14 @@ List<ChatRow> overlay(
     return task == null ? null : byTask.remove(task);
   }
 
-  for (final item in conv.items) {
+  // Call ids can repeat across turns: a slot belongs to the newest item with its call id.
+  final newest = {
+    for (final (i, item) in conv.items.indexed)
+      if (item.tool case final tool?) tool.callId: i,
+  };
+  for (final (i, item) in conv.items.indexed) {
     UiSlot? slot;
-    if (item.tool case final tool?) {
+    if (item.tool case final tool? when newest[tool.callId] == i) {
       final s = slots[tool.callId];
       if (s != null) {
         used.add(tool.callId);

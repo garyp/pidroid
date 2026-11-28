@@ -85,9 +85,10 @@ Object? decodeOrNull(String? text) {
 /// A view's `components` as a surface bound to `{args, details, output, status}` (Global
 /// Constraints "Tool views"), rendered like any agent surface. It has no frame of its own:
 /// the caller (`ToolRow`) puts it inside the row's `AgentContentFrame`. Its actions go to the
-/// agent under surface key `tool:<callId>`; its renderer errors are only logged in debug
-/// builds (the view is PiDroid's, not the model's to fix). Spec §7.6 enables view actions only
-/// while the stamped extension is loaded; in 1d every view is a built-in's, always loaded.
+/// agent under the row's item key (`tool:<entry id>:<callId>`); its renderer errors are only
+/// logged in debug builds (the view is PiDroid's, not the model's to fix). Spec §7.6 enables
+/// view actions only while the stamped extension is loaded; in 1d every view is a built-in's,
+/// always loaded.
 class ToolViewSurface extends StatelessWidget {
   const ToolViewSurface({
     super.key,
@@ -95,11 +96,15 @@ class ToolViewSurface extends StatelessWidget {
     required this.call,
     required this.status,
     this.output = '',
+    required this.surfaceKey,
     this.conversationId,
   });
 
-  /// The conversation the row is in: its actions go there (surface key `tool:<callId>`).
+  /// The conversation the row is in: its actions go there, under [surfaceKey].
   final String? conversationId;
+
+  /// The row's item key, or `tool:<callId>` for a live call not held yet.
+  final String surfaceKey;
 
   final UiToolView view;
 
@@ -134,7 +139,7 @@ class ToolViewSurface extends StatelessWidget {
         },
       ],
       framed: false,
-      surfaceKey: 'tool:${call.callId}',
+      surfaceKey: surfaceKey,
       conversationId: conversationId,
     );
   }

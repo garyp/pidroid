@@ -169,6 +169,7 @@ class _ConversationPageState extends State<ConversationPage> {
       if (renderUiCall(item) case final call?) {
         return _Surfaces(
           key: ValueKey(item.key),
+          itemKey: item.key,
           callId: item.tool!.callId,
           call: call,
           latest: latest,
@@ -299,6 +300,7 @@ class _ConversationPageState extends State<ConversationPage> {
 class _Surfaces extends StatelessWidget {
   const _Surfaces({
     super.key,
+    required this.itemKey,
     required this.callId,
     required this.call,
     required this.latest,
@@ -306,6 +308,8 @@ class _Surfaces extends StatelessWidget {
     required this.gateway,
   });
 
+  /// The call's item key, which [latest] maps surfaces to.
+  final String itemKey;
   final String callId;
   final ({List<Map<String, Object?>> messages, List<String> surfaceIds}) call;
   final Map<String, String> latest;
@@ -319,7 +323,7 @@ class _Surfaces extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final id in call.surfaceIds)
-          if (latest[id] == callId)
+          if (latest[id] == itemKey)
             InlineSurface(
               key: ValueKey(id),
               surfaceId: id,

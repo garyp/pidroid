@@ -15,10 +15,16 @@ import 'fake_gateway.dart';
 const basicId =
     'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
 
-/// A done render_ui item [callId] creating surface `main`: a heading [title] and a text
-/// field bound to `/name`.
-UiItem renderUi(String callId, String title) => toolItem(
+/// A done render_ui item [callId] creating surface [surfaceId] (`main`): a heading [title]
+/// and a text field bound to `/name`.
+UiItem renderUi(
+  String callId,
+  String title, {
+  String surfaceId = 'main',
+  String? key,
+}) => toolItem(
   callId,
+  key: key,
   name: 'render_ui',
   argsJson: '{"ui":"<a2ui>…</a2ui>"}',
   text: 'Shown: main.',
@@ -27,7 +33,7 @@ UiItem renderUi(String callId, String title) => toolItem(
       {
         'version': '1.0',
         'createSurface': {
-          'surfaceId': 'main',
+          'surfaceId': surfaceId,
           'catalogId': basicId,
           'components': [
             {
@@ -47,7 +53,7 @@ UiItem renderUi(String callId, String title) => toolItem(
         },
       },
     ],
-    'surfaceIds': ['main'],
+    'surfaceIds': [surfaceId],
     '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
   }),
 );
@@ -60,7 +66,7 @@ void main() {
       renderUi('c2', 'Second'),
       toolItem('c3', name: 'render_ui', isError: true, text: 'bad'),
     ]);
-    expect(latestSurfaceCalls(conv), {'main': 'c2'});
+    expect(latestSurfaceCalls(conv), {'main': 'tool:c2'});
   });
 
   testWidgets('latest_call_wins', (tester) async {
@@ -79,6 +85,38 @@ void main() {
       tester.getTopLeft(find.text('Replaced below')).dy,
       lessThan(tester.getTopLeft(find.text('Second')).dy),
     );
+  });
+
+  testWidgets('reused_call_id_shows_both', (tester) async {
+    // Call ids repeat across turns (openai-completions writes "" for a missing id); Rust keys
+    // items by entry and call id.
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        renderUi('', 'First', surfaceId: 'a', key: 'tool:2:'),
+        renderUi('', 'Second', surfaceId: 'b', key: 'tool:5:'),
+      ]),
+    );
+    expect(find.text('First'), findsOneWidget);
+    expect(find.text('Second'), findsOneWidget);
+    expect(find.byType(InlineSurface), findsNWidgets(2));
+  });
+
+  testWidgets('reused_call_id_same_surface_newer_wins', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        renderUi('', 'First', key: 'tool:2:'),
+        renderUi('', 'Second', key: 'tool:5:'),
+      ]),
+    );
+    expect(find.text('Replaced below'), findsOneWidget);
+    expect(find.text('First'), findsNothing);
+    expect(find.text('Second'), findsOneWidget);
   });
 
   testWidgets('render_ui_error_is_fallback_row', (tester) async {

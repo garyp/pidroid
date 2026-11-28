@@ -192,6 +192,7 @@ void main() {
                   detailsJson: '{}',
                 ),
                 status: 'done',
+                surfaceKey: 'tool:1:c',
               ),
             ),
           ),

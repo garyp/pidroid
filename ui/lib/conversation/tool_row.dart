@@ -164,6 +164,8 @@ class _ToolRowState extends State<ToolRow> {
                             ),
                             status: _status,
                             output: output,
+                            surfaceKey:
+                                item?.key ?? 'tool:${slot?.callId ?? ''}',
                             conversationId: widget.conversationId,
                           ),
                         ),

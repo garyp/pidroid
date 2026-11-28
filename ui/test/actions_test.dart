@@ -301,6 +301,7 @@ void main() {
                 isError: false,
               ),
               status: 'done',
+              surfaceKey: 'tool:8:toolu_9',
               conversationId: '3',
             ),
           ),
@@ -311,7 +312,7 @@ void main() {
     await tester.tap(find.text('Again'));
     await tester.pumpAndSettle();
     final m = gateway.uiMessages.single;
-    expect((m.surfaceKey, m.conversationId), ('tool:toolu_9', '3'));
+    expect((m.surfaceKey, m.conversationId), ('tool:8:toolu_9', '3'));
   });
 
   testWidgets('pin_without_conversation_sends_nothing', (tester) async {

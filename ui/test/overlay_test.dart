@@ -21,6 +21,24 @@ void main() {
     expect(rows[1].slot?.output, 'half');
   });
 
+  test('reused_call_id_slot_goes_to_newest_item', () {
+    // openai-completions writes "" for a missing id: the old done row keeps its result.
+    final rows = overlay(
+      conversation([
+        toolItem('', key: 'tool:1:', text: 'old'),
+        toolItem('', key: 'tool:3:', done: false),
+      ]),
+      live(
+        slots: [slot('', status: 'running', output: 'half')],
+      ),
+      [],
+    );
+    expect(rows, hasLength(2));
+    expect(rows[0].slot, isNull);
+    expect(rows[1].item?.key, 'tool:3:');
+    expect(rows[1].slot?.output, 'half');
+  });
+
   test('slot_without_item_is_a_row', () {
     final rows = overlay(
       conversation([userItem('u1', 'go')]),

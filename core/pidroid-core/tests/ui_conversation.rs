@@ -126,7 +126,11 @@ async fn tool_row_joined() {
     assert_eq!(c.items[0].text, "write it");
     let tool = &c.items[1];
     assert_eq!(tool.kind, UiItemKind::Tool);
-    assert_eq!(tool.key, "tool:toolu_1");
+    assert!(
+        tool.key.starts_with("tool:") && tool.key.ends_with(":toolu_1"),
+        "{}",
+        tool.key
+    );
     let t = tool.tool.as_ref().unwrap();
     assert_eq!(t.name, "write");
     assert!(

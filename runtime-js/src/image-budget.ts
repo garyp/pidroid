@@ -126,14 +126,26 @@ export async function fitRequestImages(
   maxImages = MAX_REQUEST_IMAGES,
   maxBytes = MAX_REQUEST_IMAGE_BYTES,
 ): Promise<Message[] | undefined> {
-  // The path a tool call read, by call id (the `read` tool's `path` argument).
-  const callPaths = new Map<string, string>();
-  for (const m of messages) {
-    if (m.role !== "assistant") continue;
-    for (const c of m.content) {
-      if (c.type === "toolCall" && typeof c.arguments?.path === "string") callPaths.set(c.id, c.arguments.path);
+  // The path each tool result's call read (the `read` tool's `path` argument), by message index: the nearest earlier
+  // assistant message with that call id, as call ids repeat across turns (pi-ai's openai-completions writes
+  // `toolCall.id || ""`) and pi-durable keys tool tasks per assistant entry (`harness/generation.js` `createToolTask`).
+  const resultPaths = new Map<number, string>();
+  const callPaths = new Map<string, string | undefined>();
+  messages.forEach((m, i) => {
+    if (m.role === "assistant") {
+      // A repeated id within one message is one call (upstream `readCalls` takes the first).
+      const seen = new Set<string>();
+      for (const c of m.content) {
+        if (c.type !== "toolCall" || seen.has(c.id)) continue;
+        seen.add(c.id);
+        callPaths.set(c.id, typeof c.arguments?.path === "string" ? c.arguments.path : undefined);
+      }
+    } else if (m.role === "toolResult") {
+      const p = callPaths.get(m.toolCallId);
+      callPaths.delete(m.toolCallId);
+      if (p !== undefined) resultPaths.set(i, p);
     }
-  }
+  });
   let count = 0;
   let bytes = 0;
   let full = false;
@@ -158,7 +170,7 @@ export async function fitRequestImages(
       const b = content[j]!;
       const key = validKey(b, j);
       if (b.type !== "image" && key === undefined) continue;
-      const path = m.role === "user" ? key : callPaths.get(m.toolCallId);
+      const path = m.role === "user" ? key : resultPaths.get(i);
       let image: ImageContent | undefined = b.type === "image" ? b : undefined;
       if (key !== undefined && !full) {
         image = cache.get(key);

@@ -761,12 +761,17 @@ impl ConvHolder {
     /// its call's entry is taken.
     fn walk_back(&self, mut go: impl FnMut(usize, usize, usize) -> bool) -> usize {
         let (mut items, mut bytes) = (0usize, 0usize);
+        // Call ids with a result taken since the last call with that id: the nearest earlier
+        // call joins the first result after it ([`ConvHolder::snapshot`]).
         let mut results: HashSet<&str> = HashSet::new();
         let mut start = self.entries.len();
         for (i, e) in self.entries.iter().enumerate().rev() {
             let n = match e {
                 FeedEntry::User { .. } => 1,
-                FeedEntry::ToolResult { call_id, .. } => usize::from(results.insert(call_id)),
+                FeedEntry::ToolResult { call_id, .. } => {
+                    results.insert(call_id);
+                    1
+                }
                 FeedEntry::Assistant {
                     text,
                     tool_calls,
@@ -774,11 +779,9 @@ impl ConvHolder {
                     ..
                 } => {
                     let own = !(text.is_empty() && error.is_none() && !tool_calls.is_empty());
-                    let joined = tool_calls
-                        .iter()
-                        .filter(|c| results.contains(c.id.as_str()))
-                        .count();
-                    usize::from(own) + tool_calls.len() - joined
+                    let calls: HashSet<&str> = tool_calls.iter().map(|c| c.id.as_str()).collect();
+                    let joined = calls.iter().filter(|c| results.remove(*c)).count();
+                    usize::from(own) + calls.len() - joined
                 }
             };
             let b = e.held_bytes();
@@ -892,28 +895,40 @@ impl ConvHolder {
 
     /// The items of the shown entries ([`ConvHolder::shown_from`]): one per user and
     /// assistant entry, each tool call a [`UiItemKind::Tool`] item right after its assistant
-    /// entry, completed by the result with the same call id. A result whose call is not shown
-    /// is a tool item without arguments. An assistant entry with no text, no error and only
+    /// entry, completed by the first later result with the same call id that no nearer call
+    /// took. Call ids can repeat across turns (pi-ai's openai-completions writes
+    /// `toolCall.id || ""`), so a tool item is keyed `tool:<assistant entry id>:<call id>`, as
+    /// pi-durable keys tool tasks per assistant entry (`harness/generation.js`
+    /// `createToolTask`); a repeated id within one entry is one call, as upstream's
+    /// `readCalls` takes the first. A result no shown call takes is a tool item without
+    /// arguments, keyed by its own entry id. An assistant entry with no text, no error and only
     /// tool calls yields only its tool items. Held entries left out count as earlier ones.
     pub fn snapshot(&self) -> UiConversation {
         let start = self.shown_from();
         let shown = &self.entries[start..];
-        let mut results: HashMap<&str, &FeedEntry> = HashMap::new();
-        let mut calls: HashSet<&str> = HashSet::new();
-        for e in shown {
+        // Each result's call: the nearest earlier assistant entry with its id, if it is still
+        // open (by index into `shown`).
+        let mut open: HashMap<&str, usize> = HashMap::new();
+        let mut results: HashMap<(usize, &str), &FeedEntry> = HashMap::new();
+        let mut joined: HashSet<usize> = HashSet::new();
+        for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::ToolResult { call_id, .. } => {
-                    results.entry(call_id).or_insert(e);
+                    if let Some(a) = open.remove(call_id.as_str()) {
+                        results.insert((a, call_id), e);
+                        joined.insert(i);
+                    }
                 }
                 FeedEntry::Assistant { tool_calls, .. } => {
-                    calls.extend(tool_calls.iter().map(|c| c.id.as_str()));
+                    for c in tool_calls {
+                        open.insert(&c.id, i);
+                    }
                 }
                 FeedEntry::User { .. } => {}
             }
         }
-        let mut tool_keys: HashSet<&str> = HashSet::new();
         let mut items = Vec::with_capacity(shown.len());
-        for e in shown {
+        for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::User {
                     id, text, origin, ..
@@ -946,12 +961,13 @@ impl ConvHolder {
                         });
                         own = 0;
                     }
+                    let mut seen: HashSet<&str> = HashSet::new();
                     for c in tool_calls {
-                        if !tool_keys.insert(&c.id) {
+                        if !seen.insert(&c.id) {
                             continue;
                         }
-                        let result = results.get(c.id.as_str()).copied();
-                        let mut item = tool_item(&c.id, &c.name, json_text(&c.args), result);
+                        let result = results.get(&(i, c.id.as_str())).copied();
+                        let mut item = tool_item(id, &c.id, &c.name, json_text(&c.args), result);
                         // An assistant entry without an item of its own reports its cuts on
                         // its first tool item.
                         item.truncated_bytes = item.truncated_bytes.saturating_add(to_i64(own));
@@ -959,11 +975,12 @@ impl ConvHolder {
                         items.push(item);
                     }
                 }
-                FeedEntry::ToolResult { call_id, name, .. } => {
-                    if calls.contains(call_id.as_str()) || !tool_keys.insert(call_id) {
-                        continue;
+                FeedEntry::ToolResult {
+                    id, call_id, name, ..
+                } => {
+                    if !joined.contains(&i) {
+                        items.push(tool_item(id, call_id, name, None, Some(e)));
                     }
-                    items.push(tool_item(call_id, name, None, Some(e)));
                 }
             }
         }
@@ -978,8 +995,11 @@ impl ConvHolder {
     }
 }
 
-/// A tool item for call `call_id`, completed by `result` (a [`FeedEntry::ToolResult`]) if any.
+/// A tool item for call `call_id` of entry `entry_id` (its assistant entry, or for a result
+/// without a shown call the result's own), completed by `result` (a
+/// [`FeedEntry::ToolResult`]) if any.
 fn tool_item(
+    entry_id: &str,
     call_id: &str,
     name: &str,
     args_json: Option<String>,
@@ -1006,7 +1026,7 @@ fn tool_item(
         _ => (String::new(), false, false, None, None, None, 0),
     };
     UiItem {
-        key: format!("tool:{call_id}"),
+        key: tool_key(entry_id, call_id),
         kind: UiItemKind::Tool,
         text,
         error: None,
@@ -1023,6 +1043,12 @@ fn tool_item(
         origin: None,
         truncated_bytes: to_i64(cut),
     }
+}
+
+/// A tool item's key, which is also its tool view's surface key: `tool:`, the entry id (decimal
+/// digits), `:` and the call id.
+fn tool_key(entry_id: &str, call_id: &str) -> String {
+    format!("tool:{entry_id}:{call_id}")
 }
 
 #[cfg(test)]
@@ -1215,7 +1241,7 @@ mod tests {
             ],
         );
         let c = h.snapshot();
-        assert_eq!(keys(&c), ["1", "tool:toolu_1", "4"]);
+        assert_eq!(keys(&c), ["1", "tool:2:toolu_1", "4"]);
         let tool = &c.items[1];
         assert_eq!(tool.kind, UiItemKind::Tool);
         assert_eq!(tool.text, "Wrote 2 bytes");
@@ -1231,9 +1257,86 @@ mod tests {
         let mut h = ConvHolder::default();
         h.merge_window(None, vec![call(1, "Let me write.", "toolu_9")]);
         let c = h.snapshot();
-        assert_eq!(keys(&c), ["1", "tool:toolu_9"]);
+        assert_eq!(keys(&c), ["1", "tool:1:toolu_9"]);
         assert_eq!(c.items[0].kind, UiItemKind::Assistant);
         assert!(!c.items[1].tool.as_ref().unwrap().done);
+    }
+
+    /// Call ids repeat across turns (openai-completions writes `""` for a missing id): each
+    /// call keeps its own row and result, and a second `render_ui` with a reused id shows.
+    #[test]
+    fn repeated_call_ids_keep_their_rows() {
+        for id in ["toolu_1", ""] {
+            let mut h = ConvHolder::default();
+            h.merge_window(
+                None,
+                vec![
+                    user(1, "a"),
+                    call(2, "", id),
+                    result(3, id, "first"),
+                    user(4, "b"),
+                    call(5, "", id),
+                    result(6, id, "second"),
+                ],
+            );
+            let c = h.snapshot();
+            assert_eq!(
+                keys(&c),
+                ["1".to_string(), format!("tool:2:{id}"), "4".into(), format!("tool:5:{id}")]
+            );
+            assert_eq!((c.items[1].text.as_str(), c.items[3].text.as_str()), ("first", "second"));
+            // The newer call still running: its row waits, the older keeps its result.
+            let mut h = ConvHolder::default();
+            h.merge_window(
+                None,
+                vec![call(1, "", id), result(2, id, "first"), call(3, "", id)],
+            );
+            let c = h.snapshot();
+            assert_eq!(keys(&c), [format!("tool:1:{id}"), format!("tool:3:{id}")]);
+            assert!(c.items[0].tool.as_ref().unwrap().done);
+            assert!(!c.items[1].tool.as_ref().unwrap().done);
+        }
+        // Two render_ui calls under one id: both rows, each with its own surfaces.
+        let render = |id: u32, call_id: &str, surface: &str| FeedEntry::ToolResult {
+            id: id.to_string(),
+            call_id: call_id.into(),
+            name: "render_ui".into(),
+            text: "ok".into(),
+            details: Some(json!({"surfaceIds": [surface]})),
+            is_error: false,
+            ext: None,
+            ver: None,
+            truncated_bytes: 0,
+        };
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![call(1, "", "c"), render(2, "c", "a"), call(3, "", "c"), render(4, "c", "b")],
+        );
+        let c = h.snapshot();
+        let details: Vec<_> = c
+            .items
+            .iter()
+            .map(|i| i.tool.as_ref().unwrap().details_json.clone().unwrap())
+            .collect();
+        assert_eq!(details, [r#"{"surfaceIds":["a"]}"#, r#"{"surfaceIds":["b"]}"#]);
+        // The walk counts what the snapshot shows, two calls and two results under one id
+        // included (the newer call joins the first result; the second is a row of its own).
+        let mut h = ConvHolder::default();
+        h.merge_window(
+            None,
+            vec![call(1, "", "c"), call(2, "", "c"), result(3, "c", "x"), result(4, "c", "y")],
+        );
+        let mut counted = 0;
+        h.walk_back(|_, items, _| {
+            counted = items;
+            true
+        });
+        assert_eq!((counted, h.snapshot().items.len()), (3, 3));
+        // A result whose call is not shown keys by its own entry.
+        let mut h = ConvHolder::default();
+        h.merge_window(Some("1".into()), vec![result(2, "c", "x"), call(3, "", "c")]);
+        assert_eq!(keys(&h.snapshot()), ["tool:2:c", "tool:3:c"]);
     }
 
     #[test]
@@ -1244,7 +1347,7 @@ mod tests {
             vec![result(2, "toolu_1", "ok"), answer(3, "Done.")],
         );
         let c = h.snapshot();
-        assert_eq!(keys(&c), ["tool:toolu_1", "3"]);
+        assert_eq!(keys(&c), ["tool:2:toolu_1", "3"]);
         let t = c.items[0].tool.as_ref().unwrap();
         assert_eq!(t.args_json, None);
         assert!(t.done);
@@ -1533,7 +1636,7 @@ mod tests {
         // Two items a round (the result joins its call): the newest 100 rounds.
         assert_eq!(c.items.len(), MAX_SNAPSHOT_ITEMS);
         assert_eq!(c.items[0].key, "151");
-        assert_eq!(c.items.last().unwrap().key, "tool:c149");
+        assert_eq!(c.items.last().unwrap().key, "tool:449:c149");
         assert!(c.has_earlier && c.can_load_earlier);
         let rev = c.rev;
         assert!(h.reveal_earlier());

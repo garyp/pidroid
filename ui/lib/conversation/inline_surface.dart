@@ -44,11 +44,12 @@ import '../src/rust/ui/api/types.dart';
   return null;
 }
 
-/// The surfaces of a conversation: for each surfaceId, the latest render_ui call that created it.
+/// The surfaces of a conversation: for each surfaceId, the item key of the latest render_ui
+/// call that created it (item keys, not call ids: call ids can repeat across turns).
 Map<String, String> latestSurfaceCalls(UiConversation conv) => {
   for (final item in conv.items)
     if (renderUiCall(item) case final call?)
-      for (final id in call.surfaceIds) id: item.tool!.callId,
+      for (final id in call.surfaceIds) id: item.key,
 };
 
 /// The messages of [messages] about surface [surfaceId] (each v1.0 message names its
