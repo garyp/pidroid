@@ -12,8 +12,12 @@ import type { A2uiRequestProcessor, AgentToRendererMessage } from "@a2ui/agent";
 import catalogDocument from "../../../dist/a2ui-catalog.json";
 import { utf8Length } from "../../ui-feed.ts";
 
-/** The largest `ui` argument `render_ui` parses, in UTF-8 bytes; a larger one is refused unread. */
-export const MAX_UI_INPUT = 256 * 1024;
+/**
+ * The largest `ui` argument `render_ui` parses, in UTF-8 bytes; a larger one is refused unread. Owner 2026-11-28: 32 KiB,
+ * because parse time grows about 22 ms per KiB of dense components on the emulator (1d-R9), so 32 KiB is about 0.7 s of
+ * the runtime's 2 s CPU slice.
+ */
+export const MAX_UI_INPUT = 32 * 1024;
 /** The longest error text `render_ui` returns, in UTF-8 bytes before the marker: upstream errors can echo input. */
 export const MAX_ERROR_TEXT = 2048;
 /** Appended to an error text that was cut. */

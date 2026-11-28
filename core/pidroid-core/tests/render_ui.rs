@@ -146,10 +146,19 @@ async fn render_ui_turn() {
 
 #[tokio::test]
 async fn render_ui_too_large_is_error() {
+    // Under `MAX_UI_INPUT` (32 KiB), but dense components: each short `Text` line grows into a
+    // longer wire component, so the details pass their cap.
+    let mut items = String::new();
+    let mut ids = Vec::new();
+    for i in 0..1_250 {
+        items.push_str(&format!("t{i} = Text(\"{i}\")\n"));
+        ids.push(format!("t{i}"));
+    }
     let ui = format!(
-        "<a2ui>\nsurface(\"big\")\nroot = Text(\"{}\")\n</a2ui>",
-        "x".repeat(70 * 1024)
+        "<a2ui>\nsurface(\"big\")\nroot = Column([{}])\n{items}</a2ui>",
+        ids.join(", ")
     );
+    assert!(ui.len() <= 32 * 1024, "{} bytes", ui.len());
     let call = tool_call_sse("render_ui", &json!({ "ui": ui }));
     let server = server(&call).await;
     let dir = tempfile::tempdir().unwrap();
@@ -243,10 +252,11 @@ async fn render_ui_result(ui: &str) -> String {
 
 #[tokio::test]
 async fn render_ui_error_text_capped() {
-    // Upstream's error quotes the 200 KB identifier; the model gets its first 2 KiB.
+    // Upstream's error quotes the 30 KB identifier (under `MAX_UI_INPUT`); the model gets its
+    // first 2 KiB.
     let ui = format!(
         "<a2ui>\nsurface(\"s\")\nroot = {}(\"x\")\n</a2ui>",
-        "Q".repeat(200_000)
+        "Q".repeat(30_000)
     );
     let text = render_ui_result(&ui).await;
     assert!(text.ends_with(" […]"), "{}", &text[..200.min(text.len())]);
@@ -262,11 +272,11 @@ async fn render_ui_error_text_capped() {
 async fn render_ui_input_too_large_refused() {
     let ui = format!(
         "<a2ui>\nsurface(\"s\")\nroot = Text(\"{}\")\n</a2ui>",
-        "x".repeat(300 * 1024)
+        "x".repeat(40 * 1024)
     );
     let text = render_ui_result(&ui).await;
     assert!(
-        text.contains("UI too large: ") && text.contains(" bytes of input (at most 262144)."),
+        text.contains("UI too large: ") && text.contains(" bytes of input (at most 32768)."),
         "{}",
         &text[..200.min(text.len())]
     );

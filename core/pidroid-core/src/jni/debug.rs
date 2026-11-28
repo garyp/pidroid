@@ -392,12 +392,13 @@ fn turn(core: &Core, text: &str) -> Result<Value, String> {
     })
 }
 
-/// `render_ui`'s parse on 256 KiB Express inputs (its `MAX_UI_INPUT`), timed in the runtime
+/// `render_ui`'s parse on Express inputs up to 32 KiB (its `MAX_UI_INPUT`), timed in the runtime
 /// (`debugCompileUi`) and around the call: `{"cases": [{name, bytes, jsMs, callMs, messages |
-/// error}]}`. Cases: `text`, one `Text` holding a 256 KiB string; `components_16k`,
-/// `components_64k` and `components`, a `Column` of `Text` components filling 16, 64 and 256 KiB. Measured against the runtime's 2 s CPU slice.
+/// error}]}`. Cases: `text`, one `Text` holding a 32 KiB string; `components_16k` and
+/// `components`, a `Column` of `Text` components filling 16 and 32 KiB. Measured against the
+/// runtime's 2 s CPU slice.
 fn render_ui_probe(core: &Core) -> Result<Value, String> {
-    const MAX: usize = 256 * 1024;
+    const MAX: usize = 32 * 1024;
     let head = "<a2ui>\nsurface(\"big\")\n";
     let tail = "</a2ui>";
     let text = format!(
@@ -441,7 +442,6 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
         let inputs = [
             ("text", text),
             ("components_16k", components(16 * 1024)),
-            ("components_64k", components(64 * 1024)),
             ("components", components(MAX)),
         ];
         for (name, ui) in inputs {

@@ -376,6 +376,11 @@ build unless it says otherwise:
       warm times for a 50 MP JPEG. For a real 12 MP photo, attach one on the device build (item
       33) and read its `PidroidConvert` `op` line (time and `VmHWM`), cold (first after a start)
       and warm.
+    - **`render_ui` parse:** `selftest/perf` and `adb logcat -s PidroidTest`: the
+      `render_ui_32k` line times `render_ui`'s parse of a 32 KiB component-dense input (its
+      `MAX_UI_INPUT`, about 1,400 `Text` components) and of 16 KiB. **Pass:** the 32 KiB case
+      has no `error` and its `js=` time is under 1,000 ms (half the runtime's 2 s CPU slice;
+      the emulator's 32 KiB figure is in plan 1d-R9); over it, the owner decides.
 
 ## Attachments
 

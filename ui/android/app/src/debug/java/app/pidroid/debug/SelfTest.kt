@@ -160,7 +160,7 @@ object SelfTest {
             "boot_source" to { ctx -> bootTimes(ctx, source = true) },
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
             "boot_bytecode_preinstalled" to { ctx -> bootTimes(ctx, source = false, preinstalled = true) },
-            "render_ui_256k" to ::renderUi256k,
+            "render_ui_32k" to ::renderUi32k,
         ),
     )
 
@@ -355,20 +355,20 @@ object SelfTest {
     }
 
     /**
-     * Suite `perf`: `render_ui`'s parse (`compileUi`) of Express inputs up to 256 KiB (one long
-     * `Text`; a `Column` of many `Text`s at 16, 64 and 256 KiB), timed in the runtime and around
+     * Suite `perf`: `render_ui`'s parse (`compileUi`) of Express inputs up to its 32 KiB cap (one
+     * long `Text`; a `Column` of many `Text`s at 16 and 32 KiB), timed in the runtime and around
      * the call, against the runtime's 2 s CPU slice. A case over the slice is recorded, not
      * failed (its `error` says so).
      */
-    private fun renderUi256k(ctx: Ctx) {
+    private fun renderUi32k(ctx: Ctx) {
         val cases = call("renderUiProbe", JSONObject()).getJSONArray("cases")
         val lines = (0 until cases.length()).map { i ->
             val c = cases.getJSONObject(i)
-            check(c.getInt("bytes") <= 256 * 1024) { "case $c over 256 KiB" }
+            check(c.getInt("bytes") <= 32 * 1024) { "case $c over 32 KiB" }
             "${c.getString("name")} ${c.getInt("bytes")} bytes: js=${c.get("jsMs")} ms call=${"%.1f".format(c.getDouble("callMs"))} ms " +
                 (if (c.has("error")) "error=${c.getString("error")}" else "messages=${c.opt("messages")}")
         }
-        info("render_ui_256k", lines.joinToString("; "))
+        info("render_ui_32k", lines.joinToString("; "))
     }
 
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */
