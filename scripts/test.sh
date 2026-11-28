@@ -2,6 +2,11 @@
 # The single test entry point: every task's verification step runs this.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Test builds without debug info or incremental caches: with them, core/target/debug grew past
+# 30 GB (one ~270 MB binary per test target and feature set, plus stale copies) and filled the
+# disk; without them a full run leaves it at about 4 GB.
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 
 echo "== runtime-js =="
 cd "$ROOT/runtime-js"

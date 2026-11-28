@@ -23,12 +23,17 @@ class ConversationListPage extends StatefulWidget {
     super.key,
     required this.gateway,
     required this.onOpen,
+    this.onRequest,
   });
 
   final Gateway gateway;
 
   /// Called with a conversation's id once Rust shows it.
   final void Function(String id) onOpen;
+
+  /// Called before Rust is asked to show conversation `id` (`null`: a new one), so what
+  /// belongs to the conversation shown before (the composer's staged files) goes at once.
+  final void Function(String? id)? onRequest;
 
   @override
   State<ConversationListPage> createState() => _ConversationListPageState();
@@ -64,6 +69,7 @@ class _ConversationListPageState extends State<ConversationListPage> {
   }
 
   Future<void> _open(String id) async {
+    widget.onRequest?.call(id);
     try {
       await _gateway.openConversation(id);
       widget.onOpen(id);
@@ -73,6 +79,7 @@ class _ConversationListPageState extends State<ConversationListPage> {
   }
 
   Future<void> _new() async {
+    widget.onRequest?.call(null);
     try {
       widget.onOpen(await _gateway.newConversation());
     } catch (e) {

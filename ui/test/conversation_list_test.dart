@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +29,7 @@ Future<void> pumpList(
   FakeGateway gateway,
   List<UiConversationMeta> rows, {
   List<String>? opened,
+  List<String?>? requested,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -34,6 +37,7 @@ Future<void> pumpList(
         body: ConversationListPage(
           gateway: gateway,
           onOpen: (id) => opened?.add(id),
+          onRequest: (id) => requested?.add(id),
         ),
       ),
     ),
@@ -162,5 +166,29 @@ void main() {
     expect(find.byIcon(Icons.push_pin), findsOneWidget);
     expect(find.text('3 h'), findsOneWidget);
     expect(find.text('now'), findsOneWidget);
+  });
+
+  // Task 0 review: the shell hears of a request before Rust is asked (its staged files go).
+  testWidgets('request_before_open', (tester) async {
+    final gateway = FakeGateway()..hold = Completer<void>();
+    final requested = <String?>[];
+    final opened = <String>[];
+    await pumpList(
+      tester,
+      gateway,
+      [meta('3', 'Trip')],
+      opened: opened,
+      requested: requested,
+    );
+    await tester.tap(find.text('Trip'));
+    await tester.pump();
+    expect(requested, ['3']);
+    expect(opened, isEmpty, reason: 'Rust has not answered yet');
+    await tester.tap(find.text('New conversation'));
+    await tester.pump();
+    expect(requested, ['3', null]);
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(opened, ['3', '2']);
   });
 }

@@ -5,9 +5,9 @@
 // `HarnessOptions.conversationCreated`, `Conversation.admit`; `dist/types.d.ts` `watchDoc`; `test/examples/
 // 34-submit-in-commit.ts`):
 // - rows are registered by `conversationCreated`, which Durable runs in every commit that creates or forks a
-//   conversation (root, `createConversation()`, `fork()`, a tool's raw `tx.createConversation()`); task-owned
-//   (subagent) conversations and root are left out (root is a hidden system conversation, owner 2026-11-28: its
-//   creation only makes the document);
+//   conversation (`createConversation()`, `fork()`, a tool's raw `tx.createConversation()`); task-owned (subagent)
+//   conversations are left out, and so is root (a hidden system conversation that PiDroid never creates, owner
+//   2026-11-28; the adapter refuses storage that has it). The first `createConversation()` makes the document;
 // - a submission's title and `updatedMs` are written by `touch` in the same commit as its admission (the harness
 //   adapter's `submit`: `harness.commit(tx => { touch(...); return conversation.admit(tx, draft) })`), so after a
 //   crash the list never disagrees with the transcript;
@@ -130,13 +130,12 @@ function addRow(items: ConversationMeta[], id: string, now: number): Conversatio
 
 /**
  * `HarnessOptions.conversationCreated`: lists every conversation the Harness creates or forks, except task-owned
- * (subagent) ones and root, whose creation only makes the document. Writes only the session document (table reads
- * would throw `ReadAfterWrite`).
+ * (subagent) ones and root (never created by PiDroid; skipped all the same). Writes only the session document
+ * (table reads would throw `ReadAfterWrite`).
  */
 export async function conversationCreated(tx: Tx, record: ConversationRecord): Promise<void> {
-  if (record.owner !== undefined) return;
+  if (record.owner !== undefined || record.id === ROOT_CONVERSATION_ID) return;
   const doc = await tx.doc(ConversationsDoc);
-  if (record.id === ROOT_CONVERSATION_ID) return;
   addRow(doc.items as ConversationMeta[], String(record.id), Date.now());
 }
 
@@ -196,7 +195,7 @@ async function push(list: Readonly<Conversations>): Promise<void> {
 
 /**
  * Starts pushing the list on every change (its first value at once), from a `watchDoc` listener. The document must
- * exist (the root conversation's creation makes it, with no row).
+ * exist (the first created conversation makes it).
  */
 export async function watchConversations(harness: Harness): Promise<void> {
   const watch = await harness.watchDoc(ConversationsDoc, BACKGROUND_CONTEXT);

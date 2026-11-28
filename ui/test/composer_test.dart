@@ -258,4 +258,33 @@ void main() {
     await tester.pump();
     expect(find.byType(InputChip), findsNothing);
   });
+
+  // Task 0 review: a request for another conversation drops the staged files at once, before
+  // Rust shows it, so a quick send cannot carry them there.
+  testWidgets('staged_dropped_on_request', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '7');
+    await pickFiles(tester);
+    expect(find.byType(InputChip), findsOneWidget);
+    // Opening the one shown keeps them.
+    host.routeController.add('chat:7');
+    await tester.pump();
+    expect(find.byType(InputChip), findsOneWidget);
+    host.routeController.add('chat:8');
+    await tester.pump();
+    expect(gateway.calls, contains('openConversation(8)'));
+    expect(find.byType(InputChip), findsNothing);
+    // Nothing is imported until Rust shows a conversation again.
+    await pickFiles(tester);
+    expect(find.text('Open a conversation first.'), findsOneWidget);
+    expect(
+      gateway.calls.where((c) => c.startsWith('importAttachment')).length,
+      1,
+    );
+  });
 }

@@ -171,6 +171,15 @@ class _PidroidShellState extends State<PidroidShell> {
     );
   }
 
+  /// Another conversation ([id]; `null`: a new one) is asked for: files staged for the one shown
+  /// are dropped at once, before any send can carry them, and nothing is imported until Rust
+  /// shows a conversation again (its push, or the one before when the open is refused).
+  void _requesting(String? id) {
+    if (id != null && id == _shown) return;
+    _composer.attachments.value = const [];
+    _shown = null;
+  }
+
   /// Another conversation is shown: files staged for the one before are dropped (Rust refuses
   /// them in any other conversation's submission).
   void _showing(String id) {
@@ -206,6 +215,7 @@ class _PidroidShellState extends State<PidroidShell> {
         _chatList = false;
       });
       // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
+      _requesting(id);
       _gateway.openConversation(id).catchError((Object _) {});
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
@@ -304,6 +314,7 @@ class _PidroidShellState extends State<PidroidShell> {
           ? ConversationListPage(
               gateway: _gateway,
               onOpen: (_) => setState(() => _chatList = false),
+              onRequest: _requesting,
             )
           : ConversationPage(
               gateway: _gateway,

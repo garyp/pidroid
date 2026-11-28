@@ -245,11 +245,13 @@ export async function boot(cfg: BootConfig): Promise<string> {
   telemetry = { store: tel, db: telDb };
   settings = s;
   bootModels = models;
-  // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (root
-  // included) can enable scheduling, which clears the count once a task progresses.
+  // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (a created
+  // conversation included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
   try {
-    // No migration (CLAUDE.md): storage of a build that used root (created it, or listed it) is refused.
+    // No migration (CLAUDE.md): storage of a build that used root (created it, or listed it) is refused. This assumes
+    // pi-durable never creates root by itself (true for 1.6.1 and 1.7.0: only `Harness.root()` does); re-check it on
+    // every Pi Durable upgrade, or this refuses every data dir.
     const before = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
     if (
       (await h.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT)) !== undefined ||
@@ -263,21 +265,23 @@ export async function boot(cfg: BootConfig): Promise<string> {
     harness = h;
     bindHarness(h);
     feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
-    // Every visible conversation is a created one: with none listed (a fresh data dir), the first is created.
-    if ((before?.items.length ?? 0) === 0) await createConversation();
-    await watchConversations(h);
     // Rust's selection (a restarted runtime) wins; else the conversation updated last.
-    const list = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
     const listed = async (id: string | undefined): Promise<Conversation | undefined> => {
-      if (id === undefined || id === ROOT_ID || !list?.items.some(it => it.id === id)) return undefined;
+      if (id === undefined || id === ROOT_ID || !before?.items.some(it => it.id === id)) return undefined;
       try {
         return await h.conversation(conversationIdOf(id), BACKGROUND_CONTEXT);
       } catch {
         return undefined;
       }
     };
-    const selected = (await listed(cfg.conversationId)) ?? (await listed(newest(list)));
-    if (!selected) throw new Error("no conversation is listed");
+    // Every visible conversation is a created one: when no listed row resolves (a fresh data dir, rows lost), a new
+    // one is created (its commit makes the list document) and shown.
+    const selected =
+      (await listed(cfg.conversationId)) ??
+      (await listed(newest(before))) ??
+      (await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT));
+    if (!selected) throw new Error("the new conversation is gone");
+    await watchConversations(h);
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
   } catch (e) {

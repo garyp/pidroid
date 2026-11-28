@@ -749,3 +749,26 @@ async fn listed_root_refused() {
         s => panic!("started: {s:?}"),
     }
 }
+
+/// Task 0 review: rows that are listed but name no conversation (here an id never created)
+/// count as none: boot creates a conversation and shows it, never root, and never fails.
+#[tokio::test]
+async fn unresolvable_rows_replaced() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    set_rows(&app, &["999"]).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(within("reopen", app.app_opened()).await, AppStatus::Running);
+    let mut list = app.watch_conversations();
+    let l = until("a new one", &mut list, |l| l.len() == 2).await;
+    let id = l.iter().find(|r| r.id != "999").unwrap().id.clone();
+    assert!(id != ROOT && id != FIRST, "{l:?}");
+    let mut conv = app.watch_conversation();
+    until("shown", &mut conv, |c| c.conversation_id == id).await;
+    within("submit", app.submit_text("in the new one", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(transcript_of(&app, &id).await.len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
