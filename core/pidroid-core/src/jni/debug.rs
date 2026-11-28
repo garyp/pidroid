@@ -416,27 +416,48 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
         ids.push(format!("t{i}"));
     }
     let components = format!("{head}root = Column([{}])\n{items}{tail}", ids.join(", "));
-    let mut cases = Vec::new();
-    for (name, ui) in [("text", text), ("components", components)] {
-        let bytes = ui.len();
-        let args = json!([ui]).to_string();
-        let t0 = std::time::Instant::now();
-        let out = core
-            .rt
-            .block_on(core.app.with_agent(async |agent: &Agent| {
-                agent.debug_call(MODULE_NAME, "debugCompileUi", &args).await
-            }))
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let call_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let v: Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-        let mut case = json!({ "name": name, "bytes": bytes, "jsMs": v["ms"], "callMs": call_ms });
-        for k in ["messages", "error"] {
-            if !v[k].is_null() {
-                case[k] = v[k].clone();
+    // Its own agent, as `boot_times` starts one: the app's may have no key (suite `perf`).
+    let dir = std::env::temp_dir().join("render-ui-probe");
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    let cipher: Arc<dyn SecretCipher> = Arc::new(
+        FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
+    );
+    let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+    if let Some(to) = &core.mock_origin {
+        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+    }
+    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+    let cases = core.rt.block_on(async {
+        let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+        let mut cases = Vec::new();
+        for (name, ui) in [("text", text), ("components", components)] {
+            let bytes = ui.len();
+            let args = json!([ui]).to_string();
+            let t0 = std::time::Instant::now();
+            let out = agent.debug_call(MODULE_NAME, "debugCompileUi", &args).await;
+            let call_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let v: Value = match out {
+                Ok(out) => serde_json::from_str(&out).map_err(|e| e.to_string())?,
+                Err(e) => json!({ "error": e.to_string() }),
+            };
+            let mut case =
+                json!({ "name": name, "bytes": bytes, "jsMs": v["ms"], "callMs": call_ms });
+            for k in ["messages", "error"] {
+                if !v[k].is_null() {
+                    case[k] = v[k].clone();
+                }
             }
+            cases.push(case);
         }
-        cases.push(case);
+        agent.close().await.map_err(|e| format!("close: {e}"))?;
+        Ok::<_, String>(cases)
+    })?;
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        log::warn!("renderUiProbe: {}: {e}", dir.display());
     }
     Ok(json!({ "cases": cases }))
 }
