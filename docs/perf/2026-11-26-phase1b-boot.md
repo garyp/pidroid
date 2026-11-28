@@ -15,6 +15,8 @@ not tests.
 | bytecode | run.cloud emulator, Android 16 / API 36, `sdk_gphone64_x86_64` | 2 × 5 boots | **384.6 / 374.5 ms** | 387.0 / 378.9 ms |
 | source | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | 526.8 / 522.9 ms | 604.3 / 606.5 ms |
 | source (spike 0.1, for comparison) | run.cloud emulator, API 36 x86_64 | 1 × 5 cold boots | 521 ms | 728 ms |
+| bytecode, plan 1d runtime (2026-11-28) | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | **722.0 / 726.1 ms** | 742.4 / 740.9 ms |
+| source, plan 1d runtime (2026-11-28) | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | 886.5 / 877.5 ms | 985.7 / 949.9 ms |
 | bytecode / source | Pixel (owner's device) | — | pending owner run | — |
 
 - **Linux:** `cd core && cargo test --release -p pidroid-core --features test-hooks --test
@@ -37,6 +39,19 @@ not tests.
   Linux and emulator setups differ, so compare modes within a host, not hosts.
 - The source figures match the spike's (521 ms median), so the setups are comparable.
   Bytecode saves about 145 ms (about 28 %) on the emulator and about 120 ms on Linux.
+
+- **Plan 1d (2026-11-28, Task 18):** the same suite on the 1d runtime (`dist/agent.mjs`
+  3,719,985 bytes, the built-ins installed), two fresh emulators:
+
+  ```
+  run 1  boot_source:   ms=[985.7, 901.5, 886.5, 853.8, 879.4] median=886.5 max=985.7
+         boot_bytecode: ms=[722.0, 726.0, 709.8, 742.4, 716.7] median=722.0 max=742.4
+  run 2  boot_source:   ms=[949.9, 882.8, 877.5, 862.8, 860.5] median=877.5 max=949.9
+         boot_bytecode: ms=[740.9, 733.3, 711.0, 726.1, 705.1] median=726.1 max=740.9
+  ```
+
+  Bytecode boot is about 1.9 times the 1b figure (375–385 ms), now about 2.4 times the 300 ms
+  guideline. Not investigated here (Task 18 only records it).
 
 ## Against the guideline (OD-18)
 

@@ -5,7 +5,8 @@
 // the `PidroidTest` lines from logcat.
 //
 // The tests run in order on one data directory (a fresh install): each depends on the ones
-// before it.
+// before it. The mock scripts a turn by marker (`MockServer`): `pidroid-tool-write`,
+// `pidroid-render-ui` and `pidroid-grep`; every other turn answers `Hello there.`.
 import 'dart:async';
 import 'dart:convert';
 
@@ -16,6 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:pidroid/composer.dart';
+import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/host.dart';
@@ -27,7 +29,10 @@ import 'package:pidroid/trusted/approval_card.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 6;
+const _expected = 10;
+
+/// Text of the surface `anthropic_render_ui.sse` draws (upstream e2e `login_form_action`).
+const _surfaceText = 'Sign in to your account';
 var _passed = 0;
 var _failed = 0;
 
@@ -142,6 +147,58 @@ void setText(WidgetTester tester, Finder field, String text) {
   tester.widget<EditableText>(editable.first).controller.text = text;
 }
 
+/// Pumps frames until [condition] holds, or fails after [timeout] naming [what].
+Future<void> waitUntil(
+  WidgetTester tester,
+  bool Function() condition,
+  String what, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final end = DateTime.now().add(timeout);
+  while (true) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (condition()) return;
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException('not within $timeout: $what');
+    }
+  }
+}
+
+/// Sends [text] from the composer.
+Future<void> send(WidgetTester tester, String text) async {
+  final composer = find.byType(Composer);
+  await waitFor(tester, composer, timeout: const Duration(seconds: 5));
+  setText(tester, composer, text);
+  await tap(tester, find.byTooltip('Send'));
+}
+
+/// Opens Settings → Instructions and waits until the stored text has loaded (Save enabled).
+Future<TextEditingController> openInstructions(
+  WidgetTester tester, {
+  bool fromSettings = false,
+}) async {
+  if (fromSettings) {
+    await tap(tester, find.text('Instructions'));
+    await tester.pump(const Duration(milliseconds: 400));
+  } else {
+    await openSettings(tester, 'Instructions');
+  }
+  final save = find.widgetWithText(FilledButton, 'Save');
+  await waitUntil(
+    tester,
+    () =>
+        save.evaluate().isNotEmpty &&
+        tester.widget<FilledButton>(save.first).onPressed != null,
+    'the instructions loaded',
+  );
+  final field = find.widgetWithText(TextField, 'Standing instructions');
+  return tester
+      .widget<EditableText>(
+        find.descendant(of: field, matching: find.byType(EditableText)),
+      )
+      .controller;
+}
+
 Future<void> back(WidgetTester tester) async {
   await tester.pageBack();
   await tester.pump(const Duration(milliseconds: 400));
@@ -216,7 +273,7 @@ void main() {
       ),
     );
     final writeRow = find.ancestor(
-      of: find.text('write'),
+      of: find.text('Write file'),
       matching: find.byType(ToolRow),
     );
     await waitFor(
@@ -264,5 +321,97 @@ void main() {
         .controller
         .text;
     if (text != '500') throw StateError('requests limit reads "$text"');
+  });
+
+  // Plan 1d Task 18: built-ins, conversations and actions.
+
+  pidroidTest('render_ui_inline_and_pin', (tester) async {
+    await startApp(tester);
+    await send(tester, 'pidroid-render-ui please');
+    await waitFor(tester, anyText(_surfaceText));
+    await tap(tester, find.text('Pin to Home'));
+    await waitFor(
+      tester,
+      find.text('Pinned to Home'),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(tester, find.text('Home'));
+    await waitFor(
+      tester,
+      anyText(_surfaceText),
+      timeout: const Duration(seconds: 5),
+    );
+  });
+
+  pidroidTest('home_action_starts_turn', (tester) async {
+    await startApp(tester);
+    // The fixture's button: `Button(Text("Sign In"), Event("sign_in", …))`.
+    await tap(tester, anyText('Sign In'));
+    await tap(tester, find.text('Chat'));
+    await waitFor(
+      tester,
+      anyText('Action: sign_in'),
+      timeout: const Duration(seconds: 10),
+    );
+  });
+
+  pidroidTest('new_conversation_isolated', (tester) async {
+    await startApp(tester);
+    await tap(tester, find.text('Chat'));
+    await tap(tester, find.byType(BackButton));
+    await tap(tester, find.text('New conversation'));
+    await send(tester, 'pidroid-grep please');
+    // The grep row's view summary (fs-search's `{args.pattern} in {args.path}`).
+    final grepRow = find.ancestor(
+      of: anyText('needle in /files'),
+      matching: find.byType(ToolRow),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: grepRow, matching: find.byTooltip('Done')),
+    );
+    await tap(tester, find.byType(BackButton));
+    final rows = find.descendant(
+      of: find.byType(ConversationListPage),
+      matching: find.byType(ListTile),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: rows, matching: anyText('pidroid-grep please')),
+      timeout: const Duration(seconds: 5),
+    );
+    final count = rows.evaluate().length;
+    if (count != 2) throw StateError('the list has $count rows, not 2');
+    final first = find.descendant(
+      of: rows,
+      matching: anyText('pidroid-tool-write please'),
+    );
+    await tap(tester, first);
+    await waitFor(
+      tester,
+      anyText(_surfaceText),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitFor(
+      tester,
+      anyText('Action: sign_in'),
+      timeout: const Duration(seconds: 5),
+    );
+    if (anyText('needle in /files').evaluate().isNotEmpty) {
+      throw StateError('the first conversation shows the grep row');
+    }
+  });
+
+  pidroidTest('instructions_saved', (tester) async {
+    await startApp(tester);
+    final text = await openInstructions(tester);
+    text.text = 'Be brief.';
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(tester, find.text('Instructions saved.'));
+    await back(tester);
+    final again = await openInstructions(tester, fromSettings: true);
+    if (again.text != 'Be brief.') {
+      throw StateError('the instructions read "${again.text}"');
+    }
   });
 }

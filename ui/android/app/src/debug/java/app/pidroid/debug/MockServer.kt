@@ -11,21 +11,29 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import org.json.JSONException
+import org.json.JSONObject
 
 /**
  * Debug build only. Minimal HTTP/1.1 server on 127.0.0.1:[PORT] standing in for the Anthropic
  * API: every request gets [sse] as a chunked `text/event-stream`, one SSE event per chunk,
  * flushed per event, with no sleeps. Connections are kept alive (the Rust client pools them).
  *
- * Scripted tool write: a request whose body contains [TOOL_WRITE_MARKER] and no `tool_result`
- * gets [toolWriteSse] instead (the model asks to write `/files/notes.md`); the request after
- * the tool ran carries its `tool_result` and gets [sse] again.
+ * Scripted turns ([scripts], marker to SSE): a request whose last message is a user message
+ * containing a marker, with no `tool_result`, gets that marker's script instead: the tool write
+ * ([TOOL_WRITE_MARKER], `anthropic_tool_write.sse`: the model asks to write `/files/notes.md`),
+ * `render_ui` ([RENDER_UI_MARKER], `anthropic_render_ui.sse`) or `grep` ([GREP_MARKER],
+ * `anthropic_tool_grep.sse`). The request after the tool ran ends with its `tool_result` and
+ * gets [sse] again. Only the last message counts, so a later turn of a conversation whose
+ * history holds an earlier marker and `tool_result` can be scripted too. Each scripted reply
+ * gets its own call id (`toolu_s<n>`).
  *
  * Stall mode ([stallArmed]): the first request whose body contains [STALL_MARKER] stops for
  * [STALL_MS] after its first text delta, so the runtime can be poisoned mid-stream.
  */
-class MockServer(sse: String, toolWriteSse: String) : AutoCloseable {
+class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCloseable {
     companion object {
         /** A fixed port, so the origin is the same in every process. */
         const val PORT = 18080
@@ -34,13 +42,27 @@ class MockServer(sse: String, toolWriteSse: String) : AutoCloseable {
         const val STALL_MS = 10_000L
         /** Text a test sends to get the scripted tool write (see the class doc). */
         const val TOOL_WRITE_MARKER = "pidroid-tool-write"
+        /** Text a test sends to get the scripted `render_ui` call. */
+        const val RENDER_UI_MARKER = "pidroid-render-ui"
+        /** Text a test sends to get the scripted `grep` call. */
+        const val GREP_MARKER = "pidroid-grep"
 
         private fun events(sse: String): List<ByteArray> =
             sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
+
+        /** The content of the request's last message, as JSON text, when it is a user message. */
+        private fun lastUserContent(body: String): String? = try {
+            val messages = JSONObject(body).optJSONArray("messages")
+            val last = messages?.optJSONObject(messages.length() - 1)
+            if (last?.optString("role") == "user") last.opt("content")?.toString() else null
+        } catch (e: JSONException) {
+            null
+        }
     }
 
     private val events: List<ByteArray> = events(sse)
-    private val toolWrite: List<ByteArray> = events(toolWriteSse)
+    /** Numbers each scripted reply's tool call id (see [serve]). */
+    private val calls = AtomicInteger()
     private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
 
     val origin: String get() = "http://127.0.0.1:${server.localPort}"
@@ -90,7 +112,12 @@ class MockServer(sse: String, toolWriteSse: String) : AutoCloseable {
                         out.flush()
                         continue
                     }
-                    val script = if (body.contains(TOOL_WRITE_MARKER) && !body.contains("tool_result")) toolWrite else events
+                    val last = lastUserContent(body)?.takeUnless { it.contains("tool_result") }
+                    // The fixtures all name their call `toolu_1`; a real call id is unique, and the feed
+                    // keys tool rows by it, so each scripted reply gets its own.
+                    val script = scripts.entries.firstOrNull { last?.contains(it.key) == true }
+                        ?.let { events(it.value.replace("\"toolu_1\"", "\"toolu_s${calls.incrementAndGet()}\"")) }
+                        ?: events
                     val stall = body.contains(STALL_MARKER) && stallArmed.compareAndSet(true, false)
                     out.write(
                         ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +

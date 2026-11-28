@@ -327,6 +327,47 @@ adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests:
     surface's TextField, chat text) offers the system toolbar's Share and process-text
     actions, which hand the text to another app. Note it; it is accepted for 1c.
 
+### Owner's Pixel checklist, built-ins (plan 1d)
+
+The emulator covers what Self-tests lists (`all` and `ui`). Share-in (sharing into PiDroid from
+another app) is deferred to after v1 by the owner, so nothing here tests it. On the device
+build unless it says otherwise:
+
+28. **`share` from a turn:** ask for a file or text to be shared (a real-key turn, or the debug
+    build's device suite). With the app in front, **Allow** on the approval card opens the system
+    chooser at once. With the device locked, answer the approval from its lock-screen
+    notification: no chooser starts in the background; one notification (channel
+    `agent_messages`) is posted instead, and tapping it after unlocking opens the chooser.
+29. **Agent notifications:** a turn that calls `notify` posts on `agent_messages` with the
+    sub-text `From the agent`; tapping it opens Chat on that conversation (also from a cold start
+    and with another conversation open).
+30. **Approval summary after a swipe:** with more than five approvals pending, swipe away the
+    "N more approvals waiting" notification; when it is posted again it makes no sound or
+    vibration (the `notify` suite checks the flag; this checks what the device does).
+31. **Composer across Settings:** type text in the composer, open Settings (the composer
+    hides), go back to Chat: the text is still there.
+32. **RTL:** with the system language Arabic or Hebrew (Settings → System → Languages), check
+    the trusted chrome is mirrored and readable: the trusted frame (accent border, lock badge,
+    "PiDroid asks"), the Inbox, an approval card (`pidroid-tool-write please` on the debug
+    build) and a link card (a surface `openUrl`, or `open_url` from a real-key turn: the exact
+    URI shows left to right in full). App text stays English.
+33. **Attachments and HEIC:** attach a 12 MP camera photo (JPEG) from the composer; a real-key
+    turn describes it. Then attach a HEIC photo (the camera's HEIC setting, or any `.heic`
+    file): it is refused, not converted (the isolated converter has no HEIF decoder; owner
+    decision pending); record exactly what the chip and the turn show, and that nothing
+    crashes.
+34. **Measurements (record in `docs/perf/`):**
+    - **JS boot:** repeat item 10 on this build (the 1d runtime bundle is about 3.7 MB; the run.cloud
+      emulator's numbers are in plan 1d-R9).
+    - **Converter, HTML:** on the debug build, `adb shell am start -a
+      android.intent.action.VIEW -d pidroid-debug://selftest/html` and `adb logcat -s PidroidTest
+      PidroidConvert`: `html_latency_and_size` gives cold and warm times for the 8 KiB page and
+      the 1 MiB and 4 MiB articles, and each `op` line the isolated process's peak RSS (`VmHWM`).
+    - **Converter, photos:** the same with `selftest/images`: `image_50mp_latency` gives cold and
+      warm times for a 50 MP JPEG. For a real 12 MP photo, attach one on the device build (item
+      33) and read its `PidroidConvert` `op` line (time and `VmHWM`), cold (first after a start)
+      and warm.
+
 ## Attachments
 
 The composer's attach button opens the photo picker (`PickMultipleVisualMedia`, up to 8) or the
@@ -462,11 +503,19 @@ test driver: `IntegrationTestWidgetsFlutterBinding` runs the tests at launch. In
 `set_key_boots` (Settings → Provider key `test-key`; Diagnostics shows `running` within 20 s),
 `home_shows_pinned_surface` (`RustGateway().pinSurface` of the fixture; Home shows it within
 2 s), `approval_inline_allow_once` (`pidroid-tool-write please` from the composer; Chat shows an
-`ApprovalCard` for `/files/notes.md`; **Allow**; the `write` row turns done and `Hello there.`
+`ApprovalCard` for `/files/notes.md`; **Allow**; the `write` row (its view, `Write file`) turns done and `Hello there.`
 appears), `inbox_empty_after_answer` (`Nothing needs you.`), `activity_lists_answer` (Settings →
-Activity lists `ApprovalAnswered`) and `budget_roundtrip` (request limit `500` survives
-reopening Budgets). Text is set through each field's controller: the binding registers no
-test text input.
+Activity lists `ApprovalAnswered`), `budget_roundtrip` (request limit `500` survives
+reopening Budgets), then (plan 1d) `render_ui_inline_and_pin` (`pidroid-render-ui please`; Chat
+shows the surface of `anthropic_render_ui.sse`, upstream's `login_form_action`, within 20 s;
+**Pin to Home**; Home shows it), `home_action_starts_turn` (its **Sign In** button on Home; Chat
+shows `Action: sign_in` within 10 s), `new_conversation_isolated` (from the list, **New
+conversation**, `pidroid-grep please`: the `grep` row shows `needle in /files` and turns done;
+the list has two rows; the first conversation still shows its own entries and no `grep` row) and
+`instructions_saved` (Settings → Instructions `Be brief.` survives reopening). The mock scripts a
+turn whose last message is a user message holding `pidroid-tool-write`, `pidroid-render-ui` or
+`pidroid-grep` (and no `tool_result`) with that tool call (`MockServer`). Text is set through
+each field's controller: the binding registers no test text input.
 
 Suite `perf` (a measurement, not part of `all`): `boot_source` and `boot_bytecode` call the debug
 op `bootTimes {n: 5, source}`, which boots 5 fresh agents, each in its own

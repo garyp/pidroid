@@ -1424,6 +1424,7 @@ These are rulings made while writing this plan. Each says what it costs if wrong
 - **1d-R9 (`Intl`).** The en-US polyfill stays; FormatJS only on a concrete failure (owner, 2026-11-26). Task 5 records the audit counts here:
   - `npm run intl-audit` on `dist/agent.mjs` with the a2ui built-in installed (2026-11-27): every member 0 (no `Intl.*`, `toLocale*` or `localeCompare` call site outside the polyfill). The basic catalog's formatting functions (`formatNumber`, `formatCurrency`, `formatDate`, `pluralize`) run in the Flutter renderer, not in the runtime, and web_core's `basicCatalog` is not bundled (see 1d-R32). `cargo test -p pidroid-core --features test-hooks --test intl` passes; nothing was added to `intl-polyfill.ts`.
   - Bundle after Task 5: `dist/agent.mjs` 3,655,270 bytes (3,610,980 before: +44,290). Boot on the dev host (debug build, `agent_lifecycle` `boot_times_source_vs_bytecode`): median 1.31 s from bytecode, 1.55 s from source. This is a debug build on the dev host with no earlier baseline to compare; Task 18 records device numbers.
+  - Task 18 (2026-11-28), run.cloud emulator (API 36 x86_64), `scripts/emulator-selftest.sh perf` twice: `dist/agent.mjs` 3,719,985 bytes at 93f4e63; boot median 722.0 / 726.1 ms from bytecode, 886.5 / 877.5 ms from source (1b on the same emulator: 375–385 ms and 523–527 ms; `docs/perf/2026-11-26-phase1b-boot.md`). Pixel numbers: owner checklist item 34.
 - **1d-R11 (`DateTimeInput` picker; owner-accepted).** The upstream picker dialogs show no agent text, only agent-chosen dates and a range; they cover the whole screen while open. *Cost: a surface can open a full-screen Material picker over trusted chrome; the user closes it.*
 - **1d-R12 (opening URLs, G2; owner 2026-11-27).** `device:intents.open` covers both the `open_url` tool and surface `openUrl`.
   - Every URI scheme is allowed, and every open is approved on a card showing the exact URI.
@@ -1502,6 +1503,11 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - The example round trip compares against each example flattened as upstream's own specification round trip does (one `createSurface` with the components reachable from `root` and the final data model; `python/a2ui_agent/tests/test_specification_roundtrip.py`): the Express compiler emits that inline form, never the split `createSurface`/`updateComponents`/`updateDataModel` messages, so the raw messages cannot round-trip exactly. All 43 deep-equal.
   - Upstream's `parseResponse` recovers a missing closing tag at the end of the answer and a missing opening tag (text before the block included); that recovery is accepted, since the recovered block is checked like any other (`a2ui.test.mjs` `unclosed_block`). `render_ui` refuses a `ui` over 256 KiB before parsing, and cuts an error text to its first 2 KiB plus ` […]`, since upstream errors can quote the input.
   - *Cost: one more file; the runtime reads the catalog through its document, which the Flutter test already pins.*
+- **1d-R33 (Task 18 emulator UI test; 2026-11-28).**
+  - `home_action_starts_turn` expects `Action: sign_in`, not `Action: save`: the brief's fixture, `anthropic_render_ui.sse`, is upstream's `login_form_action`, whose button sends `sign_in`, and the Rust and JS tests pin it.
+  - The mock scripts a turn when the request's *last* message is a user message holding the marker and no `tool_result` (Durable continues a thread, so a later request carries only its new message), and gives each scripted reply its own call id (`toolu_s<n>`): the fixtures all say `toolu_1`, and a second `toolu_1` in one conversation does not show as its own row.
+  - Share-in is deferred to after v1 (owner): the brief's share-in checklist line is dropped; the Pixel checklist has a composer-attachment line instead, with the HEIC check.
+  - *Cost: none.*
 
 ## Owner questions
 

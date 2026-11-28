@@ -1504,7 +1504,7 @@ object SelfTest {
      */
     private fun imageTimeoutKills(ctx: Ctx) {
         val pid = Process.myPid()
-        val params = longArrayOf(2000, 2000, 4_718_592, 200)
+        val params = longArrayOf(2000, 2000, 4_718_592, 200, 0) // limits, timeout, no forced re-encode
         val t0 = SystemClock.uptimeMillis()
         val r = ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(8000, 6250), 4 shl 20, 200)
         val ms = SystemClock.uptimeMillis() - t0

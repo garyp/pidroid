@@ -171,6 +171,8 @@ val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
         repoRoot.resolve("runtime-js/dist/conformance.mjs"),
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_hello.sse"),
         repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_write.sse"),
+        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_render_ui.sse"),
+        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_grep.sse"),
     )
     // The Rust build's script writes the bundle (npm run build:conformance).
     dependsOn(buildRustDebug)
