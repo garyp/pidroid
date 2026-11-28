@@ -1,0 +1,64 @@
+# Plan 1d — rulings and owner decisions made during execution
+
+Every decision recorded in the plan 1d execution ledger, in order. Owner decisions start with "Owner". Rulings were made by Claude on the owner's behalf; each says what it costs if wrong where recorded. Phase 2 entry conditions are listed where they arose.
+
+- Owner 2026-11-27: plan approved, subagent-driven execution.
+- Owner 2026-11-27: agent docs adapted from pi-coding-agent (upstream style/organization); A2UI prompt generated from the SDK. Rulings: Direct JSON generator; prune Image/Video/AudioPlayer/DateTimeInput + openUrl; keep Modal with inline note; extensions.md rewritten for pi-durable keeping upstream structure; drop TUI/terminal docs.
+- Owner 2026-11-27: A2UI instructions on demand as a skill, Express format, split into smaller pieces if possible, include SDK overall guidance; fs:/docs:read allowed by default approved. Asked why media/date picker/openUrl were removed. Ruling: web-fetch HTML→text uses a widely used package (CLAUDE.md).
+- Owner 2026-11-27: general read-only bundled resources mount (incl. Pi Durable source for writing extensions) instead of /docs. Ruling: /resources with docs/, examples/, skills/a2ui/, src/<pkg>/ (dist .js + .d.ts + README/LICENSE, chord src; no .map), generated at build time from pinned node_modules; fs:/resources:read default allow.
+- Owner 2026-11-27: re-add Image/Video/AudioPlayer (VFS + Rust egress sources), DateTimeInput upstream incl. its pop-up (constrained component; owner accepts), openUrl via approval. Later discussion: Flutter media opening direct links for efficiency.
+- Preflight: preflight.md — F1–F18, O1–O5. Rulings (applied to plan before Task 1):
+- Ruling G1: accept every suggested ruling in preflight.md (F1 instructions stored outside VFS, runtime read-only; F2 share-in only content:// from other apps' providers; F6 jsonschema =0.61.2 default-features=false, flate2 =1.1.11; F9 chat:<id> route allowed with a strict id pattern, Routes + tests updated; ordering fixes; Task 10 covers per-conversation Load earlier/transcript and park detection; F4 device card fields filtered/capped like other card text; F15 html-to-text and grep bounded (input size caps, regex engine/timeouts) so they can't trip the CPU limit in a loop; F7 staged video checked by content sniffing/container, never a manifest/playlist; androidx.core and video_player pins fixed).
+- Ruling G2 (F16): open-link uses the spec's capability `device:intents.open` with the URL as target (one approval path, ask by default, Once/1h/Always per origin), not a new `link:` capability — spec is binding — cost: none (owner asked for approval-gated links, name follows spec).
+- Ruling G3 (simplify): drop the empty pruned.json/CORE_PATCHES mechanism; picomatch 4.0.7 for globs if it bundles Node-free; build the resources tar in build.rs with tar + flate2.
+- 1d T1 review: Approved; follow-up sent (park details, identity check, quota test). Ruling: namespace↔extension binding JS-only accepted for 1d (all built-ins trusted); Phase 2 entry condition: Rust binds extension identity (db namespace + audit ext) before untrusted extension JS.
+- 1d T2 review: Approved. Ruling: maxTokens in model_check is advisory (JS can bypass); the Rust ModelBudget (requests + request/response bytes) is the hard limit — record in plan Global Constraints at final; Settings budget shows Rust budget status (not Durable usage) — already the case in 1c. debugModelComplete exported like other debug* JS exports; reachable from Rust only via test-hooks debug_call — accepted. Other minors accepted.
+- Owner 2026-11-27: (2) remove pidroid:model — built-ins use Durable's api.models; (3) conversation list in Durable documents (session scope). (1) pidroid:db: owner leans YAGNI; spec names no Phase 2 extension that needs it → remove pidroid:db (and the db:<ns> capability, ext/ storage path) now; re-add when a concrete extension needs SQL. Also (owner-approved earlier proposal): remove the Rust jsonschema catalog check; a2ui built-in validates with @a2ui/agent validatePayload; keep Flutter strict validation and Rust size/depth limits.
+- Owner 2026-11-27: stop reinventing — cross-check every assumption against upstream docs/code; before each feature integrating Pi Durable/A2UI/Flutter/Android, check upstream best practices/examples. Recorded in CLAUDE.md. Task 4 on hold until the upstream cross-check of plan 1d (and existing integration code) is done.
+- Owner 2026-11-27: ship all upstream Pi Durable examples as-is with one sentence about Node APIs; openUrl allows all link schemes behind the device:intents.open approval (ACTION_VIEW only).
+- Task U: DONE_WITH_CONCERNS 0cf6db5..3b7a93e; ui 6/6; all 19/20 twice (notify assert fixed; heartbeat window too tight). Ruling: widen heartbeat window 55–61 s, rerun all; upstream Modal rejected (PopScope changes trusted route, screen reader dialog) — keep ours; wasForceStopped Stop semantics → Pixel checklist; frb handler re-check on upgrade.
+- Ruling: ui/api run() panic → PanicException not UiError — defer to final fix wave (map catch_unwind → UiError("failed")) — only shows on an existing core bug.
+- Ruling: androidx.core not strictly pinned — leave as is — lockfile/resolution shows 1.19.1; cost: silent bump later.
+- Ruling: UserStop pid-only match over newest 5 — accept — pid reuse within 5 starts is negligible; pause clears on next open.
+- Ruling: third-party capability declaration = package.json `pidroid.capabilities` per tool with {args.<key>} placeholders, as Task 4 documented — consistent with spec §7.3 step 1 and §8 "pidroid" key; exact shape is provisional — Phase 2 loader must implement it or update extensions.md + example. Cost if wrong: doc edit. Mention to owner.
+- Ruling: Task 9 must declare pidroid:device in modules.d.ts and delete runtime-js/test/fixtures/pidroid-device.d.ts.
+- Ruling: stamp dirent in tmp not dir-synced — accept — a missing stamp only causes a reinstall next start.
+- Ruling: compileUi in compile.ts with catalog from dist JSON via InMemoryCatalogProvider — web_core Lit renderers can't run in QuickJS; SDK-documented path.
+- Ruling: cross-turn e2e fixtures assert "Surface not found" (self-contained render_ui, 1d-R2) and example round-trip uses merged form as upstream does — accept.
+- Ruling: update_surface_data without conversationId until Task 16 — accept; Task 16 must scope it.
+- Ruling: M4 instructions save without data-dir lock during restore — accept — restore runs from a separate page/process; worst case the swap rolls back. BadHandle for unreadable file — accept, model never sees it.
+- Ruling: grep matching moves to a Rust host call using the regex crate (linear time; ripgrep's engine, so closer to upstream rg syntax); keep replay safe — removes the hazard rather than limiting it; cost: one more host call.
+- Ruling: anyMatchAfter keeps upstream semantics (may scan rest of tree) — accept.
+- Ruling: globs matched in Rust via globset (already in build via ignore), picomatch removed — same reason as grep regex move.
+- Ruling: /shared fallback validates glob after walk (bad glob on empty dir → 'No files found') — defer to final fix wave (validate before walking) — cosmetic.
+- Ruling: replace html-to-text (plan pick) with Rust html2text on spawn_blocking, ideally straight from the egress body — removes CPU/heap trip class, piece seams and +317 KB; widely used crate per CLAUDE.md. Cost if wrong: output formatting differs from html-to-text.
+- Ruling: pidroidCall fetch key accepted (leases already bound only by task id; JS not a boundary per O9); Phase 2 entry condition: strip it once untrusted extensions exist.
+- Ruling: bound the tokenizer itself — feed in ~4 KiB chunks with a 1.5 s per-conversion deadline and a cut note; limit_tags stays as first defence. Cost: pathological pages give device-speed-dependent partial text.
+- Owner (2026-11-27): HTML→text in a separate killable process with plain html2text; Android memory cap = (a) rely on LMK + isolation; no 512 KiB HTML cap — convert up to fetch maxBytes (1 MiB default, 4 MiB max), measure first.
+- Owner: keep HTML conversion up to the fetched maxBytes (1 MiB default, 4 MiB on request) — no extra cap.
+- Ruling: desktop RLIMIT_AS 512 MiB (128 MB crashes real 4 MiB pages); child bin in pidroid-core for CARGO_BIN_EXE; no desktop concurrency cap (dev/test only) — accept.
+- Ruling: N2 queued-call timeout reported as 'too complex' — defer to final fix wave (distinct message).
+- Ruling: #4 F10 literal-prefix only — accept for v1 (sub-text, channel, no actions, tap only selects a conversation).
+- Phase 2 entry condition: grant_from_notice mints Target::Any (1c-R13) — a device:share notice outside a call would grant all shares; fix before untrusted extensions.
+- Ruling: ResumedActivity duplicate share on >2 s main-thread stall + stacked KDoc — defer to final fix wave (AtomicBoolean cancel).
+- Ruling: titles today are the user's own first line, Rust-enforced card-safe/single-line/200 B — adequate for Task 10; Task 17 must render titles as agent text, and model-written titles (1d-R4 follow-up) need F10 prefix + combining-mark limits first.
+- Ruling: #6 debug* exports in device bundle — accept (unreachable without test-hooks Rust; existing pattern).
+- Owner (2026-11-28): option A — all untrusted image decoding in the isolated process (extend Task 8b pattern); HEIC refused if it can't decode isolated.
+- Owner (2026-11-28): defer share-in until after v1 (remove it; keep attach button); drop Task 11b minors (staging caps, requireContentUriPermissionFromCaller, resubmit caching, animated re-encode, tool-result image cap) — over-engineering. Sent to Task 11b implementer.
+- Ruling: Minor 5 (HTML behind 10 s image on shared convert lock → misleading 'too complex') — final fix wave, with Task 8 N2.
+- Ruling: attachmentKey recorded-line check redundant but harmless — keep; nonce non-crypto — fine (collision avoidance only).
+- Ruling: render_ui leniency → covered by Task 16 forwarding renderer errors to the model; no custom checker. M-4 repeated JSON work per build — accept for 1d.
+- Ruling (Task 15): surface images go through the isolated converter (decode + re-encode, bounded) before Flutter's Image widget — consistent with owner choice A; video/audio via platform playback (decode in Android media processes), implementer to report where demux/decode runs. Cost if wrong: extra converter call per image.
+- Ruling: device:intents.open and device:share are never granted from a notice (no notice, no grant button) — one-tap Any grant would bypass the card. Cost: links/shares refused outside tool calls stay refused (agent sees CapabilityRequired).
+- Phase 2 entry condition: fs notice grants are mount-wide Target::Any (e.g. /shared from a surface Image) — narrow before untrusted extensions.
+- Ruling: remove the 2 s repeat filter (owner over-engineering flag; error cap + dedupe suffice); action bubbles get an 'Action' marker.
+- Ruling: M4 (errors pass when nothing shown yet, Dart blocks) — accept.
+- Ruling: dedupe errors per render (surfaceKey + render_ui call id from Dart); stale/non-newest renders never report; redraws report again under the 2-in-a-row cap. Fix round 2 sent.
+- Ruling (interface): UiRendererMessage has render_call_id; runtime submitUiMessage takes a 5th arg (renderCallId) — Task 17 builds on this shape. Edge: newest render outside 100-entry window → first error dropped as stale — accept.
+- Ruling: Task 12's no-raw-provider-text rule overrides the brief's 'The turn failed: <error>' — fixed text; thrown errors mapped like retryFailure. Composer hidden on the list. Fix round sent.
+- Ruling: M2 (HEIC named .jpg gets no chip warning; Rust refuses) and M3 (no UI image-budget note) — accept.
+- Ruling: final fix wave takes the triage's leave-items that are cheap (N2 distinct busy message, ui/api panic→UiError, /shared glob pre-check) — wave is open, each is a few lines.
+- Owner (2026-11-28): HEIC/AVIF — try picker/MediaStore JPEG copy first; then a process config that can reach media services; then software decoder if easy; else punt. Spike dispatched (scratchpad/heicspike, no repo edits).
+- Owner (2026-11-28): don't file the A2UI upstream issues (web_core DataBindingSchema leniency; media-source hook) — list them in the PR notes.
+- Owner (2026-11-28): approved last batch — HEIC/AVIF via MediaMetadataRetriever (app process; decode in media processes), probe MMR for JPEG/PNG/WebP/GIF (report only), MAX_UI_INPUT 32 KiB, renderer-error dedupe by render entry id, doc comment. Dispatched (base a4a68d0, final-batch-brief.md).
+- Ruling: keep mmrprobe suite (debug-only, findings recorded).
