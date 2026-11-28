@@ -48,6 +48,7 @@ Future<void> pumpInline(
               surfaceId: surfaceOf(messages),
               messages: messages,
               conversationId: '1',
+              renderCallId: 'toolu_1',
               gateway: gateway,
             ),
           ),
@@ -244,6 +245,8 @@ void main() {
     expect(inline.uiMessages, hasLength(1));
     final m = inline.uiMessages.single;
     expect((m.surfaceKey, m.conversationId), ('missing', '1'));
+    // The render that drew it, so the runtime reports each render once.
+    expect(m.renderCallId, 'toolu_1');
     final json = jsonDecode(m.messageJson) as Map<String, Object?>;
     expect((json['error']! as Map)['code'], 'INTEGRITY_ERROR');
   });

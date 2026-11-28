@@ -1983,10 +1983,12 @@ impl SseDecode for crate::ui::api::types::UiRendererMessage {
         let mut var_surfaceKey = <String>::sse_decode(deserializer);
         let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
         let mut var_messageJson = <String>::sse_decode(deserializer);
+        let mut var_renderCallId = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiRendererMessage {
             surface_key: var_surfaceKey,
             conversation_id: var_conversationId,
             message_json: var_messageJson,
+            render_call_id: var_renderCallId,
         };
     }
 }
@@ -2606,6 +2608,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiRendererMessage 
             self.surface_key.into_into_dart().into_dart(),
             self.conversation_id.into_into_dart().into_dart(),
             self.message_json.into_into_dart().into_dart(),
+            self.render_call_id.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3309,6 +3312,7 @@ impl SseEncode for crate::ui::api::types::UiRendererMessage {
         <String>::sse_encode(self.surface_key, serializer);
         <Option<String>>::sse_encode(self.conversation_id, serializer);
         <String>::sse_encode(self.message_json, serializer);
+        <Option<String>>::sse_encode(self.render_call_id, serializer);
     }
 }
 

@@ -290,6 +290,7 @@ class _Surfaces extends StatelessWidget {
             InlineSurface(
               key: ValueKey(id),
               surfaceId: id,
+              renderCallId: callId,
               messages: call.messages,
               conversationId: conversationId,
               gateway: gateway,

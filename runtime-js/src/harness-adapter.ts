@@ -33,7 +33,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { A2ui, errorTurnAllowed, uiTurn } from "./builtins/a2ui/index.ts";
+import { A2ui, errorTurnAllowed, latestRenderOf, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
@@ -414,13 +414,17 @@ export async function submit(
 /** The entry kinds of user-side inputs: the user's own, and a surface's action and error turns. */
 const USER_SIDE = new Set<string>([UserEntry.kind, USER_INPUT_KIND, UI_ACTION_KIND, UI_ERROR_KIND]);
 /** How many of a conversation's newest entries the error-turn check reads. */
-const ERROR_CHECK_ENTRIES = 50;
+const ERROR_CHECK_ENTRIES = 100;
 
 /**
- * `conversation`'s user-side inputs among its newest `ERROR_CHECK_ENTRIES` entries, oldest first, then those still
- * queued in `pi.inbox` (a surface's errors arrive while the run that drew it goes on).
+ * What the error-turn check reads of `conversation`: its user-side inputs among its newest `ERROR_CHECK_ENTRIES`
+ * entries, oldest first, then those still queued in `pi.inbox` (a surface's errors arrive while the run that drew it
+ * goes on); and the newest `render_ui` call among those entries that drew `surfaceKey`.
  */
-async function userSideInputs(conversation: Conversation): Promise<UserSideInput[]> {
+async function errorContext(
+  conversation: Conversation,
+  surfaceKey: string,
+): Promise<{ inputs: UserSideInput[]; latestRender: string | undefined }> {
   const { harness } = booted();
   const page = await conversation.entries({ order: "descending" }, ERROR_CHECK_ENTRIES, undefined, BACKGROUND_CONTEXT);
   const placed = page.items.filter(e => USER_SIDE.has(e.kind)).map(e => ({ kind: e.kind, data: e.data })).reverse();
@@ -428,7 +432,7 @@ async function userSideInputs(conversation: Conversation): Promise<UserSideInput
   const queued = (inbox?.items ?? []).flatMap(it =>
     it.mode === "write" ? [] : [{ kind: it.entry?.kind ?? UserEntry.kind, data: it.entry?.data }],
   );
-  return [...placed, ...queued];
+  return { inputs: [...placed, ...queued], latestRender: latestRenderOf(page.items, surfaceKey) };
 }
 
 /** Admissions of surface messages, one at a time, so each error-turn check sees the inputs admitted before it. */
@@ -436,25 +440,28 @@ let uiAdmissions: Promise<unknown> = Promise.resolve();
 
 /**
  * Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`, checked by Rust) from surface
- * `surfaceKey` to listed conversation `conversationId` (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
+ * `surfaceKey` (an error: as `render_ui` call `renderCallId` drew it) to listed conversation `conversationId`
+ * (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
  * as data), queued as a follow-up while a run works (pi-durable README "Busy Conversations"), idempotent per
  * `requestId`; waits like `submit`. `dropped`: no turn, for a message the processor refuses or answers itself, and
- * for an error `errorTurnAllowed` refuses (past the cap, or one already reported).
+ * for an error `errorTurnAllowed` refuses (a stale render, one already reported, past the cap).
  */
 export async function submitUiMessage(
   conversationId: string | null,
   surfaceKey: string,
   message: unknown,
   requestId: string,
+  renderCallId?: string | null,
 ): Promise<SubmitOutcome | Dropped> {
   const { harness } = booted();
   if (typeof surfaceKey !== "string" || typeof requestId !== "string") throw new Error("invalid: bad arguments");
   const conversation = await conversationFor(conversationId ?? undefined);
-  const turn = await uiTurn(surfaceKey, message);
+  const turn = await uiTurn(surfaceKey, message, typeof renderCallId === "string" ? renderCallId : "");
   if (turn === undefined) return { status: "dropped" };
   const admit = async (): Promise<Submission | undefined> => {
-    if (turn.entry.kind === UI_ERROR_KIND && !errorTurnAllowed(await userSideInputs(conversation), turn.entry.data)) {
-      return undefined;
+    if (turn.entry.kind === UI_ERROR_KIND) {
+      const { inputs, latestRender } = await errorContext(conversation, surfaceKey);
+      if (!errorTurnAllowed(inputs, latestRender, turn.entry.data)) return undefined;
     }
     const id = await harness.commit(async tx => {
       const shown = turn.entry.kind === UI_ACTION_KIND ? (turn.entry.data.userMessage ?? `Action: ${turn.entry.data.name}`) : "";

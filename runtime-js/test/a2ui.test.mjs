@@ -23,7 +23,7 @@ const m = await (async () => {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { errorTurnAllowed, uiTurn } from "./src/builtins/a2ui/index.ts";',
+        'export { errorTurnAllowed, latestRenderOf, uiTurn } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -354,8 +354,11 @@ test("ui_action_turn_framed", async () => {
 
 test("ui_error_turn_framed", async () => {
   const error = { version: "1.0", error: { code: "VALIDATION_FAILED", surfaceId: "form", path: "/components/0", message: "bad" } };
-  const turn = await m.uiTurn("form", error);
-  assert.deepEqual(turn.entry, { kind: "pidroid.ui-error", data: { surfaceKey: "form", code: "VALIDATION_FAILED" } });
+  const turn = await m.uiTurn("form", error, "toolu_1");
+  assert.deepEqual(turn.entry, {
+    kind: "pidroid.ui-error",
+    data: { surfaceKey: "form", code: "VALIDATION_FAILED", renderCallId: "toolu_1" },
+  });
   assert.deepEqual(inside("ui_error", turn.content), { a2ui: { messages: [error] } });
 });
 
@@ -374,21 +377,35 @@ test("agent_function_call_is_not_a_turn", async () => {
   );
 });
 
+const errFrom = (surfaceKey, renderCallId) => ({ kind: "pidroid.ui-error", data: { surfaceKey, code: "VALIDATION_FAILED", renderCallId } });
+
 test("error_turns_capped", () => {
   const user = { kind: "pi.user" };
-  const err = (surfaceKey, code = "VALIDATION_FAILED") => ({ kind: "pidroid.ui-error", data: { surfaceKey, code } });
-  const next = { surfaceKey: "c", code: "VALIDATION_FAILED" };
-  assert.equal(m.errorTurnAllowed([], next), true);
-  assert.equal(m.errorTurnAllowed([user, err("a")], next), true);
-  assert.equal(m.errorTurnAllowed([user, err("a"), err("b")], next), false);
-  assert.equal(m.errorTurnAllowed([err("a"), err("b"), { kind: "pidroid.ui-action" }], next), true);
+  const next = { surfaceKey: "form", renderCallId: "r3" };
+  assert.equal(m.errorTurnAllowed([], "r3", next), true);
+  assert.equal(m.errorTurnAllowed([user, errFrom("form", "r1")], "r3", next), true);
+  assert.equal(m.errorTurnAllowed([user, errFrom("form", "r1"), errFrom("form", "r2")], "r3", next), false);
+  assert.equal(m.errorTurnAllowed([errFrom("form", "r1"), errFrom("form", "r2"), { kind: "pidroid.ui-action" }], "r3", next), true);
 });
 
-/** Upstream's `_reported`: the same surface and code already reported is not reported again, a user turn between. */
-test("error_reported_once", () => {
-  const next = { surfaceKey: "form", code: "VALIDATION_FAILED" };
-  const reported = { kind: "pidroid.ui-error", data: { ...next } };
-  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], next), false);
-  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], { ...next, code: "INTEGRITY_ERROR" }), true);
-  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], { ...next, surfaceKey: "other" }), true);
+/** Each render reports once (upstream's `_reported`); a redraw may report again; a stale render never. */
+test("error_reported_once_per_render", () => {
+  const inputs = [errFrom("form", "r1"), { kind: "pi.user" }];
+  assert.equal(m.errorTurnAllowed(inputs, "r1", { surfaceKey: "form", renderCallId: "r1" }), false);
+  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderCallId: "r2" }), true);
+  assert.equal(m.errorTurnAllowed(inputs, "r2", { surfaceKey: "form", renderCallId: "r1" }), false, "stale render");
+  assert.equal(m.errorTurnAllowed([], undefined, { surfaceKey: "form", renderCallId: "r0" }), false, "render not read");
+});
+
+test("latest_render_of", () => {
+  const result = (id, toolCallId, surfaceIds, isError = false) => ({
+    id,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    model: [{ role: "toolResult", toolCallId, toolName: "render_ui", content: [], isError, details: { surfaceIds }, timestamp: 1 }],
+  });
+  const newestFirst = [result(3, "bad", ["form"], true), result(2, "r2", ["other"]), result(1, "r1", ["form"])];
+  assert.equal(m.latestRenderOf(newestFirst, "form"), "r1");
+  assert.equal(m.latestRenderOf(newestFirst, "other"), "r2");
+  assert.equal(m.latestRenderOf(newestFirst, "none"), undefined);
 });

@@ -49,6 +49,7 @@ Future<void> pumpInline(
                 surfaceId: surfaceOf(messages),
                 messages: messages,
                 conversationId: '1',
+                renderCallId: 'toolu_1',
                 gateway: FakeGateway(),
               ),
             ),

@@ -15,7 +15,7 @@
 import { RendererToAgentMessageProcessor } from "@a2ui/agent";
 import type { ActionMessage, ErrorMessage } from "@a2ui/agent";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { ToolExecutionResult } from "@earendil-works/pi-durable";
+import type { EntryRecord, ToolExecutionResult } from "@earendil-works/pi-durable";
 import { obj, str, unknown } from "@earendil-works/pi-schema";
 import { update } from "pidroid:surface";
 import { MAX_UI_JSON, UI_ACTION_KIND, UI_ERROR_KIND, utf8Length } from "../../ui-feed.ts";
@@ -82,7 +82,7 @@ export const MAX_ERROR_TURNS = 2;
 export type UiTurn = {
   content: string;
   entry: { kind: typeof UI_ACTION_KIND; data: { surfaceKey: string; name: string; userMessage?: string } }
-    | { kind: typeof UI_ERROR_KIND; data: { surfaceKey: string; code: string } };
+    | { kind: typeof UI_ERROR_KIND; data: { surfaceKey: string; code: string; renderCallId: string } };
 };
 
 /**
@@ -103,7 +103,7 @@ let catalog: ReturnType<typeof runtimeCatalog>["transformedCatalog"] | undefined
  * `rendererFunctionResponse` (PiDroid calls no renderer functions). One processor per message, as upstream's README
  * allows ("build one per agent, or one per request"): it keeps no state.
  */
-export async function uiTurn(surfaceKey: string, message: unknown): Promise<UiTurn | undefined> {
+export async function uiTurn(surfaceKey: string, message: unknown, renderCallId = ""): Promise<UiTurn | undefined> {
   catalog ??= runtimeCatalog().transformedCatalog;
   let turn: UiTurn | undefined;
   const processor = new RendererToAgentMessageProcessor({
@@ -119,7 +119,10 @@ export async function uiTurn(surfaceKey: string, message: unknown): Promise<UiTu
       };
     },
     onError: m => {
-      turn = { content: framed("ui_error", m), entry: { kind: UI_ERROR_KIND, data: { surfaceKey, code: m.error.code } } };
+      turn = {
+        content: framed("ui_error", m),
+        entry: { kind: UI_ERROR_KIND, data: { surfaceKey, code: m.error.code, renderCallId } },
+      };
     },
   });
   try {
@@ -134,20 +137,44 @@ export async function uiTurn(surfaceKey: string, message: unknown): Promise<UiTu
 export type UserSideInput = { kind: string; data?: unknown };
 
 /**
- * Whether error turn `error` may follow `inputs`: the conversation's newest user-side inputs, oldest first, queued ones
- * last. Not when the last `MAX_ERROR_TURNS` are all error turns (upstream `chat_session.dart` `maxErrorTurns`), so a
- * surface that keeps failing cannot keep the model busy (the user's next turn or action resets it); and not when one
- * of `inputs` already reports the same surface and code (upstream's `_reported`), so a broken surface mounted again
- * (the conversation reopened, the app restarted) does not report again.
+ * Whether error turn `error` (from surface `surfaceKey` as `render_ui` call `renderCallId` drew it) may follow
+ * `inputs`: the conversation's newest user-side inputs, oldest first, queued ones last. `latestRender` is the newest
+ * successful `render_ui` call that drew `surfaceKey` among the entries read (`undefined`: none there).
+ *
+ * - Only the newest render reports: an error from an older render, or one older than the entries read, is stale.
+ * - Each render reports once (upstream `chat_session.dart` `_reported`, cleared each turn: here, each redraw is a new
+ *   call): a surface mounted again (the conversation reopened, the app restarted) does not report again, and the
+ *   model's redraw, a new call, may.
+ * - Not when the last `MAX_ERROR_TURNS` inputs are all error turns (upstream `maxErrorTurns`), so a surface that keeps
+ *   failing cannot keep the model busy; the user's next turn or action resets it.
  */
-export function errorTurnAllowed(inputs: readonly UserSideInput[], error: { surfaceKey: string; code: string }): boolean {
+export function errorTurnAllowed(
+  inputs: readonly UserSideInput[],
+  latestRender: string | undefined,
+  error: { surfaceKey: string; renderCallId: string },
+): boolean {
+  if (latestRender === undefined || latestRender !== error.renderCallId) return false;
   const reported = inputs.some(it => {
-    const d = it.data as { surfaceKey?: unknown; code?: unknown } | null | undefined;
-    return it.kind === UI_ERROR_KIND && d?.surfaceKey === error.surfaceKey && d?.code === error.code;
+    const d = it.data as { surfaceKey?: unknown; renderCallId?: unknown } | null | undefined;
+    return it.kind === UI_ERROR_KIND && d?.surfaceKey === error.surfaceKey && d?.renderCallId === error.renderCallId;
   });
   if (reported) return false;
   const last = inputs.slice(-MAX_ERROR_TURNS);
   return last.length < MAX_ERROR_TURNS || last.some(it => it.kind !== UI_ERROR_KIND);
+}
+
+/**
+ * The call id of the newest successful `render_ui` result among `entries` (newest first) whose `surfaceIds` include
+ * `surfaceKey`, or `undefined`.
+ */
+export function latestRenderOf(entries: readonly EntryRecord[], surfaceKey: string): string | undefined {
+  for (const e of entries) {
+    const m = e.model?.[0];
+    if (e.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "render_ui" || m.isError) continue;
+    const ids = (m.details as { surfaceIds?: unknown } | undefined)?.surfaceIds;
+    if (Array.isArray(ids) && ids.includes(surfaceKey)) return m.toolCallId;
+  }
+  return undefined;
 }
 
 export const A2ui = defineExtension({ name: "a2ui", tools: [renderUi, updateSurfaceData] });

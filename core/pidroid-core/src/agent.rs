@@ -881,20 +881,23 @@ impl Agent {
     /// checked by [`crate::app::App::submit_ui_message`]) from surface `surface_key` to
     /// conversation `conversation` (default: root) as a turn, upstream's renderer→agent path
     /// framed as data (plan 1d Task 16), and waits like [`Agent::submit`].
+    /// An error names `render_call_id`, the `render_ui` call that drew the surface.
     /// [`SubmitOutcome::Dropped`]: the runtime made no turn of it (a message upstream's
-    /// processor refuses or answers itself, or an error past the error-turn cap).
+    /// processor refuses or answers itself; an error from a stale render, from a render that
+    /// already reported, or past the error-turn cap).
     pub async fn submit_ui_message(
         &self,
         conversation: Option<&str>,
         surface_key: &str,
         message: &Value,
         request_id: &str,
+        render_call_id: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
         let v = self
             .call(
                 "submitUiMessage",
-                json!([conversation, surface_key, message, request_id]),
+                json!([conversation, surface_key, message, request_id, render_call_id]),
             )
             .await?;
         match v["status"].as_str() {

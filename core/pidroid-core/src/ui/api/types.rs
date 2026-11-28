@@ -66,6 +66,9 @@ pub struct UiRendererMessage {
     pub conversation_id: Option<String>,
     /// The message's `toJson()`, opaque to Rust beyond its size and shape.
     pub message_json: String,
+    /// For an error: the `render_ui` call id that drew the surface (at most 256 bytes); the
+    /// runtime reports each render once, and only the newest render of the surface.
+    pub render_call_id: Option<String>,
 }
 
 /// What a conversation item shows.

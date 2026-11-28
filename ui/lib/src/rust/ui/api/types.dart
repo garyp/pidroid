@@ -544,15 +544,23 @@ class UiRendererMessage {
   /// The message's `toJson()`, opaque to Rust beyond its size and shape.
   final String messageJson;
 
+  /// For an error: the `render_ui` call id that drew the surface (at most 256 bytes); the
+  /// runtime reports each render once, and only the newest render of the surface.
+  final String? renderCallId;
+
   const UiRendererMessage({
     required this.surfaceKey,
     this.conversationId,
     required this.messageJson,
+    this.renderCallId,
   });
 
   @override
   int get hashCode =>
-      surfaceKey.hashCode ^ conversationId.hashCode ^ messageJson.hashCode;
+      surfaceKey.hashCode ^
+      conversationId.hashCode ^
+      messageJson.hashCode ^
+      renderCallId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -561,7 +569,8 @@ class UiRendererMessage {
           runtimeType == other.runtimeType &&
           surfaceKey == other.surfaceKey &&
           conversationId == other.conversationId &&
-          messageJson == other.messageJson;
+          messageJson == other.messageJson &&
+          renderCallId == other.renderCallId;
 }
 
 /// How long an answer or a grant lasts.

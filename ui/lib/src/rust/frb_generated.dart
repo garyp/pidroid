@@ -1732,12 +1732,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiRendererMessage dco_decode_ui_renderer_message(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiRendererMessage(
       surfaceKey: dco_decode_String(arr[0]),
       conversationId: dco_decode_opt_String(arr[1]),
       messageJson: dco_decode_String(arr[2]),
+      renderCallId: dco_decode_opt_String(arr[3]),
     );
   }
 
@@ -2449,10 +2450,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_surfaceKey = sse_decode_String(deserializer);
     var var_conversationId = sse_decode_opt_String(deserializer);
     var var_messageJson = sse_decode_String(deserializer);
+    var var_renderCallId = sse_decode_opt_String(deserializer);
     return UiRendererMessage(
       surfaceKey: var_surfaceKey,
       conversationId: var_conversationId,
       messageJson: var_messageJson,
+      renderCallId: var_renderCallId,
     );
   }
 
@@ -3159,6 +3162,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.surfaceKey, serializer);
     sse_encode_opt_String(self.conversationId, serializer);
     sse_encode_String(self.messageJson, serializer);
+    sse_encode_opt_String(self.renderCallId, serializer);
   }
 
   @protected

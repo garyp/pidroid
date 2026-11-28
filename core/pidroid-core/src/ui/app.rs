@@ -478,7 +478,9 @@ impl App {
     /// [`SubmitOutcome::Dropped`] (no turn): an error from a tool view, or from a surface of
     /// another conversation than the one shown (only inline surfaces of the conversation shown
     /// report errors; the UI logs Home's in debug builds), and what the runtime drops (see
-    /// [`crate::agent::Agent::submit_ui_message`]: an error already reported or past the cap).
+    /// [`crate::agent::Agent::submit_ui_message`]: an error from a render already reported or
+    /// not the newest, or past the cap). An error without a valid `render_call_id` (the
+    /// `render_ui` call that drew the surface) is [`AppError::Invalid`].
     pub async fn submit_ui_message(&self, m: UiRendererMessage) -> Result<SubmitOutcome, AppError> {
         check_surface_key(&m.surface_key)?;
         if let Some(c) = &m.conversation_id {
@@ -496,10 +498,24 @@ impl App {
             }
             return Ok(SubmitOutcome::Dropped);
         }
+        // An error names the `render_ui` call that drew the surface: the runtime reports each
+        // render once, and only the newest render of that surface.
+        let render = if message.get("error").is_some() {
+            match m.render_call_id.as_deref() {
+                Some(c) if valid_call_id(c) => Some(c),
+                _ => {
+                    return Err(AppError::Invalid(format!(
+                        "a surface error names the render_ui call (1 to {MAX_CALL_ID} bytes) that drew it"
+                    )))
+                }
+            }
+        } else {
+            None
+        };
         let id = prefixed_id("act_")?;
         let slot = self.agent.read().await;
         self.running(&slot)?
-            .submit_ui_message(conversation.as_deref(), &m.surface_key, &message, &id)
+            .submit_ui_message(conversation.as_deref(), &m.surface_key, &message, &id, render)
             .await
             .map_err(not_found)
     }
@@ -642,11 +658,16 @@ pub const MAX_CALL_ID: usize = 256;
 /// A tool view's surface key: this and the call id.
 const TOOL_KEY_PREFIX: &str = "tool:";
 
+/// A tool call id: 1 to [`MAX_CALL_ID`] bytes without control characters.
+fn valid_call_id(call: &str) -> bool {
+    (1..=MAX_CALL_ID).contains(&call.len()) && !call.chars().any(char::is_control)
+}
+
 /// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and a call id of 1 to [`MAX_CALL_ID`]
 /// bytes without control characters (P6); else [`AppError::Invalid`].
 fn check_surface_key(key: &str) -> Result<(), AppError> {
     match key.strip_prefix(TOOL_KEY_PREFIX) {
-        Some(call) if (1..=MAX_CALL_ID).contains(&call.len()) && !call.chars().any(char::is_control) => Ok(()),
+        Some(call) if valid_call_id(call) => Ok(()),
         Some(_) => Err(AppError::Invalid(format!(
             "a tool view's surface key is tool: and a call id of 1 to {MAX_CALL_ID} bytes"
         ))),

@@ -39,6 +39,21 @@ async fn server(first: &str) -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![script(first), script(HELLO)])]).await
 }
 
+/// Request `i` gets `answers[i]`; requests past the last get the last.
+async fn server_seq(answers: &[String]) -> ScriptedServer {
+    ScriptedServer::start(vec![(
+        "/v1/messages",
+        answers.iter().map(|a| script(a)).collect(),
+    )])
+    .await
+}
+
+/// A model answer that draws surface `form` with `render_ui` as call `id`.
+fn render(id: &str) -> String {
+    let ui = "<a2ui>\nsurface(\"form\")\nroot = Text(\"hi\")\n</a2ui>";
+    tool_call_sse_id("render_ui", id, &json!({ "ui": ui }))
+}
+
 async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), f)
         .await
@@ -54,6 +69,11 @@ async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
 
 /// One Anthropic SSE answer that calls `tool` with `input`.
 fn tool_call_sse(tool: &str, input: &Value) -> String {
+    tool_call_sse_id(tool, "toolu_1", input)
+}
+
+/// One Anthropic SSE answer that calls `tool` with `input` as call `id`.
+fn tool_call_sse_id(tool: &str, id: &str, input: &Value) -> String {
     let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
     [
         ev(
@@ -62,7 +82,7 @@ fn tool_call_sse(tool: &str, input: &Value) -> String {
         ),
         ev(
             "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":tool,"input":{}}}),
         ),
         ev(
             "content_block_delta",
@@ -110,6 +130,16 @@ fn msg(key: &str, conversation: Option<&str>, message: &Value) -> UiRendererMess
         surface_key: key.into(),
         conversation_id: conversation.map(str::to_owned),
         message_json: message.to_string(),
+        render_call_id: None,
+    }
+}
+
+/// Error `message` from surface `form` of the conversation shown, as `render_ui` call
+/// `render` drew it.
+fn err_msg(message: &Value, render: &str) -> UiRendererMessage {
+    UiRendererMessage {
+        render_call_id: Some(render.into()),
+        ..msg("form", None, message)
     }
 }
 
@@ -205,6 +235,8 @@ async fn message_caps() {
     let cases = [
         // M5: an action names the surface it comes from (save's surfaceId is "form").
         ("other", save.clone()),
+        // An error names the render that drew its surface.
+        ("form", error("/components/0")),
         ("form", big),
         ("form", old),
         ("form", both),
@@ -268,51 +300,77 @@ async fn home_action_goes_to_its_conversation() {
 
 #[tokio::test]
 async fn error_turns_capped() {
-    let server = server(HELLO).await;
+    // The model answers each error by drawing `form` again, and the redraw fails again.
+    let hello = HELLO.to_owned();
+    let answers = [
+        render("r1"),
+        hello.clone(),
+        render("r2"),
+        hello.clone(),
+        render("r3"),
+        hello,
+    ];
+    let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    // Three surfaces, so no error repeats one already reported (`error_reported_once`).
+    within("draw", app.submit_text("show a form", vec![]))
+        .await
+        .unwrap();
+    use SubmitOutcome::{Answered, Dropped};
+    let e = error("/components/0");
     let mut outcomes = vec![];
-    for i in 0..3 {
-        let key = format!("form{i}");
-        let e = error_of(&key, "/components/0");
-        let out = within("error", app.submit_ui_message(msg(&key, None, &e)))
+    for r in ["r1", "r2", "r3"] {
+        let out = within("error", app.submit_ui_message(err_msg(&e, r)))
             .await
             .unwrap();
         outcomes.push(out);
     }
-    use SubmitOutcome::{Answered, Dropped};
     assert_eq!(outcomes, [Answered, Answered, Dropped]);
     let turns = framed_turns(&app, ROOT, "ui_error").await;
     assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[0], json!({"a2ui": {"messages": [e]}}));
+    let c = until_conv(&mut app.watch_conversation(), |c| {
+        c.items.iter().any(|i| i.origin.is_some())
+    })
+    .await;
+    let item = c.items.iter().find(|i| i.origin.is_some()).unwrap();
     assert_eq!(
-        turns[0],
-        json!({"a2ui": {"messages": [error_of("form0", "/components/0")]}})
+        (item.text.as_str(), item.origin.as_deref()),
+        ("Surface error: VALIDATION_FAILED", Some("error"))
     );
-    let c = until_conv(&mut app.watch_conversation(), |c| c.items.len() == 4).await;
-    assert_eq!(c.items[0].text, "Surface error: VALIDATION_FAILED");
-    assert_eq!(c.items[0].origin.as_deref(), Some("error"));
-    // The user's own turn resets the count.
+    // The user's own turn resets the count: r3, never reported, may report now.
     within("submit", app.submit_text("try again", vec![]))
         .await
         .unwrap();
-    let e = error_of("form3", "/components/0");
-    let out = within("error", app.submit_ui_message(msg("form3", None, &e)))
+    let out = within("error", app.submit_ui_message(err_msg(&e, "r3")))
         .await
         .unwrap();
     assert_eq!(out, Answered);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// I1 (upstream's `_reported`): a broken surface mounted again (the conversation reopened, the
-/// app restarted) does not report its error again, after a user turn and a restart alike.
+/// I1 (upstream's `_reported`, tied to the render): the surface a render drew, mounted again
+/// (the conversation reopened, the app restarted), does not report again; the model's redraw
+/// (a new call) may; an older render (stale) never does.
 #[tokio::test]
 async fn error_reported_once() {
-    let server = server(HELLO).await;
+    let hello = HELLO.to_owned();
+    let answers = [
+        render("r1"),
+        hello.clone(),
+        hello.clone(),
+        hello.clone(),
+        render("r2"),
+        hello,
+    ];
+    let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
+    within("draw", app.submit_text("show a form", vec![]))
+        .await
+        .unwrap();
     let e = error("/components/0");
-    let out = within("error", app.submit_ui_message(msg("form", None, &e)))
+    let out = within("error", app.submit_ui_message(err_msg(&e, "r1")))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
@@ -322,7 +380,7 @@ async fn error_reported_once() {
     let mut again = error("/components/3");
     again["error"]["message"] = json!("Reworded.");
     for m in [&e, &again] {
-        let out = within("remount", app.submit_ui_message(msg("form", None, m)))
+        let out = within("remount", app.submit_ui_message(err_msg(m, "r1")))
             .await
             .unwrap();
         assert_eq!(out, SubmitOutcome::Dropped);
@@ -330,14 +388,23 @@ async fn error_reported_once() {
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
     let app = running(dir.path(), &server).await;
-    let out = within(
-        "after restart",
-        app.submit_ui_message(msg("form", None, &e)),
-    )
-    .await
-    .unwrap();
+    let out = within("after restart", app.submit_ui_message(err_msg(&e, "r1")))
+        .await
+        .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
-    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 1);
+    // The model draws `form` again (r2): r1 is stale now, r2 reports.
+    within("redraw", app.submit_text("draw it again", vec![]))
+        .await
+        .unwrap();
+    let out = within("stale", app.submit_ui_message(err_msg(&e, "r1")))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Dropped);
+    let out = within("redrawn", app.submit_ui_message(err_msg(&e, "r2")))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -351,7 +418,12 @@ async fn error_sources() {
     let b = within("new", app.new_conversation()).await.unwrap();
     within("open A", app.open_conversation(ROOT)).await.unwrap();
     let e = error("/components/0");
-    for m in [msg("tool:call_1", None, &e), msg("form", Some(&b), &e)] {
+    // A tool view's, another conversation's, and one naming a render that drew nothing here.
+    for m in [
+        msg("tool:call_1", None, &e),
+        msg("form", Some(&b), &e),
+        err_msg(&e, "toolu_never"),
+    ] {
         let out = within("error", app.submit_ui_message(m)).await.unwrap();
         assert_eq!(out, SubmitOutcome::Dropped);
     }
