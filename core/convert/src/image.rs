@@ -8,7 +8,9 @@
 //! - the type is read from the bytes (the declared one is ignored);
 //! - every image is decoded, also one returned as it is, so a damaged file is "cannot be
 //!   prepared" rather than an image the provider rejects;
-//! - an upright PNG, JPEG, GIF or WebP within the limits comes back as it is;
+//! - an upright PNG, JPEG, GIF or WebP within the limits comes back as it is, unless
+//!   `reencode` asks for every image to be encoded again (a surface's image, Task 15: only
+//!   bytes this converter wrote reach Flutter's decoder; an animation keeps its first frame);
 //! - otherwise it is scaled to the maximum width and height, turned upright by its EXIF
 //!   orientation and encoded as PNG, then JPEG at qualities 80, 70, 55 and 40 (JPEG first for
 //!   a JPEG source), then at 3/4 of the size at a time until it fits `maxBytes` of base64.
@@ -122,8 +124,13 @@ fn decode_cost(total: u64, (w, h): (u32, u32), frame: Option<(bool, u8)>) -> u64
 }
 
 /// `bytes` prepared to fit `limits`, giving up at `deadline` (between encodings; the caller's
-/// process is killed if one step runs past it).
-pub fn prepare(bytes: &[u8], limits: ImageLimits, deadline: Instant) -> ImageOutcome {
+/// process is killed if one step runs past it). With `reencode`, never returned as given.
+pub fn prepare(
+    bytes: &[u8],
+    limits: ImageLimits,
+    deadline: Instant,
+    reencode: bool,
+) -> ImageOutcome {
     if pidroid_convert_wire::heif_type(bytes).is_some() {
         // The `image` crate has no HEIF or AVIF decoder, and Android's platform decoder cannot
         // run in the isolated process (it needs the media codec services; task-11b-report.md).
@@ -132,7 +139,7 @@ pub fn prepare(bytes: &[u8], limits: ImageLimits, deadline: Instant) -> ImageOut
     let Some(format) = sniff(bytes) else {
         return ImageOutcome::Refused(Refusal::Undecodable);
     };
-    match decode_and_fit(bytes, format, limits, deadline) {
+    match decode_and_fit(bytes, format, limits, deadline, reencode) {
         Ok(p) => ImageOutcome::Prepared(p),
         Err(r) => ImageOutcome::Refused(r),
     }
@@ -143,6 +150,7 @@ fn decode_and_fit(
     format: ImageFormat,
     limits: ImageLimits,
     deadline: Instant,
+    reencode: bool,
 ) -> Result<Prepared, Refusal> {
     let mut decoder_limits = Limits::default();
     decoder_limits.max_image_width = Some(MAX_SIDE);
@@ -180,7 +188,8 @@ fn decode_and_fit(
         (w, h)
     };
     let resized = |to: (u32, u32)| (to != upright).then_some((upright, to));
-    if format != ImageFormat::Bmp
+    if !reencode
+        && format != ImageFormat::Bmp
         && orientation == Orientation::NoTransforms
         && w <= limits.max_width
         && h <= limits.max_height
@@ -395,7 +404,7 @@ mod tests {
             }
         });
         let bytes = with_exif_orientation(&jpeg_of(&img), 6);
-        let p = prepared(prepare(&bytes, LIMITS, later()));
+        let p = prepared(prepare(&bytes, LIMITS, later(), false));
         assert_eq!(p.resized, None, "turning is not resizing");
         let out = decoded(&p).to_rgb8();
         assert_eq!(out.dimensions(), (20, 40));
@@ -405,7 +414,14 @@ mod tests {
         assert!(bottom[2] > 200 && bottom[0] < 60, "bottom {bottom:?}");
         // Upright, small: the original bytes as they are.
         let plain = jpeg_of(&img);
-        assert_eq!(prepared(prepare(&plain, LIMITS, later())).bytes, plain);
+        assert_eq!(
+            prepared(prepare(&plain, LIMITS, later(), false)).bytes,
+            plain
+        );
+        // Re-encoded on request: never the given bytes, still the same picture.
+        let again = prepared(prepare(&plain, LIMITS, later(), true));
+        assert_ne!(again.bytes, plain);
+        assert_eq!(decoded(&again).dimensions(), (40, 20));
     }
 
     #[test]
@@ -416,20 +432,20 @@ mod tests {
             8,
             Rgba([1, 2, 3, 255]),
         )));
-        let p = prepared(prepare(&png, LIMITS, later()));
+        let p = prepared(prepare(&png, LIMITS, later(), false));
         assert_eq!((p.mime, p.converted_from), (ImageType::Png, None));
         // BMP becomes PNG.
         let mut bmp = Vec::new();
         DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb([9, 9, 9])))
             .write_to(&mut Cursor::new(&mut bmp), ImageFormat::Bmp)
             .unwrap();
-        let p = prepared(prepare(&bmp, LIMITS, later()));
+        let p = prepared(prepare(&bmp, LIMITS, later(), false));
         assert_eq!(
             (p.mime, p.converted_from),
             (ImageType::Png, Some(ImageType::Bmp))
         );
         // Not an image, a damaged one, one whose header declares too many pixels, and HEIF.
-        let refused = |b: &[u8]| match prepare(b, LIMITS, later()) {
+        let refused = |b: &[u8]| match prepare(b, LIMITS, later(), false) {
             ImageOutcome::Refused(r) => r,
             o => panic!("prepared {o:?}"),
         };
@@ -460,7 +476,7 @@ mod tests {
             max_height: 2000,
             max_bytes: 100_000,
         };
-        let p = prepared(prepare(&png, limits, later()));
+        let p = prepared(prepare(&png, limits, later(), false));
         assert!(
             base64_len(p.bytes.len()) <= 100_000,
             "{} bytes",
@@ -472,14 +488,14 @@ mod tests {
         );
         // Over the dimensions: scaled to fit, the size before and after reported.
         let big = jpeg_of(&RgbImage::from_pixel(4000, 3000, Rgb([100, 150, 200])));
-        let p = prepared(prepare(&big, LIMITS, later()));
+        let p = prepared(prepare(&big, LIMITS, later(), false));
         assert_eq!(p.resized, Some(((4000, 3000), (2000, 1500))));
         assert_eq!(p.mime, ImageType::Jpeg);
         assert_eq!(decoded(&p).dimensions(), (2000, 1500));
         // A deadline already passed stops the size steps.
         let gone = Instant::now() - Duration::from_millis(1);
         assert_eq!(
-            prepare(&png, limits, gone),
+            prepare(&png, limits, gone, false),
             ImageOutcome::Refused(Refusal::TooSlow)
         );
     }

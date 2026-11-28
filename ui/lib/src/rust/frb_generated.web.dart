@@ -175,7 +175,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiLive dco_decode_ui_live(dynamic raw);
 
   @protected
+  UiMedia dco_decode_ui_media(dynamic raw);
+
+  @protected
+  UiMediaKind dco_decode_ui_media_kind(dynamic raw);
+
+  @protected
   UiNotice dco_decode_ui_notice(dynamic raw);
+
+  @protected
+  UiOpenLink dco_decode_ui_open_link(dynamic raw);
 
   @protected
   UiScope dco_decode_ui_scope(dynamic raw);
@@ -373,7 +382,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
 
   @protected
+  UiMedia sse_decode_ui_media(SseDeserializer deserializer);
+
+  @protected
+  UiMediaKind sse_decode_ui_media_kind(SseDeserializer deserializer);
+
+  @protected
   UiNotice sse_decode_ui_notice(SseDeserializer deserializer);
+
+  @protected
+  UiOpenLink sse_decode_ui_open_link(SseDeserializer deserializer);
 
   @protected
   UiScope sse_decode_ui_scope(SseDeserializer deserializer);
@@ -607,7 +625,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ui_live(UiLive self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ui_media(UiMedia self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_media_kind(UiMediaKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_ui_notice(UiNotice self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_open_link(UiOpenLink self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_scope(UiScope self, SseSerializer serializer);

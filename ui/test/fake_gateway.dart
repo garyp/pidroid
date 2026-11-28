@@ -208,4 +208,24 @@ class FakeGateway implements Gateway {
   @override
   Future<void> setInstructions(String text) =>
       _call('setInstructions($text)', null);
+
+  /// What [media] answers, by source (`failed` for a source not listed).
+  final staged = <String, UiMedia>{};
+
+  /// Per source: [media] throws this.
+  final mediaErrors = <String, UiError>{};
+
+  @override
+  Future<UiMedia> media(String src, UiMediaKind kind) async {
+    calls.add('media($src, ${kind.name})');
+    if (mediaErrors[src] case final e?) throw e;
+    if (staged[src] case final m?) return m;
+    throw const UiError(code: 'failed', message: 'not staged');
+  }
+
+  UiOpenLink nextOpenLink = const UiOpenLink(status: 'opened');
+
+  @override
+  Future<UiOpenLink> openLink(String url) =>
+      _call('openLink($url)', nextOpenLink);
 }

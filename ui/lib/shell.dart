@@ -17,6 +17,7 @@ import 'settings/backup_page.dart';
 import 'settings/settings_page.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
+import 'trusted/approval_card.dart';
 
 /// The app: Material 3, light and dark from the system.
 class PidroidApp extends StatelessWidget {
@@ -279,6 +280,123 @@ class _StatusPlaceholder extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// A surface's `openUrl` (Task 15, G2): asks Rust to open [url] exactly as a2ui_core passed it
+/// (`Gateway.openLink`, `device:intents.open`). On `ask` it shows the pending approval's
+/// trusted [ApprovalCard] at once in a dialog on the root navigator, the card's every text
+/// from Rust's pending approvals (the Inbox and the notification show it too); `denied` and
+/// errors (such as no app opening the link) show in a snackbar. Never throws: a surface
+/// reports nothing.
+Future<void> openSurfaceLink(
+  BuildContext context,
+  Gateway gateway,
+  Uri url,
+) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void tell(String text) =>
+      messenger?.showSnackBar(SnackBar(content: Text(text)));
+  final UiOpenLink result;
+  try {
+    result = await gateway.openLink(url.toString());
+  } on UiError catch (e) {
+    tell(e.message);
+    return;
+  } catch (e) {
+    tell('$e');
+    return;
+  }
+  if (result.status == 'denied') {
+    tell('PiDroid is not allowed to open links.');
+    return;
+  }
+  final id = result.approvalId;
+  if (result.status != 'ask' || id == null || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    useRootNavigator: true,
+    builder: (_) => _LinkApproval(gateway: gateway, id: id, tell: tell),
+  );
+}
+
+/// The dialog of one pending link approval: its [ApprovalCard] while Rust lists it; it closes
+/// once the approval leaves the pending list (answered here, in the Inbox or from the
+/// notification).
+class _LinkApproval extends StatefulWidget {
+  const _LinkApproval({
+    required this.gateway,
+    required this.id,
+    required this.tell,
+  });
+
+  final Gateway gateway;
+  final String id;
+  final void Function(String text) tell;
+
+  @override
+  State<_LinkApproval> createState() => _LinkApprovalState();
+}
+
+class _LinkApprovalState extends State<_LinkApproval> {
+  StreamSubscription<UiInbox>? _sub;
+  UiApproval? _approval;
+  bool _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.gateway.inbox().listen((inbox) {
+      final found = inbox.approvals.where((a) => a.id == widget.id).firstOrNull;
+      if (found == null) {
+        if (_approval != null) _close();
+        return;
+      }
+      setState(() => _approval = found);
+    }, onError: (Object _) {});
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  void _close() {
+    if (_closed || !mounted) return;
+    _closed = true;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _answer(bool allow, UiScope scope) async {
+    try {
+      await widget.gateway.answerApproval(
+        widget.id,
+        allow: allow,
+        scope: scope,
+      );
+    } on UiError catch (e) {
+      // The answer is recorded; opening failed (no app for the link).
+      if (e.code != 'failed') rethrow;
+      widget.tell(e.message);
+    }
+    _close();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final approval = _approval;
+    return Dialog(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: approval == null
+            ? const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : ApprovalCard(approval: approval, onAnswer: _answer),
       ),
     );
   }

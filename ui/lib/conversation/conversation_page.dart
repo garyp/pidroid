@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../agent_frame.dart';
+import '../catalog.dart';
 import '../gateway/gateway.dart';
 import '../safe_markdown.dart';
+import '../shell.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
@@ -176,8 +178,19 @@ class _ConversationPageState extends State<ConversationPage> {
     );
   }
 
+  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
+  /// catalogs across rebuilds.
+  Future<void> _openLink(Uri url) =>
+      openSurfaceLink(context, widget.gateway, url);
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SurfaceServices(
+    gateway: widget.gateway,
+    openUrl: _openLink,
+    child: _page(context),
+  );
+
+  Widget _page(BuildContext context) {
     final theme = Theme.of(context);
     final conv = _conv;
     if (_error case final error?) {

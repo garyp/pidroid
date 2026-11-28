@@ -5,6 +5,7 @@ import 'package:pidroid/home/surface_view.dart';
 import 'package:pidroid/safe_markdown.dart';
 
 import 'upstream_data.dart';
+import 'surfaces.dart';
 
 /// Upstream's `conformance/adapter/markdown_subset.yaml` against [SafeMarkdown] as surfaces
 /// use it: a basic `Text` in a [SurfaceView]. The checks follow upstream's own run
@@ -20,25 +21,27 @@ void main() {
   for (final c in cases) {
     testWidgets(c['name']! as String, (tester) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: SurfaceView(
-              messages: [
-                {
-                  'version': '1.0',
-                  'createSurface': {
-                    'surfaceId': 'md',
-                    'catalogId': 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
-                    'components': [
-                      {
-                        'id': 'root',
-                        'component': 'Text',
-                        'text': c['markdown'],
-                      },
-                    ],
+        withSurfaceServices(
+          MaterialApp(
+            home: Scaffold(
+              body: SurfaceView(
+                messages: [
+                  {
+                    'version': '1.0',
+                    'createSurface': {
+                      'surfaceId': 'md',
+                      'catalogId': 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+                      'components': [
+                        {
+                          'id': 'root',
+                          'component': 'Text',
+                          'text': c['markdown'],
+                        },
+                      ],
+                    },
                   },
-                },
-              ],
+                ],
+              ),
             ),
           ),
         ),

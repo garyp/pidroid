@@ -339,6 +339,37 @@ impl Vfs {
             .map_err(|e| FsError::permission_denied(e.to_string()))
     }
 
+    /// The whole file at `vfs_path`, at most `max` bytes (a larger one is `invalid` with
+    /// `LimitExceeded`), for a caller that has authorized the read itself (surface media,
+    /// [`crate::media`]). Symlinks are refused as everywhere; `/shared` is read through its
+    /// provider.
+    pub(crate) fn read_bounded(&self, vfs_path: &str, max: u64) -> Result<Vec<u8>, FsError> {
+        use std::io::Read;
+        let r = self.resolve_unchecked(vfs_path)?;
+        let over = || FsError::invalid(format!("LimitExceeded: {} is larger than {max} bytes", r.vfs));
+        if r.shared().is_some() {
+            let (bytes, _) =
+                shared::read(self, &r, |size| if size > max { Err(over()) } else { Ok(()) })?;
+            return if bytes.len() as u64 > max { Err(over()) } else { Ok(bytes) };
+        }
+        let file = ops::open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
+        let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;
+        if !meta.is_file() {
+            return Err(FsError::invalid(format!("{}: not a file", r.vfs)));
+        }
+        if meta.len() > max {
+            return Err(over());
+        }
+        let mut out = Vec::new();
+        file.take(max + 1)
+            .read_to_end(&mut out)
+            .map_err(|e| FsError::io(&r.vfs, &e))?;
+        if out.len() as u64 > max {
+            return Err(over());
+        }
+        Ok(out)
+    }
+
     fn mount_root(&self, m: Mount) -> PathBuf {
         self.root.join(&m.as_str()[1..])
     }

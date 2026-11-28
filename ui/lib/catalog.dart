@@ -1,4 +1,4 @@
-import 'package:a2ui_core/a2ui_core.dart' show ComponentNode;
+import 'package:a2ui_core/a2ui_core.dart' show ComponentNode, OpenUrlCallback;
 import 'package:a2ui_flutter/a2ui_flutter.dart';
 import 'package:a2ui_flutter/basic_catalog.dart';
 import 'package:flutter/gestures.dart';
@@ -7,13 +7,47 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import 'agent_frame.dart';
+import 'gateway/gateway.dart';
+import 'media/pidroid_image.dart';
+import 'media/pidroid_media_player.dart';
+import 'src/rust/ui/api/types.dart';
 
-/// The PiDroid catalog: the v1.0 basic catalog, under its own id, with every component that
-/// could reach the network or draw outside the surface replaced (same name, schema, allowed
-/// parents and children):
+/// What every surface needs from the app: the [gateway] (media, links) and how a surface's
+/// `openUrl` opens a link ([openUrl], the shell's `openSurfaceLink`). The pages that show
+/// surfaces (Home, the conversation) put one above them; each `SurfaceView` builds its
+/// catalog from it.
+class SurfaceServices extends InheritedWidget {
+  const SurfaceServices({
+    super.key,
+    required this.gateway,
+    required this.openUrl,
+    required super.child,
+  });
+
+  final Gateway gateway;
+  final OpenUrlCallback openUrl;
+
+  static SurfaceServices of(BuildContext context) {
+    final services = context
+        .dependOnInheritedWidgetOfExactType<SurfaceServices>();
+    if (services == null) {
+      throw FlutterError('A surface needs a SurfaceServices above it.');
+    }
+    return services;
+  }
+
+  @override
+  bool updateShouldNotify(SurfaceServices oldWidget) =>
+      gateway != oldWidget.gateway || openUrl != oldWidget.openUrl;
+}
+
+/// The PiDroid catalog, built for each surface host: the v1.0 basic catalog, under its own
+/// id, with these components replaced (same name, schema, allowed parents and children):
 ///
-/// - `Image`, `Video`, `AudioPlayer`: placeholders that load nothing (spec §7.3: no network
-///   from the renderer; egress-backed media arrive in 1d).
+/// - `Image`, `Video`, `AudioPlayer`: their sources are staged by Rust through [gateway]
+///   (fs grants, egress with `net:` grants; images re-encoded by the isolated converter) and
+///   shown from the local file ([PidroidImage], [PidroidMediaPlayer]). Flutter fetches
+///   nothing (spec §7.3).
 /// - `Modal`: its content opens inline under the trigger, not in a sheet or dialog on the
 ///   root overlay, so it stays inside the [AgentContentFrame] and cannot cover trusted UI.
 ///   Upstream's Modal hosted in a per-surface `Overlay` inside the frame was tried
@@ -21,15 +55,25 @@ import 'agent_frame.dart';
 ///   trusted page route's back (`popDisposition` becomes `doNotPop`) and its
 ///   `Semantics(scopesRoute, namesRoute)` announces agent content as a dialog, so it is not
 ///   used.
-/// - `DateTimeInput`: a read-only field, not a picker dialog on the root navigator.
 /// - `Button`: a failing check's message shows under the button, not in a [Tooltip]
 ///   (overlay).
 ///
+/// `DateTimeInput` is upstream's, picker included (owner, 1d-R11): its Material
+/// `DatePickerDialog`/`TimePickerDialog` carries no agent text (only the initial date and the
+/// range), and opens on the root navigator.
+///
 /// The basic catalog's functions (`formatNumber`, `formatCurrency`, `formatDate`, …) format
 /// for [locale], a BCP 47 tag (upstream `basicCatalog(locale:)`; a tag intl has no data for
-/// falls back to `en-US`). `openUrl` is unset, so it always fails.
-CatalogImplementation pidroidCatalog({String locale = 'en-US'}) {
-  final basic = basicCatalog(locale: locale);
+/// falls back to `en-US`). `openUrl` calls [openUrl] with what a2ui_core has already checked
+/// (the `http`, `https`, `mailto` and `tel` schemes, within a user activation:
+/// `a2ui_core-0.9.0/lib/src/basic_catalog/function_support.dart`); PiDroid re-checks neither
+/// and refuses no scheme: every link goes to Rust and the approval card (1d-R28).
+CatalogImplementation pidroidCatalog({
+  required OpenUrlCallback openUrl,
+  required Gateway gateway,
+  required String locale,
+}) {
+  final basic = basicCatalog(locale: locale, openUrl: openUrl);
   ComponentImplementation replace(
     ComponentImplementation c,
     ComponentWidgetBuilder builder,
@@ -40,21 +84,72 @@ CatalogImplementation pidroidCatalog({String locale = 'en-US'}) {
     allowedChildren: c.allowedChildren,
     builder: builder,
   );
-  ComponentWidgetBuilder media(String name, IconData icon) =>
-      (context, node, props, buildChild) {
-        if ((props.string('url') ?? '').isEmpty) return const SizedBox.shrink();
-        final description = props.string('description') ?? '';
-        return MediaPlaceholder(
-          icon: icon,
-          label: description.isEmpty ? name : description,
-        );
-      };
+  // Upstream's builders (`image.dart`, `video.dart`, `audio_player.dart`) with PiDroid's
+  // sources.
+  Widget image(
+    BuildContext context,
+    ComponentNode<ComponentImplementation> node,
+    ComponentProps props,
+    ChildWidgetBuilder buildChild,
+  ) => PidroidImage(
+    src: props.string('url') ?? '',
+    gateway: gateway,
+    description: props.string('description'),
+    fit: props.string('fit'),
+    variant: props.string('variant'),
+  );
+  Widget video(
+    BuildContext context,
+    ComponentNode<ComponentImplementation> node,
+    ComponentProps props,
+    ChildWidgetBuilder buildChild,
+  ) {
+    final url = props.string('url') ?? '';
+    if (!acceptableMediaUrl(url)) return const SizedBox.shrink();
+    return LimitedBox(
+      maxWidth: 300,
+      child: PidroidMediaPlayer(
+        src: url,
+        gateway: gateway,
+        kind: UiMediaKind.video,
+        posterSrc: props.string('posterUrl'),
+      ),
+    );
+  }
+
+  Widget audio(
+    BuildContext context,
+    ComponentNode<ComponentImplementation> node,
+    ComponentProps props,
+    ChildWidgetBuilder buildChild,
+  ) {
+    final url = props.string('url') ?? '';
+    if (!acceptableMediaUrl(url)) return const SizedBox.shrink();
+    final description = props.string('description');
+    return LimitedBox(
+      maxWidth: 300,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
+        children: [
+          if (description != null && description.isNotEmpty)
+            Text(description, style: Theme.of(context).textTheme.bodySmall),
+          PidroidMediaPlayer(
+            src: url,
+            gateway: gateway,
+            kind: UiMediaKind.audio,
+          ),
+        ],
+      ),
+    );
+  }
+
   final builders = <String, ComponentWidgetBuilder>{
-    'Image': media('Image', Icons.broken_image_outlined),
-    'Video': media('Video', Icons.videocam_off_outlined),
-    'AudioPlayer': media('AudioPlayer', Icons.music_off_outlined),
+    'Image': image,
+    'Video': video,
+    'AudioPlayer': audio,
     'Modal': _buildInlineModal,
-    'DateTimeInput': _buildReadOnlyDateTime,
     'Button': _buildButton,
   };
   return CatalogImplementation(
@@ -106,50 +201,6 @@ Widget _buildButton(
         ),
       ),
     ],
-  );
-}
-
-/// `DateTimeInput` shown read-only: its `label` over its `value`, formatted for the locale.
-/// Picking a value needs a dialog on the root navigator, outside the agent's frame; inputs
-/// do nothing in 1c anyway (actions are inert).
-Widget _buildReadOnlyDateTime(
-  BuildContext context,
-  ComponentNode<ComponentImplementation> node,
-  ComponentProps props,
-  ChildWidgetBuilder buildChild,
-) {
-  final time = props.boolean('enableTime') ?? false;
-  final date = (props.boolean('enableDate') ?? false) || !time;
-  final value = props.string('value') ?? '';
-  final moment =
-      (DateTime.tryParse(value) ?? DateTime.tryParse('1970-01-01T$value'))
-          ?.toLocal();
-  final localizations = MaterialLocalizations.of(context);
-  final display = moment == null
-      ? value
-      : [
-          if (date) localizations.formatShortDate(moment),
-          if (time)
-            localizations.formatTimeOfDay(
-              TimeOfDay.fromDateTime(moment),
-              alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
-                context,
-              ),
-            ),
-        ].join(' ');
-  return LimitedBox(
-    maxWidth: 320,
-    child: InputDecorator(
-      isEmpty: display.isEmpty,
-      decoration: InputDecoration(
-        enabled: false,
-        labelText: props.string('label'),
-        errorText: props.validationErrors.firstOrNull,
-        border: const OutlineInputBorder(),
-        suffixIcon: Icon(date ? Icons.calendar_today : Icons.access_time),
-      ),
-      child: Text(display),
-    ),
   );
 }
 
@@ -255,39 +306,5 @@ class _SimultaneousTap extends TapGestureRecognizer {
     } else {
       super.rejectGesture(pointer);
     }
-  }
-}
-
-/// What a surface's media shows in place of a remote URL: a grey box with an icon and the
-/// component's description (or its name).
-class MediaPlaceholder extends StatelessWidget {
-  const MediaPlaceholder({super.key, required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              label,
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }

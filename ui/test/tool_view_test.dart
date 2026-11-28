@@ -11,6 +11,8 @@ import 'package:pidroid/conversation/tool_view.dart';
 import 'package:pidroid/home/surface_view.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
+import 'surfaces.dart';
+
 /// The views a built-in's `package.json` declares (`pidroid.toolViews`), as Rust lists them.
 List<UiToolView> declaredViews(String ext) {
   final pkg = jsonDecode(
@@ -61,12 +63,14 @@ Future<void> pumpRow(
   List<UiToolView> views,
 ) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: SingleChildScrollView(
-          child: ToolRow(
-            row: ChatRow(item: item),
-            views: views,
+    withSurfaceServices(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ToolRow(
+              row: ChatRow(item: item),
+              views: views,
+            ),
           ),
         ),
       ),
@@ -174,19 +178,21 @@ void main() {
     expect(views, isNotEmpty);
     for (final view in views) {
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ToolViewSurface(
-              view: view,
-              call: UiToolCall(
-                callId: 'c',
-                name: view.tool,
-                argsJson: '{}',
-                done: true,
-                isError: false,
-                detailsJson: '{}',
+        withSurfaceServices(
+          MaterialApp(
+            home: Scaffold(
+              body: ToolViewSurface(
+                view: view,
+                call: UiToolCall(
+                  callId: 'c',
+                  name: view.tool,
+                  argsJson: '{}',
+                  done: true,
+                  isError: false,
+                  detailsJson: '{}',
+                ),
+                status: 'done',
               ),
-              status: 'done',
             ),
           ),
         ),

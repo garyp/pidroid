@@ -81,6 +81,19 @@ abstract interface class Gateway {
   /// The user's standing instructions (`""` when none are set).
   Future<String> instructions();
 
+  /// Stages surface media [src] (a PiDroid file path, an `http(s)` URL or a `data:` URL) as a
+  /// local file and returns it; Rust reads or fetches it under the user's grants and never
+  /// asks. An image is already decoded and encoded again by the isolated converter. Throws
+  /// [UiError]: `refused` (the message is the capability: `net:<origin>`, `fs:<mount>:read`),
+  /// `limit` (too large), `invalid` (not an allowed type) or `failed`.
+  Future<UiMedia> media(String src, UiMediaKind kind);
+
+  /// Opens a surface's link ([url] exactly as given; any scheme) through
+  /// `device:intents.open`: `opened`, `denied`, or `ask` with the pending approval's id.
+  /// Throws [UiError] (`invalid`: not an absolute URI of at most 8 KiB; `failed`: the device's
+  /// message, such as no app opening it).
+  Future<UiOpenLink> openLink(String url);
+
   /// Replaces the user's standing instructions. Throws [UiError] (`invalid`: over 32 KiB of
   /// UTF-8).
   Future<void> setInstructions(String text);

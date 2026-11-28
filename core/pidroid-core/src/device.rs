@@ -1,6 +1,7 @@
-//! `pidroid:device` (spec §7.2, §7.3; plan 1d Task 9): the device actions an extension may ask
-//! for, `share` (a VFS file or text, through Android's share sheet) and `notify.post` (an agent
-//! notification; tapping it opens its conversation). Task 15 adds `intents.open`.
+//! `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): the device actions an extension may
+//! ask for, `share` (a VFS file or text, through Android's share sheet), `notify.post` (an agent
+//! notification; tapping it opens its conversation) and `intents.open` (a link of any scheme,
+//! opened with Android's `ACTION_VIEW`; G2: every scheme asks, and the card shows the exact URI).
 //!
 //! The host function `device_call` `{ext, call?, op, args}` validates `args` ([`validate`]: the
 //! caps of the Global Constraints, card-safe titles (F4), no title posing as PiDroid (F10)),
@@ -44,7 +45,7 @@ const MAX_ERROR_CHARS: usize = 500;
 pub trait Device: Send + Sync {
     /// `op` with `args`: `share` `{realPath, mime, name}` (a regular file at most 64 MiB inside
     /// `/files`, `/workspace` or `/inbox`) or `{text, title?}`; `notify.post`
-    /// `{title, text, conversationId?}`. `Ok({"shown": "activity" | "notification"})`; an error
+    /// `{title, text, conversationId?}`; `intents.open` `{url}` (an absolute URI). `Ok({"shown": "activity" | "notification"})`; an error
     /// is a message for the agent. Blocks; called on a blocking thread.
     fn call(&self, op: DeviceOp, args: &Value) -> Result<Value, String>;
 }
@@ -104,12 +105,40 @@ pub(crate) fn card_text(s: &str) -> String {
     out
 }
 
-/// The card's fields for a device request's `args`, after `op`: `path`, `url`, `title` and
+/// The canonical origin (`scheme://host[:port]`, as `net:` writes it) of an `http(s)` URL with
+/// a host and no credentials; `None` for anything else.
+pub(crate) fn http_origin(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https")
+        || u.host_str().is_none_or(str::is_empty)
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    Some(u.origin().ascii_serialization())
+}
+
+/// The scheme of an absolute URI (validated by [`validate`]), lowercased.
+fn scheme_of(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|u| u.scheme().to_owned())
+        .unwrap_or_else(|_| url.split(':').next().unwrap_or("").to_ascii_lowercase())
+}
+
+/// The card's fields for a device request's `args`, after `op`: `path`; for a link (G2) its
+/// `scheme`, then the `origin` of an `http(s)` link, then the exact `url`; then `title` and
 /// `text` when present ([`card_text`] for `text`).
 pub(crate) fn card_fields(args: &Value) -> Vec<(&'static str, String)> {
     let mut f = Vec::new();
     for key in ["path", "url", "title", "text"] {
         if let Some(v) = args.get(key).and_then(Value::as_str) {
+            if key == "url" {
+                f.push(("scheme", scheme_of(v)));
+                if let Some(origin) = http_origin(v) {
+                    f.push(("origin", origin));
+                }
+            }
             let shown = match key {
                 "text" => card_text(v),
                 // Validated card-safe after this normalization.
@@ -223,17 +252,21 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        // Task 15 brings the URL target; until then only the bounds the card relies on.
+        // G2: any absolute URI (every scheme asks), shown exactly as given on the card.
         DeviceOp::IntentsOpen => {
             only_keys(args, &["url"])?;
-            if let Some(url) = string(args, "url")? {
-                if url.len() > MAX_URL_BYTES {
-                    return Err(format!("url is longer than {MAX_URL_BYTES} bytes"));
-                }
-                if url.chars().any(card_unsafe) {
-                    return Err("url contains a control or format character".into());
-                }
+            let url = string(args, "url")?.ok_or("url is required")?;
+            if url.len() > MAX_URL_BYTES {
+                return Err(format!("url is longer than {MAX_URL_BYTES} bytes"));
             }
+            if url.chars().any(card_unsafe) {
+                return Err("url contains a control or format character".into());
+            }
+            // The URL parser drops surrounding spaces silently; the card shows the URI as given.
+            if url.trim() != url {
+                return Err("url has leading or trailing spaces".into());
+            }
+            url::Url::parse(url).map_err(|e| format!("url is not an absolute URI: {e}"))?;
             Ok(())
         }
     }
@@ -315,9 +348,6 @@ impl DeviceHost {
                 a.op.chars().take(64).collect::<String>()
             )
         })?;
-        if op == DeviceOp::IntentsOpen {
-            return Err("Unsupported: intents.open is not available yet".into());
-        }
         let args = a.args.unwrap_or_else(|| json!({}));
         // `CapabilityRequest::new` validates the arguments (`validate`).
         let req = CapabilityRequest::new(
@@ -399,6 +429,25 @@ mod tests {
     }
 
     #[test]
+    fn link_card_fields() {
+        let fields = |url: &str| card_fields(&json!({ "url": url }));
+        assert_eq!(
+            fields("HTTPS://A.example:443/x?y"),
+            vec![
+                ("scheme", "https".to_string()),
+                ("origin", "https://a.example".to_string()),
+                ("url", "HTTPS://A.example:443/x?y".to_string()),
+            ]
+        );
+        assert_eq!(
+            fields("mailto:a@b"),
+            vec![("scheme", "mailto".to_string()), ("url", "mailto:a@b".to_string())]
+        );
+        assert_eq!(http_origin("https://u:p@a.example/"), None);
+        assert_eq!(http_origin("geo:0,0"), None);
+    }
+
+    #[test]
     fn notify_window_rolls() {
         let w = NotifyWindow::default();
         for i in 0..NOTIFY_PER_HOUR as u64 {
@@ -427,6 +476,15 @@ mod tests {
         assert!(notify(json!({"title": "é", "text": "x", "conversationId": "12"})).is_ok());
         assert!(notify(json!({"title": "é", "text": "x", "conversationId": "c_1-A"})).is_err());
         assert!(notify(json!({"title": "t", "text": 1})).is_err());
-        assert!(validate(DeviceOp::IntentsOpen, &json!({})).is_ok());
+        let open = |a: Value| validate(DeviceOp::IntentsOpen, &a);
+        for url in ["https://a.example/x", "mailto:a@b", "tel:1", "geo:0,0", "intent://x#Intent;end"] {
+            assert!(open(json!({ "url": url })).is_ok(), "{url}");
+        }
+        for url in ["x/y", " https://a.example/", "https://a.example/\u{202E}"] {
+            assert!(open(json!({ "url": url })).is_err(), "{url}");
+        }
+        assert!(open(json!({ "url": format!("https://a.example/{}", "x".repeat(8 * 1024)) })).is_err());
+        assert!(open(json!({})).is_err());
+        assert!(open(json!({"url": "tel:1", "x": 1})).is_err());
     }
 }

@@ -83,6 +83,18 @@ Future<String> importAttachment({
   src: src,
 );
 
+/// Stages surface media `src` (an absolute VFS path, an `http(s)` URL or a `data:` URL) as a
+/// file in the app cache and returns it; never asks. `refused` (message: the capability, e.g.
+/// `net:https://a.example`), `limit` (too large), `invalid` (not an allowed type) or `failed`.
+Future<UiMedia> media({required String src, required UiMediaKind kind}) =>
+    RustLib.instance.api.crateUiApiMedia(src: src, kind: kind);
+
+/// Opens a link from a surface (`openUrl`): `opened`, `denied`, or `ask` with the pending
+/// approval's id, which the shell shows at once. `invalid` for a URL that is not an absolute
+/// URI of at most 8 KiB; `failed` with the device's message (no app opens it).
+Future<UiOpenLink> openLink({required String url}) =>
+    RustLib.instance.api.crateUiApiOpenLink(url: url);
+
 /// Stores the provider key (booting the agent when it is not running).
 Future<UiStatus> setProviderKey({required String key}) =>
     RustLib.instance.api.crateUiApiSetProviderKey(key: key);
@@ -159,7 +171,8 @@ Future<void> setInstructions({required String text}) =>
 /// A refused or failed call.
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
-  /// removed; replace it), `limit` or `failed`.
+  /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
+  /// the capability) or `failed`.
   final String code;
   final String message;
 

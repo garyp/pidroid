@@ -15,6 +15,9 @@ dependencies:
   flutter_markdown_plus: 1.0.12
   flutter_rust_bridge: 2.13.0
   intl: 0.20.3
+  # The PiDroid media player (lib/media/pidroid_media_player.dart): the version a2ui_flutter's
+  # MediaPlayer already brings, made direct.
+  video_player: 2.14.1
 
 dev_dependencies:
   flutter_test:
@@ -26,6 +29,8 @@ dev_dependencies:
   yaml: 3.1.4
   # The host channel's Dart and Kotlin (pigeons/host.dart); output committed, checked by scripts/test.sh.
   pigeon: 30.0.4
+  # A fake video player platform for the media tests (as a2ui_flutter's own tests do).
+  video_player_platform_interface: 6.9.0
 
 flutter:
   uses-material-design: true

@@ -231,6 +231,13 @@ pub struct AgentConfig {
     /// The conversation the runtime shows at boot (the UI's last selection); `None`, or one
     /// that no longer exists: the most recently updated listed conversation, or root.
     pub conversation: Option<String>,
+    /// The app's cache directory, where surface media are staged (`<cache>/media/`,
+    /// [`crate::media`]). Default: the process's temporary directory (1b points `TMPDIR` at
+    /// the app cache on Android, which passes `cacheDir`; tests a temporary directory).
+    pub cache_dir: PathBuf,
+    /// Test-only: the media cache's cap in bytes instead of [`crate::media::CACHE_BYTES`].
+    #[cfg(feature = "test-hooks")]
+    pub debug_media_cache_bytes: Option<u64>,
     /// Test-only: the root conversation's working directory (default `/workspace`). Takes
     /// effect when the root conversation is created, so only on a fresh data directory.
     #[cfg(feature = "test-hooks")]
@@ -275,6 +282,9 @@ impl AgentConfig {
             converter: Arc::new(ChildRunner::beside_current_exe()),
             device: None,
             conversation: None,
+            cache_dir: std::env::temp_dir(),
+            #[cfg(feature = "test-hooks")]
+            debug_media_cache_bytes: None,
             #[cfg(feature = "test-hooks")]
             debug_cwd: None,
             #[cfg(feature = "test-hooks")]
@@ -451,6 +461,8 @@ struct Settings {
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
     notify_window: Arc<NotifyWindow>,
+    /// Surface media staging ([`crate::media`]): its cache, cap and slots.
+    media: crate::media::MediaCache,
 }
 
 /// One runtime and the host services it uses.
@@ -555,6 +567,15 @@ impl Agent {
             converter: cfg.converter,
             device: cfg.device,
             notify_window: Arc::new(NotifyWindow::default()),
+            media: crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
+                #[cfg(feature = "test-hooks")]
+                let cap = cfg
+                    .debug_media_cache_bytes
+                    .unwrap_or(crate::media::CACHE_BYTES);
+                #[cfg(not(feature = "test-hooks"))]
+                let cap = crate::media::CACHE_BYTES;
+                cap
+            }),
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -573,6 +594,9 @@ impl Agent {
             dns_overrides: cfg.debug_dns_overrides,
         };
         let parts = build_parts(&settings, 0).await?;
+        // O4: the oldest staged media go at start too.
+        let media = settings.media.clone();
+        let _ = tokio::task::spawn_blocking(move || media.evict()).await;
         let settings = Arc::new(settings);
         let parts = Arc::new(RwLock::new(parts));
         let recovery = tokio::spawn(recover(
@@ -697,6 +721,38 @@ impl Agent {
             .map_err(|e| ExportError::Io(format!("export task: {e}")))??;
         export::record_export(&self.settings.policy);
         Ok(summary)
+    }
+
+    /// The capability broker (the trusted UI's link opening, [`crate::app::App::open_link`]).
+    pub(crate) fn broker(&self) -> &Arc<Broker> {
+        &self.settings.broker
+    }
+
+    /// The platform's device actions, if any.
+    pub(crate) fn device(&self) -> Option<Arc<dyn Device>> {
+        self.settings.device.clone()
+    }
+
+    /// What [`crate::media::stage`] needs, taken from the current runtime's parts: its VFS and
+    /// egress host functions (so every check of a runtime fetch applies), the broker, the
+    /// converter and the media cache. The parts' lock is not held after this returns.
+    pub(crate) async fn media_host(&self) -> Result<crate::media::MediaHost, AgentError> {
+        let p = self.parts.read().await;
+        let host = |name: &str| {
+            p.host
+                .get(name)
+                .cloned()
+                .ok_or_else(|| AgentError::BadResult(format!("no host function {name}")))
+        };
+        Ok(crate::media::MediaHost {
+            vfs: p.vfs.clone(),
+            fetch_open: host("fetch_open")?,
+            fetch_read: host("fetch_read")?,
+            fetch_abort: host("fetch_abort")?,
+            broker: self.settings.broker.clone(),
+            converter: self.settings.converter.clone(),
+            cache: self.settings.media.clone(),
+        })
     }
 
     /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
@@ -1017,6 +1073,12 @@ impl Agent {
     #[cfg(feature = "test-hooks")]
     pub async fn debug_host_fn(&self, name: &str) -> Option<crate::runtime::HostFn> {
         self.parts.read().await.host.get(name).cloned()
+    }
+
+    /// Test-only: the approval answers not yet delivered to their task.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_undelivered(&self) -> Result<Vec<Answered>, PolicyError> {
+        self.settings.broker.undelivered()
     }
 
     /// Test-only: the names in the current runtime's host-function table, sorted.
@@ -1645,6 +1707,14 @@ fn json_result(m: Message) -> Result<String, RuntimeError> {
 /// Delivers answer `a` to its task as the approval signal, and marks it delivered unless the
 /// signal was refused as `invalid` or the call failed (then the next boot tries again).
 async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
+    // A surface link's approval (`App::open_link`) has no parked task in the runtime: the app
+    // acts on its answer itself.
+    if a.task_id.starts_with(crate::app::UI_OPEN_PREFIX) {
+        if let Err(e) = broker.mark_delivered(&a.id) {
+            log::error!(target: "pidroid::agent", "marking {} delivered: {e}", a.id.0);
+        }
+        return;
+    }
     let decision = if a.allow { "allow" } else { "deny" };
     let args = Message::json(json!([a.task_id, a.id.0, decision]).to_string());
     let res = rt.call(MODULE, "deliverApproval", args).await;

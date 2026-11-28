@@ -11,11 +11,15 @@ use crate::agent::{AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::capability::card_unsafe;
 use crate::runtime::RuntimeError;
-use crate::broker::{ApprovalAnswer, ApprovalId, GrantScope, NoticeGrant};
+use crate::app::UI_OPEN_PREFIX;
+use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
+use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
+use crate::media::{MediaError, MediaKind};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
 use crate::ui::api::types::{
+    UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
     UiSurface, UiSurfaceInput, UiToolView,
 };
@@ -539,6 +543,24 @@ impl App {
     }
 }
 
+/// The tool name a surface link's approval card shows.
+const LINK_TOOL: &str = "openUrl";
+
+/// Opens the link of `req` (a validated `device:intents.open` request) on the platform.
+async fn open_on_device(agent: &crate::agent::Agent, req: &CapabilityRequest) -> Result<(), AppError> {
+    let device = agent
+        .device()
+        .ok_or_else(|| AppError::Failed("This device cannot open links.".into()))?;
+    let Params::Device { args } = req.params().clone() else {
+        return Err(AppError::Invalid("not a link".into()));
+    };
+    tokio::task::spawn_blocking(move || device.call(DeviceOp::IntentsOpen, &args))
+        .await
+        .map_err(|e| AppError::Failed(format!("opening the link: {e}")))?
+        .map(|_| ())
+        .map_err(AppError::Failed)
+}
+
 /// [`App::retry_conversation`] on a busy conversation.
 const RETRY_BUSY: &str = "The conversation is busy. Try again when it is idle.";
 /// [`App::retry_conversation`] on a conversation without a failed run.
@@ -572,13 +594,125 @@ impl App {
     /// Answers approval `id` from the trusted UI and delivers the answer to its parked call.
     /// A second answer to the same approval is [`crate::broker::BrokerError::AlreadyAnswered`]
     /// (the UI treats it as done).
+    ///
+    /// A surface link's approval (task `ui-open:…`, [`App::open_link`]) is never delivered to
+    /// the runtime: on allow the link opens here (the answer's lease or grant covers it), and a
+    /// device error comes back as [`AppError::Failed`] once the answer is recorded.
     pub async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
-        Ok(agent
+        let id = ApprovalId(id.to_owned());
+        let link = agent
             .approvals()
-            .answer(&ApprovalId(id.to_owned()), answer)
-            .await?)
+            .pending()?
+            .into_iter()
+            .find(|p| p.id == id && p.task_id.starts_with(UI_OPEN_PREFIX));
+        let Some(link) = link else {
+            return Ok(agent.approvals().answer(&id, answer).await?);
+        };
+        let broker = agent.broker();
+        let answered = broker.answer(&id, answer)?;
+        broker.mark_delivered(&id)?;
+        let task = answered.task_id;
+        let opened = if answered.allow {
+            // The gate opens the `Once` lease (ruling O9); the host call is then authorized
+            // under it, as for a tool call.
+            match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&link.request), None, false)? {
+                GateVerdict::Allow => {
+                    let res = broker
+                        .authorize(&link.request, None, Some(&task))
+                        .map_err(|e| AppError::Invalid(e.to_string()));
+                    match res {
+                        Ok(_) => open_on_device(agent, &link.request).await,
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        broker.cancel_task(&task)?;
+        let mut outstanding = self.ui_open.lock().unwrap_or_else(|e| e.into_inner());
+        if outstanding.as_deref() == Some(task.as_str()) {
+            *outstanding = None;
+        }
+        opened
+    }
+
+    /// Stages surface media `src` (an absolute VFS path, an `http(s)` URL or a `data:` URL) as
+    /// a file in the app cache ([`crate::media::stage`]): never asks; a refusal is
+    /// [`AppError::Refused`] with the capability, after the usual `CapabilityRequired` notice.
+    pub async fn media(&self, src: &str, kind: MediaKind) -> Result<UiMedia, AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let staged = crate::media::stage(agent, src, kind).await.map_err(|e| match e {
+            MediaError::Refused(capability) => AppError::Refused(capability),
+            MediaError::TooLarge => AppError::LimitExceeded("too large to show".into()),
+            MediaError::WrongType(why) => AppError::Invalid(why),
+            MediaError::Failed(why) => AppError::Failed(why),
+        })?;
+        Ok(UiMedia {
+            path: staged.path.to_string_lossy().into_owned(),
+            mime: staged.mime,
+        })
+    }
+
+    /// Opens `url` (any absolute URI of at most 8 KiB, card-safe; G2) from a surface's
+    /// `openUrl`, through `device:intents.open` with no lease: `opened` when a grant allows it
+    /// (the device opened it), `denied` when one denies it, otherwise `ask` with a pending
+    /// approval (task `ui-open:<16 hex>`, tool `openUrl`) that the shell shows at once. One is
+    /// outstanding at most: a new ask cancels the old one. [`App::answer_approval`] opens it.
+    pub async fn open_link(&self, url: &str) -> Result<UiOpenLink, AppError> {
+        let req = CapabilityRequest::new(
+            Capability::Device {
+                op: DeviceOp::IntentsOpen,
+            },
+            Params::Device {
+                args: serde_json::json!({ "url": url }),
+            },
+        )
+        .map_err(|e| AppError::Invalid(e.0))?;
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let broker = agent.broker();
+        let status = |s: &str, id: Option<String>| UiOpenLink {
+            status: s.into(),
+            approval_id: id,
+        };
+        match broker.check(&req, None) {
+            Mode::Allow => {
+                broker
+                    .authorize(&req, None, None)
+                    .map_err(|e| AppError::Invalid(e.to_string()))?;
+                open_on_device(agent, &req).await?;
+                return Ok(status("opened", None));
+            }
+            Mode::Deny => return Ok(status("denied", None)),
+            Mode::Ask => {}
+        }
+        let task = format!("{UI_OPEN_PREFIX}{}", &request_id()?["ui_".len()..]);
+        let previous = self
+            .ui_open
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(task.clone());
+        if let Some(old) = previous {
+            broker.cancel_task(&old)?;
+        }
+        match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&req), None, false)? {
+            GateVerdict::Ask { approval_id } => Ok(status("ask", Some(approval_id.0))),
+            GateVerdict::Deny { .. } => Ok(status("denied", None)),
+            GateVerdict::Required { capability } => Err(AppError::LimitExceeded(format!(
+                "too many approvals are waiting; {capability} was not asked"
+            ))),
+            // Allowed meanwhile.
+            GateVerdict::Allow => {
+                let res = open_on_device(agent, &req).await;
+                broker.cancel_task(&task)?;
+                res.map(|()| status("opened", None))
+            }
+        }
     }
 
     /// Dismisses Inbox notice `id`.

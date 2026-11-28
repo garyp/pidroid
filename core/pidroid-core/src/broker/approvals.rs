@@ -8,7 +8,9 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::capability::{card_description, card_unsafe, CapabilityRequest, Mode, Params};
+use super::capability::{
+    card_description, card_unsafe, Capability, CapabilityRequest, DeviceOp, Mode, Params,
+};
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
 use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target, LEASE_MS};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
@@ -263,7 +265,8 @@ impl Broker {
     }
 
     /// Records the user's answer. An allow mints a grant for exactly the card's parameters
-    /// (the whole capability when it has none); scoped `once`, that grant is a lease on the
+    /// (the whole capability when it has none; for `device:intents.open` of an `http(s)` URL
+    /// scoped `1h` or `always`, the URL's origin, [`Target::Origin`]); scoped `once`, that grant is a lease on the
     /// approval's task, unopened until its gate lets the call run (ruling O9). A deny scoped `1h` or `always` mints a
     /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
     /// that task and request from then on.
@@ -300,6 +303,20 @@ impl Broker {
                 let target = match params {
                     Params::None => Target::Any,
                     _ if !allow => Target::Any,
+                    // G2: a lasting answer to an http(s) link covers its origin; any other
+                    // scheme has no meaningful origin, so the exact URI.
+                    Params::Device { args }
+                        if scope != GrantScope::Once
+                            && capability
+                                == (Capability::Device {
+                                    op: DeviceOp::IntentsOpen,
+                                }) =>
+                    {
+                        match args.get("url").and_then(Value::as_str).and_then(crate::device::http_origin) {
+                            Some(origin) => Target::Origin(origin),
+                            None => Target::Exact(Params::Device { args }),
+                        }
+                    }
                     p => Target::Exact(p),
                 };
                 let spec = GrantSpec {

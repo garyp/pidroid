@@ -25,8 +25,8 @@ use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
-    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiScope,
-    UiSecret, UiSurface, UiSurfaceInput, UiToolView,
+    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiMedia,
+    UiMediaKind, UiOpenLink, UiScope, UiSecret, UiSurface, UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -58,7 +58,8 @@ pub enum UiSubmit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError {
     /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
-    /// removed; replace it), `limit` or `failed`.
+    /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
+    /// the capability) or `failed`.
     pub code: String,
     pub message: String,
 }
@@ -95,6 +96,7 @@ impl From<AppError> for UiError {
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_) => "limit",
             AppError::ProviderKey(_) => "provider_key",
+            AppError::Refused(_) => "refused",
             _ => "failed",
         };
         // The readable text for the user; `Display` stays for logs.
@@ -349,6 +351,20 @@ pub async fn import_attachment(kind: String, name: String, src: String) -> Resul
     .await
 }
 
+/// Stages surface media `src` (an absolute VFS path, an `http(s)` URL or a `data:` URL) as a
+/// file in the app cache and returns it; never asks. `refused` (message: the capability, e.g.
+/// `net:https://a.example`), `limit` (too large), `invalid` (not an allowed type) or `failed`.
+pub async fn media(src: String, kind: UiMediaKind) -> Result<UiMedia, UiError> {
+    run(|app| async move { app.media(&src, kind.into()).await }).await
+}
+
+/// Opens a link from a surface (`openUrl`): `opened`, `denied`, or `ask` with the pending
+/// approval's id, which the shell shows at once. `invalid` for a URL that is not an absolute
+/// URI of at most 8 KiB; `failed` with the device's message (no app opens it).
+pub async fn open_link(url: String) -> Result<UiOpenLink, UiError> {
+    run(|app| async move { app.open_link(&url).await }).await
+}
+
 /// Stores the provider key (booting the agent when it is not running).
 pub async fn set_provider_key(key: String) -> Result<UiStatus, UiError> {
     run(|app| async move {
@@ -526,6 +542,19 @@ mod tests {
             "invalid"
         );
         assert_eq!(code(AppError::Surface(SurfaceError::Full)).0, "limit");
+        assert_eq!(
+            code(AppError::Refused("net:https://a.example".into())),
+            ("refused".into(), "net:https://a.example".into())
+        );
+        assert_eq!(
+            code(AppError::Failed(
+                "No app on this device can open tel: links.".into()
+            )),
+            (
+                "failed".into(),
+                "No app on this device can open tel: links.".into()
+            )
+        );
         let other = AppError::Broker(BrokerError::UnknownApproval("a2".into()));
         let shown = other.to_string();
         assert_eq!(code(other), ("failed".into(), shown));

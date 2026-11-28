@@ -622,6 +622,7 @@ fn grant_json(g: &Grant) -> Value {
         Target::Any => json!("any"),
         Target::FsPrefix(path) => json!({ "path": path }),
         Target::Exact(p) => json!({ "exact": params_json(p) }),
+        Target::Origin(origin) => json!({ "origin": origin }),
     };
     json!({
         "id": g.id,

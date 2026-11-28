@@ -26,6 +26,10 @@ pub enum Target {
     FsPrefix(String),
     /// Exactly these parameters.
     Exact(Params),
+    /// `device:intents.open` uses whose `args.url` is an `http(s)` URL on this origin
+    /// (canonical, as `net:` writes it). Only for that capability ([`validate_spec`]); an
+    /// answer for `1 hour` or `Always` to an `http(s)` link mints it (G2, Task 15).
+    Origin(String),
 }
 
 impl Target {
@@ -40,6 +44,12 @@ impl Target {
             }
             (Self::FsPrefix(_), _) => false,
             (Self::Exact(p), params) => p == params,
+            (Self::Origin(origin), Params::Device { args }) => args
+                .get("url")
+                .and_then(Value::as_str)
+                .and_then(crate::device::http_origin)
+                .is_some_and(|o| o == *origin),
+            (Self::Origin(_), _) => false,
         }
     }
 
@@ -48,6 +58,7 @@ impl Target {
             Self::Any => json!({"kind": "any"}),
             Self::FsPrefix(path) => json!({"kind": "prefix", "path": path}),
             Self::Exact(p) => json!({"kind": "exact", "params": params_json(p)}),
+            Self::Origin(origin) => json!({"kind": "origin", "origin": origin}),
         }
     }
 
@@ -56,6 +67,7 @@ impl Target {
             Some("any") => Ok(Self::Any),
             Some("prefix") => Ok(Self::FsPrefix(str_field(v, "path")?)),
             Some("exact") => Ok(Self::Exact(params_from_json(&v["params"])?)),
+            Some("origin") => Ok(Self::Origin(str_field(v, "origin")?)),
             _ => Err(corrupt(format!("bad grant target {v}"))),
         }
     }
@@ -315,8 +327,9 @@ pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option
 
 /// The checks [`GrantAdmin::set`] applies to a grant before storing it (and a restore to every
 /// grant it keeps): no `Once` grant (only an approval mints a lease, ruling O9), a canonical
-/// capability, an `Exact` target that is a valid normalized use of it, and deny or ask grants
-/// capability-wide only (ruling O3).
+/// capability, an `Exact` target that is a valid normalized use of it, an `Origin` target only
+/// for `device:intents.open` with a canonical origin, and deny or ask grants capability-wide
+/// only (ruling O3).
 pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
     if spec.scope == GrantScope::Once {
@@ -329,6 +342,18 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     if !matches!(parse_capability(&name), Ok(ParsedCapability::Capability(c)) if c == spec.capability)
     {
         return invalid(format!("capability {name:?} is not canonical"));
+    }
+    if let Target::Origin(origin) = &spec.target {
+        let open = Capability::Device {
+            op: super::capability::DeviceOp::IntentsOpen,
+        };
+        if spec.capability != open {
+            return invalid(format!("an origin target is only for {open}, not {name}"));
+        }
+        let canonical = crate::device::http_origin(&format!("{origin}/"));
+        if canonical.as_deref() != Some(origin.as_str()) {
+            return invalid(format!("{origin:?} is not a canonical http(s) origin"));
+        }
     }
     if let Target::Exact(p) = &spec.target {
         match CapabilityRequest::new(spec.capability.clone(), p.clone()) {
@@ -394,5 +419,43 @@ impl GrantAdmin {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::capability::DeviceOp;
+
+    fn open(url: &str) -> Params {
+        Params::Device {
+            args: json!({ "url": url }),
+        }
+    }
+
+    #[test]
+    fn origin_target() {
+        let t = Target::Origin("https://a.example".into());
+        assert!(t.covers(&open("https://a.example/x?y")));
+        assert!(t.covers(&open("HTTPS://A.EXAMPLE:443/")));
+        assert!(!t.covers(&open("http://a.example/x")));
+        assert!(!t.covers(&open("https://a.example.evil/x")));
+        assert!(!t.covers(&open("mailto:a@a.example")));
+        assert!(!t.covers(&Params::Fs { path: "/files".into() }));
+        assert_eq!(Target::from_json(&t.to_json()).unwrap(), t);
+        let spec = |capability, origin: &str| GrantSpec {
+            capability,
+            target: Target::Origin(origin.into()),
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        };
+        let device = Capability::Device {
+            op: DeviceOp::IntentsOpen,
+        };
+        assert!(validate_spec(&spec(device.clone(), "https://a.example")).is_ok());
+        assert!(validate_spec(&spec(device.clone(), "https://A.example")).is_err());
+        assert!(validate_spec(&spec(device, "mailto:x")).is_err());
+        let share = Capability::Device { op: DeviceOp::Share };
+        assert!(validate_spec(&spec(share, "https://a.example")).is_err());
     }
 }

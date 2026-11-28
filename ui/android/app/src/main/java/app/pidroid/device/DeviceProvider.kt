@@ -7,6 +7,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.FileUriExposedException
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -34,8 +36,19 @@ import java.security.SecureRandom
  *   notification on [CHANNEL]: a tap on a system-sent `PendingIntent` may start it.
  * - `notify.post` `{title, text, conversationId?}`: an agent notification on [CHANNEL] with the
  *   sub-text [SUB_TEXT] (F10); tapping it opens `chat:<conversationId>` (or the Inbox).
+ * - `intents.open` `{url}` (Task 15, G2: any scheme, already approved with the exact URI on
+ *   the card): `Intent(ACTION_VIEW, Uri.parse(url))` and only that ([viewIntent]), as the
+ *   "Common intents" and "Sending the user to another app" guides build a link: no
+ *   `ACTION_CALL`/`ACTION_SENDTO`, no `Intent.parseUri` (an `intent:` URI is data, never
+ *   parsed into extras or a component), no category, no component and no `FLAG_GRANT_*`; only
+ *   an explicit `FLAG_ACTIVITY_NEW_TASK`. `startActivity` needs no `<queries>` (package
+ *   visibility limits only `resolveActivity`/`queryIntentActivities`). "No app opens this"
+ *   (`ActivityNotFoundException`; `file:` URIs, which `FileUriExposedException` refuses) is
+ *   `{"error": "No app on this device can open <scheme>: links."}`. In the background the
+ *   link waits behind a notification, as a share does.
  *
- * Every content intent has its own identifier (`chat:<id>`, `share:<16 random hex>`): a
+ * Every content intent has its own identifier (`chat:<id>`, `share:<16 random hex>`,
+ * `open:<16 random hex>`): a
  * `PendingIntent` lookup ignores extras, so without one a notification could reuse another's
  * intent (P0-2). Each notification has its own tag, so they stack.
  */
@@ -49,6 +62,9 @@ object DeviceProvider {
     const val REQUEST = 2
     const val SHARE_PREFIX = "share:"
     const val AGENT_PREFIX = "agent:"
+    const val OPEN_PREFIX = "open:"
+    /** Rust's cap on a link (`MAX_URL_BYTES` in core/pidroid-core/src/device.rs), checked again. */
+    private const val MAX_URL_CHARS = 8 * 1024
     private const val MAX_ERROR_CHARS = 500
 
     private val random = SecureRandom()
@@ -65,6 +81,7 @@ object DeviceProvider {
         val shown = when (op) {
             "share" -> share(ctx, args, foreground)
             "notify.post" -> notify(ctx, args)
+            "intents.open" -> open(ctx, args, foreground)
             else -> throw IllegalArgumentException("unknown device op")
         }
         JSONObject().put("shown", shown)
@@ -106,6 +123,45 @@ object DeviceProvider {
             }
         }
         return b.createChooserIntent()
+    }
+
+    /** The link's VIEW intent: [url] as its data, [Intent.FLAG_ACTIVITY_NEW_TASK], nothing else. */
+    fun viewIntent(url: String): Intent =
+        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /** The error for a link no app on the device opens. */
+    fun noAppMessage(url: String): String =
+        "No app on this device can open ${Uri.parse(url).scheme ?: url.substringBefore(':')}: links."
+
+    /**
+     * Starts [url]'s [viewIntent] with [start] (true: it started); no app for it throws
+     * `ActivityNotFoundException` with [noAppMessage].
+     */
+    fun openWith(url: String, start: (Intent) -> Boolean): Boolean {
+        if (Uri.parse(url).scheme.equals("file", ignoreCase = true)) {
+            throw ActivityNotFoundException(noAppMessage(url))
+        }
+        return try {
+            start(viewIntent(url))
+        } catch (e: ActivityNotFoundException) {
+            throw ActivityNotFoundException(noAppMessage(url))
+        } catch (e: FileUriExposedException) {
+            throw ActivityNotFoundException(noAppMessage(url))
+        }
+    }
+
+    /** `intents.open`: from the resumed activity, or behind a notification ([share]'s rule). */
+    private fun open(ctx: Context, args: JSONObject, foreground: Boolean): String {
+        val url = args.getString("url")
+        require(url.length <= MAX_URL_CHARS) { "url is over 8 KiB" }
+        require(Uri.parse(url).scheme != null) { "url is not an absolute URI" }
+        if (openWith(url) { foreground && ResumedActivity.start(it, rethrowNotFound = true) }) return "activity"
+        checkCanPost(ctx)
+        val tag = OPEN_PREFIX + randomHex()
+        val pending = PendingIntent.getActivity(ctx, REQUEST, viewIntent(url).setIdentifier(tag), PendingIntent.FLAG_IMMUTABLE)
+        val scheme = Uri.parse(url).scheme
+        post(ctx, tag, base(ctx, "Tap to open the $scheme: link", url.take(200)).setContentIntent(pending).build())
+        return "notification"
     }
 
     /**

@@ -120,6 +120,7 @@ object SelfTest {
             "background_posts_notification" to ::backgroundPostsNotification,
             "notify_opens_conversation" to ::notifyOpensConversation,
             "distinct_pending_intents" to ::distinctPendingIntents,
+            "open_builds_view_intent" to ::openBuildsViewIntent,
         ),
         // web_fetch's HTML converter in the isolated ConvertService (Task 8b).
         "html" to listOf(
@@ -1158,6 +1159,40 @@ object SelfTest {
         } finally {
             clearAgentNotifications(ctx)
         }
+    }
+
+    /**
+     * Task 15 (G2): a link of any scheme is `ACTION_VIEW` on its exact URI with only
+     * `FLAG_ACTIVITY_NEW_TASK` (no grant flags, no component, no category; an `intent:` URI is
+     * never parsed into one), and a scheme no app handles is the no-app error. Nothing is
+     * launched: the one start tried has no app to go to.
+     */
+    private fun openBuildsViewIntent(ctx: Ctx) {
+        for (url in listOf("https://example.com/a?b=1", "tel:123", "intent://x#Intent;component=com.evil/.X;end")) {
+            val i = DeviceProvider.viewIntent(url)
+            check(i.action == Intent.ACTION_VIEW) { "$url: action ${i.action} (never ACTION_CALL)" }
+            check(i.dataString == url) { "$url: data ${i.dataString}" }
+            check(i.flags == Intent.FLAG_ACTIVITY_NEW_TASK) { "$url: flags ${Integer.toHexString(i.flags)}" }
+            check(i.component == null && i.`package` == null) { "$url: component ${i.component} package ${i.`package`}" }
+            check(i.categories == null) { "$url: categories ${i.categories}" }
+            check(i.extras == null) { "$url: extras ${i.extras}" }
+        }
+        val url = "pidroid-nothing:x"
+        val error = try {
+            DeviceProvider.openWith(url) { ctx.context.startActivity(it); true }
+            null
+        } catch (e: android.content.ActivityNotFoundException) {
+            e.message
+        }
+        check(error == "No app on this device can open pidroid-nothing: links.") { "no-app error: $error" }
+        // `file:` is refused before any start.
+        val file = try {
+            DeviceProvider.openWith("file:///sdcard/x") { error("started a file: URI") }
+            null
+        } catch (e: android.content.ActivityNotFoundException) {
+            e.message
+        }
+        check(file == "No app on this device can open file: links.") { "file: error $file" }
     }
 
     /** P0-2: each conversation's notification, and each background share, has its own PendingIntent. */

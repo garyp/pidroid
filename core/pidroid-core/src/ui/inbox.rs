@@ -150,6 +150,7 @@ fn target_text(t: &Target) -> String {
     match t {
         Target::Any => "any".into(),
         Target::FsPrefix(p) => format!("{p} and below"),
+        Target::Origin(origin) => format!("links on {origin}"),
         Target::Exact(Params::None) => "any".into(),
         Target::Exact(Params::Fs { path }) => path.clone(),
         Target::Exact(Params::Net { method, url }) => format!("{method} {url}"),

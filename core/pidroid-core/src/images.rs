@@ -61,8 +61,9 @@ fn reason(r: Refusal, mime: &str) -> Option<String> {
     }
 }
 
-/// Only one image is prepared at a time ([`PREPARE_SLOTS`]).
-static SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
+/// Only one image is prepared at a time ([`PREPARE_SLOTS`]), for the model or a surface
+/// ([`crate::media`]).
+pub(crate) static SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(PREPARE_SLOTS)));
 
 fn limit(v: &Value, key: &str, max: u64) -> Result<u64, String> {
@@ -113,6 +114,7 @@ pub fn prepare_within(
     let op = Op::Image {
         limits,
         timeout_ms: timeout.as_millis() as u64,
+        reencode: false,
     };
     let started = Instant::now();
     let res = converter

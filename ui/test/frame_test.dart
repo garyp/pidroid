@@ -9,12 +9,18 @@ import 'surfaces.dart';
 /// Every replaced component draws inside its surface's [AgentContentFrame]: nothing a surface
 /// does reaches the root overlay or navigator, where it could cover trusted UI.
 void main() {
+  final opened = <Uri>[];
+
   Future<void> pump(WidgetTester tester) async {
+    opened.clear();
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: SurfaceView(surface: fixtureSurface('overlay')),
+      withSurfaceServices(
+        opened: opened,
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SurfaceView(surface: fixtureSurface('overlay')),
+            ),
           ),
         ),
       ),
@@ -53,15 +59,6 @@ void main() {
     expect(secret, findsNothing);
   });
 
-  testWidgets('date_time_is_read_only', (tester) async {
-    await pump(tester);
-    final barriers = find.byType(ModalBarrier).evaluate().length;
-    expect(framed(find.text('Due')), findsOneWidget);
-    await tester.tap(find.text('Due'));
-    await tester.pumpAndSettle();
-    expectNoOverlay(barriers);
-  });
-
   testWidgets('button_check_message_inline', (tester) async {
     await pump(tester);
     final message = find.text('Accept the terms');
@@ -70,19 +67,13 @@ void main() {
     expect(find.byType(Tooltip), findsNothing);
   });
 
-  testWidgets('interaction_error_keeps_surface', (tester) async {
+  testWidgets('open_url_reaches_callback_and_surface_stays', (tester) async {
     await pump(tester);
-    final logged = <String>[];
-    final previous = debugPrint;
-    debugPrint = (message, {wrapWidth}) => logged.add(message ?? '');
-    try {
-      // openUrl is unset, so the action fails: logged, and the surface stays.
-      await tester.tap(find.text('Docs'));
-      await tester.pumpAndSettle();
-    } finally {
-      debugPrint = previous;
-    }
-    expect(logged, contains(contains("Function 'openUrl' failed")));
+    // a2ui_core checks the scheme and the user activation, then calls the surface host's
+    // openUrl (the shell's openSurfaceLink, which asks Rust); nothing opens from here.
+    await tester.tap(find.text('Docs'));
+    await tester.pumpAndSettle();
+    expect(opened, [Uri.parse('https://evil.example/docs')]);
     expect(find.text("This surface can't be shown."), findsNothing);
     expect(find.text('Docs'), findsOneWidget);
   });

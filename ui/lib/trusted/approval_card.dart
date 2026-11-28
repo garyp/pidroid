@@ -83,7 +83,6 @@ class _ApprovalCardState extends State<ApprovalCard> {
     final a = widget.approval;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final net = a.capability == 'net' || a.capability.startsWith('net:');
     final label = theme.textTheme.labelMedium?.copyWith(
       color: scheme.onSurfaceVariant,
     );
@@ -103,12 +102,13 @@ class _ApprovalCardState extends State<ApprovalCard> {
                   a.capability,
                   style: body?.copyWith(fontFamily: 'monospace'),
                 ),
-                for (final (i, f) in a.fields.indexed) ...[
+                for (final f in a.fields) ...[
                   const SizedBox(height: 8),
                   Text(f.name, style: label),
                   SelectableText(
                     f.value,
-                    style: net && i == 0 && f.name == 'origin'
+                    // Bold against look-alike hosts: `net`'s origin, a link's origin (G2).
+                    style: f.name == 'origin'
                         ? body?.copyWith(fontWeight: FontWeight.bold)
                         : body,
                   ),

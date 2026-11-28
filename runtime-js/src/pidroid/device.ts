@@ -1,6 +1,7 @@
-// `pidroid:device` (spec §7.2, §7.3; plan 1d Task 9): device actions over the Rust `device_call` host function.
+// `pidroid:device` (spec §7.2, §7.3; plan 1d Tasks 9, 15): device actions over the Rust `device_call` host function.
 // `share` hands a VFS file (under /files, /workspace or /inbox, at most 64 MiB) or a text (at most 100 KB) to
-// Android's share sheet; `notify` posts an agent notification ("From the agent"; tapping it opens `conversationId`).
+// Android's share sheet; `notify` posts an agent notification ("From the agent"; tapping it opens `conversationId`);
+// `open` opens a link of any scheme in another app (Android's ACTION_VIEW; `device:intents.open` asks by default).
 // Rust validates the arguments, authorizes `device:<op>` with exactly these arguments (`device:share` asks by default;
 // `device:notify.post` is allowed, at most 20 per hour) and, for a file, `fs:<mount>:read` on its path. While the app
 // is in the background, Android lets no app start an activity, so a share becomes a notification the user taps:
@@ -27,6 +28,12 @@ export function bind(ext: string): {
    * an hour rejects `LimitExceeded`.
    */
   notify(args: { title: string; text: string; conversationId?: string }, context?: Context): Promise<Shown>;
+  /**
+   * Opens `url` (an absolute URI of any scheme, at most 8 KiB) in another app. The card shows the exact URI; pass the
+   * tool call's `context` so `Allow once` covers it. "No app opens it" rejects `DeviceFailed: No app on this device
+   * can open <scheme>: links.`
+   */
+  open(args: { url: string }, context?: Context): Promise<Shown>;
 } {
   const call = async (op: string, args: object, context: Context | undefined): Promise<Shown> => {
     const id = context === undefined ? undefined : callOf(context);
@@ -36,5 +43,6 @@ export function bind(ext: string): {
     ext,
     share: (args, context) => call("share", args, context),
     notify: (args, context) => call("notify.post", args, context),
+    open: (args, context) => call("intents.open", args, context),
   };
 }

@@ -84,9 +84,12 @@ pub enum Op {
     /// HTML to text, at most `max_out` bytes.
     Html { max_out: usize },
     /// An image prepared to fit the limits, within `timeout_ms` (the size steps stop there).
+    /// With `reencode`, it is always decoded and encoded again (PNG or JPEG), even when it
+    /// already fits: a surface's image (Task 15) never reaches Flutter's decoder as given.
     Image {
         limits: ImageLimits,
         timeout_ms: u64,
+        reencode: bool,
     },
 }
 
@@ -99,13 +102,18 @@ impl Op {
         let n = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
         match self {
             Self::Html { max_out } => (Self::HTML, vec![n(max_out as u64)]),
-            Self::Image { limits, timeout_ms } => (
+            Self::Image {
+                limits,
+                timeout_ms,
+                reencode,
+            } => (
                 Self::IMAGE,
                 vec![
                     i64::from(limits.max_width),
                     i64::from(limits.max_height),
                     n(limits.max_bytes as u64),
                     n(timeout_ms),
+                    i64::from(reencode),
                 ],
             ),
         }
@@ -118,13 +126,18 @@ impl Op {
             (Self::HTML, 1) => Some(Self::Html {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
-            (Self::IMAGE, 4) => Some(Self::Image {
+            (Self::IMAGE, 5) => Some(Self::Image {
                 limits: ImageLimits {
                     max_width: u32::try_from(u(0)?).ok()?,
                     max_height: u32::try_from(u(1)?).ok()?,
                     max_bytes: usize::try_from(u(2)?).ok()?,
                 },
                 timeout_ms: u(3)?,
+                reencode: match u(4)? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
             }),
             _ => None,
         }
@@ -315,13 +328,25 @@ mod tests {
                     max_bytes: 4_718_592,
                 },
                 timeout_ms: 10_000,
+                reencode: false,
+            },
+            Op::Image {
+                limits: ImageLimits {
+                    max_width: 2048,
+                    max_height: 2048,
+                    max_bytes: 16 << 20,
+                },
+                timeout_ms: 10_000,
+                reencode: true,
             },
         ] {
             let (code, params) = op.encode();
             assert_eq!(Op::decode(code, &params), Some(op));
         }
         assert_eq!(Op::decode(Op::HTML, &[]), None);
-        assert_eq!(Op::decode(Op::IMAGE, &[1, 2, -3, 4]), None);
+        assert_eq!(Op::decode(Op::IMAGE, &[1, 2, -3, 4, 0]), None);
+        assert_eq!(Op::decode(Op::IMAGE, &[1, 2, 3, 4, 2]), None);
+        assert_eq!(Op::decode(Op::IMAGE, &[1, 2, 3, 4]), None);
         assert_eq!(Op::decode(9, &[1]), None);
     }
 

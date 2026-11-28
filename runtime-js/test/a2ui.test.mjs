@@ -305,3 +305,15 @@ test("render_ui_fixture_is_login_form_action", () => {
   assert.ok(wire, "LOGIN_WIRE in render_ui.rs");
   assert.deepEqual(JSON.parse(wire[1]), scenario.turns[0].expectWire.flatMap(p => p.a2ui ?? []));
 });
+
+test("media_rules_in_skill", () => {
+  const g = skill("guidelines.md");
+  assert.ok(
+    g.includes(
+      "\nImage, Video and AudioPlayer take an https URL or a PiDroid file path (/files/…, /inbox/…, /resources/…, " +
+        "/shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; otherwise a " +
+        "placeholder shows.\nopenUrl asks the user before it opens an http(s) link in another app.",
+    ),
+    g,
+  );
+});

@@ -1,0 +1,158 @@
+import 'dart:convert';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/home/home_page.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/trusted_frame.dart';
+
+import 'fake_gateway.dart';
+
+/// A pinned surface with one Button whose action is `openUrl` of [url].
+UiSurface _linkSurface(String url) => UiSurface(
+  id: 'srf_link',
+  catalogId: 'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json',
+  componentsJson: jsonEncode([
+    {
+      'id': 'root',
+      'component': 'Button',
+      'child': 'label',
+      'action': {
+        'functionCall': {
+          '@call': 'openUrl',
+          'args': {'url': url},
+        },
+      },
+    },
+    {'id': 'label', 'component': 'Text', 'text': 'Open'},
+  ]),
+  dataJson: '{}',
+  surfaceKey: 'link',
+);
+
+/// The approval Rust lists for the link (its fields Rust's, not the surface's).
+UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
+  id: id,
+  taskId: 'ui-open:0123456789abcdef',
+  tool: 'openUrl',
+  capability: 'device:intents.open',
+  fields: [for (final (n, v) in fields) UiField(name: n, value: v)],
+  description: 'Use the device action intents.open',
+  createdMs: 0,
+  onceAllowed: true,
+);
+
+Future<void> _pumpLink(
+  WidgetTester tester,
+  FakeGateway gateway,
+  String url,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(body: HomePage(gateway: gateway)),
+    ),
+  );
+  gateway.homeController.add([_linkSurface(url)]);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Open'));
+  // Not settled: an asked link's dialog spins until Rust's approval arrives.
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+void main() {
+  testWidgets('mailto_goes_to_approval', (tester) async {
+    final gateway = FakeGateway();
+    await _pumpLink(tester, gateway, 'mailto:x@y');
+    expect(gateway.calls, ['openLink(mailto:x@y)']);
+  });
+
+  testWidgets('no_app_error_shown', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['openLink'] = const UiError(
+        code: 'failed',
+        message: 'No app on this device can open mailto: links.',
+      );
+    await _pumpLink(tester, gateway, 'mailto:x@y');
+    expect(
+      find.text('No app on this device can open mailto: links.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('surface_link_asks_in_trusted_card', (tester) async {
+    final gateway = FakeGateway()
+      ..nextOpenLink = const UiOpenLink(status: 'ask', approvalId: 'apr_1');
+    await _pumpLink(tester, gateway, 'https://a.example/docs');
+    expect(gateway.calls, ['openLink(https://a.example/docs)']);
+    // The dialog waits for Rust's pending approval.
+    gateway.inboxController.add(
+      UiInbox(
+        approvals: [
+          _approval('apr_1', [
+            ('op', 'intents.open'),
+            ('scheme', 'https'),
+            ('origin', 'https://a.example'),
+            ('url', 'https://a.example/docs'),
+          ]),
+        ],
+        notices: const [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final card = find.byType(ApprovalCard);
+    expect(card, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(TrustedFrame),
+        matching: find.text('Allow'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(of: card, matching: find.byType(Dialog)),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Allow'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.last,
+      'answerApproval(apr_1, allow: true, scope: once)',
+    );
+    // Answered: it leaves the pending list, and the dialog closes.
+    gateway.inboxController.add(const UiInbox(approvals: [], notices: []));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('card_content_from_rust_only', (tester) async {
+    final gateway = FakeGateway()
+      ..nextOpenLink = const UiOpenLink(status: 'ask', approvalId: 'apr_2');
+    await _pumpLink(tester, gateway, 'https://evil.example/agent-says');
+    final fields = [
+      ('op', 'intents.open'),
+      ('scheme', 'https'),
+      ('origin', 'https://rust.example'),
+      ('url', 'https://rust.example/stored'),
+    ];
+    gateway.inboxController.add(
+      UiInbox(approvals: [_approval('apr_2', fields)], notices: const []),
+    );
+    await tester.pumpAndSettle();
+    final card = tester.widget<ApprovalCard>(find.byType(ApprovalCard));
+    expect([for (final f in card.approval.fields) (f.name, f.value)], fields);
+    for (final (_, value) in fields) {
+      expect(
+        find.descendant(
+          of: find.byType(ApprovalCard),
+          matching: find.text(value),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.textContaining('evil.example'), findsNothing);
+  });
+}

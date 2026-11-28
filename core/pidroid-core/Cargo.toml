@@ -228,3 +228,11 @@ required-features = ["test-hooks"]
 [[test]]
 name = "tool_views"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "media"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "open_url"
+required-features = ["test-hooks"]

@@ -307,3 +307,38 @@ pub struct UiSecret {
     /// This is the configured model provider's key (Settings → Provider key).
     pub provider: bool,
 }
+
+/// What a surface's media component shows (plan 1d Task 15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiMediaKind {
+    Image,
+    Video,
+    Audio,
+}
+
+impl From<UiMediaKind> for crate::media::MediaKind {
+    fn from(k: UiMediaKind) -> Self {
+        match k {
+            UiMediaKind::Image => Self::Image,
+            UiMediaKind::Video => Self::Video,
+            UiMediaKind::Audio => Self::Audio,
+        }
+    }
+}
+
+/// A staged media file in the app cache: Flutter shows the file at `path` (an image already
+/// re-encoded by the converter).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiMedia {
+    pub path: String,
+    pub mime: String,
+}
+
+/// What [`crate::app::App::open_link`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiOpenLink {
+    /// `opened`, `ask` (the user is asked: `approval_id` names the pending approval) or
+    /// `denied`.
+    pub status: String,
+    pub approval_id: Option<String>,
+}

@@ -11,6 +11,7 @@ import 'package:pidroid/home/surface_view.dart';
 
 import 'fake_gateway.dart';
 import 'upstream_data.dart';
+import 'surfaces.dart';
 
 /// The renderer against upstream's own data (1d-R18, upstream-a2ui.md P1 "Conformance
 /// fixtures"), through PiDroid's catalog in an [InlineSurface]: the 43 basic-catalog
@@ -38,16 +39,18 @@ Future<void> pumpInline(
   List<Map<String, Object?>> messages,
 ) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: SingleChildScrollView(
-          child: RepaintBoundary(
-            key: const ValueKey('inline'),
-            child: InlineSurface(
-              surfaceId: surfaceOf(messages),
-              messages: messages,
-              conversationId: '1',
-              gateway: FakeGateway(),
+    withSurfaceServices(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RepaintBoundary(
+              key: const ValueKey('inline'),
+              child: InlineSurface(
+                surfaceId: surfaceOf(messages),
+                messages: messages,
+                conversationId: '1',
+                gateway: FakeGateway(),
+              ),
             ),
           ),
         ),

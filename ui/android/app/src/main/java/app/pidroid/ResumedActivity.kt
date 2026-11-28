@@ -42,10 +42,12 @@ object ResumedActivity {
     /**
      * Starts [intent] from the resumed activity, on the main thread, where the lifecycle state
      * cannot change under the check. False when no activity is resumed there (or within
-     * [timeoutMs]), or nothing can handle [intent].
+     * [timeoutMs]), or nothing can handle [intent]; with [rethrowNotFound], "nothing can
+     * handle it" throws that `ActivityNotFoundException` instead (a link, Task 15).
      */
-    fun start(intent: Intent, timeoutMs: Long = 2_000): Boolean {
+    fun start(intent: Intent, timeoutMs: Long = 2_000, rethrowNotFound: Boolean = false): Boolean {
         var started = false
+        var notFound: ActivityNotFoundException? = null
         val run = {
             val a = current?.get()
             if (a != null && a.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -53,19 +55,23 @@ object ResumedActivity {
                     a.startActivity(intent)
                     true
                 } catch (e: ActivityNotFoundException) {
+                    notFound = e
                     false
                 }
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        val ran = if (Looper.myLooper() == Looper.getMainLooper()) {
             run()
-            return started
+            true
+        } else {
+            val done = CountDownLatch(1)
+            main.post {
+                run()
+                done.countDown()
+            }
+            done.await(timeoutMs, TimeUnit.MILLISECONDS)
         }
-        val done = CountDownLatch(1)
-        main.post {
-            run()
-            done.countDown()
-        }
-        return done.await(timeoutMs, TimeUnit.MILLISECONDS) && started
+        if (rethrowNotFound) notFound?.let { throw it }
+        return ran && started
     }
 }

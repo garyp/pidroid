@@ -1,7 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+// ignore: deprecated_member_use
+import 'package:flutter/widgets.dart';
+import 'package:pidroid/catalog.dart';
+import 'package:pidroid/gateway/gateway.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
 
 /// The fixture `test/fixtures/surfaces/<name>.json` (`catalogId`, `components`, `data`) as
 /// the stored surface `srf_<name>`, pinned from A2UI surface `<name>`.
@@ -17,3 +23,15 @@ UiSurface fixtureSurface(String name) {
     surfaceKey: name,
   );
 }
+
+/// [child] with the [SurfaceServices] every surface needs: [gateway] (a fresh [FakeGateway]
+/// when absent) and an `openUrl` that records each URL in [opened].
+Widget withSurfaceServices(
+  Widget child, {
+  Gateway? gateway,
+  List<Uri>? opened,
+}) => SurfaceServices(
+  gateway: gateway ?? FakeGateway(),
+  openUrl: (url) => opened?.add(url),
+  child: child,
+);

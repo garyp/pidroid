@@ -106,7 +106,7 @@ fn no_core_json(error: Option<&str>) -> String {
 struct InitConfig {
     data_dir: PathBuf,
     /// The app's cache directory: Kotlin stages attachments and shared files in its
-    /// `attachments-staging/` (F3).
+    /// `attachments-staging/` (F3); Rust stages surface media in its `media/`.
     cache_dir: PathBuf,
     paused: bool,
     mock_origin: Option<String>,
@@ -168,6 +168,8 @@ fn init(
     agent.converter = bridge.clone();
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
+    // Surface media are staged in `<cacheDir>/media/` (media.rs).
+    agent.cache_dir = cfg.cache_dir.clone();
     if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start.
         agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];
@@ -469,6 +471,7 @@ fn restore_json(s: &RestoreSummary) -> String {
                 Target::Any => "any".to_string(),
                 Target::FsPrefix(p) => p.clone(),
                 Target::Exact(params) => format!("{params:?}"),
+                Target::Origin(origin) => format!("links on {origin}"),
             };
             json!({
                 "capability": g.capability.to_string(),

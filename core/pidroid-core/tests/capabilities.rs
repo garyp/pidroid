@@ -164,7 +164,7 @@ fn conversion_normalizes() {
             url: "https://a.example/v1?q=1".into()
         }
     );
-    let r = req(r#"{"kind":"device","op":"intents.open"}"#);
+    let r = req(r#"{"kind":"device","op":"intents.open","args":{"url":"tel:1"}}"#);
     assert_eq!(
         *r.capability(),
         Capability::Device {

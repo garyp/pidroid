@@ -36,15 +36,21 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
         Op::Html { max_out } => html::convert(input, max_out)
             .map(|t| encode(&t))
             .map_err(|e| e.to_string()),
-        Op::Image { limits, timeout_ms } => {
+        Op::Image {
+            limits,
+            timeout_ms,
+            reencode,
+        } => {
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-            Ok(encode_image(&image::prepare(input, limits, deadline)))
+            Ok(encode_image(&image::prepare(
+                input, limits, deadline, reencode,
+            )))
         }
     }
 }
 
 /// The child process's `main`: `pidroid-convert html <max_out>` or `pidroid-convert image
-/// <max_width> <max_height> <max_bytes> <timeout_ms>` reads its input from stdin (at most
+/// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` reads its input from stdin (at most
 /// [`max_input`]) and writes the wire format to stdout. Exits 0 on success, 2 on bad
 /// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline and
 /// caps its memory; nothing here limits either.
@@ -57,7 +63,7 @@ pub fn child_main() -> ExitCode {
     };
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms>");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode>");
         return ExitCode::from(2);
     };
     let mut input = Vec::new();

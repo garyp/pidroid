@@ -56,6 +56,9 @@ use crate::ui::api::types::{UiInbox, UiSurface};
 use crate::ui::ConvFeed;
 use crate::waker::{plan, Platform, WakePlan, HEARTBEAT_MS, WAKELOCK_CAP_MS};
 
+/// The task id prefix of a surface link's approval ([`App::open_link`]): `ui-open:<16 hex>`.
+pub const UI_OPEN_PREFIX: &str = "ui-open:";
+
 /// Default [`AppConfig::tick`] (proposal).
 pub const TICK: Duration = Duration::from_secs(30);
 /// How often a resume is run again in a row while it returns [`AgentError::RuntimeRestarted`].
@@ -144,6 +147,13 @@ pub enum AppError {
     /// An argument from the UI is over a cap (too many attachments).
     #[error("LimitExceeded: {0}")]
     LimitExceeded(String),
+    /// No grant allows it (surface media): the capability.
+    #[error("{0}")]
+    Refused(String),
+    /// The work failed; the message is for the user (a link no app opens, media that cannot
+    /// be shown).
+    #[error("{0}")]
+    Failed(String),
 }
 
 impl AppError {
@@ -200,6 +210,8 @@ pub struct App {
     kick: watch::Sender<()>,
     /// The runtime `start` ran on; resumes are spawned there.
     rt: OnceLock<tokio::runtime::Handle>,
+    /// The task id of the one surface link approval outstanding ([`App::open_link`]).
+    pub(crate) ui_open: Mutex<Option<String>>,
     /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
     #[cfg(feature = "test-hooks")]
     panic_next_resume: AtomicBool,
@@ -229,6 +241,7 @@ impl App {
             resume_calls: AtomicU32::new(0),
             kick: watch::Sender::new(()),
             rt: OnceLock::new(),
+            ui_open: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             panic_next_resume: AtomicBool::new(false),
         })

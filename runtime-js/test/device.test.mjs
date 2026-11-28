@@ -51,3 +51,11 @@ test("notify_declares_its_conversation", () => {
     { kind: "device", op: "notify.post", args: { title: "Done", text: "x", conversationId: "7" } },
   ]);
 });
+
+test("open_url_declares_its_url", () => {
+  const declare = m.declarationOf("open_url").declare;
+  for (const url of ["https://a.example/x", "mailto:a@b", "intent://x#Intent;end"]) {
+    assert.deepEqual(declare({ url }, "/workspace", "1"), [{ kind: "device", op: "intents.open", args: { url } }]);
+  }
+  assert.deepEqual(declare({}, "/workspace", "1"), []);
+});

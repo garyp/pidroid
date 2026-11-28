@@ -1,10 +1,12 @@
-// The `device` built-in (plan 1d Task 9): `share` hands a file or a text to Android's share sheet, `notify` posts an
-// agent notification that opens this conversation when tapped. Both go through `pidroid:device` (Rust `device_call`,
-// core/pidroid-core/src/device.rs), which validates, authorizes and calls the platform.
+// The `device` built-in (plan 1d Tasks 9, 15): `share` hands a file or a text to Android's share sheet, `notify` posts
+// an agent notification that opens this conversation when tapped, `open_url` opens a link in another app. All go
+// through `pidroid:device` (Rust `device_call`, core/pidroid-core/src/device.rs), which validates, authorizes and
+// calls the platform.
 //
 // Each tool declares its `device:<op>` request with exactly the arguments the host call will carry, so the approval
 // card shows them (F4) and an `Allow once` lease on the call covers that one host call (ruling O9). `share` asks by
-// default; `notify.post` is allowed (spec §7.3). Both are `replay: "unsafe"` (pi-durable README "Tools"): they act
+// default, as does `intents.open` (every scheme, the card showing the exact URI; G2); `notify.post` is allowed (spec
+// §7.3). All are `replay: "unsafe"` (pi-durable README "Tools"): they act
 // outside the conversation, so a call cut off by a restart ends `interrupted` instead of sharing or posting twice.
 //
 // Why our own tools: pi-durable 1.6.1 ships no device tools (`dist/tools/index.d.ts`: read, write, edit, bash,
@@ -13,7 +15,7 @@ import { AgentDoc, defineExtension, defineTool } from "@earendil-works/pi-durabl
 import type { JsonObject } from "@earendil-works/pi-ai";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, opt, str } from "@earendil-works/pi-schema";
-import { notify, share } from "pidroid:device";
+import { notify, open, share } from "pidroid:device";
 import { declareCapabilities } from "../../approvals.ts";
 import { resolveToolPath } from "../../tool-paths.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
@@ -47,6 +49,16 @@ declareCapabilities("share", (args, cwd) => {
 declareCapabilities("notify", (args, _cwd, conversationId) => [
   { kind: "device", op: "notify.post", args: notifyArgs(args, conversationId) },
 ]);
+
+/** The `intents.open` host call's arguments: the tool's `url`, as given (the card shows it exactly). */
+export function openArgs(args: JsonObject): { url: string } | undefined {
+  return typeof args.url === "string" ? { url: args.url } : undefined;
+}
+
+declareCapabilities("open_url", args => {
+  const a = openArgs(args);
+  return a === undefined ? [] : [{ kind: "device", op: "intents.open", args: a }];
+});
 
 function failure(text: string) {
   return { output: [{ type: "text" as const, text }], isError: true };
@@ -95,4 +107,33 @@ const notifyTool = defineTool({
   },
 });
 
-export const Device = defineExtension({ name: "device", tools: [shareTool, notifyTool] });
+const openUrlTool = defineTool({
+  name: "open_url",
+  description:
+    "Open a link in another app on the phone: a web page (https://…), an email (mailto:…), a phone number (tel:…), " +
+    "a map (geo:…) or any other app link. The user approves each link and sees it exactly. At most 8 KiB. While " +
+    "PiDroid is in the background, the link waits as a notification.",
+  parameters: obj({
+    url: str({ description: "The absolute URI to open." }),
+  }),
+  replay: "unsafe",
+  execute: async (args, api, context: Context) => {
+    const a = openArgs(args);
+    if (a === undefined) return failure("Give the url to open.");
+    let shown: string;
+    try {
+      ({ shown } = await open(a, context));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      return failure(message.replace(/^DeviceFailed: /, ""));
+    }
+    await api.details({ url: a.url, shown }, context);
+    const text =
+      shown === "notification"
+        ? `Posted a notification; ${a.url} opens when the user taps it.`
+        : `Opened ${a.url}.`;
+    return { output: [{ type: "text", text }] };
+  },
+});
+
+export const Device = defineExtension({ name: "device", tools: [shareTool, notifyTool, openUrlTool] });

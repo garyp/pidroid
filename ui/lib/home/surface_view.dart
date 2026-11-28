@@ -13,13 +13,6 @@ import '../catalog.dart';
 import '../safe_markdown.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// The catalog for each device locale (a BCP 47 tag), shared by every surface: a catalog
-/// holds no per-surface state.
-final Map<String, CatalogImplementation> _catalogs = {};
-
-CatalogImplementation _catalogFor(String locale) =>
-    _catalogs.putIfAbsent(locale, () => pidroidCatalog(locale: locale));
-
 /// The device's primary locale as a BCP 47 tag. Not `Localizations.localeOf`: the app's
 /// [MaterialApp] declares no supported locales, so that is always `en-US`.
 String _deviceLocale() =>
@@ -55,7 +48,8 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// it is processed, or throws while it builds shows only `This surface can't be shown.`
 /// (with **Remove** when [onRemove] is set); nothing else on the page is affected (Review
 /// Focus 5). Actions are not forwarded (Task 16). Functions format for the device locale; a
-/// locale change rebuilds the surface.
+/// locale change rebuilds the surface. Its catalog is built for this view from the
+/// [SurfaceServices] above it (media through the gateway, `openUrl` to the shell).
 class SurfaceView extends StatefulWidget {
   const SurfaceView({
     super.key,
@@ -94,11 +88,26 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   SurfaceModel<ComponentImplementation>? _model;
   bool _broken = false;
   String _locale = _deviceLocale();
+  SurfaceServices? _services;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final services = SurfaceServices.of(context);
+    final old = _services;
+    if (old != null &&
+        old.gateway == services.gateway &&
+        old.openUrl == services.openUrl) {
+      return;
+    }
+    if (_services != null) _unload();
+    _services = services;
     _load();
   }
 
@@ -139,8 +148,15 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     _broken = false;
     _model = null;
     final stored = widget.surface;
+    final services = _services!;
     _processor = MessageProcessor<ComponentImplementation>(
-      catalogs: [_catalogFor(_locale)],
+      catalogs: [
+        pidroidCatalog(
+          openUrl: services.openUrl,
+          gateway: services.gateway,
+          locale: _locale,
+        ),
+      ],
       // A stored surface is whole, so every graph check applies: a missing root, a
       // reference to no component, a cycle or an over-deep chain is an error. Wire messages
       // are checked one by one, so the graph checks a surface built across several messages

@@ -4,8 +4,10 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../catalog.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
+import '../shell.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'surface_view.dart';
@@ -75,8 +77,19 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// A surface's `openUrl` ([openSurfaceLink]); one tear-off, so the surfaces keep their
+  /// catalogs across rebuilds.
+  Future<void> _openLink(Uri url) =>
+      openSurfaceLink(context, widget.gateway, url);
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => SurfaceServices(
+    gateway: widget.gateway,
+    openUrl: _openLink,
+    child: _page(context),
+  );
+
+  Widget _page(BuildContext context) {
     final surfaces = _surfaces;
     if (_error case final error?) {
       return _Centered(text: error);

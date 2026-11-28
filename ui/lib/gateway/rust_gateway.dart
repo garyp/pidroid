@@ -110,4 +110,11 @@ class RustGateway implements Gateway {
 
   @override
   Future<void> setInstructions(String text) => api.setInstructions(text: text);
+
+  @override
+  Future<UiMedia> media(String src, UiMediaKind kind) =>
+      api.media(src: src, kind: kind);
+
+  @override
+  Future<UiOpenLink> openLink(String url) => api.openLink(url: url);
 }
