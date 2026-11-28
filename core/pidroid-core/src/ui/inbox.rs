@@ -295,19 +295,32 @@ mod tests {
 
     #[test]
     fn notice_copy() {
+        let request = json!({
+            "capability": "fs:/files:write",
+            "params": {"kind": "fs", "path": "/files/a.md"},
+        });
         let n = notice(
             NoticeKind::CapabilityRequired,
-            json!({"capability": "fs:/files:write"}),
+            json!({"capability": "fs:/files:write", "request": request}),
         );
         let v = notice_view(&n);
         assert_eq!(v.title, "Permission needed");
         assert_eq!(
             v.body,
-            "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here, \
-             or dismiss."
+            "Something PiDroid ran in the background needed \"fs:/files:write /files/a.md\". \
+             Allow it here, or dismiss."
         );
-        assert_eq!(v.capability.as_deref(), Some("fs:/files:write"));
+        // The card names what Always would grant: that path.
+        assert_eq!(v.capability.as_deref(), Some("fs:/files:write /files/a.md"));
         assert_eq!(v.kind, "CapabilityRequired");
+        // A notice with no stored request offers no grant.
+        let old = notice(
+            NoticeKind::CapabilityRequired,
+            json!({"capability": "fs:/files:write"}),
+        );
+        let v = notice_view(&old);
+        assert_eq!(v.capability, None);
+        assert!(v.body.contains("\"fs:/files:write\""), "{}", v.body);
         let cap = notice_text(&notice(NoticeKind::BudgetCap, json!({})));
         assert_eq!(cap.0, "Today's model limit is reached");
         assert_eq!(
