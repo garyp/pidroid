@@ -28,7 +28,8 @@ import kotlin.concurrent.thread
 
 /**
  * A [ConvertClient.convert] result, read by Rust (`jni/bridge.rs`): [status] [OK] with [bytes]
- * (the converter's wire format), or [TIMEOUT], [CRASHED] or [FAILED] with [message].
+ * (the converter's wire format), or [TIMEOUT], [CRASHED] or [FAILED] with [message], or [BUSY]
+ * (an earlier call held the converter until this one's deadline; it never started).
  */
 class ConvertReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, @JvmField val message: String?) {
     companion object {
@@ -36,6 +37,7 @@ class ConvertReply(@JvmField val status: Int, @JvmField val bytes: ByteArray?, @
         const val TIMEOUT = 1
         const val CRASHED = 2
         const val FAILED = 3
+        const val BUSY = 4
     }
 }
 
@@ -140,7 +142,7 @@ object ConvertClient {
     fun convert(context: Context, op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         if (!lock.tryLock(timeoutMs, TimeUnit.MILLISECONDS)) {
-            return ConvertReply(ConvertReply.TIMEOUT, null, "an earlier conversion held the converter for $timeoutMs ms")
+            return ConvertReply(ConvertReply.BUSY, null, "an earlier conversion held the converter for $timeoutMs ms")
         }
         try {
             main.removeCallbacks(idleUnbind)

@@ -137,6 +137,7 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
                 ConvertError::Timeout => "timeout",
                 ConvertError::Crashed(_) => "crashed",
                 ConvertError::Failed(_) => "failed",
+                ConvertError::Busy => "busy",
             };
             json!({ "failure": failure, "message": e.to_string(), "ms": ms })
         }

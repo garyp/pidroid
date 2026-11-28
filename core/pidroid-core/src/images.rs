@@ -139,6 +139,7 @@ pub fn prepare_within(
                     "the image is too complex to prepare"
                 }
                 ConvertError::Failed(_) => "the image could not be prepared",
+                ConvertError::Busy => crate::convert::BUSY,
             };
             return json!({ "error": msg });
         }

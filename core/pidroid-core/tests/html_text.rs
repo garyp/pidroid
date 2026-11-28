@@ -175,3 +175,33 @@ fn output_without_status_byte_is_a_crash() {
 fn default_runner_path_is_absolute() {
     assert!(ChildRunner::beside_current_exe().exe().is_absolute());
 }
+
+/// A converter that was busy with an earlier call until the deadline (Android's queue).
+struct Busy;
+
+impl pidroid_core::convert::Converter for Busy {
+    fn run(
+        &self,
+        _: pidroid_core::convert::Op,
+        _: &[u8],
+        _: usize,
+        _: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        Err(ConvertError::Busy)
+    }
+}
+
+/// Waiting for the converter is not "too complex": the page and the image get the busy message.
+#[test]
+fn queue_wait_is_busy_not_too_complex() {
+    use pidroid_core::convert::BUSY;
+    let e = convert(&Busy, b"<p>x</p>", 100, CONVERT_TIMEOUT).unwrap_err();
+    assert_eq!(pidroid_core::html_text::message(&e), BUSY);
+    let limits = pidroid_core::convert::ImageLimits {
+        max_width: 2000,
+        max_height: 2000,
+        max_bytes: 4_718_592,
+    };
+    let v = pidroid_core::images::prepare(&Busy, b"\x89PNG", limits);
+    assert_eq!(v["error"], BUSY, "{v}");
+}

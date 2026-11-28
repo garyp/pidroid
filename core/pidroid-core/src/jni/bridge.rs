@@ -388,7 +388,8 @@ impl SharedFs for AndroidBridge {
 /// `HostBridge.convert(op, params, input, readLimit, timeoutMs)`: Kotlin's `ConvertClient`
 /// converts in the isolated `ConvertService` process and kills it at the deadline. The reply's
 /// `status`: 0 done (`bytes`, the converter's wire format, its status byte checked by the
-/// caller), 1 timeout, 2 crashed, 3 failed (`message`).
+/// caller), 1 timeout, 2 crashed, 3 failed (`message`), 4 busy (an earlier call held the
+/// converter until the deadline).
 impl Converter for AndroidBridge {
     fn run(
         &self,
@@ -455,6 +456,7 @@ impl Converter for AndroidBridge {
             0 => Ok(bytes),
             1 => Err(ConvertError::Timeout),
             2 => Err(ConvertError::Crashed(message)),
+            4 => Err(ConvertError::Busy),
             _ => Err(ConvertError::Failed(message)),
         }
     }

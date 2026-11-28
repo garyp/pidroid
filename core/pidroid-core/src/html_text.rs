@@ -12,7 +12,8 @@
 //! `ConvertService`.
 //!
 //! A conversion that times out, crashes (out of memory included) or fails reaches the model as
-//! a short message ([`TOO_COMPLEX`], [`NOT_CONVERTED`]); the runtime never sees the cause.
+//! a short message ([`TOO_COMPLEX`], [`NOT_CONVERTED`]; [`crate::convert::BUSY`] for a call that
+//! waited for an earlier one until its deadline); the runtime never sees the cause.
 //!
 //! Host function:
 //!
@@ -71,6 +72,15 @@ pub fn decode(out: Vec<u8>, max_out: usize) -> Result<Text, ConvertError> {
     })
 }
 
+/// The model's message for a conversion that gave no text.
+pub fn message(e: &ConvertError) -> &'static str {
+    match e {
+        ConvertError::Timeout | ConvertError::Crashed(_) => TOO_COMPLEX,
+        ConvertError::Failed(_) => NOT_CONVERTED,
+        ConvertError::Busy => crate::convert::BUSY,
+    }
+}
+
 /// The `html_text` host function over `runner`.
 pub fn host_fns(runner: Arc<dyn Converter>) -> HostTable {
     let f: HostFn = Arc::new(move |m: Message| {
@@ -110,11 +120,7 @@ pub fn host_fns(runner: Arc<dyn Converter>) -> HostTable {
                         "converting {len} bytes of HTML {e} after {} ms",
                         started.elapsed().as_millis()
                     );
-                    let msg = match e {
-                        ConvertError::Timeout | ConvertError::Crashed(_) => TOO_COMPLEX,
-                        ConvertError::Failed(_) => NOT_CONVERTED,
-                    };
-                    json!({ "error": msg })
+                    json!({ "error": message(&e) })
                 }
             };
             Ok(Message::json(reply.to_string()))

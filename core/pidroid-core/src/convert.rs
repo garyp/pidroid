@@ -38,7 +38,13 @@ pub enum ConvertError {
     Crashed(String),
     /// The converter could not be run or reported an error.
     Failed(String),
+    /// An earlier call held the converter until the deadline (Android's `ConvertClient` runs one
+    /// call at a time); this one never started.
+    Busy,
 }
+
+/// The message for a call that waited for the converter until its deadline ([`ConvertError::Busy`]).
+pub const BUSY: &str = "PiDroid was busy converting another file; try again.";
 
 impl std::fmt::Display for ConvertError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -46,6 +52,7 @@ impl std::fmt::Display for ConvertError {
             Self::Timeout => write!(f, "timed out"),
             Self::Crashed(e) => write!(f, "crashed: {e}"),
             Self::Failed(e) => write!(f, "failed: {e}"),
+            Self::Busy => write!(f, "waited for an earlier conversion"),
         }
     }
 }

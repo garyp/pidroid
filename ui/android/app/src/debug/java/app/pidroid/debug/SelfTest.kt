@@ -135,6 +135,7 @@ object SelfTest {
             "image_ordinary_photo" to ::imageOrdinaryPhoto,
             "image_hostile_bounded" to ::imageHostileBounded,
             "image_timeout_kills" to ::imageTimeoutKills,
+            "convert_queue_busy" to ::convertQueueBusy,
             "image_heif_avif" to ::imageHeifAvif,
             "image_50mp_latency" to ::image50mpLatency,
         ),
@@ -1519,6 +1520,25 @@ object SelfTest {
             info("image_timeout_kills", "200 ms deadline: status ${r.status} after $ms ms; next image (rebind) ${SystemClock.uptimeMillis() - t1} ms")
         } finally {
             f.delete()
+        }
+    }
+
+    /**
+     * A call that waits for an earlier one until its deadline is BUSY (the model reads "PiDroid
+     * was busy converting another file"), not TIMEOUT ("too complex").
+     */
+    private fun convertQueueBusy(ctx: Ctx) {
+        val params = longArrayOf(2000, 2000, 4_718_592, 1_500, 0)
+        val first = thread(name = "selftest-convert-first") {
+            ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(8000, 6250), 4 shl 20, 1_500)
+        }
+        try {
+            Thread.sleep(200)
+            val r = ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(800, 600), 4 shl 20, 200)
+            check(r.status == ConvertReply.BUSY) { "status ${r.status} ${r.message}" }
+            info("convert_queue_busy", "second call: status ${r.status} (${r.message})")
+        } finally {
+            first.join()
         }
     }
 
