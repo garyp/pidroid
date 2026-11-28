@@ -9,9 +9,10 @@ import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
 /** Appended to the catalog's instructions. */
 export const PIDROID_NOTES =
   "\n\n## PiDroid\nModal shows its content inline, below its trigger, inside the surface; it is not an overlay." +
-  "\nImage, Video and AudioPlayer take an https URL or a PiDroid file path (/files/…, /inbox/…, /resources/…, " +
-  "/shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; otherwise a " +
-  "placeholder shows.\nopenUrl asks the user before it opens an http(s) link in another app.";
+  "\nImage, Video and AudioPlayer take an http(s) or data: URL or a PiDroid file path (/files/…, /inbox/…, " +
+  "/resources/…, /shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; " +
+  "otherwise a placeholder shows.\nopenUrl asks the user, showing the exact link, before it opens any link " +
+  "(https, mailto, tel, …) in another app.";
 
 /** Where the upstream examples start in the basic catalog's instructions; everything from there is cut. */
 const EXAMPLES = "\n## Examples";

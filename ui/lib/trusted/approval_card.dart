@@ -105,12 +105,17 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 for (final f in a.fields) ...[
                   const SizedBox(height: 8),
                   Text(f.name, style: label),
-                  SelectableText(
-                    f.value,
-                    // Bold against look-alike hosts: `net`'s origin, a link's origin (G2).
-                    style: f.name == 'origin'
-                        ? body?.copyWith(fontWeight: FontWeight.bold)
-                        : body,
+                  // Isolated left to right: a right-to-left character in a value cannot
+                  // reorder the card's text around it.
+                  Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: SelectableText(
+                      f.value,
+                      // Bold against look-alike hosts: `net`'s origin, a link's origin (G2).
+                      style: f.name == 'origin'
+                          ? body?.copyWith(fontWeight: FontWeight.bold)
+                          : body,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 12),

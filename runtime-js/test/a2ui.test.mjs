@@ -310,9 +310,10 @@ test("media_rules_in_skill", () => {
   const g = skill("guidelines.md");
   assert.ok(
     g.includes(
-      "\nImage, Video and AudioPlayer take an https URL or a PiDroid file path (/files/…, /inbox/…, /resources/…, " +
-        "/shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; otherwise a " +
-        "placeholder shows.\nopenUrl asks the user before it opens an http(s) link in another app.",
+      "\nImage, Video and AudioPlayer take an http(s) or data: URL or a PiDroid file path (/files/…, /inbox/…, " +
+        "/resources/…, /shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; " +
+        "otherwise a placeholder shows.\nopenUrl asks the user, showing the exact link, before it opens any link " +
+        "(https, mailto, tel, …) in another app.",
     ),
     g,
   );

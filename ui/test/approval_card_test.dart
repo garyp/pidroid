@@ -116,6 +116,29 @@ void main() {
     );
   });
 
+  testWidgets('field_values_ltr_isolated', (tester) async {
+    // Under a right-to-left app, each value is still its own left-to-right paragraph.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Directionality(
+          textDirection: TextDirection.rtl,
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: ApprovalCard(
+                approval: netApproval(),
+                onAnswer: (_, _) async {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final e in find.byType(SelectableText).evaluate()) {
+      expect(Directionality.of(e), TextDirection.ltr);
+    }
+    expect(find.byType(SelectableText), findsWidgets);
+  });
+
   testWidgets('once_hidden_when_not_allowed', (tester) async {
     UiScope? answered;
     await pumpCard(

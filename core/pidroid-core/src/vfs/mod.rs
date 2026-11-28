@@ -370,6 +370,22 @@ impl Vfs {
         Ok(out)
     }
 
+    /// `(mtime_ms, size)` of the file at `vfs_path`, for a caller that has authorized it
+    /// (surface media key their cache on it, so an edited file is staged again).
+    pub(crate) fn file_stamp(&self, vfs_path: &str) -> Result<(u64, u64), FsError> {
+        let r = self.resolve_unchecked(vfs_path)?;
+        if r.shared().is_some() {
+            return shared::file_stamp(self, &r);
+        }
+        let meta = std::fs::symlink_metadata(r.disk()?).map_err(|e| FsError::io(&r.vfs, &e))?;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos() as u64);
+        Ok((mtime, meta.len()))
+    }
+
     fn mount_root(&self, m: Mount) -> PathBuf {
         self.root.join(&m.as_str()[1..])
     }

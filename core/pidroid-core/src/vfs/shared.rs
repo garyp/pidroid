@@ -124,6 +124,16 @@ fn parts<'a>(vfs: &'a Vfs, r: &'a Resolved) -> Result<(&'a dyn SharedFs, &'a Sha
     }
 }
 
+/// `(mtime_ms, size)` of the file at `r` (already authorized), from the provider's stat.
+pub(super) fn file_stamp(vfs: &Vfs, r: &Resolved) -> Result<(u64, u64), FsError> {
+    let (p, at) = parts(vfs, r)?;
+    let SharedAt::In { tree, rel } = at else {
+        return Err(FsError::new("is_directory", format!("{}: is a directory", r.vfs)));
+    };
+    let s = p.stat(tree, &segs(rel))?;
+    Ok((s.mtime_ms, s.size))
+}
+
 fn segs(rel: &[String]) -> Vec<&str> {
     rel.iter().map(String::as_str).collect()
 }

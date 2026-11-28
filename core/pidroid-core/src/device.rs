@@ -266,7 +266,15 @@ pub(crate) fn validate(op: DeviceOp, args: &Value) -> Result<(), String> {
             if url.trim() != url {
                 return Err("url has leading or trailing spaces".into());
             }
-            url::Url::parse(url).map_err(|e| format!("url is not an absolute URI: {e}"))?;
+            let parsed =
+                url::Url::parse(url).map_err(|e| format!("url is not an absolute URI: {e}"))?;
+            // `https://bank.example@evil.example/` reads as the wrong host: with no user info,
+            // the card's bold origin is always the host it opens.
+            if matches!(parsed.scheme(), "http" | "https")
+                && (!parsed.username().is_empty() || parsed.password().is_some())
+            {
+                return Err("an http(s) url cannot carry a user name or password".into());
+            }
             Ok(())
         }
     }
@@ -480,7 +488,13 @@ mod tests {
         for url in ["https://a.example/x", "mailto:a@b", "tel:1", "geo:0,0", "intent://x#Intent;end"] {
             assert!(open(json!({ "url": url })).is_ok(), "{url}");
         }
-        for url in ["x/y", " https://a.example/", "https://a.example/\u{202E}"] {
+        for url in [
+            "x/y",
+            " https://a.example/",
+            "https://a.example/\u{202E}",
+            "https://bank.example@evil.example/",
+            "http://u:p@a.example/",
+        ] {
             assert!(open(json!({ "url": url })).is_err(), "{url}");
         }
         assert!(open(json!({ "url": format!("https://a.example/{}", "x".repeat(8 * 1024)) })).is_err());

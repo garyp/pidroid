@@ -93,7 +93,8 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
         kind: n.kind.as_str().into(),
         title,
         body,
-        capability: notice_capability(n),
+        // A capability approved only on its card is never offered for a grant (dismiss only).
+        capability: notice_capability(n).filter(|c| !crate::broker::card_only(c)),
     }
 }
 

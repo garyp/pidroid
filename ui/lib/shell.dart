@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 // reach both, so the app stays on it.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'composer.dart';
 import 'conversation/conversation_page.dart';
@@ -34,6 +35,17 @@ class PidroidApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.light),
       darkTheme: ThemeData(colorSchemeSeed: seed, brightness: Brightness.dark),
       themeMode: ThemeMode.system,
+      // Material, Cupertino and widget strings (the date and time pickers of a surface's
+      // DateTimeInput among them) follow the device's language, for every language Material
+      // ships (Flutter docs, "Internationalizing Flutter apps"); the app's own text stays
+      // English. Both are deprecated with this Material library in favour of
+      // package:material_ui, which the app does not use (see the import above).
+      // ignore: deprecated_member_use
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: [
+        // ignore: deprecated_member_use
+        for (final l in kMaterialSupportedLanguages) Locale(l),
+      ],
       home: PidroidShell(gateway: gateway, host: host),
     );
   }

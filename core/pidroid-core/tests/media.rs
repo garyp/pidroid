@@ -340,3 +340,59 @@ async fn data_url_staged() {
     ));
     within("close", agent.close()).await.unwrap();
 }
+
+/// M5: an edited file is staged again (its key names its modification time and size).
+#[tokio::test]
+async fn edited_file_restaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let media = ScriptedServer::start(vec![]).await;
+    let agent = start(config(dir.path(), &model, &media)).await;
+    let file = dir.path().join("vfs/files/pic.png");
+    std::fs::write(&file, png(8, 8)).unwrap();
+    let first = stage(&agent, "/files/pic.png", MediaKind::Image)
+        .await
+        .unwrap();
+    std::fs::write(&file, png(12, 6)).unwrap();
+    let second = stage(&agent, "/files/pic.png", MediaKind::Image)
+        .await
+        .unwrap();
+    assert_ne!(first.path, second.path);
+    assert_eq!(image::open(&second.path).unwrap().dimensions(), (12, 6));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// M4: a download that stalls is given up at its deadline (30 s for an image).
+#[tokio::test]
+async fn stalled_download_times_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let never = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut body = png(4, 4);
+    body.truncate(20);
+    let media = ScriptedServer::start(vec![(
+        "/slow.png",
+        vec![vec![
+            Step::Header("content-type", "image/png".into()),
+            Step::Chunk(body),
+            Step::Gate(never.clone()),
+            Step::End,
+        ]],
+    )])
+    .await;
+    let agent = start(config(dir.path(), &model, &media)).await;
+    allow_always(&agent, MEDIA);
+    let started = std::time::Instant::now();
+    let err = within(
+        "stage",
+        stage(&agent, "http://media.test/slow.png", MediaKind::Image),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, MediaError::Failed(m) if m.contains("took over 30 s")),
+        "{err:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(45));
+    within("close", agent.close()).await.unwrap();
+}

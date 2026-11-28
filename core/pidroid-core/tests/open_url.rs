@@ -11,12 +11,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::test_config;
+use common::{gate, test_config};
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::card_fields;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, PendingApproval};
 use pidroid_core::device::RecordingDevice;
+use pidroid_core::policy::{NoticeKind, PolicyStore};
+use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::UiOpenLink;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -355,5 +357,111 @@ async fn tool_open_url_card() {
         .unwrap();
     let results: Vec<String> = serde_json::from_str(&results).unwrap();
     assert_eq!(results.last().unwrap(), "Opened https://a.example/t.");
+    stop(app).await;
+}
+
+/// `CapabilityRequired` notices for `capability`, and whether the Inbox offers a grant for any.
+async fn notices_for(app: &App, capability: &str) -> (usize, bool) {
+    let notices = app
+        .with_agent(async |a: &Agent| a.notices().unwrap())
+        .await
+        .unwrap();
+    let n = notices
+        .iter()
+        .filter(|n| {
+            n.kind == NoticeKind::CapabilityRequired && n.detail["capability"] == capability
+        })
+        .count();
+    let offered = app
+        .watch_inbox()
+        .borrow()
+        .notices
+        .iter()
+        .any(|n| n.capability.as_deref() == Some(capability));
+    (n, offered)
+}
+
+/// C1: a link or a share is approved one at a time on its card, never from a notice (whose
+/// grant would cover every use): no notice is added for a refusal, a stored one grants
+/// nothing, and the Inbox offers no grant for it.
+#[tokio::test]
+async fn card_only_never_granted_from_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (cfg, device) = config(dir.path(), &model);
+    let app = running(cfg).await;
+    // Notices as an older core might have stored them: neither grants anything.
+    let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    let mut ids = Vec::new();
+    for capability in ["device:intents.open", "device:share"] {
+        let id = store
+            .add_capability_notice(
+                capability,
+                "2026-11-28",
+                50,
+                json!({ "capability": capability }),
+            )
+            .unwrap()
+            .unwrap();
+        ids.push(id);
+    }
+    drop(store);
+    for id in ids {
+        let res = app.grant_from_notice(id, GrantScope::Always).await;
+        assert!(
+            matches!(&res, Err(AppError::Invalid(m)) if m.contains("one at a time on its card")),
+            "{res:?}"
+        );
+    }
+    assert!(app
+        .grants()
+        .await
+        .unwrap()
+        .iter()
+        .all(|g| !g.capability.starts_with("device:")));
+    let id = ask(&app, "https://a.example/").await;
+    app.answer_approval(&id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    // At the pending cap, the link is refused with no notice to grant.
+    for i in 0..100 {
+        let req = json!([{"kind": "device", "op": "share", "args": {"text": format!("t{i}")}}]);
+        let verdict = app
+            .with_agent(async |a: &Agent| gate(a, &format!("t{i}"), req).await)
+            .await
+            .unwrap();
+        assert_eq!(verdict["verdict"], "ask", "{i}: {verdict}");
+    }
+    // Over the cap, a share's gate is refused, with no notice.
+    let req = json!([{"kind": "device", "op": "share", "args": {"text": "over"}}]);
+    let over = app
+        .with_agent(async |a: &Agent| gate(a, "t100", req).await)
+        .await
+        .unwrap();
+    assert_eq!(over["verdict"], "required", "{over}");
+    let err = app.open_link("https://b.example/").await.unwrap_err();
+    assert!(matches!(err, AppError::LimitExceeded(_)), "{err:?}");
+    // A share outside a tool call (no lease) is refused with no notice either.
+    let share = app
+        .with_agent(async |a: &Agent| {
+            a.debug_host_call(
+                "device_call",
+                Message::json(
+                    json!({"ext": "device", "op": "share", "args": {"text": "x"}}).to_string(),
+                ),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(share.unwrap_err().starts_with("CapabilityRequired"));
+    for capability in ["device:intents.open", "device:share"] {
+        assert_eq!(
+            notices_for(&app, capability).await,
+            (1, false),
+            "{capability}"
+        );
+    }
+    assert!(opened(&device).is_empty());
     stop(app).await;
 }

@@ -13,8 +13,9 @@ import '../catalog.dart';
 import '../safe_markdown.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// The device's primary locale as a BCP 47 tag. Not `Localizations.localeOf`: the app's
-/// [MaterialApp] declares no supported locales, so that is always `en-US`.
+/// The device's primary locale as a BCP 47 tag, region included. Not
+/// `Localizations.localeOf`: the app supports Material's languages only, without regions, so
+/// that would drop the region the number and date formats need.
 String _deviceLocale() =>
     WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
 

@@ -187,6 +187,17 @@ void main() {
     expect(gateway.calls, isEmpty);
   });
 
+  testWidgets('material_strings_follow_device_locale', (tester) async {
+    tester.platformDispatcher.localesTestValue = const [Locale('de', 'DE')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.pumpWidget(
+      PidroidApp(gateway: FakeGateway(), host: FakeHost()),
+    );
+    final context = tester.element(find.byType(PidroidShell));
+    // DateTimeInput's pickers use these strings.
+    expect(MaterialLocalizations.of(context).cancelButtonLabel, 'Abbrechen');
+  });
+
   testWidgets('composer_submits_and_switches', (tester) async {
     final gateway = FakeGateway()
       ..current = const UiStatus(status: 'running', service: true);

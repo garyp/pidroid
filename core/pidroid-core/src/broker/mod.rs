@@ -235,7 +235,9 @@ impl Broker {
             ext: ext.map(str::to_owned),
             kind,
         });
-        if denied {
+        // A capability approved only on its card gets no notice: nothing could grant it from
+        // there, and the refused call already says `CapabilityRequired`.
+        if denied || card_only(&capability) {
             return;
         }
         if let Err(e) = self.policy.add_capability_notice(
@@ -284,6 +286,11 @@ impl Broker {
                     )))
                 }
             };
+            if card_only(&capability.to_string()) {
+                return Ok(Err(format!(
+                    "{capability} is approved one at a time on its card"
+                )));
+            }
             let denied = default_mode(&capability, &self.defaults) == Mode::Deny
                 || grants::live_grants(tx, &capability, now, Leases::None)?
                     .iter()
@@ -319,6 +326,13 @@ impl Broker {
         });
         Ok(NoticeGrant::Granted(id))
     }
+}
+
+/// Whether `capability` is approved one use at a time on its approval card, never granted from
+/// an Inbox notice (whose grant would cover every use, `Target::Any`): `device:intents.open`
+/// (a link of any scheme; G2) and `device:share`. Their refusals add no notice.
+pub(crate) fn card_only(capability: &str) -> bool {
+    matches!(capability, "device:intents.open" | "device:share")
 }
 
 /// `"<capability> <params>"`, or the capability alone when there are no parameters.

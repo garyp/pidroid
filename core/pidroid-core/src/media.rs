@@ -28,7 +28,8 @@
 //! Android's media codec processes (`MediaCodec`); no native parser of them runs in this
 //! process.
 //!
-//! **Cache** (O4): `<cache>/media/<sha256(src)>.<ext>`, at most [`CACHE_BYTES`]; the oldest
+//! **Cache** (O4): `<cache>/media/<sha256(src)>.<ext>` (for a file, of its path, modification
+//! time and size), at most [`CACHE_BYTES`]; the oldest
 //! files (by modification time, refreshed on each hit) go at agent start and after each stage.
 //! At most [`STAGE_SLOTS`] stages run at once; an image's conversion takes the converter slot
 //! the model's images use ([`crate::images`]).
@@ -66,6 +67,10 @@ pub const IMAGE_SIDE: u32 = 2048;
 /// Most bytes of a staged image's encoding, as base64 (the converter's unit): 12 MiB of PNG
 /// or JPEG.
 const IMAGE_OUT_BASE64: usize = 16 << 20;
+/// How long an image's download may take in all.
+pub const IMAGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a video's or audio's download may take in all.
+pub const AV_FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long one image's conversion may take (as for the model's images).
 const IMAGE_TIMEOUT: Duration = crate::images::PREPARE_TIMEOUT;
 
@@ -77,6 +82,14 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
+    /// How long a whole download may take, headers and body.
+    fn deadline(self) -> Duration {
+        match self {
+            Self::Image => IMAGE_FETCH_TIMEOUT,
+            Self::Video | Self::Audio => AV_FETCH_TIMEOUT,
+        }
+    }
+
     fn cap(self) -> u64 {
         match self {
             Self::Image => IMAGE_BYTES,
@@ -432,7 +445,18 @@ impl MediaHost {
             Source::Data => {}
         }
         let class = Class::of(kind);
-        let key: String = Sha256::digest(src.as_bytes())
+        // A file's key also names its modification time and size, so an edited file is staged
+        // again rather than served stale.
+        let mut keyed = src.to_owned();
+        if let Source::Vfs { path, .. } = &source {
+            let vfs = self.vfs.clone();
+            let p = path.clone();
+            let (mtime, size) =
+                blocking(move || vfs.file_stamp(&p).map_err(|e| MediaError::Failed(e.message)))
+                    .await?;
+            keyed.push_str(&format!("\0{mtime}\0{size}"));
+        }
+        let key: String = Sha256::digest(keyed.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
@@ -453,7 +477,7 @@ impl MediaHost {
                 let cap = kind.cap();
                 blocking(move || vfs.read_bounded(&path, cap).map_err(vfs_error)).await?
             }
-            Source::Http(url) => self.fetch(url.as_str(), kind.cap()).await?,
+            Source::Http(url) => self.fetch(url.as_str(), kind.cap(), kind.deadline()).await?,
             Source::Data => decode_data_url(src)?,
         };
         let sniffed = sniff(&bytes)?;
@@ -486,13 +510,18 @@ impl MediaHost {
         })
     }
 
-    /// GETs `url` through the runtime's egress, at most `cap` bytes of body.
-    async fn fetch(&self, url: &str, cap: u64) -> Result<Vec<u8>, MediaError> {
+    /// GETs `url` through the runtime's egress, at most `cap` bytes of body, all within `limit`
+    /// (an open body is aborted at the deadline).
+    async fn fetch(&self, url: &str, cap: u64, limit: Duration) -> Result<Vec<u8>, MediaError> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let late = || MediaError::Failed(format!("the download took over {} s", limit.as_secs()));
         let parse = |m: &Message| -> Result<Value, MediaError> {
             serde_json::from_str(&m.json).map_err(|e| MediaError::Failed(format!("egress: {e}")))
         };
-        let open = (self.fetch_open)(Message::json(json!({"url": url, "method": "GET"}).to_string()))
+        let open = (self.fetch_open)(Message::json(json!({"url": url, "method": "GET"}).to_string()));
+        let open = tokio::time::timeout_at(deadline, open)
             .await
+            .map_err(|_| late())?
             .map_err(egress_error)?;
         let head = parse(&open)?;
         let id = head["id"].as_u64().ok_or_else(|| MediaError::Failed("egress: no body id".into()))?;
@@ -515,9 +544,14 @@ impl MediaHost {
         }
         let mut body = Vec::new();
         loop {
-            let m = (self.fetch_read)(Message::json(json!({ "id": id }).to_string()))
-                .await
-                .map_err(egress_error)?;
+            let read = (self.fetch_read)(Message::json(json!({ "id": id }).to_string()));
+            let m = match tokio::time::timeout_at(deadline, read).await {
+                Ok(m) => m.map_err(egress_error)?,
+                Err(_) => {
+                    let _ = abort().await;
+                    return Err(late());
+                }
+            };
             if parse(&m)?["done"].as_bool() == Some(true) {
                 return Ok(body);
             }
