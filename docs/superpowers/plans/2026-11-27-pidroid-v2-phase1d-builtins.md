@@ -161,7 +161,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 <data>/db/surfaces.db            version 2 (Task 3)
 <data>/vfs/resources/            unpacked from the embedded archive when its digest changes; not exported (Task 4)
 <data>/config/instructions.md    the user's instructions; outside the VFS, exported with the user's data (Task 6, F1)
-<data>/vfs/inbox/attachments/<stamp>/<name>   imports (Task 11; share-in and /inbox/shared deferred to after v1)
+<data>/vfs/inbox/attachments/<conversation id>/<stamp>/<name>   imports (Task 11; per conversation and exported since plan 2a Task 0; share-in and /inbox/shared deferred to after v1)
 ```
 
 `<stamp>` is `yyyymmdd-hhmmss-<4 random hex>`, in local time.

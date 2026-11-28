@@ -99,6 +99,11 @@ class _PidroidShellState extends State<PidroidShell> {
   StreamSubscription<UiStatus>? _statusSub;
   StreamSubscription<UiInbox>? _inboxSub;
   StreamSubscription<String>? _routeSub;
+  StreamSubscription<UiConversation>? _conversationSub;
+
+  /// The conversation Rust shows (`null` before its first value): attachments are imported
+  /// for it, and staged ones are dropped when it changes (they belong to their conversation).
+  String? _shown;
   late final AppLifecycleListener _lifecycle;
 
   Gateway get _gateway => widget.gateway;
@@ -118,6 +123,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _statusSub?.cancel();
     _inboxSub?.cancel();
     _routeSub?.cancel();
+    _conversationSub?.cancel();
     _composer.dispose();
     super.dispose();
   }
@@ -131,6 +137,7 @@ class _PidroidShellState extends State<PidroidShell> {
   void _subscribe() {
     _statusSub?.cancel();
     _inboxSub?.cancel();
+    _conversationSub?.cancel();
     try {
       _status = _gateway.statusNow();
       _attached = true;
@@ -158,6 +165,18 @@ class _PidroidShellState extends State<PidroidShell> {
       (inbox) => setState(() => _approvals = inbox.approvals.length),
       onError: (Object _) {},
     );
+    _conversationSub = _gateway.conversation().listen(
+      (c) => _showing(c.conversationId),
+      onError: (Object _) {},
+    );
+  }
+
+  /// Another conversation is shown: files staged for the one before are dropped (Rust refuses
+  /// them in any other conversation's submission).
+  void _showing(String id) {
+    if (id.isEmpty || id == _shown) return;
+    if (_shown != null) _composer.attachments.value = const [];
+    _shown = id;
   }
 
   void _resubscribeIfDetached() {
@@ -232,9 +251,14 @@ class _PidroidShellState extends State<PidroidShell> {
   }
 
   /// Shows a picker (Task 11's `Host.pickAttachments`), then imports each picked file into
-  /// `/inbox/attachments/` and stages it in the composer. A file Rust refuses is reported and
-  /// left out; the rest are staged.
+  /// `/inbox/attachments/<conversation shown>/` and stages it in the composer. A file Rust
+  /// refuses is reported and left out; the rest are staged.
   Future<void> _attach({required bool media}) async {
+    final conversation = _shown;
+    if (conversation == null) {
+      _tell('Open a conversation first.');
+      return;
+    }
     final List<StagedFile> picked;
     try {
       picked = await widget.host.pickAttachments(media: media);
@@ -250,9 +274,12 @@ class _PidroidShellState extends State<PidroidShell> {
       try {
         final path = await _gateway.importAttachment(
           'attachments',
+          conversation,
           f.name,
           f.path,
         );
+        // Another conversation was opened meanwhile: this file belongs to the one before.
+        if (_shown != conversation) continue;
         _composer.attachments.value = [
           ..._composer.attachments.value,
           StagedAttachment(

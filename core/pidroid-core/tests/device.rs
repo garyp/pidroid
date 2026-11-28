@@ -161,7 +161,7 @@ async fn notify_tool_passes_its_conversation() {
         calls(&device),
         vec![(
             "notify.post".to_string(),
-            json!({"title": "Done", "text": "All\nset", "conversationId": "1"})
+            json!({"title": "Done", "text": "All\nset", "conversationId": "2"})
         )]
     );
     let results = tool_results(&agent).await;

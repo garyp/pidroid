@@ -430,14 +430,14 @@ An append-only table, viewable in Settings → Activity, records:
   - Extensions refresh data with A2UI data-model updates, without a model. Structural regeneration goes through the model queue.
 - **VFS mounts** (canonicalization ported from the current `fs_bridge.rs`):
   - `/files`: user documents and skills, exportable;
-  - `/inbox`: share-target drops;
+  - `/inbox`: the composer's attachments, per conversation (`/inbox/attachments/<conversation id>/`), exportable;
   - `/workspace`: agent scratch;
   - `/extensions`: extension sources, written only by the install flow;
   - `/shared`: SAF folder trees the user picked, per grant.
 
   Durable's `ExecutionEnv` sits on the VFS. `exec` is unsupported in v1.
 - **Export and restore (v1):**
-  - **Export:** a consistent snapshot of every database via the SQLite backup API, plus `/files` and `/extensions` (all versions). It is encrypted with a passphrase the user chooses (e.g. `age`) and saved where the user picks.
+  - **Export:** a consistent snapshot of every database via the SQLite backup API, plus `/files`, `/extensions` (all versions) and `/inbox` (the attachments, `/inbox/attachments/<conversation id>/…`; owner 2026-11-28, plan 2a Task 0). It is encrypted with a passphrase the user chooses (e.g. `age`) and saved where the user picks.
   - **Secrets are excluded.** Their wrapping key never leaves the Keystore, so the user re-enters them after a restore.
   - **Restore:** a manual import that replaces all data after confirmation, run with the agent runtime stopped. Grants, audit and pins are restored; pins are checked against the restored extension sources.
 - **`storage_failed`:** the Rust core reopens storage with backoff, up to 3 attempts. After that it enters a terminal error state, with an Inbox notice offering export.

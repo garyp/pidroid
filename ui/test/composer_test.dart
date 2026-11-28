@@ -7,11 +7,16 @@ import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 
+import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 
 /// The composer's text field (the only one on Home).
 TextEditingController composerText(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField)).controller!;
+
+/// Rust shows conversation [id] (attachments are imported for it).
+void show(FakeGateway gateway, String id) =>
+    gateway.conversationController.add(conversation([], conversationId: id));
 
 Future<void> pickFiles(WidgetTester tester) async {
   await tester.tap(find.byTooltip('Attach'));
@@ -49,6 +54,7 @@ void main() {
         StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await pickFiles(tester);
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.tap(find.byTooltip('Send'));
@@ -93,11 +99,12 @@ void main() {
         StagedFile(name: 'b.png', path: '/stage/att2', mime: 'image/png'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await pickFiles(tester);
     expect(host.calls, contains('pickAttachments(files)'));
     expect(gateway.calls, [
-      'importAttachment(attachments, a.txt, /stage/att1)',
-      'importAttachment(attachments, b.png, /stage/att2)',
+      'importAttachment(attachments, 2, a.txt, /stage/att1)',
+      'importAttachment(attachments, 2, b.png, /stage/att2)',
     ]);
     expect(find.byType(InputChip), findsNWidgets(2));
     await tester.enterText(find.byType(TextField), 'look');
@@ -106,7 +113,7 @@ void main() {
     expect(
       gateway.calls,
       contains(
-        'submit(look, /inbox/attachments/s/a.txt, /inbox/attachments/s/b.png)',
+        'submit(look, /inbox/attachments/2/s/a.txt, /inbox/attachments/2/s/b.png)',
       ),
     );
     expect(find.byType(InputChip), findsNothing);
@@ -120,6 +127,7 @@ void main() {
         StagedFile(name: 'b.txt', path: '/stage/att2', mime: 'text/plain'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await pickFiles(tester);
     await tester.tap(
       find.descendant(
@@ -132,7 +140,7 @@ void main() {
     // Attachments alone can be sent.
     await tester.tap(find.byTooltip('Send'));
     await tester.pump();
-    expect(gateway.calls, contains('submit(, /inbox/attachments/s/b.txt)'));
+    expect(gateway.calls, contains('submit(, /inbox/attachments/2/s/b.txt)'));
   });
 
   // HEIC/AVIF convert on Android (the platform's media service decodes them; owner
@@ -142,7 +150,9 @@ void main() {
       ..nextAttachments = [
         StagedFile(name: 'IMG_1.HEIC', path: '/stage/att1', mime: 'image/heic'),
       ];
-    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    final gateway = FakeGateway();
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await tester.tap(find.byTooltip('Attach'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Photos and videos'));
@@ -173,6 +183,7 @@ void main() {
         StagedFile(name: 'big.bin', path: '/stage/att1', mime: 'x/y'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await pickFiles(tester);
     expect(find.text('The file is over 64 MiB.'), findsOneWidget);
     expect(find.byType(InputChip), findsNothing);
@@ -201,6 +212,7 @@ void main() {
           StagedFile(name: 'f$i.txt', path: '/stage/a$i', mime: 'text/plain'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '2');
     await pickFiles(tester);
     await pickFiles(tester);
     expect(find.byType(InputChip), findsNWidgets(8));
@@ -209,5 +221,41 @@ void main() {
       8,
     );
     expect(find.text('At most 8 attachments per message.'), findsOneWidget);
+  });
+
+  // Task 0: attachments belong to the conversation they were imported for.
+  testWidgets('attach_needs_a_conversation', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    expect(find.text('Open a conversation first.'), findsOneWidget);
+    expect(host.calls, isNot(contains('pickAttachments(files)')));
+    expect(gateway.calls, isEmpty);
+  });
+
+  testWidgets('staged_dropped_on_switch', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '7');
+    await pickFiles(tester);
+    expect(gateway.calls, [
+      'importAttachment(attachments, 7, a.txt, /stage/att1)',
+    ]);
+    expect(find.byType(InputChip), findsOneWidget);
+    // The same conversation again keeps it; another drops it.
+    show(gateway, '7');
+    await tester.pump();
+    expect(find.byType(InputChip), findsOneWidget);
+    show(gateway, '8');
+    await tester.pump();
+    expect(find.byType(InputChip), findsNothing);
   });
 }

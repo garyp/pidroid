@@ -24,7 +24,7 @@ The system prompt is built from the sections of the installed extensions, render
 
 Full skill instructions are loaded on demand: you read a skill's `SKILL.md` when a task matches its description. Extensions can add instructions or transform context.
 
-Attachments the user adds in the composer, and files shared into PiDroid from other apps, are copied to `/inbox`. Images become image content; other files are named by their path.
+Attachments the user adds in the composer are copied to `/inbox/attachments/<conversation id>/`: each belongs to the conversation it was added in. Images become image content; other files are named by their path.
 
 ## Sessions
 

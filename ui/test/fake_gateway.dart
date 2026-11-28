@@ -128,15 +128,20 @@ class FakeGateway implements Gateway {
     return _call('sendUiMessage(${message.surfaceKey})', nextSubmit);
   }
 
-  /// What [importAttachment] answers (a fresh `/inbox/<kind>/s/<name>` path when null).
+  /// What [importAttachment] answers (a fresh `/inbox/<kind>/<conversation>/s/<name>` path
+  /// when null).
   String? nextImportPath;
 
   @override
-  Future<String> importAttachment(String kind, String name, String path) =>
-      _call(
-        'importAttachment($kind, $name, $path)',
-        nextImportPath ?? '/inbox/$kind/s/$name',
-      );
+  Future<String> importAttachment(
+    String kind,
+    String conversationId,
+    String name,
+    String path,
+  ) => _call(
+    'importAttachment($kind, $conversationId, $name, $path)',
+    nextImportPath ?? '/inbox/$kind/$conversationId/s/$name',
+  );
 
   @override
   Future<UiStatus> setProviderKey(String key) => _call(

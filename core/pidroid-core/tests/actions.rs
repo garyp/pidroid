@@ -22,8 +22,8 @@ use test_support::{ScriptedServer, Step};
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
-/// The root conversation's id (Durable's `ROOT_CONVERSATION_ID`).
-const ROOT: &str = "1";
+/// The first listed conversation (Durable's root, 1, is hidden: plan 2a Task 0).
+const FIRST: &str = "2";
 
 fn script(fixture: &str) -> Vec<Step> {
     let mut steps: Vec<Step> = fixture
@@ -288,7 +288,7 @@ async fn message_caps() {
     .await
     .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
-    let turns = framed_turns(&app, ROOT, "ui_action").await;
+    let turns = framed_turns(&app, FIRST, "ui_action").await;
     assert_eq!(turns, [json!({"a2ui": {"messages": [save]}})]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -299,7 +299,9 @@ async fn home_action_goes_to_its_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    within("open A", app.open_conversation(FIRST))
+        .await
+        .unwrap();
     app.pin_surface(UiSurfaceInput {
         catalog_id: BASIC_CATALOG_V1.into(),
         components_json: json!([{"id": "root", "component": "Text", "text": "hi"}]).to_string(),
@@ -318,8 +320,8 @@ async fn home_action_goes_to_its_conversation() {
     .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
     assert_eq!(framed_turns(&app, &b, "ui_action").await.len(), 1);
-    assert!(transcript_of(&app, ROOT).await.is_empty());
-    assert_eq!(app.selected_conversation().as_deref(), Some(ROOT));
+    assert!(transcript_of(&app, FIRST).await.is_empty());
+    assert_eq!(app.selected_conversation().as_deref(), Some(FIRST));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -352,7 +354,7 @@ async fn error_turns_capped() {
         outcomes.push(out);
     }
     assert_eq!(outcomes, [Answered, Answered, Dropped]);
-    let turns = framed_turns(&app, ROOT, "ui_error").await;
+    let turns = framed_turns(&app, FIRST, "ui_error").await;
     assert_eq!(turns.len(), 2, "{turns:?}");
     assert_eq!(turns[0], json!({"a2ui": {"messages": [e]}}));
     let c = until_conv(&mut app.watch_conversation(), |c| {
@@ -433,7 +435,7 @@ async fn error_reported_once() {
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
-    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 2);
+    assert_eq!(framed_turns(&app, FIRST, "ui_error").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -468,7 +470,7 @@ async fn reused_call_id_reports_the_redraw() {
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
-    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 2);
+    assert_eq!(framed_turns(&app, FIRST, "ui_error").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -480,7 +482,9 @@ async fn error_sources() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    within("open A", app.open_conversation(FIRST))
+        .await
+        .unwrap();
     let e = error("/components/0");
     // A tool view's, another conversation's, and one naming a render (an entry id) that drew
     // nothing here.
@@ -520,7 +524,7 @@ async fn agent_function_call_is_not_a_turn() {
         .unwrap();
     assert_eq!(out, SubmitOutcome::Dropped);
     assert!(server.requests().is_empty());
-    assert!(transcript_of(&app, ROOT).await.is_empty());
+    assert!(transcript_of(&app, FIRST).await.is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -539,7 +543,7 @@ async fn quick_taps_both_go_through() {
             .unwrap();
         assert_eq!(out, SubmitOutcome::Answered);
     }
-    assert_eq!(framed_turns(&app, ROOT, "ui_action").await.len(), 2);
+    assert_eq!(framed_turns(&app, FIRST, "ui_action").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -554,7 +558,9 @@ async fn update_surface_data_scoped() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let b = within("new", app.new_conversation()).await.unwrap();
-    within("open A", app.open_conversation(ROOT)).await.unwrap();
+    within("open A", app.open_conversation(FIRST))
+        .await
+        .unwrap();
     let pin = |conversation: &str| UiSurfaceInput {
         catalog_id: BASIC_CATALOG_V1.into(),
         components_json: json!([{"id": "root", "component": "Text", "text": {"@path": "/t"}}])
@@ -563,7 +569,7 @@ async fn update_surface_data_scoped() {
         surface_key: "main".into(),
         conversation_id: conversation.to_owned(),
     };
-    let in_a = app.pin_surface(pin(ROOT)).await.unwrap();
+    let in_a = app.pin_surface(pin(FIRST)).await.unwrap();
     let in_b = app.pin_surface(pin(&b)).await.unwrap();
     let out = within("submit", app.submit_text("refresh it", vec![]))
         .await

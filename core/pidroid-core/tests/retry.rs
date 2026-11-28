@@ -21,8 +21,8 @@ use tokio::sync::{watch, Notify};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const HELLO_TEXT: &str = "Hello there.";
-/// The root conversation's id (Durable's `ROOT_CONVERSATION_ID`).
-const ROOT: &str = "1";
+/// The first listed conversation (Durable's root, 1, is hidden: plan 2a Task 0).
+const FIRST: &str = "2";
 /// Model requests one failing run makes: the first and Durable's 3 retries (`settings.retry`).
 const ATTEMPTS: usize = 4;
 const INTERRUPTED_BODY: &str =
@@ -213,7 +213,7 @@ async fn report_without_failure_adds_nothing() {
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
     let report = json!({
         "kind": "task_interrupted",
-        "task": {"id": 7, "kind": "pi.tool", "conversationId": 1},
+        "task": {"id": 7, "kind": "pi.tool", "conversationId": 2},
         "reason": "restart_limit",
         "restarts": 10,
     });
@@ -250,9 +250,11 @@ async fn retry_continues_conversation() {
     let mut live = app.watch_live();
     until("failure", &mut live, |l| l.failure.is_some() && !l.busy).await;
 
-    within("retry", app.retry_conversation(ROOT)).await.unwrap();
+    within("retry", app.retry_conversation(FIRST))
+        .await
+        .unwrap();
     assert_eq!(
-        transcript(&app, ROOT).await,
+        transcript(&app, FIRST).await,
         vec![
             ("user".to_string(), "hello".to_string()),
             ("assistant".to_string(), HELLO_TEXT.to_string()),
@@ -286,11 +288,13 @@ async fn retry_places_kept_inputs() {
     until("failure", &mut live, |l| l.failure.is_some() && !l.busy).await;
     assert!(!two.is_finished(), "the kept input waits for the retry");
 
-    within("retry", app.retry_conversation(ROOT)).await.unwrap();
+    within("retry", app.retry_conversation(FIRST))
+        .await
+        .unwrap();
     let res = within("second", two).await.unwrap();
     assert_eq!(res.unwrap(), SubmitOutcome::Answered);
     assert_eq!(
-        transcript(&app, ROOT).await,
+        transcript(&app, FIRST).await,
         vec![
             ("user".to_string(), "first".to_string()),
             ("user".to_string(), "second".to_string()),
@@ -310,7 +314,7 @@ async fn busy_and_nothing_to_retry() {
     let server = server(vec![held, hello()]).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let res = within("retry idle", app.retry_conversation(ROOT)).await;
+    let res = within("retry idle", app.retry_conversation(FIRST)).await;
     match res {
         Err(AppError::Invalid(m)) => assert_eq!(m, "Nothing to retry"),
         r => panic!("{r:?}"),
@@ -318,7 +322,7 @@ async fn busy_and_nothing_to_retry() {
     let a = app.clone();
     let turn = tokio::spawn(async move { a.submit_text("hello", vec![]).await });
     requests_at_least(&server, 1).await;
-    let res = within("retry busy", app.retry_conversation(ROOT)).await;
+    let res = within("retry busy", app.retry_conversation(FIRST)).await;
     match res {
         Err(AppError::Invalid(m)) => {
             assert_eq!(m, "The conversation is busy. Try again when it is idle.")
@@ -329,7 +333,7 @@ async fn busy_and_nothing_to_retry() {
     host_call(
         &app,
         "run_failed",
-        json!({"conversationId": ROOT, "taskId": "9", "reason": "faulted"}),
+        json!({"conversationId": FIRST, "taskId": "9", "reason": "faulted"}),
     )
     .await
     .unwrap();
@@ -351,7 +355,7 @@ async fn busy_and_nothing_to_retry() {
         within("turn", turn).await.unwrap().unwrap(),
         SubmitOutcome::Answered
     );
-    let res = within("retry answered", app.retry_conversation(ROOT)).await;
+    let res = within("retry answered", app.retry_conversation(FIRST)).await;
     assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
     let res = within("retry bad id", app.retry_conversation("x<")).await;
     assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
@@ -366,10 +370,10 @@ async fn run_failed_args_checked() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     for bad in [
-        json!({"conversationId": "1", "taskId": "5", "reason": "oops"}),
-        json!({"conversationId": "1<", "taskId": "5", "reason": "faulted"}),
-        json!({"conversationId": "1", "taskId": "5\n<b>", "reason": "faulted"}),
-        json!({"conversationId": "1", "reason": "faulted"}),
+        json!({"conversationId": FIRST, "taskId": "5", "reason": "oops"}),
+        json!({"conversationId": "2<", "taskId": "5", "reason": "faulted"}),
+        json!({"conversationId": FIRST, "taskId": "5\n<b>", "reason": "faulted"}),
+        json!({"conversationId": FIRST, "reason": "faulted"}),
         // Not listed.
         json!({"conversationId": "999", "taskId": "5", "reason": "faulted"}),
     ] {
@@ -383,7 +387,7 @@ async fn run_failed_args_checked() {
         .unwrap();
     assert!(notices.is_empty(), "{notices:?}");
 
-    let good = json!({"conversationId": "1", "taskId": "5", "reason": "restart_limit"});
+    let good = json!({"conversationId": FIRST, "taskId": "5", "reason": "restart_limit"});
     for _ in 0..2 {
         host_call(&app, "run_failed", good.clone()).await.unwrap();
     }
@@ -396,7 +400,7 @@ async fn run_failed_args_checked() {
         "The reply kept crashing PiDroid and was stopped. Retry it, or dismiss."
     );
     // One open notice per conversation: the next failed run's replaces it.
-    let other = json!({"conversationId": "1", "taskId": "6", "reason": "faulted"});
+    let other = json!({"conversationId": FIRST, "taskId": "6", "reason": "faulted"});
     host_call(&app, "run_failed", other.clone()).await.unwrap();
     let i = until("replaced", &mut inbox, |i| {
         run_failed(i).iter().all(|n| n.body.contains("an error"))
@@ -445,7 +449,7 @@ async fn retry_notice_failing_again_keeps_new_notice() {
     host_call(
         &app,
         "run_failed",
-        json!({"conversationId": ROOT, "taskId": "77", "reason": "faulted"}),
+        json!({"conversationId": FIRST, "taskId": "77", "reason": "faulted"}),
     )
     .await
     .unwrap();
@@ -459,7 +463,7 @@ async fn retry_notice_failing_again_keeps_new_notice() {
     host_call(
         &app,
         "run_failed",
-        json!({"conversationId": ROOT, "taskId": "78", "reason": "interrupted"}),
+        json!({"conversationId": FIRST, "taskId": "78", "reason": "interrupted"}),
     )
     .await
     .unwrap();
@@ -505,7 +509,7 @@ async fn retry_notice_retries_and_dismisses() {
     host_call(
         &app,
         "run_failed",
-        json!({"conversationId": ROOT, "taskId": task, "reason": "faulted"}),
+        json!({"conversationId": FIRST, "taskId": task, "reason": "faulted"}),
     )
     .await
     .unwrap();
@@ -514,6 +518,6 @@ async fn retry_notice_retries_and_dismisses() {
     let id = run_failed(&i)[0].id;
     within("retry notice", app.retry_notice(id)).await.unwrap();
     until("dismissed", &mut inbox, |i| run_failed(i).is_empty()).await;
-    assert_eq!(transcript(&app, ROOT).await.len(), 2);
+    assert_eq!(transcript(&app, FIRST).await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }

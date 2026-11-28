@@ -33,8 +33,8 @@ abstract interface class Gateway {
   Stream<List<UiSurface>> home();
   Future<bool> loadEarlier();
 
-  /// Submits [text] with [attachments] (paths [importAttachment] returned, at most 8) to the
-  /// conversation shown, and waits until it is answered or parks. [UiSubmitStatus.failed]
+  /// Submits [text] with [attachments] (paths [importAttachment] returned for the conversation
+  /// shown, at most 8) to the conversation shown, and waits until it is answered or parks. [UiSubmitStatus.failed]
   /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
   /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`).
@@ -52,11 +52,18 @@ abstract interface class Gateway {
   /// surface key; `not_running`).
   Future<UiSubmitResult> sendUiMessage(UiRendererMessage message);
 
-  /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/…` under [name], sanitized
-  /// by Rust ([kind]: `attachments`, the composer's picker; share-in is deferred to after v1);
-  /// returns its VFS path for [submit]. Throws [UiError] (`invalid`: not a staged file, over
-  /// 64 MiB); the staged file is then left for the host to delete.
-  Future<String> importAttachment(String kind, String name, String path);
+  /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/<conversationId>/…` under
+  /// [name], sanitized by Rust ([kind]: `attachments`, the composer's picker; share-in is
+  /// deferred to after v1); returns its VFS path for [submit]. The file belongs to conversation
+  /// [conversationId] (the one shown): only a submission while it is shown takes it. Throws
+  /// [UiError] (`invalid`: not a staged file, over 64 MiB, not a conversation); the staged file
+  /// is then left for the host to delete.
+  Future<String> importAttachment(
+    String kind,
+    String conversationId,
+    String name,
+    String path,
+  );
   Future<UiStatus> setProviderKey(String key);
 
   /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`

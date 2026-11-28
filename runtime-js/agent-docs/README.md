@@ -18,7 +18,7 @@ Files live in a virtual file system with these mounts:
 |---|---|---|
 | `/workspace` | your working directory (the default `cwd`) | read and write |
 | `/files` | the user's files | read; writing asks the user |
-| `/inbox` | attachments and files shared into PiDroid | read only |
+| `/inbox` | the user's attachments, in `/inbox/attachments/<conversation id>/` | read only |
 | `/shared` | folders the user picked in Android's file picker | asks the user |
 | `/extensions` | installed extensions | no access |
 | `/resources` | this documentation, examples, skills and package sources | read only |

@@ -51,8 +51,17 @@ class RustGateway implements Gateway {
       api.submitUiMessage(m: message);
 
   @override
-  Future<String> importAttachment(String kind, String name, String path) =>
-      api.importAttachment(kind: kind, name: name, src: path);
+  Future<String> importAttachment(
+    String kind,
+    String conversationId,
+    String name,
+    String path,
+  ) => api.importAttachment(
+    kind: kind,
+    conversationId: conversationId,
+    name: name,
+    src: path,
+  );
 
   @override
   Future<UiStatus> setProviderKey(String key) => api.setProviderKey(key: key);

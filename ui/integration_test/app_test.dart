@@ -525,8 +525,8 @@ void main() {
         componentsJson: jsonEncode(fixture['components']),
         dataJson: jsonEncode(fixture['data']),
         surfaceKey: 'hello',
-        // The root conversation: a pin always names one.
-        conversationId: '1',
+        // The first conversation (root, 1, is hidden): a pin always names one.
+        conversationId: '2',
       ),
     );
     await waitFor(
@@ -962,7 +962,7 @@ void journeys() {
     if (away != _lifecycle.away) {
       throw StateError('the app left the foreground');
     }
-    // Switch: the root conversation shows its own entries. A new app (the shell's state goes:
+    // Switch: the first conversation shows its own entries. A new app (the shell's state goes:
     // `startApp` alone would keep it, the list and its search on screen, as pumping the same
     // widget types again updates them in place).
     await tester.pumpWidget(const SizedBox.shrink());
@@ -976,7 +976,7 @@ void journeys() {
       timeout: const Duration(seconds: 5),
     );
     if (anyText('needle in /files').evaluate().isNotEmpty) {
-      throw StateError('the root conversation shows the grep row');
+      throw StateError('the first conversation shows the grep row');
     }
   });
 
