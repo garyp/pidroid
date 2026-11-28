@@ -86,7 +86,10 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
             None => return Err(e),
         },
     };
-    Ok(UiSubmitResult { status, error: None })
+    Ok(UiSubmitResult {
+        status,
+        error: None,
+    })
 }
 
 /// A refused or failed call.
@@ -246,7 +249,20 @@ where
     Fut: Future<Output = Result<T, AppError>>,
 {
     let core = attached()?;
-    f(core.app.clone()).await.map_err(UiError::from)
+    caught(f(core.app.clone())).await
+}
+
+/// `fut`'s result, a panic in it as `UiError("failed")`, so pages that catch `UiError` show
+/// it (frb would otherwise throw a `PanicException`).
+async fn caught<T>(fut: impl Future<Output = Result<T, AppError>>) -> Result<T, UiError> {
+    use futures::FutureExt;
+    match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
+        Ok(r) => r.map_err(UiError::from),
+        Err(_) => Err(UiError::new(
+            "failed",
+            "PiDroid's core hit an internal error",
+        )),
+    }
 }
 
 /// Sends `rx`'s current value, then each change (`watch` coalesces), until `send` returns
@@ -515,12 +531,27 @@ mod tests {
     use crate::surfaces::SurfaceError;
     use tokio::sync::watch;
 
+    /// A panic in a call is a `failed` UiError, not a panic out of the API.
+    #[test]
+    fn panic_is_failed() {
+        let r: Result<(), UiError> = futures::executor::block_on(caught(async {
+            panic!("boom");
+        }));
+        assert_eq!(r.unwrap_err().code, "failed");
+        let ok = futures::executor::block_on(caught(async { Ok::<_, AppError>(7) }));
+        assert_eq!(ok, Ok(7));
+    }
+
     /// P19: a failed run after admission is `Failed` with its reason; a refusal stays an error.
     #[test]
     fn submit_result_failed_only_after_admission() {
         use crate::agent::AgentError;
         use crate::runtime::RuntimeError;
-        let js = |m: &str| Err(AppError::Agent(AgentError::Runtime(RuntimeError::Js(m.into()))));
+        let js = |m: &str| {
+            Err(AppError::Agent(AgentError::Runtime(RuntimeError::Js(
+                m.into(),
+            ))))
+        };
         assert_eq!(
             submit_result(js("Error: Unanswered: model_error: 500")).unwrap(),
             UiSubmitResult {
@@ -532,7 +563,10 @@ mod tests {
         assert!(submit_result(Err(AppError::NotRunning(AppStatus::Paused))).is_err());
         assert_eq!(
             submit_result(Ok(SubmitOutcome::Parked)).unwrap(),
-            UiSubmitResult { status: UiSubmitStatus::Parked, error: None }
+            UiSubmitResult {
+                status: UiSubmitStatus::Parked,
+                error: None
+            }
         );
     }
 

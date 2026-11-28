@@ -311,10 +311,11 @@ fn check_conversation_id(id: &str) -> Result<(), AppError> {
     }
 }
 
-/// A runtime `NotFound: …` (an unlisted conversation) as [`AppError::Invalid`].
+/// A runtime `NotFound: …` (an unlisted conversation) as [`AppError::Invalid`]; only the JS
+/// error's leading text counts, not `NotFound:` inside another error's (provider) text.
 fn not_found(e: AgentError) -> AppError {
     match e {
-        AgentError::Runtime(RuntimeError::Js(m)) if m.contains("NotFound:") => {
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("NotFound:") => {
             AppError::Invalid("no such conversation".into())
         }
         e => e.into(),
@@ -1246,5 +1247,21 @@ mod tests {
         let other = "Error: Unanswered: model_error: Server Busy: Nothing to retry";
         assert!(!js_message(other).starts_with("Busy:"));
         assert!(!js_message(other).starts_with(NOTHING_TO_RETRY));
+    }
+
+    /// Only a leading `NotFound:` is an unlisted conversation.
+    #[test]
+    fn not_found_by_prefix() {
+        let js = |m: &str| AgentError::Runtime(RuntimeError::Js(m.into()));
+        assert!(matches!(
+            not_found(js("Error: NotFound: no conversation 7")),
+            AppError::Invalid(_)
+        ));
+        assert!(matches!(
+            not_found(js("NotFound: no conversation 7")),
+            AppError::Invalid(_)
+        ));
+        let other = "Error: Unanswered: faulted: provider said NotFound: model";
+        assert!(matches!(not_found(js(other)), AppError::Agent(_)));
     }
 }
