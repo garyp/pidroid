@@ -939,7 +939,13 @@ void journeys() {
       timeout: const Duration(seconds: 30),
     ).catchError((Object e) => _log('INFO conversations_manage: $e'));
     await tester.pump(const Duration(seconds: 1));
+    final shownBefore = _conv?.conversationId;
     await tap(tester, garden);
+    await tester.pump(const Duration(milliseconds: 800));
+    _log(
+      'INFO conversations_manage: after the tap (${garden.evaluate().length} rows, shown '
+      '$shownBefore -> ${_conv?.conversationId}): ${shownTexts()}',
+    );
     await waitFor(
       tester,
       find.descendant(
