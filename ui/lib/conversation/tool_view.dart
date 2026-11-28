@@ -83,8 +83,8 @@ Object? decodeOrNull(String? text) {
 }
 
 /// A view's `components` as a surface bound to `{args, details, output, status}` (Global
-/// Constraints "Tool views"), rendered like any agent surface, in its own
-/// [AgentContentFrame]: the data is runtime-reported.
+/// Constraints "Tool views"), rendered like any agent surface. It has no frame of its own:
+/// the caller (`ToolRow`) puts it inside the row's `AgentContentFrame`.
 class ToolViewSurface extends StatelessWidget {
   const ToolViewSurface({
     super.key,
@@ -126,6 +126,7 @@ class ToolViewSurface extends StatelessWidget {
           },
         },
       ],
+      framed: false,
     );
   }
 }

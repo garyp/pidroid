@@ -125,9 +125,13 @@ class _InlineSurfaceState extends State<InlineSurface>
       text = 'Pinned to Home';
     } on UiError catch (e) {
       text = e.message;
+    } on Object {
+      // Not Rust's refusal (e.g. the bridge failed): a fixed message.
+      text = "Couldn't pin to Home.";
+    } finally {
+      if (mounted) setState(() => _pinning = false);
     }
     if (!mounted) return;
-    setState(() => _pinning = false);
     messenger?.showSnackBar(SnackBar(content: Text(text)));
   }
 

@@ -63,6 +63,7 @@ class SurfaceView extends StatefulWidget {
     this.messages,
     this.footer,
     this.onRemove,
+    this.framed = true,
   }) : assert((surface == null) != (messages == null));
 
   final UiSurface? surface;
@@ -77,6 +78,11 @@ class SurfaceView extends StatefulWidget {
 
   /// Removes the surface (Home: `unpinSurface`).
   final VoidCallback? onRemove;
+
+  /// Draws the surface in its own [AgentContentFrame]. False only where the caller's frame
+  /// already holds it (a tool view inside its row's frame), so there is one frame and one
+  /// height cap.
+  final bool framed;
 
   @override
   State<SurfaceView> createState() => _SurfaceViewState();
@@ -196,12 +202,11 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       return BrokenSurface(onRemove: widget.onRemove);
     }
     final footer = widget.footer;
-    final Widget frame = AgentContentFrame(
-      child: A2uiMarkdown(
-        builder: _markdown,
-        child: A2uiSurface(key: ObjectKey(model), surface: model),
-      ),
+    final Widget content = A2uiMarkdown(
+      builder: _markdown,
+      child: A2uiSurface(key: ObjectKey(model), surface: model),
     );
+    final frame = widget.framed ? AgentContentFrame(child: content) : content;
     return SurfaceErrorScope(
       // A new surface starts unbroken.
       key: ObjectKey(model),

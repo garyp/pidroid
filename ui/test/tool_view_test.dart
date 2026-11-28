@@ -134,9 +134,10 @@ void main() {
       find.descendant(of: view, matching: find.text('text/html')),
       findsOneWidget,
     );
+    // One frame (the row's), so one height cap.
     expect(
       find.ancestor(of: view, matching: find.byType(AgentContentFrame)),
-      findsWidgets,
+      findsOneWidget,
     );
     // The output stays collapsed, under Details.
     expect(find.textContaining('body'), findsNothing);
@@ -144,6 +145,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Details'), findsOneWidget);
     expect(find.textContaining('body'), findsOneWidget);
+  });
+
+  // Every built view with components renders (the Dart renderer is stricter than the
+  // build's `validatePayload` on v1.0 bindings, upstream-a2ui.md P3 "Tool views").
+  testWidgets('all_built_views_render', (tester) async {
+    final file = File('../runtime-js/dist/tool-views.json');
+    expect(
+      file.existsSync(),
+      isTrue,
+      reason: 'run `npm run build` in runtime-js',
+    );
+    final built = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    final views = [
+      for (final MapEntry(key: id, value: tools as Map) in built.entries)
+        for (final MapEntry(key: tool, value: v as Map) in tools.entries)
+          if (v['components'] != null)
+            UiToolView(
+              ext: id.split('@').first,
+              ver: id.split('@').last,
+              tool: tool as String,
+              displayName: v['displayName'] as String,
+              icon: v['icon'] as String,
+              summary: v['summary'] as String,
+              componentsJson: jsonEncode(v['components']),
+            ),
+    ];
+    expect(views, isNotEmpty);
+    for (final view in views) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ToolViewSurface(
+              view: view,
+              call: UiToolCall(
+                callId: 'c',
+                name: view.tool,
+                argsJson: '{}',
+                done: true,
+                isError: false,
+                detailsJson: '{}',
+              ),
+              status: 'done',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(BrokenSurface),
+        findsNothing,
+        reason: '${view.ext}@${view.ver} ${view.tool}',
+      );
+    }
   });
 
   testWidgets('own_extension_view_wins', (tester) async {

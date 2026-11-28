@@ -203,6 +203,15 @@ void main() {
         // `tap`: a trigger to tap first. What it opens must show inside the agent's box, with
         // no sheet or dialog: PiDroid's inline Modal, not upstream's overlay.
         if (fixture['tap'] case final String tap) {
+          // The tap reveals something: some expected text is hidden until then.
+          final hidden = expected.where(
+            (t) =>
+                find.textContaining(t, findRichText: true).evaluate().isEmpty,
+          );
+          expect(hidden, isNotEmpty);
+          if (file.uri.pathSegments.last == 'inline_modal.json') {
+            expect(hidden, contains('Shipped on 2026-11-20'));
+          }
           final barriers = find.byType(ModalBarrier).evaluate().length;
           await tester.tap(find.text(tap));
           await tester.pumpAndSettle();
