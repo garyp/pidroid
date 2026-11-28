@@ -5,6 +5,8 @@ import 'package:a2ui_flutter/a2ui_flutter.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/tool_view.dart';
 import 'package:pidroid/home/home_page.dart';
@@ -12,6 +14,7 @@ import 'package:pidroid/home/surface_view.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
+import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 import 'surfaces.dart';
 import 'upstream_data.dart';
@@ -306,5 +309,59 @@ void main() {
     await tester.pumpAndSettle();
     final m = gateway.uiMessages.single;
     expect((m.surfaceKey, m.conversationId), ('tool:toolu_9', '3'));
+  });
+
+  testWidgets('pin_without_conversation_sends_nothing', (tester) async {
+    final gateway = FakeGateway();
+    final s = saveSurface();
+    await pumpHome(tester, gateway, [
+      UiSurface(
+        id: s.id,
+        catalogId: s.catalogId,
+        componentsJson: s.componentsJson,
+        dataJson: s.dataJson,
+        surfaceKey: s.surfaceKey,
+      ),
+    ]);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(gateway.uiMessages, isEmpty);
+  });
+
+  testWidgets('action_turn_marked', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ConversationPage(gateway: gateway)),
+      ),
+    );
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'typed by me'),
+        const UiItem(
+          key: 'u2',
+          kind: UiItemKind.user,
+          text: 'Saved it',
+          origin: 'action',
+          truncatedBytes: 0,
+        ),
+      ]),
+    );
+    gateway.liveController.add(live());
+    await tester.pumpAndSettle();
+    final marker = find.text('Action');
+    expect(marker, findsOneWidget);
+    // PiDroid's chrome: outside the agent box, which holds the agent-written text.
+    expect(
+      find.ancestor(of: marker, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(
+        of: find.textContaining('Saved it', findRichText: true).first,
+        matching: find.byType(AgentContentFrame),
+      ),
+      findsOneWidget,
+    );
   });
 }

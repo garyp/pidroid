@@ -51,7 +51,8 @@ fn surface(key: &str, conversation: Option<&str>, data: &Value) -> UiSurfaceInpu
         components_json: components.to_string(),
         data_json: data.to_string(),
         surface_key: key.into(),
-        conversation_id: conversation.map(str::to_owned),
+        // A pin always names its conversation (Task 16); "1" is root.
+        conversation_id: conversation.unwrap_or("1").to_owned(),
     }
 }
 
@@ -146,7 +147,7 @@ async fn update_refreshes_pinned_data() {
     .expect("Home shows the nested update within 2 s");
     let stored = &home(&app)[0];
     assert_eq!(stored.surface_key, "weather");
-    assert_eq!(stored.conversation_id, None);
+    assert_eq!(stored.conversation_id.as_deref(), Some("1"));
 }
 
 #[tokio::test]
@@ -154,16 +155,16 @@ async fn update_scoped_to_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path()).await;
     let a = app
-        .pin_surface(surface("main", Some("convA"), &json!({"t": 0})))
+        .pin_surface(surface("main", Some("11"), &json!({"t": 0})))
         .await
         .unwrap();
     let b = app
-        .pin_surface(surface("main", Some("convB"), &json!({"t": 0})))
+        .pin_surface(surface("main", Some("12"), &json!({"t": 0})))
         .await
         .unwrap();
     let out = update(
         &app,
-        json!({"ext": "t", "conversationId": "convA", "surfaceId": "main", "path": "/t", "value": 1}),
+        json!({"ext": "t", "conversationId": "11", "surfaceId": "main", "path": "/t", "value": 1}),
     )
     .await
     .unwrap();
@@ -181,7 +182,7 @@ async fn update_scoped_to_conversation() {
     // Another conversation matches nothing; no conversation matches every pin with the key.
     let out = update(
         &app,
-        json!({"ext": "t", "conversationId": "convC", "surfaceId": "main", "path": "/t", "value": 9}),
+        json!({"ext": "t", "conversationId": "13", "surfaceId": "main", "path": "/t", "value": 9}),
     )
     .await
     .unwrap();

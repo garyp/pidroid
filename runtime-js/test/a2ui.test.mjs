@@ -375,8 +375,20 @@ test("agent_function_call_is_not_a_turn", async () => {
 });
 
 test("error_turns_capped", () => {
-  assert.equal(m.errorTurnAllowed([]), true);
-  assert.equal(m.errorTurnAllowed(["pi.user", "pidroid.ui-error"]), true);
-  assert.equal(m.errorTurnAllowed(["pi.user", "pidroid.ui-error", "pidroid.ui-error"]), false);
-  assert.equal(m.errorTurnAllowed(["pidroid.ui-error", "pidroid.ui-error", "pidroid.ui-action"]), true);
+  const user = { kind: "pi.user" };
+  const err = (surfaceKey, code = "VALIDATION_FAILED") => ({ kind: "pidroid.ui-error", data: { surfaceKey, code } });
+  const next = { surfaceKey: "c", code: "VALIDATION_FAILED" };
+  assert.equal(m.errorTurnAllowed([], next), true);
+  assert.equal(m.errorTurnAllowed([user, err("a")], next), true);
+  assert.equal(m.errorTurnAllowed([user, err("a"), err("b")], next), false);
+  assert.equal(m.errorTurnAllowed([err("a"), err("b"), { kind: "pidroid.ui-action" }], next), true);
+});
+
+/** Upstream's `_reported`: the same surface and code already reported is not reported again, a user turn between. */
+test("error_reported_once", () => {
+  const next = { surfaceKey: "form", code: "VALIDATION_FAILED" };
+  const reported = { kind: "pidroid.ui-error", data: { ...next } };
+  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], next), false);
+  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], { ...next, code: "INTEGRITY_ERROR" }), true);
+  assert.equal(m.errorTurnAllowed([reported, { kind: "pi.user" }], { ...next, surfaceKey: "other" }), true);
 });

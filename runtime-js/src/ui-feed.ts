@@ -24,7 +24,7 @@ export const UI_PUSH_MS = 100;
 export type FeedToolCall = { id: string; name: string; args?: unknown };
 /** `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). */
 export type FeedEntry =
-  | { id: string; role: "user"; text: string; truncatedBytes?: number }
+  | { id: string; role: "user"; text: string; origin?: "action" | "error"; truncatedBytes?: number }
   | {
       id: string;
       role: "assistant";
@@ -192,7 +192,9 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   const cut = new Cut();
   if ((e.kind === UI_ACTION_KIND || e.kind === UI_ERROR_KIND) && m.role === "user") {
     const text = uiTurnText(e);
-    return text === undefined ? undefined : { id: String(e.id), role: "user", text: cut.text(text), ...cut.field };
+    if (text === undefined) return undefined;
+    const origin = e.kind === UI_ACTION_KIND ? "action" : "error";
+    return { id: String(e.id), role: "user", text: cut.text(text), origin, ...cut.field };
   }
   if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.

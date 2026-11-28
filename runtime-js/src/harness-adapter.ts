@@ -34,6 +34,7 @@ import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { A2ui, errorTurnAllowed, uiTurn } from "./builtins/a2ui/index.ts";
+import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
@@ -416,15 +417,17 @@ const USER_SIDE = new Set<string>([UserEntry.kind, USER_INPUT_KIND, UI_ACTION_KI
 const ERROR_CHECK_ENTRIES = 50;
 
 /**
- * The entry kinds of `conversation`'s newest user-side inputs, oldest first: the last `MAX_ERROR_TURNS`-or-so placed
- * ones, then those still queued in `pi.inbox` (a surface's errors arrive while the run that drew it goes on).
+ * `conversation`'s user-side inputs among its newest `ERROR_CHECK_ENTRIES` entries, oldest first, then those still
+ * queued in `pi.inbox` (a surface's errors arrive while the run that drew it goes on).
  */
-async function userSideKinds(conversation: Conversation): Promise<string[]> {
+async function userSideInputs(conversation: Conversation): Promise<UserSideInput[]> {
   const { harness } = booted();
   const page = await conversation.entries({ order: "descending" }, ERROR_CHECK_ENTRIES, undefined, BACKGROUND_CONTEXT);
-  const placed = page.items.filter(e => USER_SIDE.has(e.kind)).map(e => e.kind).reverse();
+  const placed = page.items.filter(e => USER_SIDE.has(e.kind)).map(e => ({ kind: e.kind, data: e.data })).reverse();
   const inbox = await harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT);
-  const queued = (inbox?.items ?? []).flatMap(it => (it.mode === "write" ? [] : [it.entry?.kind ?? UserEntry.kind]));
+  const queued = (inbox?.items ?? []).flatMap(it =>
+    it.mode === "write" ? [] : [{ kind: it.entry?.kind ?? UserEntry.kind, data: it.entry?.data }],
+  );
   return [...placed, ...queued];
 }
 
@@ -436,7 +439,7 @@ let uiAdmissions: Promise<unknown> = Promise.resolve();
  * `surfaceKey` to listed conversation `conversationId` (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
  * as data), queued as a follow-up while a run works (pi-durable README "Busy Conversations"), idempotent per
  * `requestId`; waits like `submit`. `dropped`: no turn, for a message the processor refuses or answers itself, and
- * for an error while the conversation's last `MAX_ERROR_TURNS` user-side inputs are all error turns.
+ * for an error `errorTurnAllowed` refuses (past the cap, or one already reported).
  */
 export async function submitUiMessage(
   conversationId: string | null,
@@ -450,7 +453,9 @@ export async function submitUiMessage(
   const turn = await uiTurn(surfaceKey, message);
   if (turn === undefined) return { status: "dropped" };
   const admit = async (): Promise<Submission | undefined> => {
-    if (turn.entry.kind === UI_ERROR_KIND && !errorTurnAllowed(await userSideKinds(conversation))) return undefined;
+    if (turn.entry.kind === UI_ERROR_KIND && !errorTurnAllowed(await userSideInputs(conversation), turn.entry.data)) {
+      return undefined;
+    }
     const id = await harness.commit(async tx => {
       const shown = turn.entry.kind === UI_ACTION_KIND ? (turn.entry.data.userMessage ?? `Action: ${turn.entry.data.name}`) : "";
       await touch(tx, String(conversation.id), shown);

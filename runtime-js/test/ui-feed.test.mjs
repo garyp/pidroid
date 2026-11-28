@@ -125,10 +125,10 @@ test("ui_action_entry_shaped", () => {
       turn("x1", "pidroid.ui-action", { surfaceKey: "form" }),
     ]),
     [
-      { id: "a1", role: "user", text: "Saved it" },
-      { id: "a2", role: "user", text: "Action: save" },
-      { id: "a3", role: "user", text: "Action: save" },
-      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED" },
+      { id: "a1", role: "user", text: "Saved it", origin: "action" },
+      { id: "a2", role: "user", text: "Action: save", origin: "action" },
+      { id: "a3", role: "user", text: "Action: save", origin: "action" },
+      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED", origin: "error" },
     ],
   );
 });

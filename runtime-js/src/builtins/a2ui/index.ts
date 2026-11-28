@@ -130,14 +130,24 @@ export async function uiTurn(surfaceKey: string, message: unknown): Promise<UiTu
   return turn;
 }
 
+/** A user-side input of a conversation, as `errorTurnAllowed` reads it: its entry kind and data. */
+export type UserSideInput = { kind: string; data?: unknown };
+
 /**
- * Whether an error turn may follow `kinds`: the entry kinds of the conversation's user-side inputs, oldest first,
- * queued ones last. Not when the last `MAX_ERROR_TURNS` are all error turns (upstream's `maxErrorTurns`), so a
- * surface that keeps failing cannot keep the model busy; the user's next turn or action resets it.
+ * Whether error turn `error` may follow `inputs`: the conversation's newest user-side inputs, oldest first, queued ones
+ * last. Not when the last `MAX_ERROR_TURNS` are all error turns (upstream `chat_session.dart` `maxErrorTurns`), so a
+ * surface that keeps failing cannot keep the model busy (the user's next turn or action resets it); and not when one
+ * of `inputs` already reports the same surface and code (upstream's `_reported`), so a broken surface mounted again
+ * (the conversation reopened, the app restarted) does not report again.
  */
-export function errorTurnAllowed(kinds: readonly string[]): boolean {
-  const last = kinds.slice(-MAX_ERROR_TURNS);
-  return last.length < MAX_ERROR_TURNS || last.some(k => k !== UI_ERROR_KIND);
+export function errorTurnAllowed(inputs: readonly UserSideInput[], error: { surfaceKey: string; code: string }): boolean {
+  const reported = inputs.some(it => {
+    const d = it.data as { surfaceKey?: unknown; code?: unknown } | null | undefined;
+    return it.kind === UI_ERROR_KIND && d?.surfaceKey === error.surfaceKey && d?.code === error.code;
+  });
+  if (reported) return false;
+  const last = inputs.slice(-MAX_ERROR_TURNS);
+  return last.length < MAX_ERROR_TURNS || last.some(it => it.kind !== UI_ERROR_KIND);
 }
 
 export const A2ui = defineExtension({ name: "a2ui", tools: [renderUi, updateSurfaceData] });

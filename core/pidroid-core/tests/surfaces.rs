@@ -52,7 +52,7 @@ fn surface(text: &str) -> UiSurfaceInput {
         components_json: components.to_string(),
         data_json: r#"{"n":1}"#.into(),
         surface_key: "main".into(),
-        conversation_id: None,
+        conversation_id: "1".into(),
     }
 }
 
@@ -177,7 +177,12 @@ async fn pin_checks() {
         ),
         (
             "bad conversation id",
-            with(&|s| s.conversation_id = Some("../x".into())),
+            with(&|s| s.conversation_id = "../x".into()),
+            "conversation id",
+        ),
+        (
+            "no conversation",
+            with(&|s| s.conversation_id = String::new()),
             "conversation id",
         ),
         (
@@ -207,22 +212,22 @@ async fn pin_keeps_key_and_conversation() {
     let app = running(dir.path()).await;
     let mut a = surface("a");
     a.surface_key = "weather_2-x".into();
-    a.conversation_id = Some("conv-1_A".into());
+    a.conversation_id = "7".into();
     let a_id = app.pin_surface(a).await.unwrap();
     let b_id = app.pin_surface(surface("b")).await.unwrap();
     let home = app.watch_home().borrow().clone();
     assert_eq!(home[0].id, a_id);
     assert_eq!(home[0].surface_key, "weather_2-x");
-    assert_eq!(home[0].conversation_id.as_deref(), Some("conv-1_A"));
+    assert_eq!(home[0].conversation_id.as_deref(), Some("7"));
     assert_eq!(home[1].id, b_id);
     assert_eq!(home[1].surface_key, "main");
-    assert_eq!(home[1].conversation_id, None);
+    assert_eq!(home[1].conversation_id.as_deref(), Some("1"));
     // Read back from the file, before any agent starts.
     within("shutdown", app.shutdown()).await.unwrap();
     let rows = read_home(&dir.path().join("db")).unwrap();
     assert_eq!(rows[0].surface_key, "weather_2-x");
-    assert_eq!(rows[0].conversation_id.as_deref(), Some("conv-1_A"));
-    assert_eq!(rows[1].conversation_id, None);
+    assert_eq!(rows[0].conversation_id.as_deref(), Some("7"));
+    assert_eq!(rows[1].conversation_id.as_deref(), Some("1"));
 }
 
 #[tokio::test]

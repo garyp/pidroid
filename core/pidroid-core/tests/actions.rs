@@ -93,10 +93,15 @@ fn action(name: &str, context: Value, user_message: Option<&str>) -> Value {
     json!({"version": "1.0", "action": a})
 }
 
-/// An A2UI v1.0 `ErrorMessage` (a path error) about `path`.
+/// An A2UI v1.0 `ErrorMessage` (a path error) about `path` of surface `form`.
 fn error(path: &str) -> Value {
+    error_of("form", path)
+}
+
+/// An A2UI v1.0 `ErrorMessage` (a path error) about `path` of surface `surface`.
+fn error_of(surface: &str, path: &str) -> Value {
     json!({"version": "1.0", "error": {
-        "code": "VALIDATION_FAILED", "surfaceId": "form", "path": path, "message": "Bad binding."
+        "code": "VALIDATION_FAILED", "surfaceId": surface, "path": path, "message": "Bad binding."
     }})
 }
 
@@ -177,6 +182,7 @@ async fn action_starts_turn() {
         (c.items[0].kind, c.items[0].text.as_str()),
         (UiItemKind::User, "Saved it")
     );
+    assert_eq!(c.items[0].origin.as_deref(), Some("action"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -197,6 +203,8 @@ async fn message_caps() {
         "surfaceId": "form", "functionCallId": "f1", "callFunction": {"call": "lookup", "args": {}}
     }});
     let cases = [
+        // M5: an action names the surface it comes from (save's surfaceId is "form").
+        ("other", save.clone()),
         ("form", big),
         ("form", old),
         ("form", both),
@@ -240,7 +248,7 @@ async fn home_action_goes_to_its_conversation() {
         components_json: json!([{"id": "root", "component": "Text", "text": "hi"}]).to_string(),
         data_json: "{}".into(),
         surface_key: "form".into(),
-        conversation_id: Some(b.clone()),
+        conversation_id: b.clone(),
     })
     .await
     .unwrap();
@@ -263,10 +271,12 @@ async fn error_turns_capped() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
+    // Three surfaces, so no error repeats one already reported (`error_reported_once`).
     let mut outcomes = vec![];
     for i in 0..3 {
-        let e = error(&format!("/components/{i}"));
-        let out = within("error", app.submit_ui_message(msg("form", None, &e)))
+        let key = format!("form{i}");
+        let e = error_of(&key, "/components/0");
+        let out = within("error", app.submit_ui_message(msg(&key, None, &e)))
             .await
             .unwrap();
         outcomes.push(out);
@@ -277,19 +287,57 @@ async fn error_turns_capped() {
     assert_eq!(turns.len(), 2, "{turns:?}");
     assert_eq!(
         turns[0],
-        json!({"a2ui": {"messages": [error("/components/0")]}})
+        json!({"a2ui": {"messages": [error_of("form0", "/components/0")]}})
     );
     let c = until_conv(&mut app.watch_conversation(), |c| c.items.len() == 4).await;
     assert_eq!(c.items[0].text, "Surface error: VALIDATION_FAILED");
+    assert_eq!(c.items[0].origin.as_deref(), Some("error"));
     // The user's own turn resets the count.
     within("submit", app.submit_text("try again", vec![]))
         .await
         .unwrap();
-    let e = error("/components/9");
-    let out = within("error", app.submit_ui_message(msg("form", None, &e)))
+    let e = error_of("form3", "/components/0");
+    let out = within("error", app.submit_ui_message(msg("form3", None, &e)))
         .await
         .unwrap();
     assert_eq!(out, Answered);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// I1 (upstream's `_reported`): a broken surface mounted again (the conversation reopened, the
+/// app restarted) does not report its error again, after a user turn and a restart alike.
+#[tokio::test]
+async fn error_reported_once() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let e = error("/components/0");
+    let out = within("error", app.submit_ui_message(msg("form", None, &e)))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
+    within("submit", app.submit_text("thanks", vec![]))
+        .await
+        .unwrap();
+    let mut again = error("/components/3");
+    again["error"]["message"] = json!("Reworded.");
+    for m in [&e, &again] {
+        let out = within("remount", app.submit_ui_message(msg("form", None, m)))
+            .await
+            .unwrap();
+        assert_eq!(out, SubmitOutcome::Dropped);
+    }
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let app = running(dir.path(), &server).await;
+    let out = within(
+        "after restart",
+        app.submit_ui_message(msg("form", None, &e)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, SubmitOutcome::Dropped);
+    assert_eq!(framed_turns(&app, ROOT, "ui_error").await.len(), 1);
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -339,32 +387,21 @@ async fn agent_function_call_is_not_a_turn() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A double tap: the same action again at once (its timestamp aside) is one turn.
+/// Two quick taps are two turns: actions need real taps, so Rust filters no repeats (M2).
 #[tokio::test]
-async fn repeated_tap_dropped() {
+async fn quick_taps_both_go_through() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let first = action("save", json!({"n": 1}), None);
     let mut again = first.clone();
     again["action"]["timestamp"] = json!("2026-11-28T10:00:00.300Z");
-    let out = within("tap", app.submit_ui_message(msg("form", None, &first)))
-        .await
-        .unwrap();
-    assert_eq!(out, SubmitOutcome::Answered);
-    let out = within(
-        "tap again",
-        app.submit_ui_message(msg("form", None, &again)),
-    )
-    .await
-    .unwrap();
-    assert_eq!(out, SubmitOutcome::Dropped);
-    // Another action is not a repeat.
-    let other = action("save", json!({"n": 2}), None);
-    let out = within("other", app.submit_ui_message(msg("form", None, &other)))
-        .await
-        .unwrap();
-    assert_eq!(out, SubmitOutcome::Answered);
+    for m in [&first, &again] {
+        let out = within("tap", app.submit_ui_message(msg("form", None, m)))
+            .await
+            .unwrap();
+        assert_eq!(out, SubmitOutcome::Answered);
+    }
     assert_eq!(framed_turns(&app, ROOT, "ui_action").await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
@@ -387,7 +424,7 @@ async fn update_surface_data_scoped() {
             .to_string(),
         data_json: json!({"t": 1}).to_string(),
         surface_key: "main".into(),
-        conversation_id: Some(conversation.to_owned()),
+        conversation_id: conversation.to_owned(),
     };
     let in_a = app.pin_surface(pin(ROOT)).await.unwrap();
     let in_b = app.pin_surface(pin(&b)).await.unwrap();

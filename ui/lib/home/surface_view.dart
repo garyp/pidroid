@@ -232,7 +232,12 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       ErrorMessage() => widget.forwardErrors,
       _ => false,
     };
-    if (key == null || !send) {
+    final conversationId =
+        widget.conversationId ?? widget.surface?.conversationId;
+    // A pin with no conversation sends nothing: its actions never fall back to the
+    // conversation shown.
+    final orphan = widget.surface != null && conversationId == null;
+    if (key == null || !send || orphan) {
       if (kDebugMode) {
         debugPrint(
           'PidroidUi surface $_name not sent: ${jsonEncode(message.toJson())}',
@@ -242,7 +247,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     }
     final m = UiRendererMessage(
       surfaceKey: key,
-      conversationId: widget.conversationId ?? widget.surface?.conversationId,
+      conversationId: conversationId,
       messageJson: jsonEncode(message.toJson()),
     );
     unawaited(_send(m, action: message is ActionMessage));

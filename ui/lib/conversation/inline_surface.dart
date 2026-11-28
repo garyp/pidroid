@@ -78,7 +78,8 @@ UiSurfaceInput pinInput(
   ]),
   dataJson: jsonEncode(model.dataModel.get('/') ?? const {}),
   surfaceKey: surfaceId,
-  conversationId: conversationId.isEmpty ? null : conversationId,
+  // A pin always names its conversation (Rust refuses one without): its actions go there.
+  conversationId: conversationId,
 );
 
 /// One surface from one call's messages, in an AgentContentFrame, with a Pin button outside the frame.

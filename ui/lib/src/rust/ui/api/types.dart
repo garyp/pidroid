@@ -348,6 +348,11 @@ class UiItem {
   /// Set for [`UiItemKind::Tool`].
   final UiToolCall? tool;
 
+  /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
+  /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
+  /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
+  final String? origin;
+
   /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`).
   final PlatformInt64 truncatedBytes;
 
@@ -357,6 +362,7 @@ class UiItem {
     required this.text,
     this.error,
     this.tool,
+    this.origin,
     required this.truncatedBytes,
   });
 
@@ -367,6 +373,7 @@ class UiItem {
       text.hashCode ^
       error.hashCode ^
       tool.hashCode ^
+      origin.hashCode ^
       truncatedBytes.hashCode;
 
   @override
@@ -379,6 +386,7 @@ class UiItem {
           text == other.text &&
           error == other.error &&
           tool == other.tool &&
+          origin == other.origin &&
           truncatedBytes == other.truncatedBytes;
 }
 
@@ -710,15 +718,15 @@ class UiSurfaceInput {
   /// The A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`).
   final String surfaceKey;
 
-  /// The conversation the surface comes from (same pattern), if known.
-  final String? conversationId;
+  /// The conversation the surface comes from: a pin always has one (its actions go there).
+  final String conversationId;
 
   const UiSurfaceInput({
     required this.catalogId,
     required this.componentsJson,
     required this.dataJson,
     required this.surfaceKey,
-    this.conversationId,
+    required this.conversationId,
   });
 
   @override

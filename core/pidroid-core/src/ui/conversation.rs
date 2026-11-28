@@ -81,6 +81,10 @@ pub enum FeedEntry {
     User {
         id: String,
         text: String,
+        /// `action` or `error` for a surface's action or error turn (plan 1d Task 16); any
+        /// other value is dropped by [`FeedEntry::cap`].
+        #[serde(default)]
+        origin: Option<String>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
@@ -513,10 +517,14 @@ impl FeedEntry {
         match self {
             Self::User {
                 text,
+                origin,
                 truncated_bytes: cut,
                 ..
             } => {
                 cap_text(text, cut);
+                if !matches!(origin.as_deref(), None | Some("action" | "error")) {
+                    *origin = None;
+                }
             }
             Self::Assistant {
                 text,
@@ -907,12 +915,15 @@ impl ConvHolder {
         let mut items = Vec::with_capacity(shown.len());
         for e in shown {
             match e {
-                FeedEntry::User { id, text, .. } => items.push(UiItem {
+                FeedEntry::User {
+                    id, text, origin, ..
+                } => items.push(UiItem {
                     key: id.clone(),
                     kind: UiItemKind::User,
                     text: text.clone(),
                     error: None,
                     tool: None,
+                    origin: origin.clone(),
                     truncated_bytes: to_i64(e.truncated()),
                 }),
                 FeedEntry::Assistant {
@@ -930,6 +941,7 @@ impl ConvHolder {
                             text: text.clone(),
                             error: error.clone(),
                             tool: None,
+                            origin: None,
                             truncated_bytes: to_i64(own),
                         });
                         own = 0;
@@ -1008,6 +1020,7 @@ fn tool_item(
             ext,
             ver,
         }),
+        origin: None,
         truncated_bytes: to_i64(cut),
     }
 }
@@ -1023,6 +1036,7 @@ mod tests {
         FeedEntry::User {
             id: id.to_string(),
             text: text.into(),
+            origin: None,
             truncated_bytes: 0,
         }
     }

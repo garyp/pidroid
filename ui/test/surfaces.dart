@@ -10,7 +10,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'fake_gateway.dart';
 
 /// The fixture `test/fixtures/surfaces/<name>.json` (`catalogId`, `components`, `data`) as
-/// the stored surface `srf_<name>`, pinned from A2UI surface `<name>`.
+/// the stored surface `srf_<name>`, pinned from A2UI surface `<name>` in conversation `1`.
 UiSurface fixtureSurface(String name) {
   final json = jsonDecode(
     File('test/fixtures/surfaces/$name.json').readAsStringSync(),
@@ -21,6 +21,7 @@ UiSurface fixtureSurface(String name) {
     componentsJson: jsonEncode(json['components']),
     dataJson: jsonEncode(json['data']),
     surfaceKey: name,
+    conversationId: '1',
   );
 }
 

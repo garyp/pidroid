@@ -26,8 +26,8 @@ pub struct UiSurfaceInput {
     pub data_json: String,
     /// The A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`).
     pub surface_key: String,
-    /// The conversation the surface comes from (same pattern), if known.
-    pub conversation_id: Option<String>,
+    /// The conversation the surface comes from: a pin always has one (its actions go there).
+    pub conversation_id: String,
 }
 
 impl From<StoredSurface> for UiSurface {
@@ -50,7 +50,7 @@ impl From<UiSurfaceInput> for SurfaceInput {
             components_json: s.components_json,
             data_json: s.data_json,
             surface_key: s.surface_key,
-            conversation_id: s.conversation_id,
+            conversation_id: Some(s.conversation_id),
         }
     }
 }
@@ -131,6 +131,10 @@ pub struct UiItem {
     pub error: Option<String>,
     /// Set for [`UiItemKind::Tool`].
     pub tool: Option<UiToolCall>,
+    /// A user item made by a surface (plan 1d Task 16): `action` (its text is the surface's
+    /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
+    /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
+    pub origin: Option<String>,
     /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`).
     pub truncated_bytes: i64,
 }

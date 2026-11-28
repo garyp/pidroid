@@ -1875,6 +1875,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_text = <String>::sse_decode(deserializer);
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_tool = <Option<crate::ui::api::types::UiToolCall>>::sse_decode(deserializer);
+        let mut var_origin = <Option<String>>::sse_decode(deserializer);
         let mut var_truncatedBytes = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiItem {
             key: var_key,
@@ -1882,6 +1883,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             text: var_text,
             error: var_error,
             tool: var_tool,
+            origin: var_origin,
             truncated_bytes: var_truncatedBytes,
         };
     }
@@ -2102,7 +2104,7 @@ impl SseDecode for crate::ui::api::types::UiSurfaceInput {
         let mut var_componentsJson = <String>::sse_decode(deserializer);
         let mut var_dataJson = <String>::sse_decode(deserializer);
         let mut var_surfaceKey = <String>::sse_decode(deserializer);
-        let mut var_conversationId = <Option<String>>::sse_decode(deserializer);
+        let mut var_conversationId = <String>::sse_decode(deserializer);
         return crate::ui::api::types::UiSurfaceInput {
             catalog_id: var_catalogId,
             components_json: var_componentsJson,
@@ -2451,6 +2453,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.text.into_into_dart().into_dart(),
             self.error.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
+            self.origin.into_into_dart().into_dart(),
             self.truncated_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3222,6 +3225,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <String>::sse_encode(self.text, serializer);
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<crate::ui::api::types::UiToolCall>>::sse_encode(self.tool, serializer);
+        <Option<String>>::sse_encode(self.origin, serializer);
         <i64>::sse_encode(self.truncated_bytes, serializer);
     }
 }
@@ -3397,7 +3401,7 @@ impl SseEncode for crate::ui::api::types::UiSurfaceInput {
         <String>::sse_encode(self.components_json, serializer);
         <String>::sse_encode(self.data_json, serializer);
         <String>::sse_encode(self.surface_key, serializer);
-        <Option<String>>::sse_encode(self.conversation_id, serializer);
+        <String>::sse_encode(self.conversation_id, serializer);
     }
 }
 

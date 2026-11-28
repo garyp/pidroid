@@ -1648,15 +1648,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiItem dco_decode_ui_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiItem(
       key: dco_decode_String(arr[0]),
       kind: dco_decode_ui_item_kind(arr[1]),
       text: dco_decode_String(arr[2]),
       error: dco_decode_opt_String(arr[3]),
       tool: dco_decode_opt_box_autoadd_ui_tool_call(arr[4]),
-      truncatedBytes: dco_decode_i_64(arr[5]),
+      origin: dco_decode_opt_String(arr[5]),
+      truncatedBytes: dco_decode_i_64(arr[6]),
     );
   }
 
@@ -1827,7 +1828,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       componentsJson: dco_decode_String(arr[1]),
       dataJson: dco_decode_String(arr[2]),
       surfaceKey: dco_decode_String(arr[3]),
-      conversationId: dco_decode_opt_String(arr[4]),
+      conversationId: dco_decode_String(arr[4]),
     );
   }
 
@@ -2361,6 +2362,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_text = sse_decode_String(deserializer);
     var var_error = sse_decode_opt_String(deserializer);
     var var_tool = sse_decode_opt_box_autoadd_ui_tool_call(deserializer);
+    var var_origin = sse_decode_opt_String(deserializer);
     var var_truncatedBytes = sse_decode_i_64(deserializer);
     return UiItem(
       key: var_key,
@@ -2368,6 +2370,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: var_text,
       error: var_error,
       tool: var_tool,
+      origin: var_origin,
       truncatedBytes: var_truncatedBytes,
     );
   }
@@ -2550,7 +2553,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_componentsJson = sse_decode_String(deserializer);
     var var_dataJson = sse_decode_String(deserializer);
     var var_surfaceKey = sse_decode_String(deserializer);
-    var var_conversationId = sse_decode_opt_String(deserializer);
+    var var_conversationId = sse_decode_String(deserializer);
     return UiSurfaceInput(
       catalogId: var_catalogId,
       componentsJson: var_componentsJson,
@@ -3096,6 +3099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.text, serializer);
     sse_encode_opt_String(self.error, serializer);
     sse_encode_opt_box_autoadd_ui_tool_call(self.tool, serializer);
+    sse_encode_opt_String(self.origin, serializer);
     sse_encode_i_64(self.truncatedBytes, serializer);
   }
 
@@ -3223,7 +3227,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.componentsJson, serializer);
     sse_encode_String(self.dataJson, serializer);
     sse_encode_String(self.surfaceKey, serializer);
-    sse_encode_opt_String(self.conversationId, serializer);
+    sse_encode_String(self.conversationId, serializer);
   }
 
   @protected

@@ -138,7 +138,11 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     final item = row.item;
     if (item != null && item.kind == UiItemKind.user) {
-      return _UserBubble(key: ValueKey(item.key), text: item.text);
+      return _UserBubble(
+        key: ValueKey(item.key),
+        text: item.text,
+        origin: item.origin,
+      );
     }
     if (item != null && item.kind == UiItemKind.assistant) {
       return _Assistant(
@@ -303,31 +307,69 @@ class _Surfaces extends StatelessWidget {
 }
 
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({super.key, required this.text});
+  const _UserBubble({super.key, required this.text, this.origin});
 
   final String text;
 
+  /// `action` or `error` for a turn a surface made (its text is agent-written); null for
+  /// what the user typed.
+  final String? origin;
+
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    // PiDroid's own marker, outside the agent box: the text below was not typed by the user.
+    final marker = switch (origin) {
+      'action' => (Icons.touch_app_outlined, 'Action'),
+      'error' => (Icons.error_outline, 'Surface error'),
+      _ => null,
+    };
     return Align(
       alignment: AlignmentDirectional.centerEnd,
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: MediaQuery.sizeOf(context).width * 0.8,
         ),
-        // Runtime-reported like every row: the bubble sits in the agent box too.
-        child: AgentContentFrame(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: scheme.primaryContainer,
-              borderRadius: BorderRadius.circular(8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (marker case (final icon, final label))
+              Padding(
+                key: const ValueKey('origin'),
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 14, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            // Runtime-reported like every row: the bubble sits in the agent box too.
+            AgentContentFrame(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: SafeMarkdown(text),
+                ),
+              ),
             ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: SafeMarkdown(text),
-            ),
-          ),
+          ],
         ),
       ),
     );

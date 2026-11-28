@@ -186,6 +186,8 @@ void main() {
         componentsJson: jsonEncode(fixture['components']),
         dataJson: jsonEncode(fixture['data']),
         surfaceKey: 'hello',
+        // The root conversation: a pin always names one.
+        conversationId: '1',
       ),
     );
     await waitFor(
