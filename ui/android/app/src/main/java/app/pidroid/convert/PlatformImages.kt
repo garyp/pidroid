@@ -45,8 +45,8 @@ internal object PlatformImages {
     /** The converter's `MAX_PIXELS` (`core/convert/src/image.rs`). */
     const val MAX_PIXELS = 50_000_000L
 
-    /** The JPEG quality the decoded pixels are handed to the converter at. */
-    private const val QUALITY = 100
+    /** The JPEG quality the decoded pixels are handed to the converter at (it re-encodes them). */
+    private const val QUALITY = 92
 
     /** The converter's wire format (`pidroid-convert-wire`): refusal codes and the status byte. */
     private const val UNDECODABLE: Byte = 1
@@ -119,7 +119,9 @@ internal object PlatformImages {
             try {
                 if (bitmap.width.toLong() * bitmap.height > MAX_PIXELS) return refused(TOO_LARGE)
                 val t1 = SystemClock.uptimeMillis()
-                val out = ByteArrayOutputStream()
+                // Pre-sized (about 2 bits a pixel at this quality) so a 50 MP bitmap's JPEG does not
+                // grow and copy its buffer several times.
+                val out = ByteArrayOutputStream(minOf(bitmap.width.toLong() * bitmap.height / 4, ConvertService.MAX_INPUT_BYTES.toLong()).toInt())
                 if (!bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)) return refused(UNDECODABLE)
                 if (out.size() > ConvertService.MAX_INPUT_BYTES) return refused(TOO_LARGE)
                 // Sizes and times only, never content.

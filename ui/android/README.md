@@ -358,7 +358,8 @@ build unless it says otherwise:
     Record the `PidroidConvert` `platform decode:` line (decode and JPEG times) and the `op`
     line, and that nothing crashes. On the emulator a single-image AVIF above about 2000 px a
     side gets no bitmap from the AV1 decoder (plan Task 11 as-built note): record whether a
-    full-size AVIF photo converts on the phone.
+    full-size AVIF photo converts on the phone. Also attach a 50 MP HEIC (e.g. Samsung 50 MP
+    mode): it converts within the deadline; record its `platform decode:` line.
 34. **Measurements (record in `docs/perf/`):**
     - **JS boot:** repeat item 10 on this build (the 1d runtime bundle is about 3.7 MB; the run.cloud
       emulator's numbers are in plan 1d-R9). Also record the `boot_bytecode_preinstalled` line and
