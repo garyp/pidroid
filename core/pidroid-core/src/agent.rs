@@ -1471,8 +1471,8 @@ const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"]
 
 /// Host function `run_failed` `{conversationId, taskId, reason}` -> `{}`: the runtime saw
 /// conversation `conversationId`'s run end with `pi.live.runFailure` (task `taskId`, `reason` one
-/// of [`RETRYABLE_REASONS`]). Adds a `RunFailed` notice once per failed run (`taskId`), and only
-/// while that conversation has no undismissed one. `conversationId` must be in the conversation
+/// of [`RETRYABLE_REASONS`]). Adds a `RunFailed` notice once per failed run (`taskId`); it
+/// replaces the conversation's open one ([`PolicyStore::add_run_failed_notice`]). `conversationId` must be in the conversation
 /// list last pushed (`ui_conversations`). Only these checked values are stored, and the card's
 /// text is Rust's (F5: no free runtime text reaches it).
 fn run_failed_fn(

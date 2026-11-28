@@ -11,7 +11,7 @@ import '../safe_markdown.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
-import '../trusted/notice_card.dart' show retryFailed;
+import '../trusted/notice_card.dart' show retryFailure;
 import 'overlay.dart';
 import 'tool_row.dart';
 
@@ -97,15 +97,15 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  /// Retries the shown conversation's failed run; a failure shows a fixed text.
+  /// Retries the shown conversation's failed run; a failure shows [retryFailure].
   Future<void> _retry(String conversationId) async {
     setState(() => _retrying = true);
     try {
       await _gateway.retryConversation(conversationId);
-    } on UiError {
+    } on UiError catch (e) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(const SnackBar(content: Text(retryFailed)));
+            ?.showSnackBar(SnackBar(content: Text(retryFailure(e))));
       }
     } finally {
       if (mounted) setState(() => _retrying = false);

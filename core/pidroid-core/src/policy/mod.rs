@@ -239,9 +239,10 @@ impl PolicyStore {
         Ok(id)
     }
 
-    /// Adds the `RunFailed` notice `detail` for task `task` of conversation `conversation`,
-    /// unless one for `task` was ever added (dismissed or not) or one for `conversation` is
-    /// undismissed. Returns the new notice's id, or `None` when nothing was added.
+    /// Adds the `RunFailed` notice `detail` for task `task` of conversation `conversation`, unless
+    /// one for `task` was ever added (dismissed or not). It replaces the conversation's open
+    /// `RunFailed` notice (dismissed in the same transaction), so a conversation has at most one,
+    /// for its newest failed run. Returns the new notice's id, or `None` when nothing was added.
     pub fn add_run_failed_notice(
         &self,
         conversation: &str,
@@ -251,21 +252,25 @@ impl PolicyStore {
         let kind = NoticeKind::RunFailed;
         let key = dedupe_key(kind, task, "");
         let id = self.with_tx(|tx| {
-            let open: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM notices WHERE kind = ?1 AND dismissed = 0 \
-                 AND json_extract(detail_json, '$.conversationId') = ?2)",
-                params![kind.as_str(), conversation],
+            let seen: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM notices WHERE dedupe_key = ?1)",
+                [&key],
                 |r| r.get(0),
             )?;
-            if open {
+            if seen {
                 return Ok(None);
             }
-            let added = tx.execute(
-                "INSERT OR IGNORE INTO notices(at_ms, kind, dedupe_key, detail_json) \
+            tx.execute(
+                "UPDATE notices SET dismissed = 1 WHERE kind = ?1 AND dismissed = 0 \
+                 AND json_extract(detail_json, '$.conversationId') = ?2",
+                params![kind.as_str(), conversation],
+            )?;
+            tx.execute(
+                "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) \
                  VALUES (?1, ?2, ?3, ?4)",
                 params![now_ms(), kind.as_str(), key, detail.to_string()],
             )?;
-            Ok((added == 1).then(|| tx.last_insert_rowid()))
+            Ok(Some(tx.last_insert_rowid()))
         })?;
         if id.is_some() {
             self.notices_changed();

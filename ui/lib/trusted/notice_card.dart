@@ -7,8 +7,13 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'trusted_frame.dart';
 
-/// What a failed Retry shows, in the Inbox and the conversation (never the error's text).
-const retryFailed = 'The retry failed; see the conversation.';
+/// What a failed Retry shows, in the Inbox and the conversation: Rust's own refusals (`invalid`,
+/// `not_running`: texts Rust writes) as they are; any other error (which may carry the
+/// runtime's or a provider's text) as a fixed line.
+String retryFailure(UiError e) => switch (e.code) {
+  'invalid' || 'not_running' => e.message,
+  _ => 'The retry failed; see the conversation.',
+};
 
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
@@ -42,15 +47,20 @@ class _NoticeCardState extends State<NoticeCard> {
     if (old.notice.id != _notice.id) _busy = false;
   }
 
-  /// Runs [call]; a [UiError] shows [failure] when given (a fixed text), else its message.
-  Future<void> _run(Future<void> Function() call, {String? failure}) async {
+  /// Runs [call]; a [UiError] shows `failure(e)` when given, else its message.
+  Future<void> _run(
+    Future<void> Function() call, {
+    String Function(UiError)? failure,
+  }) async {
     if (_busy) return;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       await call();
     } on UiError catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text(failure ?? e.message)));
+      messenger?.showSnackBar(
+        SnackBar(content: Text(failure?.call(e) ?? e.message)),
+      );
     } finally {
       // On success the notice leaves the list; re-enabling then is harmless.
       if (mounted) setState(() => _busy = false);
@@ -102,7 +112,7 @@ class _NoticeCardState extends State<NoticeCard> {
                     ? null
                     : () => _run(
                         () => gateway.retryNotice(id),
-                        failure: retryFailed,
+                        failure: retryFailure,
                       ),
                 child: const Text('Retry'),
               ),

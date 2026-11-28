@@ -163,11 +163,27 @@ void main() {
     await tester.tap(find.descendant(of: failed, matching: find.text('Retry')));
     await tester.pumpAndSettle();
     expect(gateway.calls, ['retryNotice(9)']);
+    // Rust's own `invalid` refusal shows its message.
+    expect(
+      find.text(
+        'invalid: The conversation is busy. Try again when it is idle.',
+      ),
+      findsOneWidget,
+    );
+    ScaffoldMessenger.of(tester.element(failed)).removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    // Any other error shows a fixed line, not its text.
+    gateway.failOn['retryNotice'] = const UiError(
+      code: 'failed',
+      message: 'Unanswered: model_error: forged provider text',
+    );
+    await tester.tap(find.descendant(of: failed, matching: find.text('Retry')));
+    await tester.pumpAndSettle();
     expect(
       find.text('The retry failed; see the conversation.'),
       findsOneWidget,
     );
-    expect(find.textContaining('busy'), findsNothing);
+    expect(find.textContaining('forged'), findsNothing);
     gateway.failOn.clear();
     await tester.tap(
       find.descendant(of: failed, matching: find.text('Dismiss')),

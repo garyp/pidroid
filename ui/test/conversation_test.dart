@@ -260,6 +260,16 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('forged'), findsNothing);
+    ScaffoldMessenger.of(tester.element(retry)).removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+    // Rust's own refusal shows as it is.
+    gateway.failOn['retryConversation'] = const UiError(
+      code: 'invalid',
+      message: 'invalid: Nothing to retry',
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text('invalid: Nothing to retry'), findsOneWidget);
 
     // While a run works, no Retry.
     gateway.liveController.add(

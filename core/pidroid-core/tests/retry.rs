@@ -393,30 +393,84 @@ async fn run_failed_args_checked() {
         n[0].body,
         "The reply kept crashing PiDroid and was stopped. Retry it, or dismiss."
     );
-    // At most one undismissed notice per conversation: another failed run adds none.
+    // One open notice per conversation: the next failed run's replaces it.
     let other = json!({"conversationId": "1", "taskId": "6", "reason": "faulted"});
     host_call(&app, "run_failed", other.clone()).await.unwrap();
-    let notices = app
-        .with_agent(async |a| a.notices())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    // Nothing to retry in root: the failure is resolved, so the notice is dismissed.
-    within("retry notice", app.retry_notice(n[0].id))
-        .await
-        .unwrap();
-    until("dismissed", &mut inbox, |i| run_failed(i).is_empty()).await;
-    // Dismissed: the conversation's next failed run gets a notice; task 5's never again.
-    host_call(&app, "run_failed", good).await.unwrap();
-    host_call(&app, "run_failed", other).await.unwrap();
-    let i = until("next notice", &mut inbox, |i| !run_failed(i).is_empty()).await;
+    let i = until("replaced", &mut inbox, |i| {
+        run_failed(i).iter().all(|n| n.body.contains("an error"))
+    })
+    .await;
     let n = run_failed(&i);
     assert_eq!(n.len(), 1, "{n:?}");
     assert_eq!(
         n[0].body,
         "The reply stopped because of an error. Retry it, or dismiss."
     );
+    // Task ids already seen add nothing, dismissed or not.
+    host_call(&app, "run_failed", good).await.unwrap();
+    host_call(&app, "run_failed", other).await.unwrap();
+    let notices = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].detail["taskId"], "6");
+    // Nothing to retry in root: the failure is resolved, so the notice is dismissed.
+    within("retry notice", app.retry_notice(n[0].id))
+        .await
+        .unwrap();
+    until("dismissed", &mut inbox, |i| run_failed(i).is_empty()).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A retry from the Inbox whose run fails again: the new run's notice (reported while the
+/// retry still runs, before the old notice is dismissed) is the conversation's one open notice.
+#[tokio::test]
+async fn retry_notice_failing_again_keeps_new_notice() {
+    let gate = Arc::new(Notify::new());
+    let mut held = error_500();
+    held.insert(2, Step::Gate(gate.clone()));
+    // The first run fails (`ATTEMPTS` errors); the retry's first request is held, then fails.
+    let mut scripts: Vec<Vec<Step>> = (0..ATTEMPTS).map(|_| error_500()).collect();
+    scripts.push(held);
+    scripts.push(error_500());
+    let server = server(scripts).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let res = within("submit", app.submit_text("hello", vec![])).await;
+    assert!(res.is_err(), "{res:?}");
+    host_call(
+        &app,
+        "run_failed",
+        json!({"conversationId": ROOT, "taskId": "77", "reason": "faulted"}),
+    )
+    .await
+    .unwrap();
+    let mut inbox = app.watch_inbox();
+    let i = until("notice", &mut inbox, |i| !run_failed(i).is_empty()).await;
+    let old = run_failed(&i)[0].id;
+    let a = app.clone();
+    let retry = tokio::spawn(async move { a.retry_notice(old).await });
+    requests_at_least(&server, ATTEMPTS + 1).await;
+    // The retry's run fails; its report arrives before `retry_notice` dismisses the old notice.
+    host_call(
+        &app,
+        "run_failed",
+        json!({"conversationId": ROOT, "taskId": "78", "reason": "interrupted"}),
+    )
+    .await
+    .unwrap();
+    gate.notify_one();
+    let res = within("retry notice", retry).await.unwrap();
+    assert!(res.is_err(), "the retry failed again: {res:?}");
+    let notices = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].detail["taskId"], "78");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
