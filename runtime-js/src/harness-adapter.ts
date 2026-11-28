@@ -11,8 +11,8 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing in the whole Harness can run until a signal arrives (`resume`). Whether one
 // submission's turn is parked is read from its own conversation's `pi.live` instead (`isParked`, F11).
-import { AssistantEntry, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import { AssistantEntry, ConversationBusy, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -207,6 +207,9 @@ export async function boot(cfg: BootConfig): Promise<string> {
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });
   const s: HarnessSettings = {
     restartLimit: RESTART_LIMIT,
+    // Inputs queued behind a failed run stay in `pi.inbox` until Retry's continue (or the next input) places them
+    // (README "Queued inputs after a failed run"); nothing is withdrawn silently.
+    afterFailedRun: "keep",
     ...(cfg.retryBaseDelayMs === undefined ? {} : { retry: { baseDelayMs: cfg.retryBaseDelayMs } }),
   };
   let h: Harness;
@@ -398,6 +401,15 @@ export async function submit(
   }, BACKGROUND_CONTEXT);
   const submission = await harness.submission(id, BACKGROUND_CONTEXT);
   if (!submission) throw new Error(`Unanswered: submission ${String(id)} is gone`);
+  return outcomeOf(conversation, submission);
+}
+
+/**
+ * Waits for `submission` to `conversation`: `answered` once it settles, `parked` once that conversation is parked
+ * (`isParked` on its own `pi.live`, F11) while it is unsettled; an unanswered one throws `Unanswered: …`.
+ */
+async function outcomeOf(conversation: Conversation, submission: Submission): Promise<SubmitOutcome> {
+  const { harness } = booted();
   const live = await harness.watchDoc(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
   // Cancelled once parked, so the wait does not linger.
   const wait = withCancel(BACKGROUND_CONTEXT);
@@ -426,6 +438,55 @@ export async function submit(
     wait.cancel();
     await live?.stop().catch(() => {});
   }
+}
+
+/** Why a run ended that the conversation page and the Inbox offer to retry: crashes or a fault (Task 12). */
+const RETRYABLE = new Set<string>(["interrupted", "restart_limit", "faulted"]);
+
+/**
+ * Retries listed conversation `conversationId`'s failed run, as pi-durable's README "Busy Conversations" does: when
+ * its `pi.live` has no run and a `runFailure`, submits `{type: "continue"}` (idempotent per `requestId`), which places
+ * the inputs kept in `pi.inbox` (`afterFailedRun: "keep"`) first, and waits like `submit`. Throws `Busy: …` while a
+ * run works, `Nothing to retry` without a failure, `NotFound: …` for an unlisted conversation.
+ */
+export async function retryConversation(conversationId: string, requestId: string): Promise<SubmitOutcome> {
+  const { harness } = booted();
+  if (typeof requestId !== "string") throw new Error("invalid: requestId must be a string");
+  const conversation = await conversationFor(conversationId);
+  const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
+  if (live?.run !== undefined) throw new Error(BUSY);
+  if (live?.runFailure === undefined) throw new Error("Nothing to retry");
+  let submission: Submission;
+  try {
+    submission = await conversation.submit({ type: "continue", requestId }, BACKGROUND_CONTEXT);
+  } catch (e) {
+    if (e instanceof ConversationBusy) throw new Error(BUSY);
+    throw e;
+  }
+  return outcomeOf(conversation, submission);
+}
+
+const BUSY = "Busy: the conversation is busy";
+
+/**
+ * For a `task_interrupted` or `task_faulted` report naming listed conversation `c`: when `c`'s run ended with a
+ * retryable `runFailure` (Durable reports a crash-looping run as `task_interrupted` on `pi.generation`, after the commit
+ * that records it), tells Rust (`run_failed`), which adds one Inbox notice per failed run. Anything else (a crash-looping
+ * tool, whose run goes on) adds nothing.
+ */
+async function reportRunFailure(r: ReportInfo): Promise<void> {
+  if (r.kind !== "task_interrupted" && r.kind !== "task_faulted") return;
+  const conversationId = String(r.task.conversationId);
+  const conversation = await conversationFor(conversationId);
+  const live = await booted().harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
+  const failure = live?.runFailure;
+  if (live?.run !== undefined || failure === undefined || !RETRYABLE.has(failure.reason)) return;
+  await hostCall("run_failed", { conversationId, taskId: String(failure.taskId), reason: failure.reason });
+}
+
+/** Test-only: what `onReport` does with report `r` about a run failure, awaited. */
+export function debugReport(r: ReportInfo): Promise<void> {
+  return reportRunFailure(r);
 }
 
 /**
@@ -547,13 +608,15 @@ export async function debugAbort(): Promise<void> {
 
 /**
  * Counted for `restartCount` (a `task_interrupted` one), and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
- * storage on `storage_failed`. The error crosses as its message.
+ * storage on `storage_failed`. The error crosses as its message. Reports are fire-and-forget diagnostics that Durable
+ * does not persist; one about a task may also add a failed-run notice (`reportRunFailure`, read from `pi.live`).
  */
 function onReport(r: Report): void {
   if (r.kind === "task_interrupted") interruptedRestarts = Math.max(interruptedRestarts, r.restarts);
   const { error, ...info } = r;
   const report = { ...info, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
   hostCall("diag_report", { report }).catch(() => {});
+  reportRunFailure(info).catch(() => {});
 }
 
 /** Test-only: the settings the Harness was opened with. */

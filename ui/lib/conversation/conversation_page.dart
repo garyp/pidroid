@@ -38,6 +38,9 @@ class _ConversationPageState extends State<ConversationPage> {
   List<UiApproval> _approvals = const [];
   String? _error;
   bool _loading = false;
+
+  /// A Retry is in flight.
+  bool _retrying = false;
   final _subs = <StreamSubscription<Object>>[];
 
   Gateway get _gateway => widget.gateway;
@@ -90,6 +93,21 @@ class _ConversationPageState extends State<ConversationPage> {
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// Retries the shown conversation's failed run; a refusal (busy, nothing to retry) shows.
+  Future<void> _retry(String conversationId) async {
+    setState(() => _retrying = true);
+    try {
+      await _gateway.retryConversation(conversationId);
+    } on UiError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _retrying = false);
     }
   }
 
@@ -167,6 +185,16 @@ class _ConversationPageState extends State<ConversationPage> {
           child: SelectableText(
             'Last run failed: $failure',
             style: status?.copyWith(color: theme.colorScheme.error),
+          ),
+        ),
+      // PiDroid's own button (Rust decides whether there is anything to retry).
+      if (_live.failure != null && !_live.busy)
+        Align(
+          key: const ValueKey('retry-run'),
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: _retrying ? null : () => _retry(conv.conversationId),
+            child: const Text('Retry'),
           ),
         ),
     ];

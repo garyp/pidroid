@@ -65,15 +65,19 @@ pub enum NoticeKind {
     BudgetWarning,
     BudgetCap,
     StorageTerminal,
+    /// A conversation's run ended without an answer for crashes or a fault (`pi.live.runFailure`),
+    /// and can be retried; one per failed run.
+    RunFailed,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 5] = [
+    const ALL: [NoticeKind; 6] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
         Self::BudgetCap,
         Self::StorageTerminal,
+        Self::RunFailed,
     ];
 
     /// The stored name.
@@ -84,6 +88,7 @@ impl NoticeKind {
             Self::BudgetWarning => "BudgetWarning",
             Self::BudgetCap => "BudgetCap",
             Self::StorageTerminal => "StorageTerminal",
+            Self::RunFailed => "RunFailed",
         }
     }
 
@@ -232,6 +237,18 @@ impl PolicyStore {
             self.notices_changed();
         }
         Ok(id)
+    }
+
+    /// Adds a notice unless one of the same `kind` and `key` was ever added, dismissed or not.
+    /// Returns the new notice's id, or `None` if it was a duplicate.
+    pub fn add_notice_once(
+        &self,
+        kind: NoticeKind,
+        key: &str,
+        detail: Value,
+    ) -> Result<Option<i64>, PolicyError> {
+        // No day: the key alone dedupes.
+        self.add_notice_once_per_day(kind, key, "", detail)
     }
 
     /// Adds the `CapabilityRequired` notice for `capability` (`detail`), once per capability

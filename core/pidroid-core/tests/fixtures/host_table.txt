@@ -7,6 +7,7 @@ fetch_open
 fetch_read
 html_text
 image_prepare
+run_failed
 sql_all
 sql_begin
 sql_close

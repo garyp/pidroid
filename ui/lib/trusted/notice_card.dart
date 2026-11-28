@@ -9,8 +9,9 @@ import 'trusted_frame.dart';
 
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
-/// **Allow for 1 hour** and **Always allow**. One action runs at a time: a double tap sends
-/// one call.
+/// **Allow for 1 hour** and **Always allow**. A `RunFailed` notice can retry its
+/// conversation's failed run (**Retry**), in a [TrustedFrame] too. One action runs at a time:
+/// a double tap sends one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({super.key, required this.notice, required this.gateway});
 
@@ -29,6 +30,8 @@ class _NoticeCardState extends State<NoticeCard> {
 
   bool get _grants =>
       _notice.kind == 'CapabilityRequired' && _notice.capability != null;
+
+  bool get _retries => _notice.kind == 'RunFailed';
 
   @override
   void didUpdateWidget(NoticeCard old) {
@@ -89,6 +92,13 @@ class _NoticeCardState extends State<NoticeCard> {
                   : () => _run(() => gateway.dismissNotice(id)),
               child: const Text('Dismiss'),
             ),
+            if (_retries)
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() => gateway.retryNotice(id)),
+                child: const Text('Retry'),
+              ),
             if (_grants) ...[
               OutlinedButton(
                 onPressed: _busy
@@ -111,7 +121,7 @@ class _NoticeCardState extends State<NoticeCard> {
         ),
       ],
     );
-    if (_grants) return TrustedFrame(child: content);
+    if (_grants || _retries) return TrustedFrame(child: content);
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(padding: const EdgeInsets.all(16), child: content),

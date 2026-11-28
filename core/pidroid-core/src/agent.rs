@@ -59,7 +59,7 @@ use crate::export::{self, ExportError, ExportSummary};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
-use crate::policy::{AuditRecord, Notice, PolicyError, PolicyStore};
+use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
     json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
@@ -819,6 +819,26 @@ impl Agent {
         }
     }
 
+    /// Retries conversation `conversation`'s failed run (`pi.live.runFailure`) with a Durable
+    /// `continue` under `request_id`, which also places the inputs queued behind it, and waits like
+    /// [`Agent::submit`]. Runtime errors: `Busy: …` while a run works, `Nothing to retry` without a
+    /// failure, `NotFound: …` for an unlisted conversation.
+    pub async fn retry_conversation(
+        &self,
+        conversation: &str,
+        request_id: &str,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(Some(conversation))?;
+        let v = self
+            .call("retryConversation", json!([conversation, request_id]))
+            .await?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            _ => Err(AgentError::BadResult(format!("retryConversation: {v}"))),
+        }
+    }
+
     /// Resumes scheduling and waits until nothing can run: the harness is idle, or every
     /// task left waits for a signal or a sleep more than 2 minutes away.
     pub async fn resume(&self) -> Result<WakeState, AgentError> {
@@ -1246,6 +1266,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         "ui_conversations".into(),
         ui_conversations_fn(settings.conversations.clone()),
     );
+    host.insert("run_failed".into(), run_failed_fn(settings.policy.clone()));
     host.insert(
         "user_instructions_get".into(),
         user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
@@ -1437,6 +1458,46 @@ fn ui_conversations_fn(
         async move {
             let rows = parse_conversations(&json)?;
             list.send_replace(Some(Arc::new(rows)));
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Why a run ended that gets a `RunFailed` notice (`pi.live.runFailure.reason`).
+const RETRYABLE_REASONS: [&str; 3] = ["interrupted", "restart_limit", "faulted"];
+
+/// Host function `run_failed` `{conversationId, taskId, reason}` -> `{}`: the runtime saw
+/// conversation `conversationId`'s run end with `pi.live.runFailure` (task `taskId`, `reason` one
+/// of [`RETRYABLE_REASONS`]). Adds one `RunFailed` notice per failed run (deduped by `taskId`).
+/// Only these checked values are stored, and the card's text is Rust's (F5: no free runtime text
+/// reaches it).
+fn run_failed_fn(policy: Arc<PolicyStore>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let policy = policy.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad run_failed arguments: {e}"))?;
+            let conversation = v["conversationId"]
+                .as_str()
+                .filter(|id| valid_conversation_id(id))
+                .ok_or("BadHandle: run_failed needs a decimal conversationId")?;
+            let task = v["taskId"]
+                .as_str()
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .ok_or("BadHandle: run_failed needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
+            let reason = v["reason"]
+                .as_str()
+                .filter(|r| RETRYABLE_REASONS.contains(r))
+                .ok_or("BadHandle: run_failed reason is interrupted, restart_limit or faulted")?;
+            let detail = json!({"conversationId": conversation, "taskId": task, "reason": reason});
+            policy
+                .add_notice_once(NoticeKind::RunFailed, task, detail)
+                .map_err(|e| format!("SqlError: {e}"))?;
             Ok("{}".to_string())
         }
     })

@@ -69,6 +69,13 @@ class RustGateway implements Gateway {
   Future<void> dismissNotice(int id) => api.dismissNotice(id: id);
 
   @override
+  Future<void> retryNotice(int id) => api.retryNotice(id: id);
+
+  @override
+  Future<void> retryConversation(String conversationId) =>
+      api.retryConversation(conversationId: conversationId);
+
+  @override
   Future<void> grantFromNotice(int id, UiScope scope) =>
       api.grantFromNotice(id: id, scope: scope);
 

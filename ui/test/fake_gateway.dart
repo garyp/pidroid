@@ -150,6 +150,13 @@ class FakeGateway implements Gateway {
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);
 
   @override
+  Future<void> retryNotice(int id) => _call('retryNotice($id)', null);
+
+  @override
+  Future<void> retryConversation(String conversationId) =>
+      _call('retryConversation($conversationId)', null);
+
+  @override
   Future<void> grantFromNotice(int id, UiScope scope) =>
       _call('grantFromNotice($id, ${scope.name})', null);
 

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
@@ -28,6 +29,14 @@ const _cap = UiNotice(
   kind: 'BudgetCap',
   title: 'Daily model budget reached',
   body: 'Model requests stop until tomorrow.',
+);
+
+const _runFailed = UiNotice(
+  id: 9,
+  atMs: 1764200000000,
+  kind: 'RunFailed',
+  title: 'A reply was cut off',
+  body: 'The reply stopped because of an error. Retry it, or dismiss.',
 );
 
 Future<void> pumpInbox(
@@ -122,6 +131,50 @@ void main() {
     await tester.tap(find.text('Allow for 1 hour'));
     await tester.pumpAndSettle();
     expect(gateway.calls.last, 'grantFromNotice(7, oneHour)');
+  });
+
+  testWidgets('run_failed_has_retry', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['retryNotice'] = const UiError(
+        code: 'invalid',
+        message:
+            'invalid: The conversation is busy. Try again when it is idle.',
+      );
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(approvals: [], notices: [_runFailed, _cap]),
+    );
+    final failed = find.widgetWithText(NoticeCard, _runFailed.title);
+    final cap = find.widgetWithText(NoticeCard, _cap.title);
+    // Retry acts on a conversation: trusted UI, like the grant buttons.
+    expect(
+      find.descendant(of: failed, matching: find.byType(TrustedFrame)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: failed, matching: find.text('Dismiss')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: cap, matching: find.text('Retry')),
+      findsNothing,
+    );
+    await tester.tap(find.descendant(of: failed, matching: find.text('Retry')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['retryNotice(9)']);
+    expect(
+      find.text(
+        'invalid: The conversation is busy. Try again when it is idle.',
+      ),
+      findsOneWidget,
+    );
+    gateway.failOn.clear();
+    await tester.tap(
+      find.descendant(of: failed, matching: find.text('Dismiss')),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'dismissNotice(9)');
   });
 
   testWidgets('notice_double_tap_grants_once', (tester) async {

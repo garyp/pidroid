@@ -57,6 +57,14 @@ abstract interface class Gateway {
     required UiScope scope,
   });
   Future<void> dismissNotice(int id);
+
+  /// Retries the conversation of `RunFailed` notice [id], then dismisses the notice. Throws
+  /// [UiError] (`invalid`: another kind, a busy conversation, nothing to retry).
+  Future<void> retryNotice(int id);
+
+  /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
+  /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry).
+  Future<void> retryConversation(String conversationId);
   Future<void> grantFromNotice(int id, UiScope scope);
   Future<List<UiGrant>> grants();
   Future<void> revokeGrant(int id);

@@ -52,6 +52,28 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
              then restart the app."
                 .into(),
         ),
+        NoticeKind::RunFailed => {
+            // `reason` is one of the three `run_failed` accepts (F5: no runtime text on the card).
+            let why = match n.detail["reason"].as_str() {
+                Some("interrupted") => {
+                    "PiDroid stopped while the model was answering, and its retries ran out."
+                }
+                Some("restart_limit") => "The reply kept crashing PiDroid and was stopped.",
+                _ => "The reply stopped because of an error.",
+            };
+            (
+                "A reply was cut off".into(),
+                format!("{why} Retry it, or dismiss."),
+            )
+        }
+    }
+}
+
+/// A `RunFailed` notice's conversation, as `run_failed` stored it (checked there).
+pub(crate) fn notice_conversation(n: &Notice) -> Option<&str> {
+    match n.kind {
+        NoticeKind::RunFailed => n.detail["conversationId"].as_str(),
+        _ => None,
     }
 }
 
@@ -282,6 +304,27 @@ mod tests {
             cap.1,
             "Model requests are refused until midnight. Raise the limit in Settings → Budgets."
         );
+        for (reason, body) in [
+            (
+                "interrupted",
+                "PiDroid stopped while the model was answering, and its retries ran out. \
+                 Retry it, or dismiss.",
+            ),
+            (
+                "restart_limit",
+                "The reply kept crashing PiDroid and was stopped. Retry it, or dismiss.",
+            ),
+            (
+                "faulted",
+                "The reply stopped because of an error. Retry it, or dismiss.",
+            ),
+        ] {
+            let n = notice(NoticeKind::RunFailed, json!({"reason": reason}));
+            assert_eq!(
+                notice_text(&n),
+                ("A reply was cut off".to_string(), body.to_string())
+            );
+        }
         let st = notice_text(&notice(NoticeKind::StorageTerminal, json!({})));
         assert_eq!(st.0, "Storage failed");
         assert_eq!(

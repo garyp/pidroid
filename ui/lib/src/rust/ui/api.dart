@@ -99,6 +99,18 @@ Future<void> unpinSurface({required String id}) =>
 Future<void> dismissNotice({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiDismissNotice(id: id);
 
+/// Retries a `RunFailed` notice's conversation, then dismisses the notice. Throws `invalid` for a
+/// notice of another kind or a conversation that is busy or has nothing to retry.
+Future<void> retryNotice({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiRetryNotice(id: id);
+
+/// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
+/// is answered or parks. Throws `invalid` while it is busy, or with nothing to retry.
+Future<void> retryConversation({required String conversationId}) => RustLib
+    .instance
+    .api
+    .crateUiApiRetryConversation(conversationId: conversationId);
+
 /// Grants a `CapabilityRequired` notice's capability for `scope` and dismisses it.
 Future<void> grantFromNotice({
   required PlatformInt64 id,

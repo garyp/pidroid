@@ -200,7 +200,8 @@ pub struct UiApproval {
 pub struct UiNotice {
     pub id: i64,
     pub at_ms: i64,
-    /// `CapabilityRequired`, `BudgetWarning`, `BudgetCap` or `StorageTerminal`.
+    /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
+    /// `StorageTerminal` or `RunFailed` (which can retry its conversation).
     pub kind: String,
     pub title: String,
     pub body: String,

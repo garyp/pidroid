@@ -26,6 +26,8 @@ export {
   setConversationMeta,
   debugFork,
   debugCreateTaskOwned,
+  retryConversation,
+  debugReport,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
 /** Test-only: one `pidroid:surface` update, as extension `surface-probe` makes it outside any tool call. */

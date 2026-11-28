@@ -227,6 +227,37 @@ void main() {
     );
   });
 
+  testWidgets('retry_under_failure', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([userItem('u1', 'hi')], conversationId: '5'),
+      state: live(failure: 'interrupted: cut off 4 times'),
+    );
+    expect(
+      find.text('Last run failed: interrupted: cut off 4 times'),
+      findsOneWidget,
+    );
+    final retry = find.widgetWithText(OutlinedButton, 'Retry');
+    expect(retry, findsOneWidget);
+    // PiDroid's own button: outside the agent box.
+    expect(
+      find.ancestor(of: retry, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['retryConversation(5)']);
+
+    // While a run works, no Retry.
+    gateway.liveController.add(
+      const UiLive(busy: true, failure: 'interrupted', slots: []),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsNothing);
+  });
+
   testWidgets('streaming_and_slot_rows', (tester) async {
     await pumpChat(
       tester,

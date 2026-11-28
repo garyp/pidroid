@@ -23,7 +23,7 @@ use crate::ui::conversation::{
     live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
 use crate::ui::attachments;
-use crate::ui::inbox::{approval_view, grant_view, notice_view};
+use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
 
 /// Most audit rows [`App::activity`] returns.
 pub const MAX_ACTIVITY: usize = 1_000;
@@ -443,13 +443,55 @@ impl App {
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
         attachments::check_attachments(&self.vfs_root(), &attachments)?;
-        let mut b = [0u8; 8];
-        getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
-        let id = b.iter().fold(String::from("ui_"), |mut s, b| {
-            s.push_str(&format!("{b:02x}"));
-            s
-        });
+        let id = request_id()?;
         self.submit_with(text, &id, &attachments).await
+    }
+
+    /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
+    /// Durable `continue` under a fresh request id; the inputs queued behind the failed run join
+    /// it. Waits until it is answered or parks. `Invalid`: a malformed or unlisted conversation, a
+    /// busy one (`The conversation is busy. Try again when it is idle.`), or one with no failure
+    /// (`Nothing to retry`).
+    pub async fn retry_conversation(&self, conversation_id: &str) -> Result<(), AppError> {
+        check_conversation_id(conversation_id)?;
+        let id = request_id()?;
+        let slot = self.agent.read().await;
+        match self
+            .running(&slot)?
+            .retry_conversation(conversation_id, &id)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("Busy:") => Err(
+                AppError::Invalid("The conversation is busy. Try again when it is idle.".into()),
+            ),
+            Err(AgentError::Runtime(RuntimeError::Js(m))) if m.contains("Nothing to retry") => {
+                Err(AppError::Invalid("Nothing to retry".into()))
+            }
+            Err(e) => Err(not_found(e)),
+        }
+    }
+
+    /// Retries the conversation of `RunFailed` notice `id` ([`App::retry_conversation`]), then
+    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind. A retry that
+    /// was refused (`Invalid`, the agent not running) keeps the notice; one that ran and failed
+    /// again dismisses it (that run gets its own notice).
+    pub async fn retry_notice(&self, id: i64) -> Result<(), AppError> {
+        let conversation = {
+            let slot = self.agent.read().await;
+            let notices = self.running(&slot)?.notices()?;
+            notices
+                .iter()
+                .find(|n| n.id == id)
+                .and_then(|n| notice_conversation(n).map(str::to_owned))
+                .ok_or_else(|| AppError::Invalid("only a failed-run notice can be retried".into()))?
+        };
+        let res = self.retry_conversation(&conversation).await;
+        if let Err(AppError::Invalid(_) | AppError::NotRunning(_)) = res {
+            return res;
+        }
+        self.dismiss_notice(id).await?;
+        res
     }
 
     /// `<data>/vfs`.
@@ -484,6 +526,16 @@ impl App {
         .await
         .map_err(|e| AppError::Io(format!("import: {e}")))?
     }
+}
+
+/// A fresh request id: `"ui_"` and 16 random hex digits.
+fn request_id() -> Result<String, AppError> {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
+    Ok(b.iter().fold(String::from("ui_"), |mut s, b| {
+        s.push_str(&format!("{b:02x}"));
+        s
+    }))
 }
 
 fn to_i64(n: u64) -> i64 {
