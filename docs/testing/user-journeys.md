@@ -260,8 +260,8 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-11-28, run.cloud API 36): `ui` 24 of 25 pass (`conversations_manage` fails, see
-J14); `all` 38 of 38 pass.
+Last runs (2026-11-28, run.cloud API 36): `ui` 25 of 25 pass (after the J14 fix); `all` 38 of 38
+pass.
 
 | Journey | Before | After (test) |
 |---|---|---|
