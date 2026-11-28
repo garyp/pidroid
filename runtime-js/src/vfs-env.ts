@@ -371,7 +371,7 @@ export class VfsExecutionEnv implements ExecutionEnv {
   private readonly temps = new Set<string>();
 
   /**
-   * @param call The tool call (Durable task id) this environment serves, from `vfsEnv`: every path-taking `vfs_*`
+   * @param call The lease token of the tool call this environment serves, from `vfsEnv`: every path-taking `vfs_*`
    * call names it, so that call's leases cover it in Rust (ruling O9). Unset, host calls name no call.
    */
   constructor(

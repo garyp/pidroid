@@ -504,9 +504,14 @@ async fn buf_codecs_agree() {
     });
     let host = HashMap::from([("echo".to_string(), echo)]);
     let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    // The bundle takes `__host` off the global as it loads: keep it for this probe first.
+    rt.load_module("raw", "export const host = globalThis.__host;".into())
+        .await
+        .unwrap();
     rt.load_module("agent", source).await.unwrap();
     let body = r#"
         import { boundaryEncode, boundaryDecode } from "agent";
+        import { host as __host } from "raw";
         export async function f() {
           const u8 = new Uint8Array(256);
           for (let i = 0; i < 256; i++) u8[i] = i;
@@ -521,6 +526,7 @@ async fn buf_codecs_agree() {
             n: out.n === 2n ** 70n,
             keys: Object.keys(out).join(),
             noB64: typeof globalThis.__b64 === "undefined",
+            hostGone: !("__host" in globalThis),
           };
         }"#;
     rt.load_module("t", body.to_string()).await.unwrap();
@@ -530,11 +536,95 @@ async fn buf_codecs_agree() {
         .unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&out.json).unwrap(),
-        json!({"a": true, "b0": true, "b1": true, "n": true, "keys": "a,b,n", "noB64": true})
+        json!({"a": true, "b0": true, "b1": true, "n": true, "keys": "a,b,n", "noB64": true, "hostGone": true})
     );
     let seen = seen.lock().unwrap().clone();
     assert_eq!(
         seen,
         vec![(0..=255).collect::<Vec<u8>>(), vec![0, 0, 0], vec![1, 2]]
     );
+}
+
+// ---- fetch names its call by context ----
+
+/// A shims-only runtime whose `fetch_open` records its arguments and refuses.
+fn recording_fetch() -> (RuntimeHandle, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+    let open: HostFn = std::sync::Arc::new(move |m: Message| {
+        seen2
+            .lock()
+            .unwrap()
+            .push(serde_json::from_str(&m.json).unwrap());
+        async move { Err("CapabilityRequired: net:http://a.test".to_string()) }.boxed()
+    });
+    let host = HashMap::from([("fetch_open".to_string(), open)]);
+    (
+        RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap(),
+        seen,
+    )
+}
+
+/// The Phase 1 `pidroidCall` init key is gone: a string there names no call.
+#[tokio::test]
+async fn pidroid_call_key_is_ignored() {
+    let (rt, seen) = recording_fetch();
+    let k = "0123456789abcdef0123456789abcdef";
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"try {{ await fetch("http://a.test/", {{ pidroidCall: "{k}" }}); return "ok"; }}
+               catch (e) {{ return String(e.message); }}"#
+        ),
+    )
+    .await;
+    assert!(
+        v.as_str().unwrap().starts_with("CapabilityRequired:"),
+        "{v}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].get("call").is_none(), "{seen:?}");
+}
+
+/// `init.pidroidContext` names the call through the lookup registered once (by the bundle's
+/// approvals module); the setter is gone after its first use.
+#[tokio::test]
+async fn pidroid_context_names_the_call() {
+    let (rt, seen) = recording_fetch();
+    let k = "0123456789abcdef0123456789abcdef";
+    let v = run_in(
+        &rt,
+        &format!(
+            r#"const ctx = {{}};
+               const set = globalThis.__pidroidSetCallLookup;
+               set(c => (c === ctx ? "{k}" : undefined));
+               const refused = async (init) => {{
+                 try {{ await fetch("http://a.test/", init); return "ok"; }}
+                 catch (e) {{ return String(e.message); }}
+               }};
+               const named = await refused({{ pidroidContext: ctx }});
+               const other = await refused({{ pidroidContext: {{}} }});
+               let again;
+               try {{ globalThis.__pidroidSetCallLookup(() => "x"); again = "no-throw"; }}
+               catch (e) {{ again = e instanceof TypeError ? "TypeError" : String(e); }}
+               let direct;
+               try {{ set(() => "x"); direct = "set"; }} catch (e) {{ direct = String(e); }}
+               const after = await refused({{ pidroidContext: {{}} }});
+               return {{ named, other, again, direct, gone: !("__pidroidSetCallLookup" in globalThis), after }};"#
+        ),
+    )
+    .await;
+    assert_eq!(v["again"], "TypeError", "{v}");
+    assert_eq!(v["gone"], true, "{v}");
+    assert!(
+        v["direct"].as_str().unwrap().starts_with("TypeError"),
+        "{v}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen[0]["call"], json!(k));
+    assert!(seen[1].get("call").is_none(), "{seen:?}");
+    // The setter captured before its first call cannot replace the lookup either.
+    assert!(seen[2].get("call").is_none(), "{seen:?}");
 }

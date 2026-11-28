@@ -191,21 +191,21 @@ async fn probe_write(agent: &Agent, path: &str, size: usize) -> String {
 async fn lease_covers_a_large_write() {
     let (dir, agent) = agent_with_bundle().await;
     let path = "/files/big.bin";
-    lease(
+    let k = lease(
         &agent,
         "t1",
         serde_json::json!({"kind": "fs", "mount": "/files", "op": "write", "path": path}),
     )
     .await;
     let size = 8 << 20;
-    assert_eq!(probe_write_call(&agent, path, size, Some("t1")).await, "ok");
+    assert_eq!(probe_write_call(&agent, path, size, Some(&k)).await, "ok");
     let on_disk = std::fs::read(dir.path().join("vfs/files/big.bin")).unwrap();
     assert_eq!(on_disk.len(), size);
     assert!(on_disk
         .iter()
         .enumerate()
         .all(|(i, b)| *b == (i & 255) as u8));
-    assert_eq!(probe_write_call(&agent, path, 1, Some("t1")).await, "ok");
+    assert_eq!(probe_write_call(&agent, path, 1, Some(&k)).await, "ok");
     assert_eq!(
         std::fs::metadata(dir.path().join("vfs/files/big.bin"))
             .unwrap()
@@ -218,7 +218,7 @@ async fn lease_covers_a_large_write() {
         "{none}"
     );
     end_task(&agent, "t1").await;
-    let ended = probe_write_call(&agent, path, 1, Some("t1")).await;
+    let ended = probe_write_call(&agent, path, 1, Some(&k)).await;
     assert!(
         ended.starts_with("permission_denied: CapabilityRequired"),
         "{ended}"

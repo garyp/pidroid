@@ -782,9 +782,9 @@ impl App {
             // The gate opens the `Once` lease (ruling O9); the host call is then authorized
             // under it, as for a tool call.
             match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&link.request), None, false)? {
-                GateVerdict::Allow => {
+                GateVerdict::Allow { lease } => {
                     let res = broker
-                        .authorize(&link.request, None, Some(&task))
+                        .authorize(&link.request, None, Some(&lease))
                         .map_err(|e| AppError::Invalid(e.to_string()));
                     match res {
                         Ok(_) => open_on_device(agent, &link.request).await,
@@ -871,7 +871,7 @@ impl App {
                 "too many approvals are waiting; {capability} was not asked"
             ))),
             // Allowed meanwhile.
-            GateVerdict::Allow => {
+            GateVerdict::Allow { .. } => {
                 let res = open_on_device(agent, &req).await;
                 broker.cancel_task(&task)?;
                 res.map(|()| status("opened", None))

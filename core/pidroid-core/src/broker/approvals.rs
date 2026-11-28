@@ -87,7 +87,11 @@ impl DenyReason {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateVerdict {
-    Allow,
+    /// The call runs. `lease` is the token naming this tool call in its host calls (`call`):
+    /// [`Broker::authorize`] resolves it to the task with [`Broker::lease_task`], so only code
+    /// holding the token can use the call's leases. One token per task, until
+    /// [`Broker::cancel_task`].
+    Allow { lease: String },
     Deny {
         capability: String,
         reason: DenyReason,
@@ -113,7 +117,8 @@ fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
 /// What a gate decided inside its transaction; side effects that take the store's lock
 /// (audit, notices) happen after it commits.
 enum Outcome {
-    Verdict(GateVerdict),
+    /// Every request is allowed: the call runs.
+    Runs,
     /// `denied` is `Some(reason)` for a `Deny`, `None` for `Required`.
     Refused {
         capability: String,
@@ -129,7 +134,7 @@ impl Broker {
     /// The `beforeTool` gate for one tool call declaring `reqs`.
     ///
     /// - `Allow` when every request is allowed now, counting this task's leases (ruling O9),
-    ///   whose [`LEASE_MS`] start then: the tool call runs.
+    ///   whose [`LEASE_MS`] start then: the tool call runs, named by the returned lease token.
     /// - `Deny` when one is denied, by a grant, a default or a deny answer to this task's
     ///   approval (nested or not), with the [`DenyReason`]. It is audited and noticed like an
     ///   `authorize` refusal.
@@ -200,7 +205,7 @@ impl Broker {
                      AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
                     params![task_id, (now + LEASE_MS) as i64],
                 )?;
-                return Ok(Outcome::Verdict(GateVerdict::Allow));
+                return Ok(Outcome::Runs);
             };
             let new = plans.iter().filter(|p| p.2.is_err()).count() as i64;
             let pending: i64 = tx.query_row(
@@ -238,7 +243,9 @@ impl Broker {
             })
         })?;
         Ok(match outcome {
-            Outcome::Verdict(v) => v,
+            Outcome::Runs => GateVerdict::Allow {
+                lease: self.lease_token(task_id)?,
+            },
             Outcome::Refused { capability, denied } => {
                 self.refused(&capability, denied.is_some(), None);
                 match denied {
@@ -515,10 +522,38 @@ struct TaskEndedArgs {
 }
 
 impl Broker {
-    /// Ends task `task_id` (its tool call ended): its leases end (ruling O9), and its pending
-    /// approvals are cancelled, so they leave the pending list (and its cap) and are never
-    /// delivered. Returns how many approvals it cancelled.
+    /// The lease token of task `task_id`: its existing one, or a new one (128 random bits, 32
+    /// hex digits).
+    fn lease_token(&self, task_id: &str) -> Result<String, PolicyError> {
+        let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(token) = tokens.by_task.get(task_id) {
+            return Ok(token.clone());
+        }
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b)
+            .map_err(|e| PolicyError::Corrupt(format!("no randomness for a lease token: {e}")))?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        tokens.by_task.insert(task_id.to_owned(), token.clone());
+        tokens.by_token.insert(token.clone(), task_id.to_owned());
+        Ok(token)
+    }
+
+    /// The task a live lease token names; `None` for an unknown or ended token.
+    pub fn lease_task(&self, token: &str) -> Option<String> {
+        let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        tokens.by_token.get(token).cloned()
+    }
+
+    /// Ends task `task_id` (its tool call ended): its lease token and its leases end (ruling
+    /// O9), and its pending approvals are cancelled, so they leave the pending list (and its
+    /// cap) and are never delivered. Returns how many approvals it cancelled.
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
+        {
+            let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(token) = tokens.by_task.remove(task_id) {
+                tokens.by_token.remove(&token);
+            }
+        }
         let now = self.clock.now_ms();
         let cancelled = self.policy.with_tx(|tx| {
             tx.execute(
@@ -538,7 +573,7 @@ impl Broker {
         Ok(cancelled)
     }
 
-    /// The `broker_check` verdict as JSON: `allow`, `deny` (with the capability and the
+    /// The `broker_check` verdict as JSON: `allow` (with the lease token), `deny` (with the capability and the
     /// [`DenyReason`]) or `required` (with the capability),
     /// `ask` (with the approval id), or `invalid` (with why) for a request that does not
     /// validate, which creates no approval.
@@ -591,7 +626,7 @@ impl Broker {
             )
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
-            GateVerdict::Allow => json!({ "verdict": "allow" }),
+            GateVerdict::Allow { lease } => json!({ "verdict": "allow", "lease": lease }),
             GateVerdict::Deny { capability, reason } => {
                 json!({ "verdict": "deny", "capability": capability, "reason": reason.as_str() })
             }

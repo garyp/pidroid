@@ -668,14 +668,14 @@ async fn folder_grant_covers_rename_and_remove() {
 #[tokio::test]
 async fn lease_needs_its_call() {
     let f = Fixture::new().await;
-    lease(
+    let k = lease(
         &f.agent,
         "t1",
         json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/y"}),
     )
     .await;
     for data in [b"1", b"2"] {
-        let args = json!({"path": "/files/y", "data": {"$buf": 0}, "append": true, "call": "t1"});
+        let args = json!({"path": "/files/y", "data": {"$buf": 0}, "append": true, "call": k});
         f.call_bufs("vfs_write", args, vec![data.to_vec()])
             .await
             .unwrap();
@@ -686,12 +686,15 @@ async fn lease_needs_its_call() {
         "permission_denied",
         "CapabilityRequired",
     );
-    let args = json!({"path": "/files/y", "data": {"$buf": 0}, "call": "t2"});
-    assert_err(
-        f.call_bufs("vfs_write", args, vec![b"y".to_vec()]).await,
-        "permission_denied",
-        "CapabilityRequired",
-    );
+    // Neither another call nor the task id itself names this call.
+    for call in ["t2", "t1"] {
+        let args = json!({"path": "/files/y", "data": {"$buf": 0}, "call": call});
+        assert_err(
+            f.call_bufs("vfs_write", args, vec![b"y".to_vec()]).await,
+            "permission_denied",
+            "CapabilityRequired",
+        );
+    }
 }
 
 /// `vfs_list_files` paths of `path`, as `<kind letter> <path>` lines.
@@ -1053,7 +1056,7 @@ async fn watch_under_a_lease_ends_with_its_tool_call() {
             GrantScope::Always,
         ))
         .unwrap();
-    lease(
+    let k = lease(
         &f.agent,
         "t1",
         json!({"kind": "fs", "mount": "/files", "op": "read", "path": "/files/w"}),
@@ -1066,7 +1069,7 @@ async fn watch_under_a_lease_ends_with_its_tool_call() {
         "CapabilityRequired",
     );
     let v = f
-        .call("vfs_watch", json!({ "targets": targets, "call": "t1" }))
+        .call("vfs_watch", json!({ "targets": targets, "call": k }))
         .await
         .unwrap();
     let id = v["id"].clone();
@@ -1268,18 +1271,19 @@ async fn shared_read_needs_grant_or_prefix() {
 async fn shared_write_mkdir_remove() {
     let s = Shared::new().await;
     s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
+    let mut k = String::new();
     for path in ["/shared/docs/d", "/shared/docs/d/b.txt"] {
-        lease(
+        k = lease(
             &s.f.agent,
             "t1",
             json!({"kind": "fs", "mount": "/shared", "op": "write", "path": path}),
         )
         .await;
     }
-    s.f.call("vfs_mkdir", json!({"path": "/shared/docs/d", "call": "t1"}))
+    s.f.call("vfs_mkdir", json!({"path": "/shared/docs/d", "call": k}))
         .await
         .unwrap();
-    let args = json!({"path": "/shared/docs/d/b.txt", "data": {"$buf": 0}, "call": "t1"});
+    let args = json!({"path": "/shared/docs/d/b.txt", "data": {"$buf": 0}, "call": k});
     s.f.call_bufs("vfs_write", args.clone(), vec![b"one".to_vec()])
         .await
         .unwrap();
@@ -1298,7 +1302,7 @@ async fn shared_write_mkdir_remove() {
     assert_err(
         s.f.call(
             "vfs_remove",
-            json!({"path": "/shared/docs/d", "recursive": false, "call": "t1"}),
+            json!({"path": "/shared/docs/d", "recursive": false, "call": k}),
         )
         .await,
         "is_directory",
@@ -1306,7 +1310,7 @@ async fn shared_write_mkdir_remove() {
     );
     s.f.call(
         "vfs_remove",
-        json!({"path": "/shared/docs/d", "recursive": true, "call": "t1"}),
+        json!({"path": "/shared/docs/d", "recursive": true, "call": k}),
     )
     .await
     .unwrap();

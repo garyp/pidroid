@@ -22,10 +22,11 @@
 //! narrowed secret stops being substituted (and a removed provider key stops opening the model
 //! origin) from the next hop on. A fetch already past a hop may finish with the old value.
 //!
-//! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (a
-//! task id); every hop is then authorized for that call, so a lease of the call covers each hop
-//! it matches, of every fetch of the call. Plain `fetch()` names none; the shim's `fetch` passes
-//! a string `init.pidroidCall` as `call` (the `web_fetch` built-in does).
+//! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (the
+//! lease token [`Broker::gate`] minted for it; a task id names nothing); every hop is then
+//! authorized for that call, so a lease of the call covers each hop it matches, of every fetch
+//! of the call. Plain `fetch()` names none; the shim's `fetch` looks up the token of the call
+//! whose `Context` is `init.pidroidContext` (the `web_fetch` built-in passes it).
 //!
 //! **Redirect hops.** The [`Authorized`] values of one `fetch_open` stay in that call, on the
 //! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a grant

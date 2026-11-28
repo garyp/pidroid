@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "attachments-"));
 const out = path.join(dir, "attachments.mjs");
@@ -29,6 +30,7 @@ await build({
   // pi-durable's tools and fit modules pull in the env (no Node built-ins at runtime here).
   external: ["node:*"],
 });
+installFakeHost();
 const { userContent, looksLikeImage, imageTypeOf, ATTACHMENTS_SECTION, SUBMISSION_IMAGE_BYTES, boundedEnv, MAX_IMAGE_BYTES } = await import(
   pathToFileURL(out).href
 );
@@ -39,12 +41,12 @@ const PDF = new TextEncoder().encode("%PDF-1.7 not an image");
 /** A fake `image_prepare` answering `reply` and recording each call's JSON. */
 function fakeHost(reply) {
   const calls = [];
-  globalThis.__host = {
+  useHost({
     image_prepare: async (json, bufs) => {
       calls.push({ args: JSON.parse(json), bytes: bufs[0] });
       return [JSON.stringify(reply), []];
     },
-  };
+  });
   return calls;
 }
 

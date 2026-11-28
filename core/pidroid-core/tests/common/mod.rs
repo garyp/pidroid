@@ -96,8 +96,8 @@ pub async fn gate(agent: &Agent, task: &str, requests: Value) -> Value {
 
 /// Mints and opens a lease on tool call `task` for `request` (wire JSON), as the runtime
 /// does (ruling O9): the gate asks, the user answers `Allow(Once)`, and the gate run again
-/// lets the call run.
-pub async fn lease(agent: &Agent, task: &str, request: Value) {
+/// lets the call run. Returns the call's lease token, which host calls name as `call`.
+pub async fn lease(agent: &Agent, task: &str, request: Value) -> String {
     let asked = gate(agent, task, json!([request])).await;
     let id = asked["approvalId"]
         .as_str()
@@ -111,7 +111,11 @@ pub async fn lease(agent: &Agent, task: &str, request: Value) {
         .await
         .unwrap();
     let opened = gate(agent, task, json!([request])).await;
-    assert_eq!(opened, json!({"verdict": "allow"}));
+    assert_eq!(opened["verdict"], "allow", "{opened}");
+    opened["lease"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no lease token: {opened}"))
+        .to_string()
 }
 
 /// `broker_task_ended` for tool call `task`: ends its leases.

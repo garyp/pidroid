@@ -6,8 +6,8 @@
 //! `Result` shape: `{"ok":true,"value":…}` or `{"ok":false,"error":{"code","message"}}`, with
 //! `code` a Durable `FileErrorCode`. Each call checks its capability with
 //! [`Broker::authorize`] and runs its blocking work on tokio's blocking pool. A call that
-//! takes a path, and `vfs_watch`, may name its tool call with `call` (a task id); that call's
-//! leases then cover it (ruling O9).
+//! takes a path, and `vfs_watch`, may name its tool call with `call` (its lease token; a task
+//! id names nothing); that call's leases then cover it (ruling O9).
 //!
 //! | Function | Capability |
 //! |---|---|
@@ -410,7 +410,7 @@ pub(crate) fn parse_args<T: DeserializeOwned>(args: &Value) -> Result<T, FsError
 #[derive(Deserialize)]
 pub(crate) struct PathArgs {
     pub path: String,
-    /// The tool call (Durable task id) this host call belongs to, whose leases cover it
+    /// The lease token of the tool call this host call belongs to, whose leases cover it
     /// (ruling O9). `VfsExecutionEnv` sends it when its tool call's gate bound one; anything
     /// but a string names no call.
     #[serde(default, deserialize_with = "lenient")]

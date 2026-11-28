@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-feed-switch-"));
 const out = path.join(dir, "ui-feed.mjs");
@@ -20,16 +21,17 @@ await build({
   mainFields: ["module", "main"],
   nodePaths: [path.resolve("node_modules")],
 });
+installFakeHost();
 const feedModule = await import(pathToFileURL(out).href);
 const { startUiFeed, feedConversation } = feedModule;
 
 const pushes = [];
-globalThis.__host = {
+useHost({
   ui_conversation: async json => {
     pushes.push(JSON.parse(json).conversationId);
     return ["{}", []];
   },
-};
+});
 
 let running = 0;
 const order = [];

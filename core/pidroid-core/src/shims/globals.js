@@ -1234,12 +1234,30 @@
   // A body nobody reads to the end or cancels is released when it is collected.
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
-  // `init.pidroidCall` (not in the Fetch standard): the tool call (task id) the fetch belongs to, passed to Rust as
-  // `fetch_open`'s `call` so that call's leases cover it (ruling O9). Only a string is passed on. JS is not a
-  // boundary, so any code here could name another call: Phase 2 (untrusted extensions) must strip or ignore this key
-  // once Rust binds leases to extension identity.
+  // The tool call a fetch belongs to is named by `init.pidroidContext` (not in the Fetch standard): the tool call's
+  // chord `Context`. The bundle's approvals module registers, once, a lookup from a context to the call's lease token
+  // (`__pidroidSetCallLookup`, deleted on its first call), and the token goes to Rust as `fetch_open`'s `call`, so that
+  // call's leases cover the fetch (ruling O9). Rust minted the token; a task id or any other string names nothing.
+  // Any other init key is ignored. JS is not a hard boundary until the Phase 4 process split: code that holds another
+  // call's `Context` (a hook sees it) can still name that call.
+  let callLookup;
+  let lookupSet = false;
+  define("__pidroidSetCallLookup", (lookup) => {
+    delete G.__pidroidSetCallLookup;
+    // A copy of the setter taken before its first call cannot replace the lookup either.
+    if (lookupSet) throw new TypeError("the call lookup is already set");
+    lookupSet = true;
+    if (typeof lookup !== "function") throw new TypeError("__pidroidSetCallLookup needs a function");
+    callLookup = lookup;
+  });
+  const callOf = (context) => {
+    if (callLookup === undefined || context === null || typeof context !== "object") return undefined;
+    const call = callLookup(context);
+    return typeof call === "string" ? call : undefined;
+  };
+
   async function fetch(input, init) {
-    const call = typeof init?.pidroidCall === "string" ? init.pidroidCall : undefined;
+    const call = callOf(init?.pidroidContext);
     const req = new Request(input, init);
     const signal = req[kSignal];
     signal?.throwIfAborted();

@@ -161,9 +161,10 @@ async fn answered(agent: &Agent, n: usize, max: Duration) -> Vec<String> {
 }
 
 /// The first `web_fetch` parks on a card for `net:` with the exact GET; `Allow(Once)` lets
-/// that call fetch the page.
+/// that call fetch the page: the tool passes its `Context` as `pidroidContext`, and the shim
+/// names the call by the lease token the gate bound to it.
 #[tokio::test]
-async fn fetch_after_approval() {
+async fn once_lease_covers_web_fetch() {
     let dir = tempfile::tempdir().unwrap();
     let model = ScriptedServer::start(vec![(
         "/v1/messages",

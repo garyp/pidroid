@@ -10,7 +10,8 @@ mod clock;
 mod grants;
 pub mod wire;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
@@ -89,6 +90,16 @@ pub struct Broker {
     clock: Arc<dyn Clock>,
     /// Bumped when an approval is created, answered or cancelled ([`Broker::subscribe`]).
     changes: watch::Sender<u64>,
+    /// The live lease tokens ([`GateVerdict::Allow`]), in memory only: a token names its task
+    /// until [`Broker::cancel_task`].
+    leases: Mutex<LeaseTokens>,
+}
+
+/// Lease token → task, and the reverse index for [`Broker::cancel_task`].
+#[derive(Default)]
+struct LeaseTokens {
+    by_token: HashMap<String, String>,
+    by_task: HashMap<String, String>,
 }
 
 impl Broker {
@@ -98,6 +109,7 @@ impl Broker {
             defaults,
             clock,
             changes: watch::Sender::new(0),
+            leases: Mutex::default(),
         })
     }
 
@@ -112,10 +124,11 @@ impl Broker {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// The mode that applies to `req` now, for a host call of tool call `call` (a task id),
-    /// whose live leases count. Consumes nothing; a storage error is `Deny`.
+    /// The mode that applies to `req` now, for a host call of the tool call lease token `call`
+    /// names, whose live leases count. Consumes nothing; a storage error is `Deny`.
     pub fn check(&self, req: &CapabilityRequest, call: Option<&str>) -> Mode {
-        let leases = call.map_or(Leases::None, Leases::Opened);
+        let task = call.and_then(|t| self.lease_task(t));
+        let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
         self.policy
             .with_tx(|tx| Ok(self.evaluate(tx, req, leases)?.0))
             .unwrap_or_else(|e| {
@@ -124,17 +137,20 @@ impl Broker {
             })
     }
 
-    /// Authorizes one host call of tool call `call` (a task id; `None` when it names none).
-    /// Consumes nothing: a lease of `call` covers each of its matching host calls while it is
-    /// live (ruling O9). A refusal is audited and adds a `CapabilityRequired` notice (one per
-    /// capability per local day).
+    /// Authorizes one host call of the tool call lease token `call` names (`None` when it
+    /// names none). `call` is the token [`Broker::gate`] returned with `Allow`, never a task
+    /// id: an unknown or ended token names no call, so code that only knows a task id gets no
+    /// lease. Consumes nothing: a lease of the call covers each of its matching host calls
+    /// while it is live (ruling O9). A refusal is audited and adds a `CapabilityRequired`
+    /// notice (one per capability per local day).
     pub fn authorize(
         &self,
         req: &CapabilityRequest,
         ext: Option<&str>,
         call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
-        let leases = call.map_or(Leases::None, Leases::Opened);
+        let task = call.and_then(|t| self.lease_task(t));
+        let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
         let decided = self.policy.with_tx(|tx| {
             let (mode, grant) = self.evaluate(tx, req, leases)?;
             Ok((mode, grant.map(|g| g.id)))

@@ -117,8 +117,9 @@ fn assert_refused(v: &Value, code: &str) {
 }
 
 /// Mints and opens a lease on tool call `task` for `net:<origin>` (ruling O9): the gate asks,
-/// the user answers `Allow(Once)`, and the gate run again lets the call run.
-fn lease_net(broker: &Broker, task: &str, origin: &str) {
+/// the user answers `Allow(Once)`, and the gate run again lets the call run. Returns the
+/// call's lease token as a JS string literal.
+fn lease_net(broker: &Broker, task: &str, origin: &str) -> String {
     let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
     let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None, false).unwrap()
     else {
@@ -127,10 +128,10 @@ fn lease_net(broker: &Broker, task: &str, origin: &str) {
     broker
         .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    assert_eq!(
-        broker.gate(task, "fetch", &req, None, false).unwrap(),
-        GateVerdict::Allow
-    );
+    match broker.gate(task, "fetch", &req, None, false).unwrap() {
+        GateVerdict::Allow { lease } => json!(lease).to_string(),
+        v => panic!("expected Allow, got {v:?}"),
+    }
 }
 
 /// JS `open(path, call, headers)`: one raw `fetch_open` of `origin + path` (GET, naming tool
@@ -957,14 +958,14 @@ async fn lease_covers_redirects_and_repeats() {
     .await;
     let o = server.origin();
     let broker = granted_broker(&[]);
-    lease_net(&broker, "t1", &o);
+    let k = lease_net(&broker, "t1", &o);
     let v = run(
         host_broker(broker, vec![], vec![]),
         &o,
         &format!(
             r#"{RAW_OPEN}
-               const first = await open("/r", "t1");
-               const second = await open("/land", "t1");
+               const first = await open("/r", {k});
+               const second = await open("/land", {k});
                return {{ first, second, none: await refusal(open("/land")), other: await refusal(open("/land", "t2")) }};"#
         ),
     )
@@ -982,6 +983,33 @@ async fn lease_covers_redirects_and_repeats() {
     }
     let paths: Vec<String> = server.requests().into_iter().map(|r| r.path).collect();
     assert_eq!(paths, vec!["/r", "/r", "/land"]);
+}
+
+/// `fetch_open`'s `call` is the lease token the gate minted: the task id names nothing.
+#[tokio::test]
+async fn fetch_lease_needs_the_token() {
+    let server = ScriptedServer::start(vec![ok_route("/a")]).await;
+    let o = server.origin();
+    let broker = granted_broker(&[]);
+    let k = lease_net(&broker, "t1", &o);
+    let v = run(
+        host_broker(broker, vec![], vec![]),
+        &o,
+        &format!(
+            r#"{RAW_OPEN}
+               return {{ task: await refusal(open("/a", "t1")), token: (await open("/a", {k})).text }};"#
+        ),
+    )
+    .await;
+    assert!(
+        v["task"]
+            .as_str()
+            .unwrap()
+            .starts_with("CapabilityRequired:"),
+        "{v}"
+    );
+    assert_eq!(v["token"], json!("ok"));
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1081,11 +1109,11 @@ async fn lease_does_not_cover_other_origin() {
     .await;
     let a = first.origin();
     let broker = granted_broker(&[]);
-    lease_net(&broker, "t1", &a);
+    let k = lease_net(&broker, "t1", &a);
     let v = run(
         host_broker(broker, vec![], vec![]),
         &a,
-        &format!(r#"{RAW_OPEN} return {{ message: await refusal(open("/start", "t1")) }};"#),
+        &format!(r#"{RAW_OPEN} return {{ message: await refusal(open("/start", {k})) }};"#),
     )
     .await;
     assert_refused(&v, "CapabilityRequired");
@@ -1161,14 +1189,14 @@ async fn placeholder_refusal_under_a_lease() {
     let server = ScriptedServer::start(vec![ok_route("/p")]).await;
     let o = server.origin();
     let broker = granted_broker(&[]);
-    lease_net(&broker, "t1", &o);
+    let k = lease_net(&broker, "t1", &o);
     let v = run(
         host_broker(broker, vec![binding(&[&o], "x-api-key", "")], vec![]),
         &o,
         &format!(
             r#"{RAW_OPEN}
-               const first = await refusal(open("/p", "t1", [["x-other", "pidroid-secret:anthropic"]]));
-               const second = await open("/p", "t1");
+               const first = await refusal(open("/p", {k}, [["x-other", "pidroid-secret:anthropic"]]));
+               const second = await open("/p", {k});
                return {{ first, second: second.text }};"#
         ),
     )

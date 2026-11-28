@@ -7,8 +7,9 @@
 //   so an answer never runs a call by itself.
 // Anything else (an unknown verdict or deny reason) blocks the call: the gate fails closed.
 // `afterTool` tells the broker the call's task has ended, which ends its leases (ruling O9) and cancels approvals it
-// left pending. On `allow`, the gate binds the call's `Context` to its task id (`bindCall`), so its environment names
-// the call in every host call and Rust lets the call's leases cover them.
+// left pending. On `allow`, the gate binds the call's `Context` to the lease token Rust returned with the verdict
+// (`bindCall`), so the call's environment, `pidroid:*` calls and `fetch` name the call by that token in every host call
+// and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
 import { ApprovalSignal, bindCall, declarationOf } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
@@ -24,7 +25,7 @@ const DENY_TEXT: Record<DenyReason, string> = {
 };
 
 type Verdict =
-  | { verdict: "allow" }
+  | { verdict: "allow"; lease: string }
   | { verdict: "deny"; capability: string; reason: DenyReason }
   | { verdict: "ask"; approvalId: string }
   | { verdict: "required"; capability: string }
@@ -50,8 +51,9 @@ export const Approvals = defineExtension({
         });
         switch (v.verdict) {
           case "allow":
-            // The call's host calls name it, so its leases cover them (ruling O9).
-            bindCall(context, taskId);
+            // The call's host calls name it by the token, so its leases cover them (ruling O9).
+            if (typeof v.lease !== "string") return { block: "CapabilityDenied: unknown gate verdict" };
+            bindCall(context, v.lease);
             return undefined;
           case "deny": {
             const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;

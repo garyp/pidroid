@@ -129,7 +129,7 @@ await share({ path: "/files/report.pdf" }, context);        // or { text, title?
 await notify({ title: "Backup done", text: "12 files copied." }, context);
 ```
 
-Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool: the core then counts the approval the user gave that call.
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool, and to `fetch` as `pidroidContext` in its options (`fetch(url, { pidroidContext: context })`): the core then counts the approval the user gave that call.
 
 ### Tool parameter schemas
 

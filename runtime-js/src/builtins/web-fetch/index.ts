@@ -15,13 +15,12 @@
 // (or a short error when the page is too complex to convert in time); a text body decodes only what fits the budget. No
 // page content is parsed in JS.
 //
-// The call names its tool call in `fetch` (`pidroidCall`, ruling O9), so an `Allow once` lease on this call covers the
-// fetch. That lease is for the exact URL (1a Ruling B3): a redirect, even to another path on the same origin, is a new
+// The call names its tool call in `fetch` by its `Context` (`pidroidContext`, ruling O9): the shim looks up the call's
+// lease token, so an `Allow once` lease on this call covers the fetch. That lease is for the exact URL (1a Ruling B3): a redirect, even to another path on the same origin, is a new
 // URL that needs its own grant, and Rust refuses it `CapabilityRequired` (no silent follow, no second card).
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { callOf } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 
 /** `maxBytes` when the call gives none, and the most it may ask for. */
@@ -213,8 +212,9 @@ const webFetch = defineTool({
     const limit = bodyLimit(args.maxBytes);
     let res: Response;
     try {
-      // `pidroidCall`: the egress shim passes it to Rust as `fetch_open`'s `call`, so this call's leases count.
-      const init = { method: "GET", signal: context.abortSignal, pidroidCall: callOf(context) };
+      // `pidroidContext`: the egress shim passes the call's lease token to Rust as `fetch_open`'s `call`, so this
+      // call's leases count.
+      const init = { method: "GET", signal: context.abortSignal, pidroidContext: context };
       res = await fetch(url.href, init as RequestInit);
     } catch (e) {
       if (context.abortSignal?.aborted) throw e;

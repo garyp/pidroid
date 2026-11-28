@@ -92,23 +92,32 @@ declareCapabilities("web_fetch", declareWebFetch);
 declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
 
 /**
- * The tool call each `Context` belongs to (ruling O9). Durable passes the same `Context` to `beforeTool` and to
- * `HarnessOptions.env` for that call's `execute`, so the gate binds the call's task id here and `vfsEnv` reads it: the
- * environment names its call in every host call, and Rust lets that call's leases cover them. Parallel calls have
- * their own contexts; nothing global is shared. A re-run that skips `beforeTool` has no binding, so its host calls get
- * no lease and fail closed.
+ * The tool call each `Context` belongs to (ruling O9), named by the lease token Rust's broker minted when the gate let
+ * the call run. Durable passes the same `Context` to `beforeTool` and to `HarnessOptions.env` for that call's
+ * `execute` (pi-durable 1.6.1 `dist/harness/types.d.ts`, `ToolExecutionApi`), so the gate binds the token here and
+ * `vfsEnv`, the `pidroid:*` modules and the global `fetch` (through `pidroidContext`) read it: every host call of the
+ * call names it, and Rust lets that call's leases cover them. A task id names nothing in Rust, so code that knows only
+ * the task id gets no lease. Parallel calls have their own contexts; nothing global is shared. A re-run that skips
+ * `beforeTool` has no binding, so its host calls get no lease and fail closed.
  */
 const calls = new WeakMap<Context, string>();
 
-/** Binds `context` to tool call `taskId`; the gate calls it when it lets the call run. */
-export function bindCall(context: Context, taskId: string): void {
-  calls.set(context, taskId);
+/** Binds `context` to the tool call lease token `lease`; the gate calls it when it lets the call run. */
+export function bindCall(context: Context, lease: string): void {
+  calls.set(context, lease);
 }
 
-/** The tool call `context` is bound to, if any. */
+/** The lease token of the tool call `context` is bound to, if any. */
 export function callOf(context: Context): string | undefined {
   return calls.get(context);
 }
+
+// The fetch shim (core/pidroid-core/src/shims/globals.js) names a fetch's call by its `init.pidroidContext`, through
+// this lookup. The setter is callable once and then deleted, and this module runs while the bundle loads, before any
+// extension: no later code can replace the lookup.
+const setCallLookup = (globalThis as { __pidroidSetCallLookup?: (lookup: (context: object) => string | undefined) => void })
+  .__pidroidSetCallLookup;
+if (typeof setCallLookup === "function") setCallLookup(context => callOf(context as Context));
 
 let harness: Harness | undefined;
 

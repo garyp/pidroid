@@ -5,10 +5,12 @@ import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-"));
 async function load(entry) {
   const out = path.join(dir, path.basename(entry, ".ts") + ".mjs");
+  installFakeHost();
   await build({ entryPoints: [entry], outfile: out, format: "esm", bundle: true, platform: "neutral", mainFields: ["module", "main"], conditions: ["import", "default"] });
   return import(pathToFileURL(out).href);
 }
@@ -18,7 +20,7 @@ const { assertions: a } = await load("src/conformance.ts");
 /** A fake host recording calls; `fail` names host functions that reject. */
 function fakeHost(fail = new Set()) {
   const calls = [];
-  globalThis.__host = new Proxy({}, {
+  useHost(new Proxy({}, {
     get: (_t, name) => async (json, bufs) => {
       calls.push([name, JSON.parse(json), bufs]);
       await new Promise(r => setTimeout(r, 1));
@@ -27,7 +29,7 @@ function fakeHost(fail = new Set()) {
       if (name === "sql_get") return ['{"row":{"n":{"$bigint":"1152921504606846976"},"b":{"$buf":0}}}', [new Uint8Array([0, 255])]];
       return ["{}", []];
     },
-  });
+  }));
   return calls;
 }
 

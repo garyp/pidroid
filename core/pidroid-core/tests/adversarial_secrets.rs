@@ -42,7 +42,9 @@ const HOSTILE: &str = r#"
     else if (v instanceof Uint8Array) bufs.push(latin1(v));
     else if (v !== null && v !== undefined) strings.add(String(v));
   };
-  const host = globalThis.__host;
+  // The raw host table: `debug_eval` binds it in the probe's module (it is never a global
+  // after boot), so every host function is called below with hostile input.
+  const host = __host;
 
   // Deep-walk globalThis: every property name, every primitive value.
   const seen = new Set();
@@ -63,7 +65,6 @@ const HOSTILE: &str = r#"
         v = d && ("value" in d ? d.value : d.get ? d.get.call(o) : undefined);
       } catch (e) { note(e && e.message); continue; }
       if (v !== null && (typeof v === "object" || typeof v === "function")) {
-        if (o === globalThis && k === "__host") continue; // called below, never blindly
         stack.push(v);
       } else note(v);
     }

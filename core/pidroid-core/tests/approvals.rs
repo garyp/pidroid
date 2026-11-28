@@ -163,6 +163,24 @@ async fn ask_parks_then_allow_once_runs() {
     assert_eq!(std::fs::read_to_string(notes(dir.path())).unwrap(), "hi");
 }
 
+/// The bundle took the raw host functions off `globalThis` as it loaded (and start checked
+/// it), so a module loaded after boot, as an extension is, cannot reach them.
+#[tokio::test]
+async fn raw_host_is_gone_after_boot() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let out = agent
+        .debug_eval(
+            r#"return [typeof globalThis.__host, "__host" in globalThis,
+                       typeof globalThis.__pidroidSetCallLookup];"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out, r#"["undefined",false,"undefined"]"#);
+    within("close", agent.close()).await.unwrap();
+}
+
 /// Two `write` calls in one round park on two cards. Allowing one runs that call only: the
 /// other call's host calls never ride its lease (ruling O9).
 #[tokio::test]

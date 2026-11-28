@@ -388,11 +388,9 @@ async fn reask_mints_new_approval_id() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        gate(&agent, "t1", req.clone()).await,
-        json!({"verdict": "allow"})
-    );
-    let shared = json!({"call": "t1", "op": "share", "args": {"text": "hi"}});
+    let allowed = gate(&agent, "t1", req.clone()).await;
+    assert_eq!(allowed["verdict"], "allow", "{allowed}");
+    let shared = json!({"call": allowed["lease"], "op": "share", "args": {"text": "hi"}});
     device_call(&agent, shared.clone()).await.unwrap();
     end_task(&agent, "t1").await;
     let err = device_call(&agent, shared).await.unwrap_err();

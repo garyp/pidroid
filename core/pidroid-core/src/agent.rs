@@ -88,6 +88,20 @@ pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 pub const HARNESS_DB: &str = "harness.db";
 
 const MODULE: &str = "agent";
+/// Loaded after the bundle: whether the bundle took the raw host functions off `globalThis`
+/// (`runtime-js/src/host.ts` captures and deletes `__host` as it loads). Nothing loaded later,
+/// extensions included, can then reach them except through the bundle's own modules.
+const HOST_CHECK: (&str, &str) = (
+    "pidroid-host-check",
+    "export function gone() { return !(\"__host\" in globalThis); }",
+);
+/// Test-hooks builds only: loaded before the bundle, it keeps the raw host table in a module
+/// binding that [`Agent::debug_eval`] probes import as `__host`. Never a global after boot.
+#[cfg(feature = "test-hooks")]
+const DEBUG_HOST: (&str, &str) = (
+    "pidroid-debug-host",
+    "export const host = globalThis.__host;",
+);
 /// Longest wait for a discarded runtime's thread (and with it its host functions) to exit.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default [`AgentConfig::close_timeout`].
@@ -1080,7 +1094,9 @@ impl Agent {
     }
 
     /// Test-only: runs `body` as the body of an `async function` in a fresh module (loaded
-    /// [`Trust::Untrusted`]) on the live runtime and returns its boundary-encoded result.
+    /// [`Trust::Untrusted`]) on the live runtime and returns its boundary-encoded result. The
+    /// module binds the raw host table as `__host` (a module binding, never a global: the
+    /// bundle deleted `globalThis.__host`), for probes of the host functions themselves.
     #[cfg(feature = "test-hooks")]
     pub async fn debug_eval(&self, body: &str) -> Result<String, AgentError> {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1089,7 +1105,10 @@ impl Agent {
             "pidroid-debug-eval-{}",
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let source = format!("export async function run() {{\n{body}\n}}\n");
+        let source = format!(
+            "import {{ host as __host }} from \"{}\";\nexport async function run() {{\n{body}\n}}\n",
+            DEBUG_HOST.0
+        );
         self.with_runtime(|rt| async move {
             rt.load_module(&name, source, Trust::Untrusted).await?;
             json_result(rt.call(&name, "run", "[]".into()).await?)
@@ -1138,11 +1157,25 @@ impl Agent {
     }
 
     /// Test-only: loads ES module `source` as `name` ([`Trust::Untrusted`]) on the live runtime.
+    /// `globalThis.__host` is there while it loads (and gone again after), so a second copy of
+    /// the bundle's modules (the conformance bundle) captures the host table as the bundle does.
     #[cfg(feature = "test-hooks")]
     pub async fn debug_load_module(&self, name: &str, source: &str) -> Result<(), AgentError> {
         let source = source.to_string();
-        self.with_runtime(|rt| async move { rt.load_module(name, source, Trust::Untrusted).await })
-            .await
+        self.with_runtime(|rt| async move {
+            let show = format!(
+                "import {{ host }} from \"{}\";\nglobalThis.__host = host;\n",
+                DEBUG_HOST.0
+            );
+            rt.load_module(&format!("{name}-host-shown"), show, Trust::Untrusted)
+                .await?;
+            let loaded = rt.load_module(name, source, Trust::Untrusted).await;
+            let hide = "delete globalThis.__host;\n".to_string();
+            rt.load_module(&format!("{name}-host-hidden"), hide, Trust::Untrusted)
+                .await?;
+            loaded
+        })
+        .await
     }
 
     /// Test-only: calls export `export` of module `module` with the boundary-encoded argument
@@ -1467,6 +1500,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     };
     let rt = parts.rt.clone();
     let booted = tokio::time::timeout(BOOT_TIMEOUT, async move {
+        #[cfg(feature = "test-hooks")]
+        rt.load_module(DEBUG_HOST.0, DEBUG_HOST.1.into(), Trust::Bundled)
+            .await?;
         match source {
             Some(source) => {
                 rt.load_module(MODULE, source.to_string(), Trust::Bundled)
@@ -1478,6 +1514,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             }
         }
         boot_phase("load");
+        rt.load_module(HOST_CHECK.0, HOST_CHECK.1.into(), Trust::Bundled)
+            .await?;
+        if rt.call(HOST_CHECK.0, "gone", "[]".into()).await?.json != "true" {
+            return Err(RuntimeError::Js(
+                "the agent bundle left the raw host functions on globalThis".into(),
+            )
+            .into());
+        }
         let placeholder = provider.binding()?.placeholder();
         let mut cfg = json!({
             "dbName": HARNESS_DB,

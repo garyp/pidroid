@@ -115,16 +115,28 @@ fn defaults_apply_without_grants() {
     assert_eq!(b.check(&net_origin("https://a.example"), None), Mode::Ask);
 }
 
+/// The lease token of an `Allow` verdict.
+fn allowed(v: GateVerdict) -> String {
+    match v {
+        GateVerdict::Allow { lease } => lease,
+        v => panic!("expected Allow, got {v:?}"),
+    }
+}
+
 /// Answers `Allow(Once)` on `task`'s approval for `req`, then opens the lease with a second
-/// gate for `task`: the tool call runs.
-fn lease(b: &Broker, task: &str, req: &CapabilityRequest) -> ApprovalId {
+/// gate for `task`: the tool call runs. Returns the approval and the call's lease token.
+fn lease_with_id(b: &Broker, task: &str, req: &CapabilityRequest) -> (ApprovalId, String) {
     let id = approve(b, task, req, ApprovalAnswer::Allow(GrantScope::Once));
-    assert_eq!(
+    let token = allowed(
         b.gate(task, "write", std::slice::from_ref(req), None, false)
             .unwrap(),
-        GateVerdict::Allow
     );
-    id
+    (id, token)
+}
+
+/// [`lease_with_id`]'s lease token.
+fn lease(b: &Broker, task: &str, req: &CapabilityRequest) -> String {
+    lease_with_id(b, task, req).1
 }
 
 fn required(r: Result<Authorized, CapabilityError>) -> bool {
@@ -136,22 +148,61 @@ fn lease_covers_every_host_call_of_its_tool_call() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    lease(b, "t1", &req);
+    let k = lease(b, "t1", &req);
     for _ in 0..3 {
         assert!(b
-            .authorize(&req, None, Some("t1"))
+            .authorize(&req, None, Some(&k))
             .unwrap()
             .grant_id
             .is_some());
     }
-    assert_eq!(b.check(&req, Some("t1")), Mode::Allow);
+    assert_eq!(b.check(&req, Some(&k)), Mode::Allow);
     assert_eq!(b.check(&req, None), Mode::Ask);
     // No wider than the card it was answered on.
     assert!(required(b.authorize(
         &files_write("/files/b.md"),
         None,
-        Some("t1")
+        Some(&k)
     )));
+}
+
+/// The lease token is 128 random bits (32 hex digits), minted by Rust: the task id it stands
+/// for names nothing, so code that knows only the task id gets no lease.
+#[test]
+fn lease_token_is_unguessable_and_task_ids_match_nothing() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    let k = lease(b, "t1", &req);
+    assert_eq!(k.len(), 32, "{k}");
+    assert!(
+        k.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "{k}"
+    );
+    assert_eq!(b.lease_task(&k).as_deref(), Some("t1"));
+    b.authorize(&req, None, Some(&k)).unwrap();
+    assert!(required(b.authorize(&req, None, Some("t1"))));
+    assert_eq!(b.check(&req, Some("t1")), Mode::Ask);
+    // A later gate of the same call returns the same token; another call gets its own.
+    let again = allowed(
+        b.gate("t1", "write", std::slice::from_ref(&req), None, false)
+            .unwrap(),
+    );
+    assert_eq!(again, k);
+    let other = lease(b, "t2", &files_write("/files/b.md"));
+    assert_ne!(other, k);
+}
+
+#[test]
+fn lease_token_ends_with_task() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    let k = lease(b, "t1", &req);
+    b.cancel_task("t1").unwrap();
+    assert!(required(b.authorize(&req, None, Some(&k))));
+    assert_eq!(b.lease_task(&k), None);
 }
 
 /// Replaces `once_grant_consumed_by_exactly_one_racer` (Review Focus 2).
@@ -159,21 +210,22 @@ fn lease_covers_every_host_call_of_its_tool_call() {
 fn lease_serves_only_its_tool_call() {
     let f = fixture();
     let req = files_write("/files/race.md");
-    lease(&f.broker, "t1", &req);
+    let k = lease(&f.broker, "t1", &req);
+    let k2 = lease(&f.broker, "t2", &files_write("/files/other.md"));
     let barrier = Arc::new(Barrier::new(8));
     let handles: Vec<_> = (0..8)
         .map(|_| {
-            let (b, req, barrier) = (f.broker.clone(), req.clone(), barrier.clone());
+            let (b, req, barrier, k) = (f.broker.clone(), req.clone(), barrier.clone(), k.clone());
             std::thread::spawn(move || {
                 barrier.wait();
-                b.authorize(&req, None, Some("t1")).is_ok()
+                b.authorize(&req, None, Some(&k)).is_ok()
             })
         })
         .collect();
     for h in handles {
         assert!(h.join().unwrap());
     }
-    assert!(required(f.broker.authorize(&req, None, Some("t2"))));
+    assert!(required(f.broker.authorize(&req, None, Some(&k2))));
     assert!(required(f.broker.authorize(&req, None, None)));
 }
 
@@ -192,10 +244,10 @@ fn lease_ends_with_its_tool_call() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    let first = lease(b, "t1", &req);
-    b.authorize(&req, None, Some("t1")).unwrap();
+    let (first, k) = lease_with_id(b, "t1", &req);
+    b.authorize(&req, None, Some(&k)).unwrap();
     b.cancel_task("t1").unwrap();
-    assert!(required(b.authorize(&req, None, Some("t1"))));
+    assert!(required(b.authorize(&req, None, Some(&k))));
     let GateVerdict::Ask { approval_id } = b
         .gate("t1", "write", std::slice::from_ref(&req), None, false)
         .unwrap()
@@ -213,21 +265,19 @@ fn lease_expires_after_ten_minutes() {
     approve(b, "t1", &req, ApprovalAnswer::Allow(GrantScope::Once));
     // The ten minutes start when the gate lets the call run, not at the answer.
     f.clock.advance_ms(5 * MIN);
-    assert_eq!(
+    let k = allowed(
         b.gate("t1", "write", std::slice::from_ref(&req), None, false)
             .unwrap(),
-        GateVerdict::Allow
     );
     f.clock.advance_ms(10 * MIN - 1_000);
-    b.authorize(&req, None, Some("t1")).unwrap();
+    b.authorize(&req, None, Some(&k)).unwrap();
     // A later gate for the same call does not extend it.
-    assert_eq!(
+    allowed(
         b.gate("t1", "write", std::slice::from_ref(&req), None, false)
             .unwrap(),
-        GateVerdict::Allow
     );
     f.clock.advance_ms(2_000);
-    assert!(required(b.authorize(&req, None, Some("t1"))));
+    assert!(required(b.authorize(&req, None, Some(&k))));
 }
 
 #[test]
@@ -235,7 +285,7 @@ fn capability_wide_deny_beats_lease() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    lease(b, "t1", &req);
+    let k = lease(b, "t1", &req);
     b.admin()
         .set(GrantSpec {
             capability: req.capability().clone(),
@@ -245,7 +295,7 @@ fn capability_wide_deny_beats_lease() {
         })
         .unwrap();
     assert!(matches!(
-        b.authorize(&req, None, Some("t1")),
+        b.authorize(&req, None, Some(&k)),
         Err(CapabilityError::Denied(_))
     ));
 }
@@ -277,13 +327,13 @@ fn lease_covers_redirect_hops() {
     let f = fixture();
     let b = &f.broker;
     let origin = "https://a.example";
-    lease(b, "t1", &net_origin(origin));
+    let k = lease(b, "t1", &net_origin(origin));
     let first = net_url(origin, "https://a.example/start");
-    let auth = b.authorize(&first, None, Some("t1")).unwrap();
+    let auth = b.authorize(&first, None, Some(&k)).unwrap();
     let hop = net_url(origin, "https://a.example/next");
     assert!(b.covered_by(&auth, &hop));
     assert!(!b.covered_by(&auth, &net_url("https://b.example", "https://b.example/x")));
-    b.authorize(&hop, None, Some("t1")).unwrap();
+    b.authorize(&hop, None, Some(&k)).unwrap();
     assert!(required(b.authorize(&hop, None, None)));
 }
 
@@ -476,7 +526,7 @@ fn lasting_allow_used_before_once() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    lease(b, "t1", &req);
+    let k = lease(b, "t1", &req);
     let lasting = b
         .admin()
         .set(GrantSpec {
@@ -486,7 +536,7 @@ fn lasting_allow_used_before_once() {
             scope: GrantScope::Always,
         })
         .unwrap();
-    let auth = b.authorize(&req, None, Some("t1")).unwrap();
+    let auth = b.authorize(&req, None, Some(&k)).unwrap();
     assert_eq!(auth.grant_id, Some(lasting));
 }
 
@@ -511,11 +561,8 @@ fn gate_idempotent_and_attempts() {
     assert_eq!(b.pending().unwrap().len(), 1);
     b.answer(&id1, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    assert_eq!(
-        b.gate("t1", "write", reqs, None, false).unwrap(),
-        GateVerdict::Allow
-    );
-    b.authorize(&req, None, Some("t1")).unwrap();
+    let k = allowed(b.gate("t1", "write", reqs, None, false).unwrap());
+    b.authorize(&req, None, Some(&k)).unwrap();
     b.cancel_task("t1").unwrap();
     let GateVerdict::Ask { approval_id: id2 } = b.gate("t1", "write", reqs, None, false).unwrap()
     else {

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "user-instructions-")), "ui.mjs");
 await build({
@@ -18,18 +19,19 @@ await build({
   mainFields: ["module", "main"],
   logLevel: "silent",
 });
+installFakeHost();
 const { UserInstructions, LEAD, cutUtf8, instructionsSection } = await import(pathToFileURL(bundled).href);
 
 /** Installs a `user_instructions_get` host function answering with `reply` (a value, or a thrown error). */
 function host(reply) {
   const calls = [];
-  globalThis.__host = {
+  useHost({
     user_instructions_get: async json => {
       calls.push(JSON.parse(json));
       if (reply instanceof Error) throw reply;
       return [JSON.stringify(reply), []];
     },
-  };
+  });
   return calls;
 }
 
