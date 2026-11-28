@@ -226,6 +226,29 @@ Future<void> openNewConversation(WidgetTester tester) async {
   );
 }
 
+/// Long-presses [target] until [shows] shows (at most 3 presses, 3 s apart; each retry is
+/// logged with what was on screen).
+Future<void> longPressFor(
+  WidgetTester tester,
+  Finder target,
+  Finder shows,
+) async {
+  for (var i = 1; ; i++) {
+    await tester.longPress(target.first);
+    try {
+      await waitFor(tester, shows, timeout: const Duration(seconds: 3));
+      return;
+    } on TimeoutException {
+      final texts = [
+        for (final e in find.byType(Text).evaluate())
+          (e.widget as Text).data ?? '',
+      ].where((t) => t.isNotEmpty).take(30).join(' | ');
+      _log('INFO long press $i on $target showed no $shows; showing: $texts');
+      if (i == 3) rethrow;
+    }
+  }
+}
+
 /// The composer's lifted state (text and staged files).
 ComposerState composerOf(WidgetTester tester) =>
     tester.widget<Composer>(find.byType(Composer)).state;
@@ -813,8 +836,7 @@ void journeys() {
     await tap(tester, find.byType(BackButton));
     final grep = listRow('pidroid-grep please');
     await waitFor(tester, grep, timeout: const Duration(seconds: 5));
-    await tester.longPress(grep.first);
-    await tester.pump(const Duration(milliseconds: 500));
+    await longPressFor(tester, grep, find.text('Rename'));
     await tap(tester, find.text('Rename'));
     final field = find.descendant(
       of: find.byType(AlertDialog),
@@ -832,8 +854,7 @@ void journeys() {
       'the rename dialog closed',
     );
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.longPress(garden.first);
-    await tester.pump(const Duration(milliseconds: 500));
+    await longPressFor(tester, garden, find.text('Pin'));
     await tap(tester, find.text('Pin'));
     await waitFor(
       tester,

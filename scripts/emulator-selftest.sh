@@ -29,8 +29,9 @@
 # `terminate`, `shade` (opens the notification shade), `tap <label>` and `expect <label>` (the
 # accessibility node whose label, value or hint is <label> (any case), or starts with it for
 # `~<label>`, or has role <role> for `#<role>`, within 20 s; the last such node, which draws on
-# top), `tap? <label>` (the same, but nothing happens when none shows within 6 s), `type <text>`, `upload <file>` (a repository file into the gallery),
-# `open <url>` and `sleep <s>`.
+# top), `tap? <label>` (the same, but nothing happens when none shows within 6 s),
+# `type <text>`, `upload <file>` (a repository file into the gallery), `open <url>` and
+# `sleep <s>`.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
@@ -189,7 +190,7 @@ drive() {
     cmd="$(echo "$cmd" | sed 's/^ *//; s/ *$//')"
     arg="${cmd#* }"
     [ "$arg" = "$cmd" ] && arg=""
-    echo "drive $n: $cmd" >&2
+    echo "$(date +%T) drive $n: $cmd" >&2
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
       back) "$RC" android press-button "$EMU" back >/dev/null ;;
@@ -313,7 +314,7 @@ while :; do
         const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
         process.exit(j.releasedAt ? 0 : 1);'; then
       FOLLOWS=$((FOLLOWS + 1))
-      echo "the log stream ended; following again ($FOLLOWS)" >&2
+      echo "$(date +%T) the log stream ended; following again ($FOLLOWS)" >&2
       "$RC" android logs "$EMU" -f --json >>"$RAW" 2>&1 &
       LOGS_PID=$!
       continue
@@ -349,6 +350,8 @@ if [ -z "$DONE" ]; then
   if [ -n "$STREAM_ENDED" ]; then
     echo "FAILED: the log stream ended without SELFTEST DONE; its last lines:" >&2
     tail -n 20 "$RAW" >&2
+    echo "the app's last log lines:" >&2
+    grep -E 'Pidroid|pidroid|flutter|AndroidRuntime|FATAL|lowmemory|ActivityManager: (Kill|Process)' "$RAW" | tail -n 40 >&2 || true
   else
     echo "FAILED: no SELFTEST DONE within $TIMEOUT_S s of the launch" >&2
   fi
