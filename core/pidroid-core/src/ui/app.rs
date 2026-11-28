@@ -21,7 +21,7 @@ use crate::surfaces::read_home;
 use crate::ui::api::types::{
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
-    UiSurface, UiSurfaceInput, UiToolView,
+    UiRendererMessage, UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
@@ -457,6 +457,68 @@ impl App {
         self.submit_with(text, &id, &attachments).await
     }
 
+    /// Sends a surface's renderer message to the agent as a turn (plan 1d Task 16: upstream's
+    /// renderer→agent path; the runtime frames it as data) and waits until it is answered or
+    /// parks. Checked here: `message_json` is at most [`MAX_UI_MESSAGE`] bytes of a JSON object
+    /// with `"version": "1.0"` and exactly one of `action` (its `name` a string of at most
+    /// [`MAX_ACTION_NAME`] bytes, its `context` an object) and `error` (an object); the surface
+    /// key is a surface id or `tool:` and a call id ([`check_surface_key`]); anything else is
+    /// [`AppError::Invalid`]. The turn goes to the given conversation, else the one shown, else
+    /// root, under request id `"act_"` and 16 random hex digits.
+    ///
+    /// [`SubmitOutcome::Dropped`] (no turn): an error from a tool view, or from a surface of
+    /// another conversation than the one shown (only inline surfaces of the conversation shown
+    /// report errors; the UI logs Home's in debug builds); the same message as the last one
+    /// again within [`UI_REPEAT_MS`] (a double tap); and what the runtime drops (see
+    /// [`crate::agent::Agent::submit_ui_message`]).
+    pub async fn submit_ui_message(&self, m: UiRendererMessage) -> Result<SubmitOutcome, AppError> {
+        check_surface_key(&m.surface_key)?;
+        if let Some(c) = &m.conversation_id {
+            check_conversation_id(c)?;
+        }
+        let message = check_ui_message(&m.message_json)?;
+        let target = self.submit_target();
+        let conversation = m.conversation_id.clone().or(target.clone());
+        if message.get("error").is_some()
+            && (m.surface_key.starts_with(TOOL_KEY_PREFIX)
+                || (target.is_some() && conversation != target))
+        {
+            if cfg!(debug_assertions) {
+                log::debug!(target: LOG, "surface {} error not sent: {}", m.surface_key, m.message_json);
+            }
+            return Ok(SubmitOutcome::Dropped);
+        }
+        if self.repeated(&m.surface_key, conversation.as_deref(), &message) {
+            return Ok(SubmitOutcome::Dropped);
+        }
+        let id = prefixed_id("act_")?;
+        let slot = self.agent.read().await;
+        self.running(&slot)?
+            .submit_ui_message(conversation.as_deref(), &m.surface_key, &message, &id)
+            .await
+            .map_err(not_found)
+    }
+
+    /// Whether `message` from `surface_key` in `conversation` repeats the last one passed on
+    /// (its `action.timestamp` aside) within [`UI_REPEAT_MS`]; records it otherwise.
+    fn repeated(&self, surface_key: &str, conversation: Option<&str>, message: &serde_json::Value) -> bool {
+        let mut body = message.clone();
+        if let Some(action) = body.get_mut("action").and_then(|a| a.as_object_mut()) {
+            action.remove("timestamp");
+        }
+        let sig = format!("{conversation:?}\n{surface_key}\n{body}");
+        let now = self.cfg.agent.clock.now_ms();
+        let mut last = self.ui_last.lock().unwrap_or_else(|e| e.into_inner());
+        if last
+            .as_ref()
+            .is_some_and(|(s, at)| *s == sig && now.saturating_sub(*at) < UI_REPEAT_MS)
+        {
+            return true;
+        }
+        *last = Some((sig, now));
+        false
+    }
+
     /// Retries conversation `conversation_id`'s failed run (its `pi.live.runFailure`) with a
     /// Durable `continue` under a fresh request id; the inputs queued behind the failed run join
     /// it. Waits until it is answered or parks. `Invalid`: a malformed or unlisted conversation, a
@@ -573,12 +635,75 @@ fn js_message(m: &str) -> &str {
 
 /// A fresh request id: `"ui_"` and 16 random hex digits.
 fn request_id() -> Result<String, AppError> {
+    prefixed_id("ui_")
+}
+
+/// `prefix` and 16 random hex digits.
+fn prefixed_id(prefix: &str) -> Result<String, AppError> {
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).map_err(|e| AppError::Invalid(format!("random: {e}")))?;
-    Ok(b.iter().fold(String::from("ui_"), |mut s, b| {
+    Ok(b.iter().fold(String::from(prefix), |mut s, b| {
         s.push_str(&format!("{b:02x}"));
         s
     }))
+}
+
+/// The largest renderer message [`App::submit_ui_message`] takes, in bytes.
+pub const MAX_UI_MESSAGE: usize = 16 * 1024;
+/// The longest action name, in bytes.
+pub const MAX_ACTION_NAME: usize = 128;
+/// The longest call id of a tool view's surface key, in bytes.
+pub const MAX_CALL_ID: usize = 256;
+/// How soon the same surface message again counts as a repeat, in ms.
+pub const UI_REPEAT_MS: u64 = 2_000;
+/// A tool view's surface key: this and the call id.
+const TOOL_KEY_PREFIX: &str = "tool:";
+
+/// A surface id (`^[A-Za-z0-9_-]{1,64}$`), or `tool:` and a call id of 1 to [`MAX_CALL_ID`]
+/// bytes without control characters (P6); else [`AppError::Invalid`].
+fn check_surface_key(key: &str) -> Result<(), AppError> {
+    match key.strip_prefix(TOOL_KEY_PREFIX) {
+        Some(call) if (1..=MAX_CALL_ID).contains(&call.len()) && !call.chars().any(char::is_control) => Ok(()),
+        Some(_) => Err(AppError::Invalid(format!(
+            "a tool view's surface key is tool: and a call id of 1 to {MAX_CALL_ID} bytes"
+        ))),
+        None => crate::surfaces::check_key("surface key", key).map_err(AppError::from),
+    }
+}
+
+/// `json` as a renderer message [`App::submit_ui_message`] passes on (see there), else
+/// [`AppError::Invalid`].
+fn check_ui_message(json: &str) -> Result<serde_json::Value, AppError> {
+    let invalid = |m: &str| Err(AppError::Invalid(format!("a surface message {m}")));
+    if json.len() > MAX_UI_MESSAGE {
+        return invalid(&format!("is at most {MAX_UI_MESSAGE} bytes"));
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
+        return invalid("is JSON");
+    };
+    let Some(o) = v.as_object() else {
+        return invalid("is a JSON object");
+    };
+    if o.get("version").and_then(|v| v.as_str()) != Some("1.0") {
+        return invalid("has version 1.0");
+    }
+    match (o.len(), o.get("action"), o.get("error")) {
+        (2, Some(a), None) => {
+            let name_ok = a
+                .get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.len() <= MAX_ACTION_NAME);
+            if !name_ok {
+                return invalid(&format!("action has a name of at most {MAX_ACTION_NAME} bytes"));
+            }
+            if !a.get("context").is_some_and(|c| c.is_object()) {
+                return invalid("action has an object context");
+            }
+        }
+        (2, None, Some(e)) if e.is_object() => {}
+        _ => return invalid("is one action or one error"),
+    }
+    Ok(v)
 }
 
 fn to_i64(n: u64) -> i64 {

@@ -140,6 +140,11 @@ class _InlineSurfaceState extends State<InlineSurface>
     super.build(context);
     return SurfaceView(
       messages: messagesFor(widget.messages, widget.surfaceId),
+      surfaceKey: widget.surfaceId,
+      conversationId: widget.conversationId.isEmpty
+          ? null
+          : widget.conversationId,
+      forwardErrors: true,
       footer: (model) => Align(
         alignment: AlignmentDirectional.centerStart,
         child: TextButton.icon(

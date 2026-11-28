@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `attached`, `new`, `pump`, `run`, `spawn_on`, `spawn_pump`, `status_of`, `to_i64`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Attached`, `CoreAsyncRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `spawn`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `spawn`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `attach`, `set_init_failure`
 
 /// The status now.
@@ -68,6 +68,14 @@ Future<UiSubmit> submit({
   required List<String> attachments,
 }) =>
     RustLib.instance.api.crateUiApiSubmit(text: text, attachments: attachments);
+
+/// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
+/// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits
+/// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a
+/// message over 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes or
+/// a bad surface key.
+Future<UiSubmit> submitUiMessage({required UiRendererMessage m}) =>
+    RustLib.instance.api.crateUiApiSubmitUiMessage(m: m);
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
 /// directory, F3) into `/inbox/<kind>/…` under `name` sanitized; `kind` is `attachments` (the
@@ -239,4 +247,7 @@ enum UiSubmit {
 
   /// The turn waits on an approval or a later wake.
   parked,
+
+  /// A surface's message became no turn ([`submit_ui_message`]).
+  dropped,
 }

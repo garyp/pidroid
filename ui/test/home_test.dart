@@ -184,7 +184,8 @@ void main() {
     );
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, isEmpty);
+    // Only an action for the agent (data it wrote, Task 16), never an approval answer.
+    expect(gateway.calls, ['sendUiMessage(fake_approval)']);
   });
 
   testWidgets('material_strings_follow_device_locale', (tester) async {

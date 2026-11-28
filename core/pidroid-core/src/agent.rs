@@ -309,6 +309,8 @@ pub enum SubmitOutcome {
     /// The turn is parked: nothing can run until a signal arrives (an approval answer) or a
     /// sleep more than 2 minutes away comes due. Answer it, then [`Agent::resume`].
     Parked,
+    /// A surface's message became no turn ([`Agent::submit_ui_message`]).
+    Dropped,
 }
 
 /// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
@@ -872,6 +874,34 @@ impl Agent {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),
             _ => Err(AgentError::BadResult(format!("submit: {v}"))),
+        }
+    }
+
+    /// Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`,
+    /// checked by [`crate::app::App::submit_ui_message`]) from surface `surface_key` to
+    /// conversation `conversation` (default: root) as a turn, upstream's renderer→agent path
+    /// framed as data (plan 1d Task 16), and waits like [`Agent::submit`].
+    /// [`SubmitOutcome::Dropped`]: the runtime made no turn of it (a message upstream's
+    /// processor refuses or answers itself, or an error past the error-turn cap).
+    pub async fn submit_ui_message(
+        &self,
+        conversation: Option<&str>,
+        surface_key: &str,
+        message: &Value,
+        request_id: &str,
+    ) -> Result<SubmitOutcome, AgentError> {
+        check_conversation_id(conversation)?;
+        let v = self
+            .call(
+                "submitUiMessage",
+                json!([conversation, surface_key, message, request_id]),
+            )
+            .await?;
+        match v["status"].as_str() {
+            Some("answered") => Ok(SubmitOutcome::Answered),
+            Some("parked") => Ok(SubmitOutcome::Parked),
+            Some("dropped") => Ok(SubmitOutcome::Dropped),
+            _ => Err(AgentError::BadResult(format!("submitUiMessage: {v}"))),
         }
     }
 

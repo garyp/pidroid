@@ -164,7 +164,13 @@ class _ConversationPageState extends State<ConversationPage> {
       key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ToolRow(row: row, views: _views),
+        ToolRow(
+          row: row,
+          views: _views,
+          conversationId: conv.conversationId.isEmpty
+              ? null
+              : conv.conversationId,
+        ),
         if (approval != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),

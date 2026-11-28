@@ -388,7 +388,7 @@ fn ms(now_ms: u64) -> i64 {
 }
 
 /// `^[A-Za-z0-9_-]{1,64}$`, else [`SurfaceError::Invalid`] naming `what`.
-fn check_key(what: &str, key: &str) -> Result<(), SurfaceError> {
+pub(crate) fn check_key(what: &str, key: &str) -> Result<(), SurfaceError> {
     let ok = (1..=MAX_KEY_LEN).contains(&key.len())
         && key
             .bytes()

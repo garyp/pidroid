@@ -11,7 +11,7 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing in the whole Harness can run until a signal arrives (`resume`). Whether one
 // submission's turn is parked is read from its own conversation's `pi.live` instead (`isParked`, F11).
-import { AssistantEntry, ConversationBusy, Harness, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -33,7 +33,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { A2ui } from "./builtins/a2ui/index.ts";
+import { A2ui, errorTurnAllowed, uiTurn } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
@@ -61,7 +61,7 @@ import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { bindHarness } from "./approvals.ts";
-import { entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
+import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
 /**
@@ -89,6 +89,8 @@ export type BootConfig = {
   conversationId?: string;
 };
 export type SubmitOutcome = { status: "answered" } | { status: "parked" };
+/** A renderer message that is no turn ([`submitUiMessage`]). */
+export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
@@ -408,6 +410,67 @@ export async function submit(
   return outcomeOf(conversation, submission);
 }
 
+/** The entry kinds of user-side inputs: the user's own, and a surface's action and error turns. */
+const USER_SIDE = new Set<string>([UserEntry.kind, USER_INPUT_KIND, UI_ACTION_KIND, UI_ERROR_KIND]);
+/** How many of a conversation's newest entries the error-turn check reads. */
+const ERROR_CHECK_ENTRIES = 50;
+
+/**
+ * The entry kinds of `conversation`'s newest user-side inputs, oldest first: the last `MAX_ERROR_TURNS`-or-so placed
+ * ones, then those still queued in `pi.inbox` (a surface's errors arrive while the run that drew it goes on).
+ */
+async function userSideKinds(conversation: Conversation): Promise<string[]> {
+  const { harness } = booted();
+  const page = await conversation.entries({ order: "descending" }, ERROR_CHECK_ENTRIES, undefined, BACKGROUND_CONTEXT);
+  const placed = page.items.filter(e => USER_SIDE.has(e.kind)).map(e => e.kind).reverse();
+  const inbox = await harness.snapshot(InboxDoc, conversation.id, BACKGROUND_CONTEXT);
+  const queued = (inbox?.items ?? []).flatMap(it => (it.mode === "write" ? [] : [it.entry?.kind ?? UserEntry.kind]));
+  return [...placed, ...queued];
+}
+
+/** Admissions of surface messages, one at a time, so each error-turn check sees the inputs admitted before it. */
+let uiAdmissions: Promise<unknown> = Promise.resolve();
+
+/**
+ * Submits renderer message `message` (an A2UI v1.0 `ActionMessage` or `ErrorMessage`, checked by Rust) from surface
+ * `surfaceKey` to listed conversation `conversationId` (`null`: root) as a turn ([`uiTurn`]: upstream's renderer→agent path, framed
+ * as data), queued as a follow-up while a run works (pi-durable README "Busy Conversations"), idempotent per
+ * `requestId`; waits like `submit`. `dropped`: no turn, for a message the processor refuses or answers itself, and
+ * for an error while the conversation's last `MAX_ERROR_TURNS` user-side inputs are all error turns.
+ */
+export async function submitUiMessage(
+  conversationId: string | null,
+  surfaceKey: string,
+  message: unknown,
+  requestId: string,
+): Promise<SubmitOutcome | Dropped> {
+  const { harness } = booted();
+  if (typeof surfaceKey !== "string" || typeof requestId !== "string") throw new Error("invalid: bad arguments");
+  const conversation = await conversationFor(conversationId ?? undefined);
+  const turn = await uiTurn(surfaceKey, message);
+  if (turn === undefined) return { status: "dropped" };
+  const admit = async (): Promise<Submission | undefined> => {
+    if (turn.entry.kind === UI_ERROR_KIND && !errorTurnAllowed(await userSideKinds(conversation))) return undefined;
+    const id = await harness.commit(async tx => {
+      const shown = turn.entry.kind === UI_ACTION_KIND ? (turn.entry.data.userMessage ?? `Action: ${turn.entry.data.name}`) : "";
+      await touch(tx, String(conversation.id), shown);
+      return conversation.admit(tx, {
+        type: "input",
+        content: turn.content,
+        entry: turn.entry,
+        whenBusy: "followUp",
+        requestId,
+      });
+    }, BACKGROUND_CONTEXT);
+    return harness.submission(id, BACKGROUND_CONTEXT);
+  };
+  const next = uiAdmissions.then(admit, admit);
+  uiAdmissions = next.catch(() => {});
+  const submission = await next;
+  if (submission === undefined) return { status: "dropped" };
+  return outcomeOf(conversation, submission);
+}
+
 /**
  * Waits for `submission` to `conversation`: `answered` once it settles, `parked` once that conversation is parked
  * (`isParked` on its own `pi.live`, F11) while it is unsettled; an unanswered one throws `Unanswered: …`.
@@ -520,7 +583,7 @@ function textOf(entry: EntryRecord): string {
     .join("");
 }
 
-/** `(role, text)` of each user entry and each answered assistant entry of conversation `conversationId` (default: root). */
+/** `(role, text)` of each user-side entry (a surface's action and error turns included) and each answered assistant entry of conversation `conversationId` (default: root). */
 export async function transcript(conversationId?: string): Promise<TranscriptLine[]> {
   const conversation = await conversationFor(conversationId ?? undefined);
   const out: TranscriptLine[] = [];
@@ -528,7 +591,7 @@ export async function transcript(conversationId?: string): Promise<TranscriptLin
   do {
     const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
     for (const e of page.items) {
-      if (UserEntry.is(e) || e.kind === USER_INPUT_KIND) {
+      if (USER_SIDE.has(e.kind)) {
         out.push({ role: "user", text: textOf(e) });
       } else if (AssistantEntry.is(e)) {
         const m = e.model?.[0];

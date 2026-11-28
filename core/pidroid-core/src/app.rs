@@ -212,6 +212,9 @@ pub struct App {
     rt: OnceLock<tokio::runtime::Handle>,
     /// The task id of the one surface link approval outstanding ([`App::open_link`]).
     pub(crate) ui_open: Mutex<Option<String>>,
+    /// The last surface message [`App::submit_ui_message`] passed on, without its timestamp,
+    /// and when (epoch ms): the same message again soon after is a repeat (a double tap).
+    pub(crate) ui_last: Mutex<Option<(String, u64)>>,
     /// Test-only: the next resume panics ([`App::debug_panic_next_resume`]).
     #[cfg(feature = "test-hooks")]
     panic_next_resume: AtomicBool,
@@ -242,6 +245,7 @@ impl App {
             kick: watch::Sender::new(()),
             rt: OnceLock::new(),
             ui_open: Mutex::new(None),
+            ui_last: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             panic_next_resume: AtomicBool::new(false),
         })

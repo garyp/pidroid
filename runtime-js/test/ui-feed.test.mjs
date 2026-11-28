@@ -107,6 +107,32 @@ test("image_references_hidden", () => {
   assert.equal(t.text, "Read image[image]");
 });
 
+/** A surface's action and error turns (Task 16): the feed shows their entry data, never the framed message. */
+test("ui_action_entry_shaped", () => {
+  const turn = (id, kind, data) => ({
+    id,
+    conversationId: "c",
+    kind,
+    data,
+    model: [{ role: "user", timestamp: 1, content: '<ui_action>{"a2ui":{"messages":[]}}</ui_action>' }],
+  });
+  assert.deepEqual(
+    shapeEntries([
+      turn("a1", "pidroid.ui-action", { surfaceKey: "form", name: "save", userMessage: "Saved it" }),
+      turn("a2", "pidroid.ui-action", { surfaceKey: "form", name: "save" }),
+      turn("a3", "pidroid.ui-action", { surfaceKey: "form", name: "save", userMessage: "" }),
+      turn("e1", "pidroid.ui-error", { surfaceKey: "form", code: "VALIDATION_FAILED" }),
+      turn("x1", "pidroid.ui-action", { surfaceKey: "form" }),
+    ]),
+    [
+      { id: "a1", role: "user", text: "Saved it" },
+      { id: "a2", role: "user", text: "Action: save" },
+      { id: "a3", role: "user", text: "Action: save" },
+      { id: "e1", role: "user", text: "Surface error: VALIDATION_FAILED" },
+    ],
+  );
+});
+
 test("aborted_and_error_assistant", () => {
   const [aborted, failed] = shapeEntries([
     assistant("a", [{ type: "text", text: "partial" }], { stopReason: "aborted" }),

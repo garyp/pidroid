@@ -191,7 +191,8 @@ async fn update_surface_data_refreshes_pin() {
             components_json: components.to_string(),
             data_json: json!({"t": 1}).to_string(),
             surface_key: "weather".into(),
-            conversation_id: None,
+            // Pinned from the root conversation, which refreshes it (F12: scoped to its pins).
+            conversation_id: Some("1".into()),
         })
         .await
         .unwrap();

@@ -186,6 +186,10 @@ name = "ui_inbox"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "actions"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "pidroid_surface"
 required-features = ["test-hooks"]
 

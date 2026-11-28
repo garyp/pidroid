@@ -115,6 +115,15 @@ class FakeGateway implements Gateway {
         nextSubmit,
       );
 
+  /// Every message [sendUiMessage] got, in order.
+  final uiMessages = <UiRendererMessage>[];
+
+  @override
+  Future<UiSubmit> sendUiMessage(UiRendererMessage message) {
+    uiMessages.add(message);
+    return _call('sendUiMessage(${message.surfaceKey})', nextSubmit);
+  }
+
   /// What [importAttachment] answers (a fresh `/inbox/<kind>/s/<name>` path when null).
   String? nextImportPath;
 

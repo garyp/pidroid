@@ -55,6 +55,19 @@ impl From<UiSurfaceInput> for SurfaceInput {
     }
 }
 
+/// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):
+/// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiRendererMessage {
+    /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
+    /// or pinned surface, or `tool:` and a call id (at most 256 bytes) for a tool view (P6).
+    pub surface_key: String,
+    /// The surface's conversation: an inline surface's, a pinned row's; `None`: the one shown.
+    pub conversation_id: Option<String>,
+    /// The message's `toJson()`, opaque to Rust beyond its size and shape.
+    pub message_json: String,
+}
+
 /// What a conversation item shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiItemKind {

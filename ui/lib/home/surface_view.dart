@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -11,6 +12,7 @@ import 'package:flutter/material.dart';
 import '../agent_frame.dart';
 import '../catalog.dart';
 import '../safe_markdown.dart';
+import '../src/rust/ui/api.dart' show UiError;
 import '../src/rust/ui/api/types.dart';
 
 /// The device's primary locale as a BCP 47 tag, region included. Not
@@ -19,24 +21,25 @@ import '../src/rust/ui/api/types.dart';
 String _deviceLocale() =>
     WidgetsBinding.instance.platformDispatcher.locale.toLanguageTag();
 
-/// The A2UI v1.0 messages that rebuild a stored surface: `createSurface`, `updateComponents`
+/// The A2UI v1.0 messages that rebuild a stored surface under the `surfaceId` it was pinned
+/// from (so its actions name the surface the agent made): `createSurface`, `updateComponents`
 /// and `updateDataModel` at path `/`. Throws [FormatException] for JSON that does not parse.
 List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
   {
     'version': '1.0',
-    'createSurface': {'surfaceId': s.id, 'catalogId': s.catalogId},
+    'createSurface': {'surfaceId': s.surfaceKey, 'catalogId': s.catalogId},
   },
   {
     'version': '1.0',
     'updateComponents': {
-      'surfaceId': s.id,
+      'surfaceId': s.surfaceKey,
       'components': jsonDecode(s.componentsJson),
     },
   },
   {
     'version': '1.0',
     'updateDataModel': {
-      'surfaceId': s.id,
+      'surfaceId': s.surfaceKey,
       'path': '/',
       'value': jsonDecode(s.dataJson),
     },
@@ -48,7 +51,16 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// `render_ui` call in the chat). A surface that fails to process, reports an error while
 /// it is processed, or throws while it builds shows only `This surface can't be shown.`
 /// (with **Remove** when [onRemove] is set); nothing else on the page is affected (Review
-/// Focus 5). Actions are not forwarded (Task 16). Functions format for the device locale; a
+/// Focus 5).
+///
+/// What the surface sends the agent takes upstream's renderer→agent path (plan 1d Task 16):
+/// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.9.0
+/// `processor.dart`) gets each `ActionMessage` and each `ErrorMessage`, and this view sends
+/// its `toJson()` with the host context ([surfaceKey], [conversationId]) through
+/// [Gateway.sendUiMessage]. Actions always go (a refusal shows in a snackbar); renderer
+/// errors only with [forwardErrors] (the chat's inline surfaces, so the model can fix the UI),
+/// else they are logged in debug builds. Function calls stay in the renderer; nothing else
+/// is sent. Functions format for the device locale; a
 /// locale change rebuilds the surface. Its catalog is built for this view from the
 /// [SurfaceServices] above it (media through the gateway, `openUrl` to the shell).
 class SurfaceView extends StatefulWidget {
@@ -59,7 +71,20 @@ class SurfaceView extends StatefulWidget {
     this.footer,
     this.onRemove,
     this.framed = true,
+    this.surfaceKey,
+    this.conversationId,
+    this.forwardErrors = false,
   }) : assert((surface == null) != (messages == null));
+
+  /// The surface key its messages carry: the A2UI `surfaceId`, or `tool:<callId>` for a tool
+  /// view. Default: a stored surface's `surfaceKey`; null for wire messages sends nothing.
+  final String? surfaceKey;
+
+  /// The conversation its messages go to. Default: a stored surface's `conversationId`.
+  final String? conversationId;
+
+  /// Renderer errors are sent too (the chat's inline surfaces).
+  final bool forwardErrors;
 
   final UiSurface? surface;
 
@@ -164,6 +189,8 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       // cannot pass yet are relaxed, as upstream does for an agent's payload
       // (a2ui_flutter-0.5.0 `test/catalog/basic/examples_test.dart` `_render`).
       validationConfig: stored != null ? ValidationConfig.strict : _wireConfig,
+      outboundListener: _outbound,
+      unifiedOutbound: true,
     );
     _subscriptions
       ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model ??= s))
@@ -194,6 +221,47 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     if (kDebugMode) {
       debugPrint('PidroidUi surface $_name error: ${e.code}: ${e.message}');
     }
+  }
+
+  /// Sends [message] to the agent when it is an action, or a renderer error with
+  /// [SurfaceView.forwardErrors]; logs anything else in debug builds.
+  void _outbound(RendererToAgentMessage message) {
+    final key = widget.surfaceKey ?? widget.surface?.surfaceKey;
+    final send = switch (message) {
+      ActionMessage() => true,
+      ErrorMessage() => widget.forwardErrors,
+      _ => false,
+    };
+    if (key == null || !send) {
+      if (kDebugMode) {
+        debugPrint(
+          'PidroidUi surface $_name not sent: ${jsonEncode(message.toJson())}',
+        );
+      }
+      return;
+    }
+    final m = UiRendererMessage(
+      surfaceKey: key,
+      conversationId: widget.conversationId ?? widget.surface?.conversationId,
+      messageJson: jsonEncode(message.toJson()),
+    );
+    unawaited(_send(m, action: message is ActionMessage));
+  }
+
+  /// Sends [m]; a refused action shows Rust's message (or a fixed one) in a snackbar.
+  Future<void> _send(UiRendererMessage m, {required bool action}) async {
+    final messenger = action ? ScaffoldMessenger.maybeOf(context) : null;
+    String text;
+    try {
+      await _services!.gateway.sendUiMessage(m);
+      return;
+    } on UiError catch (e) {
+      text = e.message;
+    } on Object {
+      text = "Couldn't send that to the agent.";
+    }
+    if (kDebugMode) debugPrint('PidroidUi surface $_name send failed: $text');
+    if (mounted) messenger?.showSnackBar(SnackBar(content: Text(text)));
   }
 
   void _unload() {

@@ -65,6 +65,10 @@ const USER = "pi.user";
  * fitted images), shown as a user entry.
  */
 const USER_INPUT = "pidroid.user-input";
+/** A surface's action turn (plan 1d Task 16, builtins/a2ui): a user item showing `userMessage`, else `Action: <name>`. */
+export const UI_ACTION_KIND = "pidroid.ui-action";
+/** A surface's renderer error turn (Task 16): a user item `Surface error: <code>`. */
+export const UI_ERROR_KIND = "pidroid.ui-error";
 const ASSISTANT = "pi.assistant";
 const TOOL_RESULT = "pi.tool-result";
 
@@ -169,10 +173,27 @@ function joinText(content: string | readonly Block[], images: boolean): string {
     .join("");
 }
 
+/**
+ * The feed text of a surface's action or error turn, from its entry data (the content the model sees is the framed
+ * message, not shown); `undefined` for data of another shape.
+ */
+function uiTurnText(e: EntryRecord): string | undefined {
+  const data = e.data as { name?: unknown; userMessage?: unknown; code?: unknown } | null | undefined;
+  if (e.kind === UI_ACTION_KIND) {
+    if (typeof data?.userMessage === "string" && data.userMessage !== "") return data.userMessage;
+    return typeof data?.name === "string" ? `Action: ${data.name}` : undefined;
+  }
+  return typeof data?.code === "string" ? `Surface error: ${data.code}` : undefined;
+}
+
 function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   const m = e.model?.[0];
   if (!m) return undefined;
   const cut = new Cut();
+  if ((e.kind === UI_ACTION_KIND || e.kind === UI_ERROR_KIND) && m.role === "user") {
+    const text = uiTurnText(e);
+    return text === undefined ? undefined : { id: String(e.id), role: "user", text: cut.text(text), ...cut.field };
+  }
   if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.
     const text = cut.text(joinText(m.content, e.kind === USER));
@@ -259,7 +280,7 @@ export function isParked(live: Readonly<LiveState> | undefined): boolean {
   return parked;
 }
 
-const MESSAGE_KINDS = new Set([USER, USER_INPUT, ASSISTANT, TOOL_RESULT]);
+const MESSAGE_KINDS = new Set([USER, USER_INPUT, UI_ACTION_KIND, UI_ERROR_KIND, ASSISTANT, TOOL_RESULT]);
 
 /** Whether `e` shapes to a feed entry. */
 function isMessage(e: EntryRecord): boolean {

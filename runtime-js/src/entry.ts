@@ -27,6 +27,7 @@ export {
   debugFork,
   debugCreateTaskOwned,
   retryConversation,
+  submitUiMessage,
   debugReport,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";

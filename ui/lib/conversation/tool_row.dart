@@ -14,7 +14,15 @@ import 'tool_view.dart';
 /// of the output, which then stays collapsed with the details. All but the status icon and
 /// the expand button is runtime-reported and sits in an [AgentContentFrame].
 class ToolRow extends StatefulWidget {
-  const ToolRow({super.key, required this.row, this.views = const []});
+  const ToolRow({
+    super.key,
+    required this.row,
+    this.views = const [],
+    this.conversationId,
+  });
+
+  /// The conversation the row is in (its view's actions go there).
+  final String? conversationId;
 
   /// A row with a tool item, a slot, or both.
   final ChatRow row;
@@ -156,6 +164,7 @@ class _ToolRowState extends State<ToolRow> {
                             ),
                             status: _status,
                             output: output,
+                            conversationId: widget.conversationId,
                           ),
                         ),
                       if (_expanded) ...[

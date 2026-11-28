@@ -65,6 +65,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
+
+  @protected
   UiSurfaceInput dco_decode_box_autoadd_ui_surface_input(dynamic raw);
 
   @protected
@@ -185,6 +188,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiOpenLink dco_decode_ui_open_link(dynamic raw);
 
   @protected
+  UiRendererMessage dco_decode_ui_renderer_message(dynamic raw);
+
+  @protected
   UiScope dco_decode_ui_scope(dynamic raw);
 
   @protected
@@ -262,6 +268,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
+
+  @protected
+  UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiSurfaceInput sse_decode_box_autoadd_ui_surface_input(
@@ -392,6 +403,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiOpenLink sse_decode_ui_open_link(SseDeserializer deserializer);
 
   @protected
+  UiRendererMessage sse_decode_ui_renderer_message(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiScope sse_decode_ui_scope(SseDeserializer deserializer);
 
   @protected
@@ -478,6 +494,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_i_64(
     PlatformInt64 self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_renderer_message(
+    UiRendererMessage self,
     SseSerializer serializer,
   );
 
@@ -633,6 +655,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_open_link(UiOpenLink self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_renderer_message(
+    UiRendererMessage self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_scope(UiScope self, SseSerializer serializer);

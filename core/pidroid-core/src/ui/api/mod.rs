@@ -26,7 +26,8 @@ use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiMedia,
-    UiMediaKind, UiOpenLink, UiScope, UiSecret, UiSurface, UiSurfaceInput, UiToolView,
+    UiMediaKind, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSurface, UiSurfaceInput,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -52,6 +53,18 @@ pub enum UiSubmit {
     Answered,
     /// The turn waits on an approval or a later wake.
     Parked,
+    /// A surface's message became no turn ([`submit_ui_message`]).
+    Dropped,
+}
+
+impl From<SubmitOutcome> for UiSubmit {
+    fn from(o: SubmitOutcome) -> Self {
+        match o {
+            SubmitOutcome::Answered => Self::Answered,
+            SubmitOutcome::Parked => Self::Parked,
+            SubmitOutcome::Dropped => Self::Dropped,
+        }
+    }
 }
 
 /// A refused or failed call.
@@ -333,10 +346,17 @@ pub async fn load_earlier() -> Result<bool, UiError> {
 /// most 8) and waits until it is answered or parks.
 pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmit, UiError> {
     let out = run(|app| async move { app.submit_text(&text, attachments).await }).await?;
-    Ok(match out {
-        SubmitOutcome::Answered => UiSubmit::Answered,
-        SubmitOutcome::Parked => UiSubmit::Parked,
-    })
+    Ok(out.into())
+}
+
+/// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
+/// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits
+/// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a
+/// message over 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes or
+/// a bad surface key.
+pub async fn submit_ui_message(m: UiRendererMessage) -> Result<UiSubmit, UiError> {
+    let out = run(|app| async move { app.submit_ui_message(m).await }).await?;
+    Ok(out.into())
 }
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
