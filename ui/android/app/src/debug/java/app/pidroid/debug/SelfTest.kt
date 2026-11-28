@@ -1552,13 +1552,13 @@ object SelfTest {
      * was busy converting another file"), not TIMEOUT ("too complex").
      */
     private fun convertQueueBusy(ctx: Ctx) {
-        val params = longArrayOf(2000, 2000, 4_718_592, 1_500, 0)
-        val first = thread(name = "selftest-convert-first") {
-            ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(8000, 6250), 4 shl 20, 1_500)
-        }
+        // The first call holds the converter until its 1.5 s deadline (an attribute flood never
+        // finishes in time, `html_hostile_times_out`).
+        val hostile = attrFlood(1024 * 1024).toByteArray()
+        val first = thread(name = "selftest-convert-first") { htmlConvert(ctx, hostile, 1_500) }
         try {
-            Thread.sleep(200)
-            val r = ConvertClient.convert(ctx.context, ConvertNative.IMAGE, params, progressiveClaiming(800, 600), 4 shl 20, 200)
+            Thread.sleep(300)
+            val r = htmlConvert(ctx, article(8 * 1024).toByteArray(), 200)
             check(r.status == ConvertReply.BUSY) { "status ${r.status} ${r.message}" }
             info("convert_queue_busy", "second call: status ${r.status} (${r.message})")
         } finally {
