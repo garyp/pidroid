@@ -335,7 +335,8 @@ class UiInbox {
 /// agent-content box and never as PiDroid's own text. Only `truncated_bytes` adds Rust's own
 /// cuts to the runtime's count.
 class UiItem {
-  /// The entry id; `"tool:<callId>"` for a tool item.
+  /// The entry id; `"tool:<assistant entry id>:<callId>"` for a tool item (call ids repeat
+  /// across turns), which is also its tool view's surface key.
   final String key;
   final UiItemKind kind;
 
@@ -535,7 +536,8 @@ class UiOpenLink {
 /// a2ui_core's `ActionMessage` or `ErrorMessage` with the host's context (plan 1d Task 16).
 class UiRendererMessage {
   /// The surface it comes from: the A2UI `surfaceId` (`^[A-Za-z0-9_-]{1,64}$`) of an inline
-  /// or pinned surface, or `tool:` and a call id (at most 256 bytes) for a tool view (P6).
+  /// or pinned surface, or a tool item's key (`tool:<entry id>:<call id>`, at most 278
+  /// bytes) for a tool view (P6).
   final String surfaceKey;
 
   /// The surface's conversation: an inline surface's, a pinned row's; `None`: the one shown.
