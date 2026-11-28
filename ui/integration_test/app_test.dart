@@ -292,7 +292,7 @@ void _report(IntegrationTestWidgetsFlutterBinding binding, {bool end = false}) {
       _failed++;
       var text = result is Failure ? '${result.details}' : 'no result';
       text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (text.length > 500) text = '${text.substring(0, 500)}…';
+      if (text.length > 1200) text = '${text.substring(0, 1200)}…';
       _log('FAIL $name: $text');
     } else {
       _passed++;
@@ -328,9 +328,22 @@ Future<void> waitFor(
     await tester.pump(const Duration(milliseconds: 100));
     if (finder.evaluate().isNotEmpty) return;
     if (DateTime.now().isAfter(end)) {
-      throw TimeoutException('not found within $timeout: $finder');
+      throw TimeoutException(
+        'not found within $timeout (showing: ${shownTexts()}): $finder',
+      );
     }
   }
+}
+
+/// The last texts on screen (the newest routes come last), for a failure message.
+String shownTexts() {
+  final all = [
+    for (final e in find.byType(Text).evaluate()) (e.widget as Text).data ?? '',
+  ].where((t) => t.isNotEmpty).toList();
+  return all
+      .skip(all.length > 30 ? all.length - 30 : 0)
+      .join(' | ')
+      .replaceAll(RegExp(r'\s+'), ' ');
 }
 
 /// Text in a [Text], a [SelectableText] or Markdown's rich text.
@@ -915,14 +928,15 @@ void journeys() {
     if (away != _lifecycle.away) {
       throw StateError('the app left the foreground');
     }
-    await tap(tester, garden);
+    // With the keyboard up, a tap on the result (on the device's screen).
+    drive('tap ~Garden plans');
     await waitFor(
       tester,
       find.descendant(
         of: find.byType(AppBar),
         matching: anyText('Garden plans'),
       ),
-      timeout: const Duration(seconds: 5),
+      timeout: const Duration(seconds: 60),
     );
     await waitFor(
       tester,
@@ -1305,7 +1319,7 @@ void journeys() {
     away = _lifecycle.away;
     drive(
       'sleep 3 ; tap Show roots ; tap PiDroid test docs ; tap pidroid-backup.age ; sleep 3 ; '
-      'tap #text-field ; sleep 1 ; type $_backupPass ; tap Check backup ; sleep 5 ; '
+      'tap #text-field ; sleep 3 ; type $_backupPass ; tap Check backup ; sleep 5 ; '
       'tap Replace all data',
     );
     await tap(tester, find.text('Backup'));
