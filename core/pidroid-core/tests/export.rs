@@ -655,10 +655,10 @@ async fn export_includes_inbox() {
     let on_disk = root.join("vfs").join(&rel);
     std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
     std::fs::write(&on_disk, &jpeg).unwrap();
-    let path = format!("/{rel}");
+    let paths = [format!("/{rel}")];
     within(
         "submit",
-        agent.submit_with("what is this", "r1", Some(&conv), &[path.clone()]),
+        agent.submit_with("what is this", "r1", Some(&conv), &paths),
     )
     .await
     .unwrap();
