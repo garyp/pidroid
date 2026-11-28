@@ -206,6 +206,40 @@ What upstream has no equivalent for, so PiDroid builds it:
 
 ---
 
+### Task 0: Attachments belong to their conversation; Delete conversation; attachments in backups
+
+Owner decisions (2026-11-28): attachments are associated with their conversation; deleting the conversation deletes
+its attachments, otherwise they are kept; attachments (and the rest of `/inbox`) are part of backups.
+
+**Files:**
+- Modify: `core/pidroid-core/src/ui/attachments.rs` (import into `/inbox/attachments/<conversationId>/<stamp>/<name>`;
+  `check_attachments` requires the submitting conversation's own directory), `ui/app.rs` (`import_attachment` takes the
+  conversation; new `delete_conversation`), `export.rs` (include `vfs/inbox`; restore swaps it; size caps as for
+  `/files`), the runtime's conversation-meta built-in and `harness-adapter.ts` (remove the conversation: check pi-durable
+  1.6.1 for an upstream way to delete or archive a conversation and use it; if none, remove its row from the
+  conversation list and record that the Durable entries stay), the frb API, the Flutter conversation list (a
+  **Delete** action in the long-press sheet with a confirmation dialog), `runtime-js/src/builtins/attachments` and
+  `image-budget.ts` (path shape), docs (plan 1d layout line, agent docs).
+- Test: `tests/attachments.rs`, `tests/conversations.rs`, `tests/export.rs`, `ui/test/conversation_list_test.dart`
+
+**Interfaces:**
+- Produces: `App::delete_conversation(id: String) -> Result<(), AppError>`; attachment paths
+  `/inbox/attachments/<conversationId>/<stamp>/<name>` (conversation id per `valid_conversation_id`).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `attachments_live_under_their_conversation`: an import for conversation 7 lands under `/inbox/attachments/7/`;
+    submitting it from conversation 8 is refused `Invalid`.
+  - `delete_conversation_removes_its_attachments`: delete conversation 7 → its row is gone from the list, its
+    attachment directory is gone, conversation 8's attachments remain; deleting the shown conversation selects another.
+  - `export_includes_inbox`: an export then restore round-trips `/inbox/attachments/7/...` byte for byte, and an image
+    reference in conversation 7 re-fits after the restore.
+  - Dart `delete_conversation_confirms`: long-press → Delete → confirm calls the gateway; Cancel does not.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cargo test -p pidroid-core --features test-hooks --test attachments --test conversations --test export` and `cd ui && flutter test test/conversation_list_test.dart`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** No migration: bump the export bundle version if its layout changes, and refuse older
+  bundles with the "delete the data dir" style error (CLAUDE.md).
+- [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Commit.** Run `git add -A core runtime-js ui docs && git commit -m "feat: attachments per conversation, Delete conversation, inbox in backups"`.
+
 ### Task 1: Leases named by Rust-minted tokens; fetch named by context; raw host functions out of reach
 
 Closes the entry conditions "Rust binds tool-call/task leases" (1a) and "the fetch `pidroidCall` key" (1d).
@@ -316,7 +350,17 @@ pub const MAX_FAILED_RESUMES: u32 = 3;
 // { active: false, at_ms: Some(now + 3_600_000) }; a successful resume resets the count.
 ```
 
+**Keep going (owner, 2026-11-28):** when the cap pauses work, Android also posts a notification ("PiDroid paused
+background work after an hour" with a **Keep going** action). Keep going clears the pause and starts a new 60-minute
+window without opening the app; opening the app does the same. Use `NotificationCompat` on the existing `agent`
+channel; the action goes through the same trusted path as other notification actions (unlock required, like approval
+actions) and calls a new `App::keep_going()`; the notification is removed when the pause clears.
+
 - [ ] **Step 1: Write the failing tests** (`app.rs`, `ManualClock`, `RecordingPlatform`).
+  - `keep_going_restarts_the_window`: after the cap pauses, `keep_going()` clears the pause, the wakelock is held
+    again, and the cap applies again 60 min later; `RecordingPlatform` saw a post and then a removal of the paused
+    notification. Kotlin: a unit test that the action requires unlock and calls `keepGoing`; emulator `notify` suite
+    gains `keep_going_resumes`.
   - `background_work_pauses_after_an_hour`: a fixture whose wake stays `active`, with no UI attached. At 59 min the plan holds the wakelock. At 60 min 1 s it is `WakePlan::OFF`, and one `AwakePaused` notice exists. `app_opened()` resumes and clears the pause.
   - `attached_ui_is_not_capped`: the same, with a UI attached for 2 h; the wakelock is still held.
   - `failed_resumes_stop_renewing_the_wakelock`: the test hook `fail_next_resumes(3)` makes resumes fail with `BadResult` while the last wake was active. After the third failure, the applied plan has `wakelock_ms: None` and an alarm at now + 1 h. A later successful resume restores the normal plan.
@@ -698,11 +742,16 @@ Task 10 fills this table in.
 
 ## Owner questions
 
-1. **Freeze JS intrinsics before loading extensions?** Hardened-JS `lockdown()` (the `ses` package, lesser-known on QuickJS) would stop a hostile extension from patching `WeakMap.prototype` or `JSON` to read lease tokens or rewrite its audit name. *Not proposed.* The spec accepts in-heap bypass (§7.3 "What is given up"), Pi Durable and pi-ai may rely on mutable globals, and the Phase 4 process split is the real fix. Proceed without it?
-2. **Pi packages to 1.7.0:** now, or in plan 2b? Upstream's 1.7.0 diff is one usage field. Proposal: **2b**, as the first real run of "re-test extensions when the bundled Durable version changes".
-3. **Install sources.** 2a installs only agent drafts (`/workspace/ext-drafts`). Should Settings also offer "Install from a folder" (a `/files` or `/shared` directory the user copied in), through the same card? Proposal: not in 2a.
-4. **Background awake cap:** is 60 minutes of continuous background work, then pause until the app is opened, right? The alternative is a notification with "Keep going".
-5. **Codemode in plan 2c.** Upstream's `RemoteCodemodeSandbox` protocol lets PiDroid run upstream's own VM prelude in its native sandbox runtime ("A′"). That keeps upstream's replay journal unmodified, at native speed. Should 2c spike A′ first and prefer it over the spec's option B, if deterministic mode works on native QuickJS? Proposal: **yes**. It avoids porting replay semantics, which is the cost the spec names for B.
+Answered by the owner on 2026-11-28 ("your calls all sound good"):
+
+1. **Freeze JS intrinsics before loading extensions?** No (`ses` lockdown not adopted; Phase 4 split is the fix).
+2. **Pi packages to 1.7.0:** in plan 2b.
+3. **Install sources:** agent drafts only in 2a; no "Install from a folder".
+4. **Background awake cap:** 60 minutes, then pause — **plus a "Keep going" notification** (owner): see Task 3.
+5. **Codemode in plan 2c:** spike A′ first; prefer it over option B if deterministic replay works on native QuickJS.
+
+Owner decisions on attachments (2026-11-28), implemented in Task 0: attachments belong to their conversation —
+deleting a conversation deletes its attachments; otherwise they are kept; attachments are part of backups.
 
 ## Self-review
 
