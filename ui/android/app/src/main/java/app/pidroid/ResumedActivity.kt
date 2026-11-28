@@ -11,6 +11,7 @@ import androidx.lifecycle.LifecycleOwner
 import java.lang.ref.WeakReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The app's activity while it is resumed, tracked with its Jetpack `Lifecycle` (ON_RESUME /
@@ -41,37 +42,59 @@ object ResumedActivity {
 
     /**
      * Starts [intent] from the resumed activity, on the main thread, where the lifecycle state
-     * cannot change under the check. False when no activity is resumed there (or within
-     * [timeoutMs]), or nothing can handle [intent]; with [rethrowNotFound], "nothing can
+     * cannot change under the check. False when no activity is resumed there (or the main
+     * thread does not get to it within [timeoutMs]; it then never starts, [runClaimed]), or
+     * nothing can handle [intent]; with [rethrowNotFound], "nothing can
      * handle it" throws that `ActivityNotFoundException` instead (a link, Task 15).
      */
     fun start(intent: Intent, timeoutMs: Long = 2_000, rethrowNotFound: Boolean = false): Boolean {
-        var started = false
         var notFound: ActivityNotFoundException? = null
         val run = {
             val a = current?.get()
             if (a != null && a.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-                started = try {
+                try {
                     a.startActivity(intent)
                     true
                 } catch (e: ActivityNotFoundException) {
                     notFound = e
                     false
                 }
+            } else {
+                false
             }
         }
-        val ran = if (Looper.myLooper() == Looper.getMainLooper()) {
+        val started = if (Looper.myLooper() == Looper.getMainLooper()) {
             run()
-            true
         } else {
-            val done = CountDownLatch(1)
-            main.post {
-                run()
-                done.countDown()
-            }
-            done.await(timeoutMs, TimeUnit.MILLISECONDS)
+            runClaimed({ main.post(it) }, timeoutMs, run)
         }
         if (rethrowNotFound) notFound?.let { throw it }
-        return ran && started
+        return started
     }
+}
+
+/**
+ * Runs [body] through [post] and waits up to [timeoutMs] for its result. Exactly one side
+ * claims the call: the posted runnable before it runs [body], or the caller on a timeout
+ * (false, and [body] never runs, so a fallback the caller then shows is the only one). A
+ * runnable that claimed it first is waited for.
+ */
+internal fun runClaimed(post: (Runnable) -> Unit, timeoutMs: Long, body: () -> Boolean): Boolean {
+    val claimed = AtomicBoolean(false)
+    val done = CountDownLatch(1)
+    val result = AtomicBoolean(false)
+    post {
+        if (claimed.compareAndSet(false, true)) {
+            try {
+                result.set(body())
+            } finally {
+                done.countDown()
+            }
+        }
+    }
+    if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+        if (claimed.compareAndSet(false, true)) return false
+        done.await()
+    }
+    return result.get()
 }
