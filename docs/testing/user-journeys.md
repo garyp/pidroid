@@ -187,10 +187,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   returns from a conversation to the list, not out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
-- **Open question (test only):** in `ui:conversations_manage`, after **Pin** and **Rename** in
-  the list, a tap on that row in the same list did not open it (the core's `open_conversation`
-  answered at once when called directly, and a fresh list opens it); by hand on the emulator the
-  same steps open it. The test opens the conversation from a fresh list; the cause is not found.
+- **Open question (fails in the test):** in `ui:conversations_manage`, after **Pin** and
+  **Rename** from the list's long-press sheet, taps on rows of that same list (the renamed row,
+  then another row) no longer open a conversation, also a tap through the device's screen
+  (`DRIVE tap`) in one run; the core's `open_conversation` answers at once when called directly,
+  and a list built anew (after a conversation was opened and left) opens rows normally. By hand
+  on the emulator the same steps (long press, Pin, Rename, tap) open the conversation. Root cause
+  not found; the test fails at that step (search typing and filtering passed in earlier runs).
 
 ### J15. A failed run, then Retry
 
@@ -253,6 +256,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
+
+Last runs (2026-11-28, run.cloud API 36): `ui` 24 of 25 pass (`conversations_manage` fails, see
+J14); `all` 38 of 38 pass.
 
 | Journey | Before | After (test) |
 |---|---|---|
