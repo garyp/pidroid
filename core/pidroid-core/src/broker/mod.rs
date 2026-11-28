@@ -376,15 +376,28 @@ fn notice_target(req: &CapabilityRequest) -> Target {
     }
 }
 
-/// What a `CapabilityRequired` notice's grant would cover, for its card: `"<capability>
-/// <path>"` for `fs` (the grant covers that path and below), the capability alone otherwise.
-/// `None` for a detail with no valid request.
-pub(crate) fn notice_shows(detail: &serde_json::Value) -> Option<String> {
+/// What a `CapabilityRequired` notice's grant would cover, for its card: the capability and,
+/// for `fs`, the text of the [`Target::FsPrefix`] the grant gets ([`prefix_text`], as the
+/// grants screen shows it). `None` for a detail with no valid request.
+pub(crate) fn notice_shows(detail: &serde_json::Value) -> Option<(String, Option<String>)> {
     let req = request_from_json(&detail.get("request")?.to_string()).ok()?;
-    Some(match req.params() {
-        Params::Fs { .. } => describe(&req),
-        _ => req.capability().to_string(),
-    })
+    let covers = match req.params() {
+        Params::Fs { path } => Some(prefix_text(path)),
+        _ => None,
+    };
+    Some((req.capability().to_string(), covers))
+}
+
+/// What a [`Target::FsPrefix`] of `path` covers, as text: `all of <path>` for a mount or a
+/// `/shared` tree root, else `<path> and below`.
+pub(crate) fn prefix_text(path: &str) -> String {
+    let segs = path.split('/').filter(|s| !s.is_empty()).count();
+    let root = segs <= 1 || (path.starts_with("/shared/") && segs == 2);
+    if root {
+        format!("all of {path}")
+    } else {
+        format!("{path} and below")
+    }
 }
 
 /// `"<capability> <params>"`, or the capability alone when there are no parameters.

@@ -199,19 +199,10 @@ pub fn grep_text(
 fn read_file(vfs: &Vfs, a: &GrepArgs) -> Result<(String, Option<Vec<u8>>), FsError> {
     let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
     if r.shared().is_some() {
-        const TOO_LARGE: &str = "too_large";
-        return match shared::read(vfs, &r, |size| {
-            if size > MAX_GREP_FILE {
-                Err(FsError::new(TOO_LARGE, ""))
-            } else {
-                Ok(())
-            }
-        }) {
-            Ok((bytes, _, ())) if bytes.len() as u64 > MAX_GREP_FILE => Ok((r.vfs, None)),
-            Ok((bytes, _, ())) => Ok((r.vfs, Some(bytes))),
-            Err(e) if e.code == TOO_LARGE => Ok((r.vfs, None)),
-            // Larger than any `/shared` read: too large here too.
-            Err(e) if e.message.starts_with("LimitExceeded") => Ok((r.vfs, None)),
+        // Reserved from the reader budget while it is read (ruling I3), then given back.
+        return match shared::read(vfs, &r, MAX_GREP_FILE, true) {
+            Ok((bytes, _, _reserved)) => Ok((r.vfs, Some(bytes))),
+            Err(e) if shared::is_too_large(&e) => Ok((r.vfs, None)),
             Err(e) => Err(e),
         };
     }

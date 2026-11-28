@@ -16,15 +16,25 @@ fn to_i64(n: u64) -> i64 {
 /// The notice's `(title, body)`.
 pub(crate) fn notice_text(n: &Notice) -> (String, String) {
     match n.kind {
-        NoticeKind::CapabilityRequired => (
-            "Permission needed".into(),
-            format!(
-                "Something PiDroid ran in the background needed \"{}\". Allow it here, or dismiss.",
-                notice_capability(n)
-                    .or_else(|| n.detail["capability"].as_str().map(str::to_owned))
-                    .unwrap_or_default()
-            ),
-        ),
+        NoticeKind::CapabilityRequired => {
+            let shown = crate::broker::notice_shows(&n.detail);
+            let capability = match &shown {
+                Some((c, _)) => c.clone(),
+                None => n.detail["capability"].as_str().unwrap_or_default().to_owned(),
+            };
+            let body = match shown.and_then(|(_, covers)| covers) {
+                // Exactly what Always would grant (the grants screen's wording).
+                Some(covers) => format!(
+                    "Something PiDroid ran in the background needed \"{capability}\". Allow it \
+                     here for {covers}, or dismiss."
+                ),
+                None => format!(
+                    "Something PiDroid ran in the background needed \"{capability}\". Allow it \
+                     here, or dismiss."
+                ),
+            };
+            ("Permission needed".into(), body)
+        }
         NoticeKind::CapabilityOverflow => (
             "More permission requests were refused today".into(),
             "PiDroid refused more background permission requests today than the Inbox lists. \
@@ -80,11 +90,17 @@ pub(crate) fn notice_conversation(n: &Notice) -> Option<&str> {
 }
 
 /// What a `CapabilityRequired` notice's grant would cover, from the request the broker stored
-/// ([`crate::broker::notice_shows`]): `fs:/shared:read /shared/Photos/a.jpg` for `fs`, the
-/// capability alone otherwise. `None` for a notice that stores no request (it grants nothing).
+/// ([`crate::broker::notice_shows`]): `fs:/shared:read /shared/Photos/a.jpg and below` for
+/// `fs` (the grants screen's wording), the capability alone otherwise. `None` for a notice that
+/// stores no request (it grants nothing).
 pub(crate) fn notice_capability(n: &Notice) -> Option<String> {
     match n.kind {
-        NoticeKind::CapabilityRequired => crate::broker::notice_shows(&n.detail),
+        NoticeKind::CapabilityRequired => {
+            crate::broker::notice_shows(&n.detail).map(|(c, covers)| match covers {
+                Some(covers) => format!("{c} {covers}"),
+                None => c,
+            })
+        }
         _ => None,
     }
 }
@@ -158,7 +174,7 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
 fn target_text(t: &Target) -> String {
     match t {
         Target::Any => "any".into(),
-        Target::FsPrefix(p) => format!("{p} and below"),
+        Target::FsPrefix(p) => crate::broker::prefix_text(p),
         Target::Origin(origin) => format!("links on {origin}"),
         Target::Exact(Params::None) => "any".into(),
         Target::Exact(Params::Fs { path }) => path.clone(),
@@ -307,11 +323,35 @@ mod tests {
         assert_eq!(v.title, "Permission needed");
         assert_eq!(
             v.body,
-            "Something PiDroid ran in the background needed \"fs:/files:write /files/a.md\". \
-             Allow it here, or dismiss."
+            "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here \
+             for /files/a.md and below, or dismiss."
         );
-        // The card names what Always would grant: that path.
-        assert_eq!(v.capability.as_deref(), Some("fs:/files:write /files/a.md"));
+        // The card names what Always would grant, in the grants screen's words.
+        assert_eq!(
+            v.capability.as_deref(),
+            Some("fs:/files:write /files/a.md and below")
+        );
+        for (path, covers) in [
+            ("/files", "all of /files"),
+            ("/shared", "all of /shared"),
+            ("/shared/Photos", "all of /shared/Photos"),
+            ("/shared/Photos/a.jpg", "/shared/Photos/a.jpg and below"),
+        ] {
+            let mount = if path.starts_with("/shared") { "/shared" } else { "/files" };
+            let capability = format!("fs:{mount}:read");
+            let request = json!({
+                "capability": capability,
+                "params": {"kind": "fs", "path": path},
+            });
+            let n = notice(
+                NoticeKind::CapabilityRequired,
+                json!({"capability": capability, "request": request}),
+            );
+            let v = notice_view(&n);
+            assert_eq!(v.capability, Some(format!("{capability} {covers}")));
+            assert!(v.body.contains(&format!("for {covers}, or")), "{}", v.body);
+            assert_eq!(target_text(&Target::FsPrefix(path.into())), covers);
+        }
         assert_eq!(v.kind, "CapabilityRequired");
         // A notice with no stored request offers no grant.
         let old = notice(

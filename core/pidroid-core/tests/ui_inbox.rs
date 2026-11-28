@@ -253,11 +253,14 @@ async fn notice_grant() {
     assert_eq!(n.kind, "CapabilityRequired");
     assert_eq!(n.title, "Permission needed");
     // The card names what Always would grant: that path (Task 2, P7).
-    assert_eq!(n.capability.as_deref(), Some("fs:/files:write /files/x"));
-    assert!(
-        n.body.contains("\"fs:/files:write /files/x\""),
-        "{}",
-        n.body
+    assert_eq!(
+        n.capability.as_deref(),
+        Some("fs:/files:write /files/x and below")
+    );
+    assert_eq!(
+        n.body,
+        "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here \
+         for /files/x and below, or dismiss."
     );
 
     let res = app.grant_from_notice(n.id, GrantScope::Once).await;
@@ -536,9 +539,15 @@ async fn fs_notice_grant_covers_only_the_refused_path() {
     let n = &inbox.notices[0];
     assert_eq!(
         n.capability.as_deref(),
-        Some("fs:/shared:read /shared/Photos/a.jpg")
+        Some("fs:/shared:read /shared/Photos/a.jpg and below")
     );
-    assert!(n.body.contains("/shared/Photos/a.jpg"), "{}", n.body);
+    // The same wording as the grants screen shows for the grant Always mints.
+    assert!(
+        n.body
+            .contains("Allow it here for /shared/Photos/a.jpg and below, or dismiss."),
+        "{}",
+        n.body
+    );
     let gid = app
         .grant_from_notice(n.id, GrantScope::Always)
         .await
@@ -546,7 +555,9 @@ async fn fs_notice_grant_covers_only_the_refused_path() {
     let grants = app.grants().await.unwrap();
     let g = grants.iter().find(|g| g.id == gid).unwrap();
     assert_eq!(g.capability, "fs:/shared:read");
+    // The grants screen says what the notice card said.
     assert_eq!(g.target, "/shared/Photos/a.jpg and below");
+    assert!(n.capability.as_deref().unwrap().ends_with(&g.target));
     let stored = app
         .with_agent(async |a| a.grants().list().unwrap())
         .await
@@ -590,8 +601,8 @@ async fn notices_dedupe_per_path() {
     assert_eq!(
         shown,
         [
-            "fs:/shared:read /shared/Photos/a.jpg",
-            "fs:/shared:read /shared/Photos/b.jpg"
+            "fs:/shared:read /shared/Photos/a.jpg and below",
+            "fs:/shared:read /shared/Photos/b.jpg and below"
         ]
     );
     within("shutdown", app.shutdown()).await.unwrap();

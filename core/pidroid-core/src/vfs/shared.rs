@@ -14,6 +14,7 @@
 
 use serde_json::{json, Value};
 
+use super::readers::MemoryReservation;
 use super::{FsError, Resolved, Vfs};
 use crate::broker::capability::FsOp;
 
@@ -211,15 +212,27 @@ pub(super) fn list(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
 }
 
-/// A whole-file read (already authorized): the file, its mtime and what `reserve` returned.
-/// `reserve` is called with the file's stated size before the provider reads it: an error
-/// stops the read, and a reader's [`MemoryReservation`](super::readers::MemoryReservation)
-/// counts the bytes while the provider reads.
-pub(super) fn read<T>(
+/// A whole-file read (already authorized) of at most `max` bytes (and at most
+/// [`MAX_SHARED_READ`]): the file, its mtime and, with `reserve`, its
+/// [`MemoryReservation`] of the `/shared` reader budget.
+///
+/// The amount read is decided before the provider reads: the stated size, or `max` when the
+/// provider states none (SAF reports 0 for an unknown size). With `reserve`, that amount is
+/// reserved first (`LimitExceeded` when the budget has no room), and the provider is never
+/// asked for more than it: a file larger than it is `LimitExceeded` (`… is larger than …`).
+pub(super) fn read(
     vfs: &Vfs,
     r: &Resolved,
-    reserve: impl FnOnce(u64) -> Result<T, FsError>,
-) -> Result<(Vec<u8>, u64, T), FsError> {
+    max: u64,
+    reserve: bool,
+) -> Result<(Vec<u8>, u64, Option<MemoryReservation>), FsError> {
+    let max = max.min(MAX_SHARED_READ);
+    let too_large = |limit: u64| {
+        FsError::invalid(format!(
+            "LimitExceeded: {} is larger than {limit} bytes",
+            r.vfs
+        ))
+    };
     let (p, at) = parts(vfs, r)?;
     let SharedAt::In { tree, rel } = at else {
         return Err(FsError::new(
@@ -234,22 +247,26 @@ pub(super) fn read<T>(
             format!("{}: is a directory", r.vfs),
         ));
     }
-    if s.size > MAX_SHARED_READ {
-        return Err(FsError::invalid(format!(
-            "LimitExceeded: {} is larger than {MAX_SHARED_READ} bytes",
-            r.vfs
-        )));
+    if s.size > max {
+        return Err(too_large(max));
     }
-    let reserved = reserve(s.size)?;
-    let bytes = p.read(tree, &segs(rel), MAX_SHARED_READ)?;
-    // The cap holds even for a provider that returns more than it was asked for.
-    if bytes.len() as u64 > MAX_SHARED_READ {
-        return Err(FsError::invalid(format!(
-            "LimitExceeded: {} is larger than {MAX_SHARED_READ} bytes",
-            r.vfs
-        )));
+    let amount = if s.size == 0 { max } else { s.size };
+    let reserved = if reserve {
+        Some(vfs.handles().reserve_memory(amount)?)
+    } else {
+        None
+    };
+    let bytes = p.read(tree, &segs(rel), amount)?;
+    // The limit holds even for a provider that returns more than it was asked for.
+    if bytes.len() as u64 > amount {
+        return Err(too_large(amount));
     }
     Ok((bytes, s.mtime_ms, reserved))
+}
+
+/// Whether `e` is [`read`]'s refusal of a file over its limit (not of the reader budget).
+pub(super) fn is_too_large(e: &FsError) -> bool {
+    e.message.starts_with("LimitExceeded") && e.message.contains(" is larger than ")
 }
 
 /// `vfs_write` (not yet authorized): create or replace; `append` is `not_supported`.

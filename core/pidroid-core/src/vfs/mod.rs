@@ -348,9 +348,9 @@ impl Vfs {
         let r = self.resolve_unchecked(vfs_path)?;
         let over = || FsError::invalid(format!("LimitExceeded: {} is larger than {max} bytes", r.vfs));
         if r.shared().is_some() {
-            let (bytes, _, ()) =
-                shared::read(self, &r, |size| if size > max { Err(over()) } else { Ok(()) })?;
-            return if bytes.len() as u64 > max { Err(over()) } else { Ok(bytes) };
+            // Not counted against the reader budget (surface media has its own stage slots).
+            let (bytes, _, _) = shared::read(self, &r, max, false)?;
+            return Ok(bytes);
         }
         let file = ops::open_nofollow(std::fs::OpenOptions::new().read(true), r.disk()?, &r.vfs)?;
         let meta = file.metadata().map_err(|e| FsError::io(&r.vfs, &e))?;

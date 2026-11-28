@@ -78,24 +78,25 @@ pub const MAX_SHARED_READER_BYTES: u64 = 64 << 20;
 impl Handles {
     /// Adds `h` and returns its id; at the cap, `invalid` with `LimitExceeded`.
     pub(crate) fn insert(&mut self, h: Handle) -> Result<u64, FsError> {
-        if self.map.len() >= MAX_VFS_HANDLES {
-            return Err(FsError::invalid(format!(
-                "LimitExceeded: at most {MAX_VFS_HANDLES} VFS handles may be open"
-            )));
-        }
+        self.handle_room()?;
         self.next += 1;
         self.map.insert(self.next, h);
         Ok(self.next)
     }
 
-    /// Reserves `bytes` of the `/shared` reader budget for an open about to read: `invalid`
-    /// with `LimitExceeded` at the handle cap or past [`MAX_SHARED_READER_BYTES`].
-    pub(crate) fn reserve_memory(&mut self, bytes: u64) -> Result<MemoryReservation, FsError> {
+    /// `invalid` with `LimitExceeded` at the handle cap.
+    fn handle_room(&self) -> Result<(), FsError> {
         if self.map.len() >= MAX_VFS_HANDLES {
             return Err(FsError::invalid(format!(
                 "LimitExceeded: at most {MAX_VFS_HANDLES} VFS handles may be open"
             )));
         }
+        Ok(())
+    }
+
+    /// Reserves `bytes` of the `/shared` reader budget for a read about to start (a reader's
+    /// open, or a grep): `invalid` with `LimitExceeded` past [`MAX_SHARED_READER_BYTES`].
+    pub(crate) fn reserve_memory(&mut self, bytes: u64) -> Result<MemoryReservation, FsError> {
         self.grow(bytes)?;
         Ok(MemoryReservation {
             bytes,
@@ -161,10 +162,13 @@ pub(super) fn open(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let a: PathArgs = parse_args(args)?;
     let r = vfs.resolve(&a.path, FsOp::Read, a.call.as_deref())?;
     if r.shared().is_some() {
-        // Reserved before the provider reads (by the stated size), so concurrent opens cannot
-        // all pass the check; resized to the real length when the reader is added.
-        let (bytes, mtime_ms, memory) =
-            shared::read(vfs, &r, |size| vfs.handles().reserve_memory(size))?;
+        // Reserved before the provider reads (the stated size, or the whole cap when it states
+        // none), so concurrent opens cannot all pass the check; resized to the real length
+        // when the reader is added.
+        // At the handle cap, refused before the provider reads.
+        vfs.handles().handle_room()?;
+        let (bytes, mtime_ms, memory) = shared::read(vfs, &r, shared::MAX_SHARED_READ, true)?;
+        let memory = memory.expect("reserved");
         let id = vfs.handles().insert_memory(memory, bytes, mtime_ms, r.vfs)?;
         return Ok(json!({ "id": id }));
     }

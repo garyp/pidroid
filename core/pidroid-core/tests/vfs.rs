@@ -1674,15 +1674,30 @@ async fn shared_readers_closed_on_restart() {
     open("b").await.unwrap();
 }
 
-/// A [`SharedFs`] whose reads wait until [`Gated::open`]; counts the reads started.
+/// A [`SharedFs`] whose reads wait until [`Gated::open`]; counts the reads started and records
+/// the `max` each was given. With `stated`, `stat` reports that size for every file (SAF
+/// reports 0 when it does not know).
 struct Gated {
     inner: Arc<DirSharedFs>,
+    stated: Option<u64>,
     reads: AtomicUsize,
+    maxes: std::sync::Mutex<Vec<u64>>,
     open: std::sync::Mutex<bool>,
     opened: std::sync::Condvar,
 }
 
 impl Gated {
+    fn new(inner: Arc<DirSharedFs>, stated: Option<u64>, open: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            stated,
+            reads: AtomicUsize::new(0),
+            maxes: std::sync::Mutex::new(Vec::new()),
+            open: std::sync::Mutex::new(open),
+            opened: std::sync::Condvar::new(),
+        })
+    }
+
     fn open(&self) {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
@@ -1694,12 +1709,17 @@ impl SharedFs for Gated {
         self.inner.trees()
     }
     fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
-        self.inner.stat(tree, rel)
+        let mut s = self.inner.stat(tree, rel)?;
+        if let Some(size) = self.stated.filter(|_| !rel.is_empty()) {
+            s.size = size;
+        }
+        Ok(s)
     }
     fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
         self.inner.list(tree, rel)
     }
     fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+        self.maxes.lock().unwrap().push(max);
         self.reads.fetch_add(1, Ordering::SeqCst);
         let mut open = self.open.lock().unwrap();
         while !*open {
@@ -1719,25 +1739,15 @@ impl SharedFs for Gated {
     }
 }
 
-/// Task 2 (1b): concurrent `/shared` opens reserve their stated size before the provider
-/// reads, so the reader budget holds while reads are in flight: of four 32 MiB opens under the
-/// 64 MiB budget, two read and two are refused at once. Closing gives every byte back.
-#[tokio::test]
-async fn concurrent_shared_reads_reserve_first() {
-    let tree_dir = tempfile::tempdir().unwrap();
-    let size = MAX_SHARED_READER_BYTES / 2;
-    for name in ["a", "b", "c", "d"] {
-        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
-        file.set_len(size).unwrap();
-    }
+/// Tree `docs` over `dir`.
+fn docs_tree(dir: &tempfile::TempDir) -> Arc<DirSharedFs> {
     let inner = Arc::new(DirSharedFs::new());
-    inner.add_tree("docs", tree_dir.path().to_path_buf());
-    let gated = Arc::new(Gated {
-        inner,
-        reads: AtomicUsize::new(0),
-        open: std::sync::Mutex::new(false),
-        opened: std::sync::Condvar::new(),
-    });
+    inner.add_tree("docs", dir.path().to_path_buf());
+    inner
+}
+
+/// An agent whose `/shared` is `gated`, with reads of `/shared/docs` allowed.
+async fn gated_fixture(gated: &Arc<Gated>) -> Fixture {
     let provider = gated.clone();
     let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
     f.agent
@@ -1749,38 +1759,78 @@ async fn concurrent_shared_reads_reserve_first() {
             GrantScope::Always,
         ))
         .unwrap();
-    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
-    let open = |name: &str| {
-        let open_fn = open_fn.clone();
-        let msg = Message::json(
-            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}).to_string(),
-        );
-        tokio::spawn(async move {
-            let out = open_fn(msg).await.unwrap();
-            serde_json::from_str::<Value>(&out.json).unwrap()
-        })
-    };
-    let tasks: Vec<_> = ["a", "b", "c", "d"].into_iter().map(open).collect();
-    // Two refusals while two reads are still held at the gate.
-    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    f
+}
+
+/// Opens `/shared/docs/<name>` with `open_fn` in a task; its result is Durable's shape.
+fn spawn_open(
+    open_fn: &pidroid_core::runtime::HostFn,
+    name: &str,
+) -> tokio::task::JoinHandle<Value> {
+    let open_fn = open_fn.clone();
+    let msg = Message::json(
+        json!({"path": format!("/shared/docs/{name}"), "noFollow": false}).to_string(),
+    );
+    tokio::spawn(async move {
+        let out = open_fn(msg).await.unwrap();
+        serde_json::from_str::<Value>(&out.json).unwrap()
+    })
+}
+
+/// Waits (at most 10 s) until `done` of `tasks` have finished and `gated` has started `reads`
+/// reads; returns whether it happened, opening the gate either way (so a failure leaves no
+/// read blocked).
+async fn held(
+    gated: &Gated,
+    tasks: &[tokio::task::JoinHandle<Value>],
+    done: usize,
+    reads: usize,
+) -> bool {
+    let ok = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let done = tasks.iter().filter(|t| t.is_finished()).count();
-            if done == 2 && gated.reads.load(Ordering::SeqCst) == 2 {
+            let finished = tasks.iter().filter(|t| t.is_finished()).count();
+            if finished == done && gated.reads.load(Ordering::SeqCst) == reads {
                 return;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
-    .await;
-    let (started, finished) = (
-        gated.reads.load(Ordering::SeqCst),
-        tasks.iter().filter(|t| t.is_finished()).count(),
-    );
-    // Opened before asserting, so a failure does not leave reads blocked.
+    .await
+    .is_ok();
     gated.open();
+    ok
+}
+
+/// Durable's result shape is a `LimitExceeded` refusal.
+fn is_limit_exceeded(v: &Value) -> bool {
+    v["ok"] == json!(false)
+        && v["error"]["code"] == "invalid"
+        && v["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("LimitExceeded"))
+}
+
+/// Task 2 (1b): concurrent `/shared` opens reserve their stated size before the provider
+/// reads, so the reader budget holds while reads are in flight: of four 32 MiB opens under the
+/// 64 MiB budget, two read and two are refused at once. Closing gives every byte back.
+#[tokio::test]
+async fn concurrent_shared_reads_reserve_first() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    let size = MAX_SHARED_READER_BYTES / 2;
+    for name in ["a", "b", "c", "d"] {
+        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    let gated = Gated::new(docs_tree(&tree_dir), None, false);
+    let f = gated_fixture(&gated).await;
+    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
+    let open = |name: &str| spawn_open(&open_fn, name);
+    let tasks: Vec<_> = ["a", "b", "c", "d"].into_iter().map(open).collect();
+    // Two refusals while two reads are still held at the gate.
     assert!(
-        refused.is_ok(),
-        "reads started: {started}, finished: {finished}"
+        held(&gated, &tasks, 2, 2).await,
+        "reads started: {}",
+        gated.reads.load(Ordering::SeqCst)
     );
     let mut ids = Vec::new();
     let mut limited = 0;
@@ -1789,14 +1839,7 @@ async fn concurrent_shared_reads_reserve_first() {
         if v["ok"] == json!(true) {
             ids.push(v["value"]["id"].clone());
         } else {
-            assert_eq!(v["error"]["code"], "invalid", "{v}");
-            assert!(
-                v["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("LimitExceeded"),
-                "{v}"
-            );
+            assert!(is_limit_exceeded(&v), "{v}");
             limited += 1;
         }
     }
@@ -1812,4 +1855,104 @@ async fn concurrent_shared_reads_reserve_first() {
         let v = open(name).await.unwrap();
         assert_eq!(v["ok"], json!(true), "{v}");
     }
+}
+
+/// Task 2 review (I2): a provider that states no size (SAF reports 0 when it does not know)
+/// gets the whole per-file cap reserved before it reads, and is never asked for more: of three
+/// concurrent opens, two reserve 32 MiB each and the third is refused at once. Each reader then
+/// holds only its real length.
+#[tokio::test]
+async fn shared_unknown_size_reserves_the_cap() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c", "d"] {
+        std::fs::write(tree_dir.path().join(name), vec![7u8; 1024]).unwrap();
+    }
+    let gated = Gated::new(docs_tree(&tree_dir), Some(0), false);
+    let f = gated_fixture(&gated).await;
+    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
+    let tasks: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|n| spawn_open(&open_fn, n))
+        .collect();
+    assert!(
+        held(&gated, &tasks, 1, 2).await,
+        "reads started: {}",
+        gated.reads.load(Ordering::SeqCst)
+    );
+    let mut ok = 0;
+    for t in tasks {
+        let v = t.await.unwrap();
+        if v["ok"] == json!(true) {
+            let info = f
+                .call("vfs_reader_info", json!({ "id": v["value"]["id"] }))
+                .await
+                .unwrap();
+            assert_eq!(info["size"], 1024);
+            ok += 1;
+        } else {
+            assert!(is_limit_exceeded(&v), "{v}");
+        }
+    }
+    assert_eq!(ok, 2);
+    // Resized to their real lengths, the two readers leave room for another 32 MiB reservation.
+    let v = spawn_open(&open_fn, "d").await.unwrap();
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let max_read = MAX_SHARED_READER_BYTES / 2;
+    assert!(
+        gated.maxes.lock().unwrap().iter().all(|m| *m == max_read),
+        "{:?}",
+        gated.maxes.lock().unwrap()
+    );
+}
+
+/// Task 2 review (I2): the provider is asked for no more than the stated size reserved, so a
+/// file larger than it states is `LimitExceeded`, never read past its reservation.
+#[tokio::test]
+async fn shared_read_stops_at_the_stated_size() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    std::fs::write(tree_dir.path().join("a"), vec![7u8; 1024]).unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), Some(10), true);
+    let f = gated_fixture(&gated).await;
+    assert_err(f.read("/shared/docs/a").await, "invalid", "LimitExceeded");
+    assert_eq!(*gated.maxes.lock().unwrap(), [10]);
+}
+
+/// Task 2 review (I3): a grep of a `/shared` file reserves its bytes from the reader budget
+/// while it reads, and gives them back after.
+#[tokio::test]
+async fn shared_grep_reserves_while_reading() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    let size = MAX_SHARED_READER_BYTES / 2;
+    for name in ["a", "b"] {
+        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    std::fs::write(tree_dir.path().join("notes.txt"), b"one\ntwo needle\n").unwrap();
+    let gated = Gated::new(docs_tree(&tree_dir), None, true);
+    let f = gated_fixture(&gated).await;
+    let grep = || {
+        f.call(
+            "vfs_grep_file",
+            json!({"path": "/shared/docs/notes.txt", "pattern": "needle", "maxMatches": 5}),
+        )
+    };
+    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
+    let a = spawn_open(&open_fn, "a").await.unwrap();
+    let b = spawn_open(&open_fn, "b").await.unwrap();
+    assert_eq!(
+        (a["ok"].clone(), b["ok"].clone()),
+        (json!(true), json!(true))
+    );
+    // The budget is full: the grep is refused before the provider reads.
+    let reads = gated.reads.load(Ordering::SeqCst);
+    assert_err(grep().await, "invalid", "LimitExceeded");
+    assert_eq!(gated.reads.load(Ordering::SeqCst), reads);
+    f.call("vfs_reader_close", json!({ "id": a["value"]["id"] }))
+        .await
+        .unwrap();
+    let found = grep().await.unwrap();
+    assert!(found.to_string().contains("needle"), "{found}");
+    // The grep gave its bytes back: a 32 MiB reader fits again.
+    let a = spawn_open(&open_fn, "a").await.unwrap();
+    assert_eq!(a["ok"], json!(true), "{a}");
 }

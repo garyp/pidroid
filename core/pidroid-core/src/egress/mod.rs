@@ -360,6 +360,14 @@ impl Bodies {
         }
     }
 
+    /// Closes every open body, cancelling reads in progress.
+    fn abort_all(&self) {
+        let ids: Vec<u64> = self.map.lock().unwrap().keys().copied().collect();
+        for id in ids {
+            self.abort(id);
+        }
+    }
+
     /// Closes body `id`, cancelling a read in progress; an unknown id is ignored.
     fn abort(&self, id: u64) {
         let body = self.map.lock().unwrap().remove(&id);
@@ -1055,11 +1063,18 @@ pub struct FetchHead {
 
 /// Rust's own fetcher over an [`Egress`] ([`Egress::private_fetch`]): the runtime's policy,
 /// SSRF and redirect checks, with a body table of its own. It names no tool call (never a
-/// lease), and its audit rows and refusals carry `ext: "media"`. Its bodies close when it is
-/// dropped.
+/// lease), and its audit rows and refusals carry `ext: "media"`. Dropping it aborts every body
+/// still open, so a read left running on the I/O thread by a dropped caller (a media stage
+/// given up) ends instead of waiting on a stalled server.
 pub struct PrivateFetch {
     egress: Arc<Egress>,
     bodies: Arc<Bodies>,
+}
+
+impl Drop for PrivateFetch {
+    fn drop(&mut self) {
+        self.bodies.abort_all();
+    }
 }
 
 /// The `ext` of every [`PrivateFetch`] audit row.
@@ -1243,5 +1258,43 @@ mod tests {
         assert!(!inner.rewrites.contains_key("https://far.test"));
         drop(inner);
         egress.shutdown();
+    }
+
+    /// A dropped [`PrivateFetch`] aborts its open bodies: a read left running on the I/O
+    /// thread (its caller gone) ends with `Aborted` instead of waiting on a stalled server.
+    #[tokio::test]
+    async fn dropped_private_fetch_aborts_its_reads() {
+        use test_support::{ScriptedServer, Step};
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let server = ScriptedServer::start(vec![(
+            "/slow",
+            vec![vec![
+                Step::Chunk(b"head".to_vec()),
+                Step::Gate(gate.clone()),
+                Step::End,
+            ]],
+        )])
+        .await;
+        let origin = server.origin();
+        let egress = Arc::new(Egress::new(EgressConfig::new(
+            Arc::new(crate::policy::RecordingSink::default()),
+            granted(&[&origin]),
+        )));
+        let fetch = egress.private_fetch();
+        let head = fetch.open(&format!("{origin}/slow"), "GET").await.unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(fetch.read(head.id).await.unwrap().as_deref(), Some(&b"head"[..]));
+        // A read on the I/O thread, as `PrivateFetch::read` leaves it when its caller is dropped.
+        let bodies = fetch.bodies.clone();
+        let stalled = egress.io.spawn(async move { bodies.read(head.id).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!stalled.is_finished());
+        drop(fetch);
+        let res = tokio::time::timeout(Duration::from_secs(5), stalled)
+            .await
+            .expect("the read ends")
+            .unwrap();
+        assert!(matches!(res, Err(EgressError::Aborted(_))), "{res:?}");
+        gate.notify_one();
     }
 }
