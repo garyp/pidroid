@@ -1,7 +1,9 @@
 package app.pidroid
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import io.flutter.plugin.common.BinaryMessenger
 
 /** The device build has no test hooks. */
 object DebugHooks {
@@ -19,6 +21,9 @@ object DebugHooks {
 
     /** Nothing to report. */
     fun restoreFinished(result: String) {}
+
+    /** No test channel. */
+    fun configureEngine(activity: Activity, messenger: BinaryMessenger) {}
 
     /** The isolated converter never fails on purpose. */
     fun convertCrashMidCall(input: ByteArray): Boolean = false

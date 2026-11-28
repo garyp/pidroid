@@ -13,6 +13,7 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -32,6 +33,22 @@ import org.json.JSONObject
  *
  * Stall mode ([stallArmed]): the first request whose body contains [STALL_MARKER] stops for
  * [STALL_MS] after its first text delta, so the runtime can be poisoned mid-stream.
+ *
+ * Journey markers (the user journeys, `docs/testing/user-journeys.md`), read from the text of the
+ * request's last message when it is a user message:
+ * - `pidroid-call:<tool> <json>` ([CALL_MARKER]): the model calls `<tool>` with the JSON object
+ *   that ends the line. The request after it ran ends with that call's `tool_result`, and the
+ *   model answers `Tool result: <its text>` (`Tool error: ...` for an error result), so a test
+ *   sees what the tool returned, whitespace folded and Markdown marks dropped ([echo]).
+ * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request's
+ *   system prompt contains `<needle>` (the rest of the line), else `Probe missing`.
+ * - `pidroid-attach-echo` ([ATTACH_ECHO_MARKER]): the answer lists the message's images (type and
+ *   size from their bytes) and the `/inbox/attachments/` paths its text names.
+ * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
+ *   token are answered 500 (one run's first attempt and Durable's 3 retries), later ones normally.
+ *
+ * Paths under `/page/` serve the test web pages ([PAGES]); the debug core rewrites the origin
+ * `http://page.test` to this server, so `web_fetch` reaches them through Rust's egress.
  */
 class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCloseable {
     companion object {
@@ -46,6 +63,125 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         const val RENDER_UI_MARKER = "pidroid-render-ui"
         /** Text a test sends to get the scripted `grep` call. */
         const val GREP_MARKER = "pidroid-grep"
+        /** `pidroid-call:<tool> <json>`: the scripted call of any tool (see the class doc). */
+        const val CALL_MARKER = "pidroid-call:"
+        /** `pidroid-probe:<needle>`: whether the system prompt holds `<needle>`. */
+        const val PROBE_MARKER = "pidroid-probe:"
+        /** The answer describes the message's attachments. */
+        const val ATTACH_ECHO_MARKER = "pidroid-attach-echo"
+        /** `pidroid-fail-runs:<token>`: one failing run (see the class doc). */
+        const val FAIL_MARKER = "pidroid-fail-runs:"
+        /** Requests a failing run makes: the first attempt and Durable's 3 retries. */
+        const val FAIL_ATTEMPTS = 4
+        /** Call ids of [CALL_MARKER] replies start with this. */
+        private const val CALL_ID = "toolu_c"
+
+        /** The web pages under `/page/` (served as `text/html`). */
+        val PAGES = mapOf(
+            "article.html" to """<!doctype html>
+<html><head><title>Journey test page</title>
+<script>var hidden = "script-text-must-not-show";</script>
+<style>body { color: red }</style></head>
+<body><h1>Field notes</h1>
+<p>The heron waits by the river at dawn.</p>
+<ul><li>first item</li><li>second item</li></ul>
+<p><a href="https://example.org/more">More notes</a></p>
+</body></html>
+""",
+        )
+
+        private fun sseEvent(type: String, data: JSONObject) = "event: $type\ndata: $data\n\n"
+
+        private fun messageStart() = sseEvent(
+            "message_start",
+            JSONObject().put("type", "message_start").put(
+                "message",
+                JSONObject().put("id", "msg_j").put("type", "message").put("role", "assistant")
+                    .put("model", "claude-haiku-5-5").put("content", JSONArray())
+                    .put("stop_reason", JSONObject.NULL).put("stop_sequence", JSONObject.NULL)
+                    .put("usage", JSONObject().put("input_tokens", 10).put("output_tokens", 0)),
+            ),
+        )
+
+        private fun messageEnd(stop: String) = sseEvent(
+            "message_delta",
+            JSONObject().put("type", "message_delta")
+                .put("delta", JSONObject().put("stop_reason", stop).put("stop_sequence", JSONObject.NULL))
+                .put("usage", JSONObject().put("output_tokens", 12)),
+        ) + sseEvent("message_stop", JSONObject().put("type", "message_stop"))
+
+        /** One answer of [text]. */
+        fun textSse(text: String): String = messageStart() +
+            sseEvent(
+                "content_block_start",
+                JSONObject().put("type", "content_block_start").put("index", 0)
+                    .put("content_block", JSONObject().put("type", "text").put("text", "")),
+            ) +
+            sseEvent(
+                "content_block_delta",
+                JSONObject().put("type", "content_block_delta").put("index", 0)
+                    .put("delta", JSONObject().put("type", "text_delta").put("text", text)),
+            ) +
+            sseEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0)) +
+            messageEnd("end_turn")
+
+        /** One answer that calls [tool] with [input] as call [id]. */
+        fun toolCallSse(id: String, tool: String, input: JSONObject): String = messageStart() +
+            sseEvent(
+                "content_block_start",
+                JSONObject().put("type", "content_block_start").put("index", 0).put(
+                    "content_block",
+                    JSONObject().put("type", "tool_use").put("id", id).put("name", tool).put("input", JSONObject()),
+                ),
+            ) +
+            sseEvent(
+                "content_block_delta",
+                JSONObject().put("type", "content_block_delta").put("index", 0).put(
+                    "delta",
+                    JSONObject().put("type", "input_json_delta").put("partial_json", input.toString()),
+                ),
+            ) +
+            sseEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0)) +
+            messageEnd("tool_use")
+
+        /** The text of a message's content: a string, or its text blocks joined. */
+        private fun textOf(content: Any?): String = when (content) {
+            is String -> content
+            is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it) }
+                .filter { it.optString("type") == "text" }
+                .joinToString("\n") { it.optString("text") }
+            else -> ""
+        }
+
+        /** The request's last message, when it is a user message. */
+        private fun lastUser(body: String): JSONObject? = try {
+            val messages = JSONObject(body).optJSONArray("messages")
+            messages?.optJSONObject(messages.length() - 1)?.takeIf { it.optString("role") == "user" }
+        } catch (e: JSONException) {
+            null
+        }
+
+        /** What a test may assert on: whitespace folded, Markdown marks dropped, at most 600 chars. */
+        fun echo(text: String): String =
+            text.replace(Regex("[`*_#\\[\\]<>|\\\\~]"), " ").replace(Regex("\\s+"), " ").trim().take(600)
+
+        /** `WxH` of a JPEG (its first SOF marker) or a PNG (IHDR), else `?`. */
+        fun imageSize(bytes: ByteArray): String {
+            fun u16(i: Int) = ((bytes[i].toInt() and 0xff) shl 8) or (bytes[i + 1].toInt() and 0xff)
+            fun u32(i: Int) = (u16(i) shl 16) or u16(i + 2)
+            if (bytes.size > 24 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) return "${u32(16)}x${u32(20)}"
+            if (bytes.size < 4 || bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return "?"
+            var i = 2
+            while (i + 9 < bytes.size) {
+                if (bytes[i] != 0xFF.toByte()) return "?"
+                val marker = bytes[i + 1].toInt() and 0xff
+                if (marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+                    return "${u16(i + 7)}x${u16(i + 5)}"
+                }
+                i += 2 + u16(i + 2)
+            }
+            return "?"
+        }
 
         private fun events(sse: String): List<ByteArray> =
             sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
@@ -63,6 +199,10 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
     private val events: List<ByteArray> = events(sse)
     /** Numbers each scripted reply's tool call id (see [serve]). */
     private val calls = AtomicInteger()
+    /** Failed requests so far per [FAIL_MARKER] token. */
+    private val failures = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Model requests served so far (`/v1/messages`). */
+    val requests = AtomicInteger()
     private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
 
     val origin: String get() = "http://127.0.0.1:${server.localPort}"
@@ -106,17 +246,32 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
                         it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim()
                     }
                     val body = readBody(input, headers)
+                    if (path.startsWith("/page/")) {
+                        servePage(out, path.removePrefix("/page/"))
+                        continue
+                    }
                     if (path != "/v1/messages") {
                         log("mock: 404 for ${lines[0]}")
                         out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
                         out.flush()
                         continue
                     }
+                    requests.incrementAndGet()
+                    if (failThis(body)) {
+                        val err = """{"type":"error","error":{"type":"api_error","message":"mock failure"}}""".toByteArray()
+                        out.write(
+                            ("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n" +
+                                "Content-Length: ${err.size}\r\n\r\n").toByteArray() + err,
+                        )
+                        out.flush()
+                        continue
+                    }
                     val last = lastUserContent(body)?.takeUnless { it.contains("tool_result") }
                     // The fixtures all name their call `toolu_1`; a real call id is unique, and the feed
                     // keys tool rows by it, so each scripted reply gets its own.
-                    val script = scripts.entries.firstOrNull { last?.contains(it.key) == true }
-                        ?.let { events(it.value.replace("\"toolu_1\"", "\"toolu_s${calls.incrementAndGet()}\"")) }
+                    val script = journey(body)?.let { events(it) }
+                        ?: scripts.entries.firstOrNull { last?.contains(it.key) == true }
+                            ?.let { events(it.value.replace("\"toolu_1\"", "\"toolu_s${calls.incrementAndGet()}\"")) }
                         ?: events
                     val stall = body.contains(STALL_MARKER) && stallArmed.compareAndSet(true, false)
                     out.write(
@@ -142,6 +297,82 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             // The client went away (e.g. the stalled request aborted by a runtime restart).
             log("mock: connection ended: $e")
         }
+    }
+
+    /** Whether [body] is one of the first [FAIL_ATTEMPTS] requests of its [FAIL_MARKER] token. */
+    private fun failThis(body: String): Boolean {
+        val text = lastUser(body)?.let { textOf(it.opt("content")) } ?: return false
+        val token = Regex(Regex.escape(FAIL_MARKER) + "(\\S+)").find(text)?.groupValues?.get(1) ?: return false
+        val n = failures.merge(token, 1, Int::plus)!!
+        if (n > FAIL_ATTEMPTS) return false
+        log("mock: failing request $n of $FAIL_ATTEMPTS for $token")
+        return true
+    }
+
+    /** A journey marker's answer for [body] (see the class doc), or null. */
+    private fun journey(body: String): String? {
+        val last = lastUser(body) ?: return null
+        val content = last.opt("content")
+        // A tool result of a `pidroid-call:` call: echo it.
+        if (content is JSONArray) {
+            for (i in 0 until content.length()) {
+                val block = content.optJSONObject(i) ?: continue
+                if (block.optString("type") != "tool_result" || !block.optString("tool_use_id").startsWith(CALL_ID)) continue
+                val result = textOf(block.opt("content"))
+                val label = if (block.optBoolean("is_error")) "Tool error" else "Tool result"
+                return textSse("$label: ${echo(result)}")
+            }
+            if ((0 until content.length()).any { content.optJSONObject(it)?.optString("type") == "tool_result" }) return null
+        }
+        val text = textOf(content)
+        Regex(Regex.escape(CALL_MARKER) + "([a-z_]+) (\\{[^\\n]*\\})").find(text)?.let { m ->
+            val input = try {
+                JSONObject(m.groupValues[2])
+            } catch (e: JSONException) {
+                return textSse("Bad pidroid-call JSON: ${echo(e.message ?: "")}")
+            }
+            return toolCallSse("$CALL_ID${calls.incrementAndGet()}", m.groupValues[1], input)
+        }
+        Regex(Regex.escape(PROBE_MARKER) + "([^\\n]+)").find(text)?.let { m ->
+            val system = JSONObject(body).opt("system")?.toString() ?: ""
+            return textSse(if (system.contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
+        }
+        if (text.contains(ATTACH_ECHO_MARKER)) {
+            val images = mutableListOf<String>()
+            if (content is JSONArray) {
+                for (i in 0 until content.length()) {
+                    val block = content.optJSONObject(i) ?: continue
+                    if (block.optString("type") != "image") continue
+                    val source = block.optJSONObject("source")
+                    val bytes = try {
+                        android.util.Base64.decode(source?.optString("data") ?: "", android.util.Base64.DEFAULT)
+                    } catch (e: IllegalArgumentException) {
+                        ByteArray(0)
+                    }
+                    images.add("${source?.optString("media_type")} ${imageSize(bytes)}")
+                }
+            }
+            val paths = Regex("/inbox/attachments/\\S+").findAll(text).map { it.value.trimEnd('.', ',', ')') }.toList()
+            return textSse(
+                "Images: ${images.size} (${images.joinToString()}). Paths: ${paths.joinToString { it.substringAfterLast('/') }}",
+            )
+        }
+        return null
+    }
+
+    /** A test web page ([PAGES]), or 404. */
+    private fun servePage(out: OutputStream, name: String) {
+        val page = PAGES[name]
+        if (page == null) {
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
+        } else {
+            val bytes = page.toByteArray()
+            out.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\n\r\n").toByteArray() + bytes,
+            )
+        }
+        out.flush()
     }
 
     private fun writeChunk(out: OutputStream, data: ByteArray) {

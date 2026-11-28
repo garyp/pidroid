@@ -1,8 +1,12 @@
 package app.pidroid
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.util.Log
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import app.pidroid.debug.MockServer
 import app.pidroid.debug.SelfTest
 import app.pidroid.restore.Restore
@@ -62,6 +66,37 @@ object DebugHooks {
     /** `RestoreActivity` (the `:restore` process): the self-test log gets the result. */
     fun restoreFinished(result: String) {
         Log.i("PidroidTest", "INFO restore: $result")
+    }
+
+    /**
+     * `MainActivity`: the UI journeys' test channel `app.pidroid.debug/test` (debug build only).
+     * `copyAsset {asset, path}` copies a debug asset (a test photo) to `path`, which must be in
+     * the app's files or cache directory, for a journey to pick it in a system picker.
+     */
+    fun configureEngine(activity: Activity, messenger: BinaryMessenger) {
+        val app = activity.applicationContext
+        MethodChannel(messenger, "app.pidroid.debug/test").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "copyAsset" -> {
+                    val asset = call.argument<String>("asset")
+                    val path = call.argument<String>("path")
+                    val target = path?.let { File(it).canonicalFile }
+                    val roots = listOf(app.filesDir, app.cacheDir).map { it.canonicalPath + "/" }
+                    if (asset == null || target == null || roots.none { target.path.startsWith(it) }) {
+                        result.error("invalid", "copyAsset needs an asset and a path in filesDir or cacheDir", null)
+                    } else {
+                        try {
+                            target.parentFile?.mkdirs()
+                            app.assets.open(asset).use { input -> target.outputStream().use { input.copyTo(it) } }
+                            result.success(target.length())
+                        } catch (e: IOException) {
+                            result.error("failed", e.toString(), null)
+                        }
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     /** The start of an input that makes the isolated converter die part way (suite `html`). */

@@ -100,6 +100,10 @@ fn no_core_json(error: Option<&str>) -> String {
     .to_string()
 }
 
+/// The test web pages' origin in the debug build: rewritten to the in-app mock with the
+/// provider's (`MockServer` serves them under `/page/`).
+const MOCK_PAGE_ORIGIN: &str = "http://page.test";
+
 /// `{"dataDir","cacheDir","paused","mockOrigin"?}`.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -171,8 +175,13 @@ fn init(
     // Surface media are staged in `<cacheDir>/media/` (media.rs).
     agent.cache_dir = cfg.cache_dir.clone();
     if let Some(to) = cfg.mock_origin.clone() {
-        // Only a test-hooks build honours a rewrite; any other build fails at start.
-        agent.origin_rewrites = vec![(agent.provider.origin.clone(), to)];
+        // Only a test-hooks build honours a rewrite; any other build fails at start. The test
+        // web pages' origin goes to the mock too (it serves them under `/page/`), so the debug
+        // build's `web_fetch` journeys run through the real egress without the network.
+        agent.origin_rewrites = vec![
+            (agent.provider.origin.clone(), to.clone()),
+            (MOCK_PAGE_ORIGIN.to_string(), to),
+        ];
         agent.retry_base_delay_ms = Some(100);
     }
     let paused = cfg.paused;

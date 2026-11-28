@@ -79,6 +79,8 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         host.attach(flutterEngine.dartExecutor.binaryMessenger)
+        // The debug build's test channel (the UI journeys); nothing in the device build.
+        DebugHooks.configureEngine(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

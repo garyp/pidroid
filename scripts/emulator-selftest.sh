@@ -20,6 +20,17 @@
 # passed + failed is not its expected test count (a test lost across a resume), on a crash of the app
 # (a FATAL EXCEPTION or a fatal signal), or 25 minutes after the launch.
 #
+#
+# Drives (the user journeys, docs/testing/user-journeys.md): a test that needs what only the
+# device's own UI can do (the system pickers, the notification shade, Home, Back) logs
+# `DRIVE <n> <command>[ ; <command>]...` and waits for the effect; this script runs the commands
+# once, in order, through the runcloud CLI (`drive` below), and logs `DRIVE-OK <n>` or
+# `DRIVE-FAIL <n>: <why>`. Any DRIVE-FAIL fails the run. Commands: `home`, `back`, `launch`,
+# `terminate`, `shade` (opens the notification shade), `tap <label>` and `expect <label>` (the
+# first accessibility node whose label, value or hint is <label>, or starts with it for
+# `~<label>`, within 20 s), `type <text>`, `upload <file>` (a repository file into the gallery),
+# `open <url>` and `sleep <s>`.
+#
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
 # Claude cloud session the proxy injects the real key, so a dummy one is set (CLAUDE.md).
@@ -93,7 +104,7 @@ cleanup() {
   if [ -n "${LOGS_PID:-}" ]; then kill "$LOGS_PID" 2>/dev/null || true; fi
   echo "== delete the emulator $EMU ==" >&2
   "$RC" android delete "$EMU" >&2 || echo "WARNING: delete $EMU failed; delete it by hand" >&2
-  rm -f "$LOG" "${RAW:-}"
+  rm -f "$LOG" "${RAW:-}" "${DRIVE_LOG:-}"
 }
 trap cleanup EXIT
 
@@ -125,6 +136,85 @@ launch() {
   fi
   echo "FAIL: launch-app failed 4 times" >&2
   exit 1
+}
+
+# The center of the first accessibility node matching $1 (see the header), as normalized "x y".
+find_node() {
+  "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
+    const want = process.argv[1];
+    const prefix = want.startsWith("~");
+    const label = prefix ? want.slice(1) : want;
+    let tree;
+    try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+    const { width, height } = tree.screen;
+    const texts = n => [n.label, n.value, n.native?.contentDescription, n.native?.hint, n.native?.text]
+      .filter(t => typeof t === "string").map(t => t.trim());
+    const hit = t => (prefix ? t.startsWith(label) : t === label);
+    const found = [];
+    const walk = n => { if (texts(n).some(hit)) found.push(n); (n.children ?? []).forEach(walk); };
+    (tree.roots ?? []).forEach(walk);
+    const n = found.find(n => n.states?.enabled !== false && n.bounds.width > 0) ?? found[0];
+    if (!n) process.exit(1);
+    const b = n.bounds;
+    console.log(((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4));
+  ' "$1"
+}
+
+# Waits up to 20 s for a node matching $1; prints its center.
+wait_node() {
+  local i xy
+  for i in $(seq 1 10); do
+    if xy="$(find_node "$1")"; then
+      echo "$xy"
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+DRIVE_LOG="$(mktemp)"
+DRIVES_DONE=" "
+# Runs one DRIVE line's commands ($1: "<n> <command> ; <command> ...").
+drive() {
+  local n="${1%% *}" rest="${1#* }" cmd arg xy cmds
+  IFS=';' read -r -a cmds <<<"$rest"
+  for cmd in "${cmds[@]}"; do
+    cmd="$(echo "$cmd" | sed 's/^ *//; s/ *$//')"
+    arg="${cmd#* }"
+    [ "$arg" = "$cmd" ] && arg=""
+    echo "drive $n: $cmd" >&2
+    case "${cmd%% *}" in
+      home) "$RC" android press-button "$EMU" home >/dev/null ;;
+      back) "$RC" android press-button "$EMU" back >/dev/null ;;
+      launch) launch ;;
+      terminate) "$RC" android terminate-app "$EMU" "$PACKAGE" >&2 ;;
+      shade)
+        "$RC" android swipe "$EMU" 0.5 0.003 0.5 0.6 >/dev/null
+        sleep 1
+        "$RC" android swipe "$EMU" 0.5 0.1 0.5 0.8 >/dev/null ;;
+      tap|expect)
+        if ! xy="$(wait_node "$arg")"; then
+          echo "DRIVE-FAIL $n: no node \"$arg\" within 20 s" | tee -a "$DRIVE_LOG" >&2
+          "$RC" android accessibility-tree "$EMU" 2>/dev/null | grep -v '^ *\(group\|other\) @' | head -80 >&2 || true
+          return 1
+        fi
+        # shellcheck disable=SC2086
+        if [ "${cmd%% *}" = tap ]; then "$RC" android tap "$EMU" $xy >/dev/null; fi ;;
+      type) "$RC" android type-text "$EMU" "$arg" >/dev/null ;;
+      upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;
+      open) "$RC" android open-url --id "$EMU" "$arg" >&2 ;;
+      sleep) sleep "$arg" ;;
+      *)
+        echo "DRIVE-FAIL $n: unknown command \"$cmd\"" | tee -a "$DRIVE_LOG" >&2
+        return 1 ;;
+    esac || {
+      echo "DRIVE-FAIL $n: \"$cmd\" failed" | tee -a "$DRIVE_LOG" >&2
+      return 1
+    }
+    sleep 1
+  done
+  echo "DRIVE-OK $n" | tee -a "$DRIVE_LOG" >&2
 }
 
 # The `ui` suite starts its tests at the launch: follow the log from before it. Follow mode
@@ -186,6 +276,14 @@ while :; do
   node -e "$FILTER" "$RAW" >"$LOG"
   tail -n +$((PRINTED + 1)) "$LOG"
   PRINTED=$(wc -l <"$LOG")
+  # Each new DRIVE line, once, in order.
+  while read -r line; do
+    n="${line#DRIVE }"
+    n="${n%% *}"
+    case "$DRIVES_DONE" in *" $n "*) continue ;; esac
+    DRIVES_DONE="$DRIVES_DONE$n "
+    drive "${line#DRIVE }" || true
+  done < <(grep '^DRIVE [0-9]' "$LOG" || true)
   grep -q 'SELFTEST DONE' "$LOG" && break
   if grep -q '^CRASH ' "$LOG"; then
     sleep 3 # the rest of the crash report
@@ -213,7 +311,7 @@ while :; do
     echo "FAILED: no PidroidTest line within 90 s of the launch" >&2
     break
   fi
-  sleep 5
+  sleep 2
 done
 kill "$LOGS_PID" 2>/dev/null || true
 wait "$LOGS_PID" 2>/dev/null || true
@@ -230,6 +328,11 @@ if [ -z "$DONE" ]; then
   else
     echo "FAILED: no SELFTEST DONE within $TIMEOUT_S s of the launch" >&2
   fi
+  exit 1
+fi
+if grep -q '^DRIVE-FAIL' "$DRIVE_LOG"; then
+  echo "FAILED: a drive failed:" >&2
+  grep '^DRIVE-FAIL' "$DRIVE_LOG" >&2
   exit 1
 fi
 if grep -q '^FAIL ' "$LOG" || ! echo "$DONE" | grep -q 'failed=0 '; then
