@@ -354,6 +354,22 @@ object SelfTest {
         )
     }
 
+    /**
+     * Suite `perf`: `render_ui`'s parse (`compileUi`) of two 256 KiB Express inputs (one long
+     * `Text`; a `Column` of many `Text`s), timed in the runtime and around the call, against the
+     * runtime's 2 s CPU slice.
+     */
+    private fun renderUi256k(ctx: Ctx) {
+        val cases = call("renderUiProbe", JSONObject()).getJSONArray("cases")
+        val lines = (0 until cases.length()).map { i ->
+            val c = cases.getJSONObject(i)
+            check(c.getInt("bytes") <= 256 * 1024) { "case $c over 256 KiB" }
+            "${c.getString("name")} ${c.getInt("bytes")} bytes: js=${c.get("jsMs")} ms call=${"%.1f".format(c.getDouble("callMs"))} ms " +
+                (if (c.has("error")) "error=${c.getString("error")}" else "messages=${c.opt("messages")}")
+        }
+        info("render_ui_256k", lines.joinToString("; "))
+    }
+
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */
     private fun keystoreRoundtrip(ctx: Ctx) {
         val keys = File(ctx.freshDir("keystore-roundtrip"), "keys")
