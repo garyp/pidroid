@@ -10,7 +10,7 @@
 - **Rust is still the only boundary.** Each `pidroid:*` module is a thin JS wrapper over host functions (`surface_update`, `device_call`). Rust authorizes every call against grants (`surface:write`, `device:<op>`). Built-ins that call the model use Pi Durable's own `api.models`, which goes through Rust egress. Extension state lives in Pi Durable documents (`defineDoc`). The extension name in each call is used for audit only (spec §7.3 "No per-extension enforcement").
 - **The UI stays a viewer.** New data (the conversation list, tool views, inline surfaces) reaches Flutter through `App` watches, as in 1c. Inline surfaces render from the transcript (`render_ui` details). Pins, actions, attachments and retries are UI→Rust calls that Rust checks, then hands to the runtime.
 
-**Tech Stack:** Rust 1.97.0 core (1a–1c), new crates `flate2`, `image`, `html2text` (web-fetch, in a separate converter crate and process, Task 8b) and `wait-timeout`, JS `picomatch`, Dart dev `pigeon` (Global Constraints); runtime-js on Pi Durable 1.6.1, pi-ai 1.6.1, chord 1.6.1 (all `@earendil-works/*` at 1.6.1 after Task U), `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
+**Tech Stack:** Rust 1.97.0 core (1a–1c), new crates `flate2`, `globset` (fs-search globs), `image` and `html2text` (both only in the converter crate `core/convert`, run in a separate process, Tasks 8b and 11b) and `wait-timeout`, Dart dev `pigeon` (Global Constraints); runtime-js on Pi Durable 1.6.1, pi-ai 1.6.1, chord 1.6.1 (all `@earendil-works/*` at 1.6.1 after Task U), `@a2ui/agent` 0.2.1 with `@a2ui/web_core` 0.16.1 (already in the lockfile); Flutter 3.50.1, `a2ui_flutter` 0.5.0, `a2ui_core` 0.9.0; Kotlin 2.4.21 with Jetpack (`androidx.core` `FileProvider`, `androidx.activity` result contracts); runcloud CLI 0.2.232.
 
 **Spec:** [`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md). Read §6.3, §7.2 (`pidroid:*`), §7.3 (capabilities, approvals, UI→core messages), §7.4 (Home surfaces, VFS), §7.6, §7.7, §7.9, §10, §11 Phase 1 and Appendix B.
 
@@ -25,14 +25,14 @@
 
 - **G1 (accept every suggested ruling in preflight.md).** Each is in the task that owns the code:
   - **Pairs:** P5 (frb and Dart for `UiSurfaceInput`, Task 3); P6 (action keys, Task 16); P8 (`build.mjs` order, Task 4); P11 (device views, Task 9); P12 (`statusText`, Task 8); P13 (`open` moves to Task 15); P14 (Dart conversation gateway, Task 10); P18 (per-conversation Load earlier and test helpers, Task 10); P19 (`UiSubmitResult` replaces `UiSubmit`, Task 17).
-  - **Security:** F1 (instructions outside the VFS, read-only to the runtime, Task 6); F2 and F3 (share-in and import sources, Task 11); F4 (device card fields, Task 9); F5 (the `RunFailed` kind, Task 12); F7 and F8 (media sniffing and revocation, Task 15); F9 (the `chat:<id>` route, option a, Task 9); F10 (agent notifications, Task 9); F11 (park detection, Task 10); F12 (action framing and surface-update scope, Tasks 3, 16); F14 (titles, Task 10); F18 (a stateless `render_ui` processor, Task 5).
+  - **Security:** F1 (instructions outside the VFS, read-only to the runtime, Task 6); F2 and F3 (import sources, Task 11; share-in deferred to after v1); F4 (device card fields, Task 9); F5 (the `RunFailed` kind, Task 12); F7 and F8 (media sniffing and revocation, Task 15); F9 (the `chat:<id>` route, option a, Task 9); F10 (agent notifications, Task 9); F11 (park detection, Task 10); F12 (action framing and surface-update scope, Tasks 3, 16); F14 (titles, Task 10); F18 (a stateless `render_ui` processor, Task 5).
   - **Bounds and caps:** F13 (the stamp versus the 64 KiB cap, Tasks 5, 13); F15 (bounded `grep` and HTML conversion, Tasks 7, 8; HTML conversion reworked in Task 8b: the converter runs in a separate process killed after `CONVERT_TIMEOUT`).
   - **Pins:** F6 (`flate2 =1.1.11`; its `jsonschema` half is void, since the owner removed the Rust catalog check).
   - **Housekeeping:** the T1/T2/T3/T8/T9/T11/T12/T15/T16 row notes; E2 and E3 (measurement, Task 4); O4 (a simpler media cache, Task 15); the pins for `androidx.core` (Task 9) and `video_player` 2.14.1 (Task 15).
 - **G2 (F16, F17, O5, P23).** Opening URLs uses the spec's capability `device:intents.open` with the URL as its target, on the one approval path (pending approvals, `ApprovalCard`, `answer_approval`): ask by default; `Once` is a lease; `1 hour`/`Always` grant the URL's origin. There is no `link:` capability, no token flow and no `LinkCard` (Task 15).
 - **G3 (O1, O2, O3).**
   - The empty `pruned.json`/`CORE_PATCHES` mechanism and its tests are dropped; the catalog is the full basic v1 catalog with the upstream examples cut (Tasks 3, 5).
-  - `picomatch` 4.0.7 does the globs; it bundles Node-free (Task 7).
+  - `picomatch` 4.0.7 did the globs at first (Task 7); the fs-search re-review moved glob matching to Rust (`globset`, `vfs/glob.rs`, linear time, F15) and removed `picomatch` (227c054).
   - `build.rs` packs the resources tar with `tar` + `flate2` (Task 4).
 
 ## Owner revisions (2026-11-27, after Tasks 1–3 were implemented)
@@ -79,7 +79,7 @@ Tasks 4–18 are written against those results and the 1.6.1 APIs.
 - **Device v1 (minimal):** `share` (a VFS file or text, through a FileProvider `content://` URI), `intents.open` (any URI scheme, each open approved on a card showing the exact URI; Task 15, G2, owner 2026-11-27) and `notify.post` (title and text; tapping opens that conversation). Agent notifications have no custom action buttons; approval notifications stay as 1c built them. SAF folder grants exist since 1b. When the app is in the background, Android blocks activity starts, so `share` and `open` post a notification that the user taps instead (1d-R5).
 - **Routes** (F9): an intent's route is `inbox` or `chat:<id>` (`^[A-Za-z0-9_-]{1,64}$`; it only selects a conversation). `share:` and `export:` are built inside the app, never read from an extra.
 - **User instructions** (F1) live in `<data>/config/instructions.md`, written only by the trusted Settings page; the runtime can only read them.
-- **Attachments and share-in** go through one Rust import into `/inbox/attachments/` and `/inbox/shared/`, accepting only files Kotlin staged from other apps' `content://` URIs (F2, F3). Kotlin resizes images first. The runtime adds image blocks for images and a path line for other files.
+- **Attachments** (the composer's pickers; share-in and `/inbox/shared/` are deferred to after v1, owner 2026-11-28) go through one Rust import into `/inbox/attachments/`, accepting only files Kotlin staged from other apps' `content://` URIs (F2, F3). Kotlin copies them byte for byte; every image decode runs in the isolated converter (`core/convert`, Task 11b). The runtime adds image references for images and a path line for every file; `image-budget` puts the images back into each request.
 - **No model picker** in the composer: v1 has one configured model (1d-R7).
 - **Media and links in surfaces** (owner, 2026-11-27; Task 15): `Image`, `Video` and `AudioPlayer` load VFS paths and `http(s)` URLs only through Rust (fs grants; egress with `net:` grants, the SSRF filter and redirect checks), staged as local files in the app cache. Flutter never fetches. `openUrl` asks through `device:intents.open` with the URL as target (G2). `DateTimeInput` is upstream's, picker included (1d-R3, 1d-R11).
 - **No built-in brings untrusted JS into the runtime.** web-fetch brings untrusted *content* (prompt-injection text), not code; `render_ui` compiles data. The Phase 2 entry conditions (leases bound in Rust, an awake-time cap, and the rest) stay recorded and are not implemented here.
@@ -104,12 +104,12 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 |---|---|---|
 | `@a2ui/web_core` (JS) | 0.16.1, made a **direct** dependency (it is already in the lockfile through `@a2ui/agent`) | `basicCatalog` from `@a2ui/web_core/catalogs/basic/v1` (Task 3) |
 | `flate2` (Rust) | `=1.1.11`, default `miniz_oxide` backend; also a build-dependency, with `sha2` | packs (`build.rs`) and unpacks the resources archive (Task 4) |
-| `picomatch` (JS) | 4.0.7 (MIT; already in the lockfile), made direct | fs-search globs (Task 7). Checked 2026-11-27: bundles with `platform: "neutral"` (about 51 KB), and its `process.platform` read is guarded |
+| `globset` (Rust) | `=0.4.22` | fs-search globs, matched in Rust in linear time (`vfs/glob.rs`, `vfs_glob_match`); replaced JS `picomatch` 4.0.7 in the Task 7 re-review (227c054) |
 | `androidx.core:core` (Kotlin) | 1.19.1, exact (Task U) | `FileProvider`, `ShareCompat`, `NotificationCompat` (Tasks 9, 15) |
-| `image` (Rust) | the current 0.25.x, exact; `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp` | the host-backed `ImageProcessor` for pi-durable's `images/fit` (Task 11) |
+| `image` (Rust) | `=0.25.10`; `default-features = false`, features `png`, `jpeg`, `gif`, `webp`, `bmp`; only in the converter crate `core/convert` (and a pidroid-core dev-dependency for test images), never linked into `libpidroid_core.so` (Task 11b, owner option A; `scripts/test.sh` checks) | image prepare for the host-backed `ImageProcessor` of pi-durable's `images/fit` (Tasks 11, 11b) |
 | `pigeon` (Dart, dev) | 30.0.4 (flutter.dev) | the typed host channel (Task 11) |
 | `video_player` (Dart) | 2.14.1 (matches `pubspec.lock`), made direct | the PiDroid media player, a copy of a2ui_flutter's `MediaPlayer` taking a staged file until upstream adds a source hook (Task 15) |
-| `html2text` (Rust) | `=0.17.4` (html5ever 0.40.1 through it), only in the converter crate `core/html-text` (Task 8b; owner, 2026-11-27: plain established libraries, no hand-written HTML parsing). Replaces JS `html-to-text`, used by Task 8 first. | web-fetch's HTML→text, run in a separate process (desktop child, Android isolated service) |
+| `html2text` (Rust) | `=0.17.4` (html5ever 0.40.1 through it), only in the converter crate `core/convert` (Task 8b named it `core/html-text`; Task 11b renamed it; owner, 2026-11-27: plain established libraries, no hand-written HTML parsing). Replaced JS `html-to-text`, which Task 8 used first. | web-fetch's HTML→text, run in a separate process (desktop child, Android isolated service) |
 | `wait-timeout` (Rust) | `=0.2.1` | waits for the desktop converter child with a deadline (Task 8b) |
 
 ### `pidroid:*` modules (spec §7.2, §7.7)
@@ -129,13 +129,13 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 | `surface_update` `value` JSON | 64 KiB; data after the update ≤ `MAX_SURFACE_BYTES` (256 KiB, 1c) | `LimitExceeded`, nothing changes |
 | `render_ui` details (its wire messages) | `MAX_UI_JSON - 256` = 65,280 bytes, leaving room for the stamp (F13) | tool error `UI too large: …` |
 | `grep` input | each line cut to 500 characters before matching; files over 1 MiB skipped (F15) | — |
-| HTML converted by `web_fetch` | the whole body read, up to the call's `maxBytes` (default 1 MiB, max 4 MiB; owner, 2026-11-27: no separate HTML cap), in a separate process killed after `CONVERT_TIMEOUT` (3 s) (F15, Task 8b) | error result `This page is too complex to convert to text.` (timeout, crash, out of memory) or `This page could not be converted to text.` (other failure) |
+| HTML converted by `web_fetch` | the whole body read, up to the call's `maxBytes` (default 1 MiB, max 4 MiB; owner, 2026-11-27: no separate HTML cap), in a separate process killed after `CONVERT_TIMEOUT` (3 s) (F15, Task 8b) | error result `This page is too complex to convert to text.` (timeout, crash, out of memory), `This page could not be converted to text.` (other failure) or `PiDroid was busy converting another file; try again.` (an earlier call held Android's converter until this one's deadline; final fix wave) |
 | `notify.post` | title ≤ 100 chars, text ≤ 1,000 chars; 20 per rolling hour | `invalid` / `LimitExceeded` |
 | `share` | a file ≤ 64 MiB under `/files`, `/workspace` or `/inbox`, or text ≤ 100 KB | `invalid` |
 | `intents.open` / `openUrl` URI | ≤ 8 KiB; an absolute URI with any scheme (owner, 2026-11-27); no control or `card_unsafe` characters | `invalid` |
 | Staged media (Task 15) | image 16 MiB, video/audio 64 MiB; sniffed type on an allowlist; 4 stages at once; media cache 512 MiB, oldest evicted | placeholder |
 | Attachment import | ≤ 64 MiB per file; ≤ 8 attachments per submission | `invalid` / `LimitExceeded` |
-| Images sent to the model | pi-durable `imageLimits(model)` (default 2000×2000, 4.5 MB of base64), applied by `fitImage` through the host `ImageProcessor` (Task 11) | omitted with upstream's note; the path line stays |
+| Images sent to the model | pi-durable `imageLimits(model)` (default 2000×2000, 4.5 MB of base64), applied by `fitImage` through the host `ImageProcessor` (Task 11); decoded only in the isolated converter, killed after `PREPARE_TIMEOUT` (10 s); ≤ 8 MiB of base64 and ≤ 100 images per request (`image-budget`, oldest become path placeholders) (Task 11b) | omitted with upstream's note and a short reason; the path line stays |
 | User instructions | 32 KiB (UTF-8) | `invalid` on save; the section cuts at 32 KiB |
 | Conversation list pushed to Rust | 500 rows, title ≤ 200 bytes | more rows: `LimitExceeded`; titles cut |
 | A2UI action from the UI | `name` ≤ 128 bytes; `context` a JSON object ≤ 16 KiB | `invalid` |
@@ -161,7 +161,7 @@ Every task's requirements include this section. "(proposal)" marks a value this 
 <data>/db/surfaces.db            version 2 (Task 3)
 <data>/vfs/resources/            unpacked from the embedded archive when its digest changes; not exported (Task 4)
 <data>/config/instructions.md    the user's instructions; outside the VFS, exported with the user's data (Task 6, F1)
-<data>/vfs/inbox/attachments/<stamp>/<name>, <data>/vfs/inbox/shared/<stamp>/<name>   imports (Task 11)
+<data>/vfs/inbox/attachments/<stamp>/<name>   imports (Task 11; share-in and /inbox/shared deferred to after v1)
 ```
 
 `<stamp>` is `yyyymmdd-hhmmss-<4 random hex>`, in local time.
@@ -646,6 +646,8 @@ Future<void> setInstructions(String text);
 
 ### Task 7: The fs-search built-in (`grep`, `find`, `ls`)
 
+> **As built:** globs are matched in Rust (`globset` =0.4.22, `vfs/glob.rs`, host function `vfs_glob_match`; linear time, F15), not picomatch, which the re-review removed (227c054). The `picomatch` lines below are the plan as first written.
+
 **Why our own** (upstream-pi.md §2.1; 1d-R23):
 - pi-durable has no grep, find or ls (`dist/tools/index.d.ts`: read, write, edit, bash, powershell).
 - pi-coding-agent's versions spawn `rg`/`fd` through `child_process` (`dist/core/tools/grep.js:61,105`, `find.js:124`), which cannot run under QuickJS.
@@ -681,6 +683,8 @@ export function grepText(text: string, re: RegExp, context: number): { line: num
 - [ ] **Step 5: Commit.** Run `git add core runtime-js && git commit -m "feat: fs-search built-in: grep, find and ls over the VFS"`.
 
 ### Task 8: The web-fetch built-in
+
+> **As built:** HTML→text runs in the converter crate `core/convert` (Task 8b's `core/html-text` and `core/html-wire`, renamed `core/convert` and `core/convert-wire` in Task 11b), in a separate process; the JS `html-to-text` is gone.
 
 **Files:**
 - Create (as reworked by Task 8b; the JS `html-text.ts` and `html-to-text` are gone): `core/html-text` (the converter crate: html2text, `child_main`, the Android JNI entry behind feature `jni`), `core/html-wire` (its wire format), `core/pidroid-core/src/html_text.rs` (`HtmlTextRunner`, `ChildRunner`), `src/bin/pidroid-html-text.rs`, `ui/android/.../html/{HtmlTextService,HtmlTextClient,HtmlTextNative}.kt` and `IHtmlText.aidl`, `runtime-js/src/builtins/web-fetch/{index.ts,package.json}`, `runtime-js/test/web-fetch.test.mjs`, `core/pidroid-core/tests/web_fetch.rs` (`[[test]]`, test-hooks), `tests/fixtures/anthropic_tool_web_fetch.sse`
@@ -1316,6 +1320,8 @@ submitUiMessage(conversationId: string, surfaceKey: string, message: JsonObject,
 
 ### Task 17: Chat in Flutter: the conversation list, attachments in the composer and the composer fixes
 
+> **As built:** share-in is deferred to after v1 (owner, 2026-11-28), so the `share:` route and `importAttachment("shared", …)` below were not built; only `chat:<id>` and the composer's attachments were.
+
 **Files:**
 - Create: `ui/lib/conversation/conversation_list_page.dart`, `ui/test/conversation_list_test.dart`, `ui/test/composer_test.dart`
 - Modify: `ui/lib/shell.dart` (Chat: list ↔ conversation; the shell owns the composer's controller and pending attachments; routes `share:` and `chat:<id>`), `ui/lib/composer.dart`, `ui/lib/host.dart` (calls Task 11's Pigeon `pickAttachments`), `ui/app.rs` and `ui/api/mod.rs` (`submit` returns `UiSubmitResult`, which **replaces** the `UiSubmit` enum, P19), `ui/test/fake_gateway.dart`, `ui/lib/gateway/*.dart`
@@ -1489,11 +1495,11 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - It relies on a2ui_core's activation and scheme checks and refuses nothing itself: all schemes go to the approval card.
   - This knowingly relaxes the spec's http/https-only `openUrl` rule (`basic_catalog_implementation_guide.md`).
   - *Cost: a surface can ask to open `mailto:` or `tel:` links (never dial directly: `ACTION_VIEW` only), and the user approves each one.*
-- **1d-R29 (Kotlin for share-in, pickers and URL opening).** These stay in Kotlin, not in `share_plus`, `receive_sharing_intent` (lesser-known), `image_picker`, `file_picker` or `url_launcher`.
+- **1d-R29 (Kotlin for share-in, pickers and URL opening; share-in itself deferred to after v1, owner 2026-11-28).** These stay in Kotlin, not in `share_plus`, `receive_sharing_intent` (lesser-known), `image_picker`, `file_picker` or `url_launcher`.
   - They are Rust-authorized and usable from the background.
   - They enforce F2 and F3.
   - One path serves both tools and surfaces (upstream-android-flutter.md §1.1–1.3).
-  - Share-in staging uses generated file names ("Dirty Stream"); `MainActivity` opts into `intentMatchingFlags="enforceIntentFilter"`.
+  - Attachment staging (share-in's too, when it returns) uses generated file names ("Dirty Stream"); `MainActivity` opts into `intentMatchingFlags="enforceIntentFilter"`.
   - *Cost: our own ~200 lines of Kotlin.*
 - **1d-R30 (`video_player` with a copied `MediaPlayer`).** a2ui_flutter's player accepts only http(s) URLs and is not exported (`lib/src/catalog/basic/media.dart` L76–83), so PiDroid keeps a copy that takes a staged file. An upstream request for a source hook is filed. *Cost: about 170 copied lines until upstream adds the hook.*
 - **1d-R31 (Pigeon for the host channel).** When Task 11 adds methods, the 1c hand-written `MethodChannel` (1c-R18) gives way to `pigeon` 30.0.4, which generates type-safe Dart and Kotlin. Its output is committed and checked for staleness. *Cost: one dev dependency and generated files.*
@@ -1505,9 +1511,16 @@ These are rulings made while writing this plan. Each says what it costs if wrong
   - *Cost: one more file; the runtime reads the catalog through its document, which the Flutter test already pins.*
 - **1d-R33 (Task 18 emulator UI test; 2026-11-28).**
   - `home_action_starts_turn` expects `Action: sign_in`, not `Action: save`: the brief's fixture, `anthropic_render_ui.sse`, is upstream's `login_form_action`, whose button sends `sign_in`, and the Rust and JS tests pin it.
-  - The mock scripts a turn when the request's *last* message is a user message holding the marker and no `tool_result` (Durable continues a thread, so a later request carries only its new message), and gives each scripted reply its own call id (`toolu_s<n>`): the fixtures all say `toolu_1`, and a second `toolu_1` in one conversation does not show as its own row.
+  - The mock scripts a turn when the request's *last* message is a user message holding the marker and no `tool_result` (Durable continues a thread, so a later request carries only its new message), and gives each scripted reply its own call id (`toolu_s<n>`): the fixtures all say `toolu_1`, and at Task 18 a second `toolu_1` in one conversation did not show as its own row (fixed in the final fix wave: tool items are keyed by assistant entry and call id, 1d-R34).
   - Share-in is deferred to after v1 (owner): the brief's share-in checklist line is dropped; the Pixel checklist has a composer-attachment line instead, with the HEIC check.
   - *Cost: none.*
+
+- **1d-R34 (final fix wave, 2026-11-28).**
+  - **Repeated tool-call ids.** pi-ai's openai-completions writes `id: toolCall.id || ""` (`dist/api/openai-completions.js`, 1.6.1 and 1.7.0), so call ids can repeat across turns; pi-durable keys tool tasks per assistant entry (`harness/generation.js` `createToolTask(tx, runtime, assistant, callId, …)`) and takes the first call of a repeated id within one entry (`readCalls`). Feed items are keyed `tool:<assistant entry id>:<call id>` (also the tool view's surface key), each result joins the nearest earlier call with its id, `render_ui` surfaces belong to item keys, and `image-budget` scopes a result's path to that call. *Cost: tool view surface keys are up to 278 bytes.*
+  - **Conversation list cap (known limit).** The runtime pushes at most 500 conversation rows (Caps). Older conversations drop from the list: they cannot be opened from the UI, and a failed run in one gets no `RunFailed` notice. *Cost: a heavy user loses access to old conversations until the list pages (a follow-up).*
+  - **Phase 2 entry condition: media downloads.** Surface media downloads (Task 15) use the runtime's egress body table, so JS could read or abort a Home media download by its id. Before untrusted extensions load, media downloads need a table of their own (or ids JS cannot name).
+  - **Phase 2 entry condition: fs notice grants are mount-wide** (`Target::Any`, e.g. `/shared` from a surface `Image`; recorded at Task 15): narrow them before untrusted extensions load. `device:intents.open` and `device:share` are never granted from a notice, and `validate_spec` refuses a capability-wide allow of them (CLI `grants set`, restore).
+  - *Cost: as listed.*
 
 ## Owner questions
 
