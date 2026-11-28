@@ -252,9 +252,10 @@ Future<void> longPressFor(
       final top = hits.path.map((e) => e.target.runtimeType).join(' < ');
       final insets = tester.view.viewInsets.bottom;
       final focus = FocusManager.instance.primaryFocus;
+      final caught = tester.takeException();
       _log(
         'INFO long press $i at $at (${target.evaluate().length} matches; insets $insets; '
-                'focus $focus; hit $top) '
+                'focus $focus; exception $caught; hit $top) '
                 'showed nothing new; showing: $texts'
             .replaceAll(RegExp(r'\s+'), ' '),
       );
@@ -860,6 +861,20 @@ void journeys() {
     await tap(tester, find.byType(BackButton));
     final grep = listRow('pidroid-grep please');
     await waitFor(tester, grep, timeout: const Duration(seconds: 5));
+    await longPressFor(tester, grep, find.text('Pin'));
+    await tap(tester, find.text('Pin'));
+    await waitFor(
+      tester,
+      find.descendant(of: grep, matching: find.bySemanticsLabel('Pinned')),
+      timeout: const Duration(seconds: 5),
+    );
+    // The sheet's exit transition first.
+    await waitUntil(
+      tester,
+      () => find.byType(BottomSheet).evaluate().isEmpty,
+      'the sheet closed',
+    );
+    await tester.pump(const Duration(milliseconds: 500));
     await longPressFor(tester, grep, find.text('Rename'));
     await tap(tester, find.text('Rename'));
     final field = find.descendant(
@@ -871,15 +886,6 @@ void journeys() {
     await tap(tester, find.widgetWithText(TextButton, 'Save'));
     final garden = listRow('Garden plans');
     await waitFor(tester, garden, timeout: const Duration(seconds: 5));
-    // The dialog's exit transition first: a long press during it does not reach the row.
-    await waitUntil(
-      tester,
-      () => find.byType(AlertDialog).evaluate().isEmpty,
-      'the rename dialog closed',
-    );
-    await tester.pump(const Duration(milliseconds: 500));
-    await longPressFor(tester, garden, find.text('Pin'));
-    await tap(tester, find.text('Pin'));
     await waitFor(
       tester,
       find.descendant(of: garden, matching: find.bySemanticsLabel('Pinned')),
@@ -1190,7 +1196,8 @@ void journeys() {
       await waitUntil(
         tester,
         () => composer.attachments.value.length == count,
-        '$count staged files (have ${composer.attachments.value.map((a) => a.name)})',
+        '$count staged files (have ${composer.attachments.value.map((a) => a.name)}; '
+        'snackbars: ${[for (final e in find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate()) (e.widget as Text).data]})',
         timeout: const Duration(seconds: 30),
       );
     }
@@ -1332,15 +1339,20 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
   final back_ = find.byType(BackButton);
   await waitFor(tester, back_);
   await tap(tester, back_);
-  // The list is long by now: scroll to the row.
+  // The list is long by now: scroll down to the row (Rust lists it too).
+  final titles = (await RustGateway().conversations().first).map(
+    (c) => c.title,
+  );
+  if (!titles.contains('Garden plans')) {
+    throw StateError('the restored list has no "Garden plans": $titles');
+  }
   final list = find.descendant(
     of: find.byType(ConversationListPage),
-    matching: find.byType(Scrollable),
+    matching: find.byType(ListView),
   );
-  await waitFor(tester, list);
-  await tester.scrollUntilVisible(
-    listRow('Garden plans'),
-    200,
-    scrollable: list.first,
-  );
+  for (var i = 0; listRow('Garden plans').evaluate().isEmpty; i++) {
+    if (i == 15) throw StateError('no "Garden plans" row after scrolling');
+    await tester.drag(list.first, const Offset(0, -300));
+    await tester.pump(const Duration(milliseconds: 300));
+  }
 }

@@ -149,7 +149,10 @@ find_node() {
     const label = (prefix ? want.slice(1) : want).toLowerCase();
     let tree;
     try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
-    const { width, height } = tree.screen;
+    // The display size, read once per run ($DISPLAY_SIZE): a dialog window reports its own
+    // size as the screen, while bounds are display coordinates.
+    const fixed = (process.argv[2] || "").split("x").map(Number);
+    const [width, height] = fixed[0] > 0 ? fixed : [tree.screen.width, tree.screen.height];
     const texts = n => [n.label, n.value, n.native?.contentDescription, n.native?.hint, n.native?.text]
       .filter(t => typeof t === "string").map(t => t.trim().toLowerCase());
     const hit = t => (prefix ? t.startsWith(label) : t === label);
@@ -164,7 +167,7 @@ find_node() {
     if (!n) process.exit(1);
     const b = n.bounds;
     console.log(((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4));
-  ' "$1"
+  ' "$1" "${DISPLAY_SIZE:-}"
 }
 
 # Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in two
@@ -246,6 +249,12 @@ RAW="$(mktemp)"
 LOGS_PID=$!
 
 launch
+# The display size for the drives' taps (find_node), from the app's own full-screen window.
+sleep 3
+DISPLAY_SIZE="$("$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
+  try { const s = JSON.parse(require("fs").readFileSync(0, "utf8")).screen; console.log(s.width + "x" + s.height); }
+  catch { console.log(""); }' || true)"
+echo "display $DISPLAY_SIZE" >&2
 # After the launch retries: the timeouts count from the launch that worked.
 LAUNCHED=$SECONDS
 if [ "$SUITE" != ui ]; then
