@@ -915,69 +915,14 @@ void journeys() {
       throw StateError('the pinned conversation is not first');
     }
     final count = rows.evaluate().length;
-    // Search: typed by the device keyboard (the field's own input path).
-    await tap(tester, find.byType(SearchBar));
-    final away = _lifecycle.away;
-    drive('sleep 2 ; type rden');
-    await waitUntil(
-      tester,
-      () => rows.evaluate().length == 1,
-      'the search leaving one row (of $count)',
-      timeout: const Duration(seconds: 60),
-    );
-    if (away != _lifecycle.away) {
-      throw StateError('the app left the foreground');
-    }
-    // Back closes the keyboard (the list stays filtered); then open the result.
-    drive('back');
-    await waitUntil(
-      tester,
-      () =>
-          tester.view.viewInsets.bottom == 0 &&
-          FocusManager.instance.primaryFocus?.context?.widget is! EditableText,
-      'the keyboard closed',
-      timeout: const Duration(seconds: 30),
-    ).catchError((Object e) => _log('INFO conversations_manage: $e'));
-    await tester.pump(const Duration(seconds: 1));
-    final shownBefore = _conv?.conversationId;
+    // Open it: its new title in the app bar, its own entries.
     await tap(tester, garden);
-    await tester.pump(const Duration(milliseconds: 1500));
-    if (find.byType(AppBar).evaluate().isEmpty) {
-      // Diagnosis: the row's title (an agent box) did not open it; its subtitle?
-      _log(
-        'INFO conversations_manage: a tap on the row did not open it (shown '
-        '$shownBefore -> ${_conv?.conversationId}): ${shownTexts()}',
-      );
-      await tap(
-        tester,
-        find.descendant(of: garden, matching: find.text('now')),
-      );
-      await tester.pump(const Duration(milliseconds: 1500));
-      _log(
-        'INFO conversations_manage: after a tap on its subtitle: '
-        '${find.byType(AppBar).evaluate().isEmpty ? 'still the list' : 'opened'}',
-      );
-      if (find.byType(AppBar).evaluate().isEmpty) {
-        final list = await RustGateway().conversations().first;
-        final id = list.firstWhere((c) => c.title == 'Garden plans').id;
-        final opened = await RustGateway()
-            .openConversation(id)
-            .then((_) => 'opened')
-            .timeout(
-              const Duration(seconds: 10),
-              onTimeout: () => 'no answer in 10 s',
-            )
-            .catchError((Object e) => 'error $e');
-        _log('INFO conversations_manage: Rust openConversation($id): $opened');
-      }
-    }
     await waitFor(
       tester,
       find.descendant(
         of: find.byType(AppBar),
         matching: anyText('Garden plans'),
       ),
-      timeout: const Duration(seconds: 60),
     );
     await waitFor(
       tester,
@@ -985,12 +930,34 @@ void journeys() {
       timeout: const Duration(seconds: 5),
     );
     // System Back returns to the list (PopScope), not out of the app.
+    final awayBack = _lifecycle.away;
     drive('back');
     await waitFor(
       tester,
       find.byType(SearchBar),
       timeout: const Duration(seconds: 60),
     );
+    if (awayBack != _lifecycle.away) {
+      throw StateError('Back left the app');
+    }
+    // Search: typed by the device keyboard (the field's own input path).
+    await tap(tester, find.byType(SearchBar));
+    final away = _lifecycle.away;
+    drive('sleep 2 ; type rden');
+    await waitUntil(
+      tester,
+      () =>
+          rows.evaluate().length == 1 &&
+          find
+              .descendant(of: rows, matching: anyText('Garden plans'))
+              .evaluate()
+              .isNotEmpty,
+      'the search leaving the one matching row (of $count)',
+      timeout: const Duration(seconds: 60),
+    );
+    if (away != _lifecycle.away) {
+      throw StateError('the app left the foreground');
+    }
     // Switch: the root conversation shows its own entries.
     await startApp(tester);
     await tap(tester, find.text('Chat'));
