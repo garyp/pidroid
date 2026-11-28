@@ -17,6 +17,7 @@ not tests.
 | source (spike 0.1, for comparison) | run.cloud emulator, API 36 x86_64 | 1 × 5 cold boots | 521 ms | 728 ms |
 | bytecode, plan 1d runtime (2026-11-28) | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | **722.0 / 726.1 ms** | 742.4 / 740.9 ms |
 | source, plan 1d runtime (2026-11-28) | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | 886.5 / 877.5 ms | 985.7 / 949.9 ms |
+| bytecode, resources pre-installed (2026-11-28) | run.cloud emulator, API 36 x86_64 | 2 × 5 boots | **369.5 / 365.9 ms** | 374.1 / 369.2 ms |
 | bytecode / source | Pixel (owner's device) | — | pending owner run | — |
 
 - **Linux:** `cd core && cargo test --release -p pidroid-core --features test-hooks --test
@@ -52,6 +53,38 @@ not tests.
 
   Bytecode boot is about 1.9 times the 1b figure (375–385 ms), now about 2.4 times the 300 ms
   guideline. Not investigated here (Task 18 only records it).
+
+- **Boot split (2026-11-28, final fix wave):** `Agent::start` now records its phases (test
+  hooks; `agent.rs` `boot_phase`), and suite `perf` adds `boot_bytecode_preinstalled`: the same
+  fresh dir per boot, but with `/resources` unpacked before the clock starts. **Caveat:** every
+  `boot_source`/`boot_bytecode` figure above (1b and Task 18 alike) uses a fresh data dir, so
+  the 1d ones include the first-start `/resources` unpack (1,456 files, about 7.6 MB, one fsync
+  per file, `resources.rs`), which an ordinary restart skips (its digest matches). Two fresh
+  emulators (medians of 5 boots, ms; phases in order):
+
+  | Run | Mode | Total | data_dir | resources | stores | runtime_spawn | load | js_boot | after_boot |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 1 | source | 850.8 | 0.0 | 319.5 | 1.7 | 2.6 | 517.1 | 9.4 | 0.1 |
+  | 1 | bytecode | 683.7 | 0.0 | 314.5 | 1.5 | 2.6 | 356.0 | 9.2 | 0.1 |
+  | 1 | bytecode, resources pre-installed | **369.5** | 0.0 | 0.0 | 1.3 | 2.6 | 356.1 | 9.4 | 0.1 |
+  | 2 | source | 840.9 | 0.0 | 318.3 | 1.5 | 2.8 | 507.7 | 9.7 | 0.1 |
+  | 2 | bytecode | 682.2 | 0.0 | 313.3 | 1.4 | 2.6 | 355.3 | 9.6 | 0.1 |
+  | 2 | bytecode, resources pre-installed | **365.9** | 0.0 | 0.1 | 1.3 | 2.6 | 353.1 | 8.8 | 0.1 |
+
+  (A third run, with an earlier probe build, gave 923.3 / 736.0 / 390.6 ms, the same split.)
+  `load` is `load_bytecode` (or `load_module` from source): reading the 3.7 MB bundle and
+  evaluating the module's top level; `js_boot` is the JS `boot` call (harness, storage,
+  conversation selection); `stores` opens the policy, secrets and surfaces databases.
+
+  Reading: the "regression" from about 380 ms (1b) to about 724 ms (Task 18) is almost all the
+  first-start unpack (about 315 ms). An ordinary restart boots in about 366–370 ms, the 1b
+  figure, of which module load and evaluation is about 355 ms (96 %). Follow-ups (not done in
+  this wave): measure the evaluation of the bundle's top level (the built-ins' module-level
+  work, the catalog, `@a2ui/agent`), defer what can wait until first use; and measure how much of the first-start unpack is
+  the per-file fsync (`export::sync_tree`); Task 4's `resourcesUnpack` probe recorded 71 ms
+  (1d-R6), a quarter of the 315 ms seen here, which was not investigated. Desktop (Linux, `--release`,
+  `agent_lifecycle boot_times_source_vs_bytecode`, one run, a loaded dev host): bytecode
+  976 ms median, of which resources 353–504 ms and load 452–583 ms; js_boot 17–31 ms.
 
 ## Against the guideline (OD-18)
 
