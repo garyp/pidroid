@@ -1305,9 +1305,6 @@ impl Parts {
     }
 }
 
-/// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
-/// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
-/// the next start tries again (the stamp is written last).
 /// Phase timings of the latest [`Agent::start`] (test hooks: the `bootTimes` measurement): the
 /// instant of the last mark and `(phase, ms)` per phase since.
 #[cfg(feature = "test-hooks")]
@@ -1344,6 +1341,9 @@ pub fn debug_boot_phases() -> Vec<(&'static str, f64)> {
     BOOT_PHASES.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
 }
 
+/// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
+/// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
+/// the next start tries again (the stamp is written last).
 async fn install_bundled_resources(data_dir: &DataDir) {
     let t0 = Instant::now();
     let vfs_root = data_dir.vfs_root();
