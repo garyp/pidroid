@@ -27,8 +27,9 @@ Task 11b; the composer's pickers stay. See the plan 1d Task 11 notes.
 
 - Direct media links in surfaces instead of loading every image, video and audio file through Rust (owner asked to
   discuss later).
-- Whether to use `MediaMetadataRetriever` for all image formats on Android, not only HEIC/AVIF (plan 1d probe
-  results in the PR notes).
+- AVIF over about 2000 px a side gets no bitmap from the emulator's AV1 decoder through `MediaMetadataRetriever`;
+  check on a phone (Pixel item 33). (`MediaMetadataRetriever` does not decode JPEG, PNG, WebP or GIF — plan 1d probe —
+  so the Rust converter stays for those.)
 
 ## Upstream reports (owner may file these)
 
