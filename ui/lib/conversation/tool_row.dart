@@ -3,17 +3,24 @@
 import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
+import '../src/rust/ui/api/types.dart';
 import 'overlay.dart';
+import 'tool_view.dart';
 
-/// A tool call as the spec's fallback row (spec §7.6): a status icon, the tool's name and a
-/// one-line argument summary; the text output (monospace, selectable) and the raw `details`
-/// are collapsed under it. All but the status icon and the expand button is runtime-reported
-/// and sits in an [AgentContentFrame].
+/// A tool call (spec §7.6): a status icon, then the tool's name and a one-line argument
+/// summary; the text output (monospace, selectable) and the raw `details` are collapsed
+/// under it. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
+/// and summary line instead, and its `components`, if any, in a [ToolViewSurface] in place
+/// of the output, which then stays collapsed with the details. All but the status icon and
+/// the expand button is runtime-reported and sits in an [AgentContentFrame].
 class ToolRow extends StatefulWidget {
-  const ToolRow({super.key, required this.row});
+  const ToolRow({super.key, required this.row, this.views = const []});
 
   /// A row with a tool item, a slot, or both.
   final ChatRow row;
+
+  /// The built-ins' tool views (`Gateway.toolViews`).
+  final List<UiToolView> views;
 
   @override
   State<ToolRow> createState() => _ToolRowState();
@@ -38,10 +45,21 @@ class _ToolRowState extends State<ToolRow> {
     final item = row.item;
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final name = item?.tool?.name ?? slot?.name ?? '';
-    final summary = argsSummary(item?.tool?.argsJson);
+    final tool = item?.tool;
+    final name = tool?.name ?? slot?.name ?? '';
     final output = slot != null ? (slot.output ?? '') : (item?.text ?? '');
-    final details = slot != null ? slot.detailsJson : item?.tool?.detailsJson;
+    final details = slot != null ? slot.detailsJson : tool?.detailsJson;
+    final view = slot != null
+        ? viewFor(widget.views, name, ext: slot.ext, ver: slot.ver)
+        : viewFor(widget.views, name, ext: tool?.ext, ver: tool?.ver);
+    final summary = view == null
+        ? argsSummary(tool?.argsJson)
+        : renderSummary(
+            view.summary,
+            decodeOrNull(tool?.argsJson),
+            decodeOrNull(details),
+          );
+    final hasComponents = view?.componentsJson != null;
     final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
     final (icon, tip, color) = switch (_status) {
@@ -87,9 +105,17 @@ class _ToolRowState extends State<ToolRow> {
                     children: [
                       Row(
                         children: [
+                          if (view != null) ...[
+                            Icon(
+                              toolViewIcon(view.icon),
+                              size: 18,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 6),
+                          ],
                           Flexible(
                             child: Text(
-                              name,
+                              view?.displayName ?? name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleSmall,
@@ -115,7 +141,29 @@ class _ToolRowState extends State<ToolRow> {
                             color: scheme.onSurfaceVariant,
                           ),
                         ),
+                      if (view != null && hasComponents)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: ToolViewSurface(
+                            view: view,
+                            call: UiToolCall(
+                              callId: tool?.callId ?? slot?.callId ?? '',
+                              name: name,
+                              argsJson: tool?.argsJson,
+                              done: tool?.done ?? false,
+                              isError: tool?.isError ?? false,
+                              detailsJson: details,
+                            ),
+                            status: _status,
+                            output: output,
+                          ),
+                        ),
                       if (_expanded) ...[
+                        if (hasComponents &&
+                            (output.isNotEmpty || details != null)) ...[
+                          const SizedBox(height: 8),
+                          Text('Details', style: theme.textTheme.labelMedium),
+                        ],
                         if (output.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
@@ -123,7 +171,8 @@ class _ToolRowState extends State<ToolRow> {
                           ),
                         if (details != null) ...[
                           const SizedBox(height: 8),
-                          Text('Details', style: theme.textTheme.labelMedium),
+                          if (!hasComponents)
+                            Text('Details', style: theme.textTheme.labelMedium),
                           SelectableText(details, style: mono),
                         ],
                       ],

@@ -29,6 +29,8 @@ Future<void> pumpChat(
   gateway.liveController.add(state ?? live());
   gateway.inboxController.add(UiInbox(approvals: approvals, notices: []));
   await tester.pumpAndSettle();
+  // The page loads the tool views once; the tests look at the calls after it.
+  gateway.calls.remove('toolViews');
 }
 
 /// Whether some span of a rendered text reads [text] in bold.

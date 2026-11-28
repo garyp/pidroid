@@ -92,8 +92,8 @@ test("tool_view", () => {
   assert.equal(view.summary, "{args.url}");
   const byId = Object.fromEntries(view.components.map(c => [c.id, c]));
   assert.deepEqual(byId.root, { id: "root", component: "Column", children: ["status", "type"] });
-  assert.deepEqual(byId.status.text, { path: "/details/statusText" });
-  assert.deepEqual(byId.type.text, { path: "/details/contentType" });
+  assert.deepEqual(byId.status.text, { "@path": "/details/statusText" });
+  assert.deepEqual(byId.type.text, { "@path": "/details/contentType" });
   const tool = m.WebFetch.tools[0];
   assert.equal(tool.name, "web_fetch");
   assert.equal(tool.replay, "safe");

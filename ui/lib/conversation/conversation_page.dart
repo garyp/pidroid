@@ -12,6 +12,7 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
+import 'inline_surface.dart';
 import 'overlay.dart';
 import 'tool_row.dart';
 
@@ -23,7 +24,11 @@ import 'tool_row.dart';
 /// runtime can forge any of them, user rows included. So all feed content (user bubbles,
 /// assistant and streamed text, tool rows, the failure line) sits inside an
 /// [AgentContentFrame]; only PiDroid's own chrome (approval cards, status icons, the
-/// composer, "Load earlier") is drawn outside one.
+/// composer, "Load earlier", **Pin to Home**) is drawn outside one.
+///
+/// A done `render_ui` call shows each surface it created as an [InlineSurface], unless a
+/// later call created that surface again (each call is self-contained, 1d-R2): then it shows
+/// `Replaced below`. Other tool rows use the built-ins' tool views ([ToolRow]).
 class ConversationPage extends StatefulWidget {
   const ConversationPage({super.key, required this.gateway});
 
@@ -42,6 +47,9 @@ class _ConversationPageState extends State<ConversationPage> {
 
   /// A Retry is in flight.
   bool _retrying = false;
+
+  /// The built-ins' tool views, loaded once.
+  List<UiToolView> _views = const [];
   final _subs = <StreamSubscription<Object>>[];
 
   Gateway get _gateway => widget.gateway;
@@ -73,6 +81,13 @@ class _ConversationPageState extends State<ConversationPage> {
           onError: (Object _) {},
         ),
       );
+    _gateway.toolViews().then(
+      (v) {
+        if (mounted) setState(() => _views = v);
+      },
+      // No views: every row is the fallback row.
+      onError: (Object _) {},
+    );
   }
 
   @override
@@ -115,7 +130,7 @@ class _ConversationPageState extends State<ConversationPage> {
   Future<void> _answer(String id, bool allow, UiScope scope) =>
       _gateway.answerApproval(id, allow: allow, scope: scope);
 
-  Widget _row(ChatRow row) {
+  Widget _row(ChatRow row, UiConversation conv, Map<String, String> latest) {
     if (row.streaming case final text?) {
       return _Assistant(key: const ValueKey('streaming'), text: text);
     }
@@ -130,12 +145,24 @@ class _ConversationPageState extends State<ConversationPage> {
         error: item.error,
       );
     }
+    if (item != null && row.slot == null) {
+      if (renderUiCall(item) case final call?) {
+        return _Surfaces(
+          key: ValueKey(item.key),
+          callId: item.tool!.callId,
+          call: call,
+          latest: latest,
+          conversationId: conv.conversationId,
+          gateway: _gateway,
+        );
+      }
+    }
     final approval = row.approval;
     return Column(
       key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ToolRow(row: row),
+        ToolRow(row: row, views: _views),
         if (approval != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
@@ -163,6 +190,7 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     if (conv == null) return const SizedBox.shrink();
     final rows = overlay(conv, _live, _approvals);
+    final latest = latestSurfaceCalls(conv);
     final status = theme.textTheme.bodySmall;
     final entries = <Widget>[
       if (conv.canLoadEarlier)
@@ -173,7 +201,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final r in rows) _row(r),
+      for (final r in rows) _row(r, conv, latest),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -206,6 +234,51 @@ class _ConversationPageState extends State<ConversationPage> {
       itemCount: entries.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
+    );
+  }
+}
+
+/// A done `render_ui` call: each surface it created, or `Replaced below` for one a later
+/// call created again.
+class _Surfaces extends StatelessWidget {
+  const _Surfaces({
+    super.key,
+    required this.callId,
+    required this.call,
+    required this.latest,
+    required this.conversationId,
+    required this.gateway,
+  });
+
+  final String callId;
+  final ({List<Map<String, Object?>> messages, List<String> surfaceIds}) call;
+  final Map<String, String> latest;
+  final String conversationId;
+  final Gateway gateway;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final id in call.surfaceIds)
+          if (latest[id] == callId)
+            InlineSurface(
+              key: ValueKey(id),
+              surfaceId: id,
+              messages: call.messages,
+              conversationId: conversationId,
+              gateway: gateway,
+            )
+          else
+            Text(
+              'Replaced below',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+      ],
     );
   }
 }

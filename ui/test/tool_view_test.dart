@@ -1,0 +1,184 @@
+import 'dart:convert';
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/overlay.dart';
+import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/conversation/tool_view.dart';
+import 'package:pidroid/home/surface_view.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+/// The views a built-in's `package.json` declares (`pidroid.toolViews`), as Rust lists them.
+List<UiToolView> declaredViews(String ext) {
+  final pkg = jsonDecode(
+    File('../runtime-js/src/builtins/$ext/package.json').readAsStringSync(),
+  ) as Map<String, Object?>;
+  final views = (pkg['pidroid']! as Map)['toolViews']! as Map<String, Object?>;
+  return [
+    for (final MapEntry(key: tool, value: v as Map) in views.entries)
+      UiToolView(
+        ext: ext,
+        ver: pkg['version']! as String,
+        tool: tool,
+        displayName: v['displayName'] as String,
+        icon: v['icon'] as String,
+        summary: v['summary'] as String,
+        componentsJson: v['components'] == null
+            ? null
+            : jsonEncode(v['components']),
+      ),
+  ];
+}
+
+UiItem fetchItem({String? ext, String? ver, String name = 'web_fetch'}) =>
+    UiItem(
+      key: 'tool:c1',
+      kind: UiItemKind.tool,
+      text: 'HTTP 200 https://x (text/html)\nbody',
+      tool: UiToolCall(
+        callId: 'c1',
+        name: name,
+        argsJson: '{"url":"https://x"}',
+        done: true,
+        isError: false,
+        detailsJson: jsonEncode({
+          'statusText': '200',
+          'contentType': 'text/html',
+          '_pidroid': {'ext': ?ext, 'ver': ?ver},
+        }),
+        ext: ext,
+        ver: ver,
+      ),
+      truncatedBytes: 0,
+    );
+
+Future<void> pumpRow(
+  WidgetTester tester,
+  UiItem item,
+  List<UiToolView> views,
+) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: ToolRow(
+            row: ChatRow(item: item),
+            views: views,
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  test('summary_pattern', () {
+    expect(
+      renderSummary('{args.url}', {'url': 'https://x'}, null),
+      'https://x',
+    );
+    expect(renderSummary('{args.url}', {}, null), '');
+    expect(renderSummary('{details.n} hits', null, {'n': 3}), '3 hits');
+    expect(
+      renderSummary('{args.o}', {
+        'o': {'a': 1},
+      }, null),
+      '',
+    );
+    final long = renderSummary('{args.q}', {'q': 'a' * 300}, null);
+    expect(long.length, 120);
+    expect(renderSummary('{args.q}', {'q': 'a\n  b'}, null), 'a b');
+  });
+
+  test('view_lookup', () {
+    final views = [...declaredViews('web-fetch'), ...declaredViews('fs-tools')];
+    expect(
+      viewFor(views, 'read', ext: 'fs-tools', ver: '1.0.0')?.ext,
+      'fs-tools',
+    );
+    // A built-in's stamp on another built-in's tool: that tool's view by name.
+    expect(
+      viewFor(views, 'read', ext: 'web-fetch', ver: '1.0.0')?.ext,
+      'fs-tools',
+    );
+    // A stamp naming no built-in (forged): no view.
+    expect(viewFor(views, 'read', ext: 'evil', ver: '9'), isNull);
+    expect(viewFor(views, 'read', ext: 'fs-tools', ver: '2.0.0'), isNull);
+    // Unstamped (no result yet): the built-in's view by name.
+    expect(viewFor(views, 'read')?.ext, 'fs-tools');
+    expect(viewFor(views, 'mystery'), isNull);
+    expect(toolViewIcon('rocket'), toolViewIcon('tool'));
+  });
+
+  testWidgets('view_renders_details', (tester) async {
+    await pumpRow(
+      tester,
+      fetchItem(ext: 'web-fetch', ver: '1.0.0'),
+      declaredViews('web-fetch'),
+    );
+    expect(find.text('Fetch web page'), findsOneWidget);
+    expect(find.text('https://x'), findsOneWidget);
+    expect(find.byIcon(Icons.public), findsOneWidget);
+    expect(find.byType(BrokenSurface), findsNothing);
+    final view = find.byType(ToolViewSurface);
+    expect(view, findsOneWidget);
+    expect(
+      find.descendant(of: view, matching: find.text('200')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: view, matching: find.text('text/html')),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(of: view, matching: find.byType(AgentContentFrame)),
+      findsWidgets,
+    );
+    // The output stays collapsed, under Details.
+    expect(find.textContaining('body'), findsNothing);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    expect(find.text('Details'), findsOneWidget);
+    expect(find.textContaining('body'), findsOneWidget);
+  });
+
+  testWidgets('own_extension_view_wins', (tester) async {
+    final own = UiToolView(
+      ext: 'mine',
+      ver: '1.0.0',
+      tool: 'web_fetch',
+      displayName: 'My fetch',
+      icon: 'rocket',
+      summary: 'to {args.url}',
+    );
+    await pumpRow(tester, fetchItem(ext: 'mine', ver: '1.0.0'), [
+      ...declaredViews('web-fetch'),
+      own,
+    ]);
+    expect(find.text('My fetch'), findsOneWidget);
+    expect(find.text('Fetch web page'), findsNothing);
+    expect(find.text('to https://x'), findsOneWidget);
+    // An unknown icon is the `tool` icon.
+    expect(find.byIcon(toolViewIcon('tool')), findsOneWidget);
+  });
+
+  testWidgets('no_view_falls_back', (tester) async {
+    // A forged stamp: the fallback row.
+    await pumpRow(
+      tester,
+      fetchItem(ext: 'evil', ver: '1.0.0'),
+      declaredViews('web-fetch'),
+    );
+    expect(find.text('web_fetch'), findsOneWidget);
+    expect(find.text('url: https://x'), findsOneWidget);
+    expect(find.byType(ToolViewSurface), findsNothing);
+    // A tool no built-in has a view for.
+    await pumpRow(tester, fetchItem(name: 'other'), declaredViews('web-fetch'));
+    expect(find.text('other'), findsOneWidget);
+    expect(find.byType(ToolViewSurface), findsNothing);
+  });
+}

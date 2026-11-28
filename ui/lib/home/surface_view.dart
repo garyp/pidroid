@@ -49,15 +49,31 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
   },
 ];
 
-/// One stored surface, rendered through its own [MessageProcessor] inside an
-/// [AgentContentFrame]. A surface that fails to process, reports an error while it is
-/// processed, or throws while it builds shows only `This surface can't be shown.` with **Remove**; nothing else on the
-/// page is affected (Review Focus 5). Actions are not forwarded (1d). Functions format for
-/// the device locale; a locale change rebuilds the surface.
+/// One surface, rendered through its own [MessageProcessor] inside an [AgentContentFrame]:
+/// a stored surface ([surface], Home) or one surface's wire messages ([messages], a
+/// `render_ui` call in the chat). A surface that fails to process, reports an error while
+/// it is processed, or throws while it builds shows only `This surface can't be shown.`
+/// (with **Remove** when [onRemove] is set); nothing else on the page is affected (Review
+/// Focus 5). Actions are not forwarded (Task 16). Functions format for the device locale; a
+/// locale change rebuilds the surface.
 class SurfaceView extends StatefulWidget {
-  const SurfaceView({super.key, required this.surface, this.onRemove});
+  const SurfaceView({
+    super.key,
+    this.surface,
+    this.messages,
+    this.footer,
+    this.onRemove,
+  }) : assert((surface == null) != (messages == null));
 
-  final UiSurface surface;
+  final UiSurface? surface;
+
+  /// A2UI v1.0 messages that create one surface (the first `createSurface` among them is
+  /// the one shown).
+  final List<Map<String, Object?>>? messages;
+
+  /// PiDroid chrome shown under the frame, outside it, once the surface renders (the chat's
+  /// **Pin to Home**). It gets the live surface, edits included.
+  final Widget Function(SurfaceModel<ComponentImplementation> model)? footer;
 
   /// Removes the surface (Home: `unpinSurface`).
   final VoidCallback? onRemove;
@@ -91,10 +107,16 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     });
   }
 
+  /// For logs: the stored surface's id, or the wire surface's.
+  String get _name => widget.surface?.id ?? 'inline';
+
   @override
   void didUpdateWidget(SurfaceView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.surface != widget.surface) {
+    // Each feed push decodes the call's messages again: only a real change reloads (and so
+    // drops what the user typed).
+    if (oldWidget.surface != widget.surface ||
+        jsonEncode(oldWidget.messages) != jsonEncode(widget.messages)) {
       _unload();
       _load();
     }
@@ -110,20 +132,24 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   void _load() {
     _broken = false;
     _model = null;
-    // A stored surface is whole, so every graph check applies: a missing root, a reference
-    // to no component, a cycle or an over-deep chain is an error.
+    final stored = widget.surface;
     _processor = MessageProcessor<ComponentImplementation>(
       catalogs: [_catalogFor(_locale)],
-      validationConfig: ValidationConfig.strict,
+      // A stored surface is whole, so every graph check applies: a missing root, a
+      // reference to no component, a cycle or an over-deep chain is an error. Wire messages
+      // are checked one by one, so the graph checks a surface built across several messages
+      // cannot pass yet are relaxed, as upstream does for an agent's payload
+      // (a2ui_flutter-0.5.0 `test/catalog/basic/examples_test.dart` `_render`).
+      validationConfig: stored != null ? ValidationConfig.strict : _wireConfig,
     );
     _subscriptions
-      ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model = s))
+      ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model ??= s))
       ..add(_processor.model.onError.subscribe(_onError));
     try {
       // Upstream's synchronous error report: the errors of the messages that failed
       // (a surface the catalog or the graph checks refuse), without rethrowing.
       final errors = _processor.processMessagesWithErrors(
-        surfaceMessages(widget.surface),
+        stored != null ? surfaceMessages(stored) : widget.messages,
       );
       if (errors.isNotEmpty) {
         _fail(
@@ -143,9 +169,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   /// surface stays. (Processing errors also arrive here; [_load] has handled them.)
   void _onError(A2uiRendererError e) {
     if (kDebugMode) {
-      debugPrint(
-        'PidroidUi surface ${widget.surface.id} error: ${e.code}: ${e.message}',
-      );
+      debugPrint('PidroidUi surface $_name error: ${e.code}: ${e.message}');
     }
   }
 
@@ -160,7 +184,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   /// Marks the surface broken (called from [_load], before the next build).
   void _fail(Object reason) {
     if (kDebugMode) {
-      debugPrint('PidroidUi surface ${widget.surface.id} broken: $reason');
+      debugPrint('PidroidUi surface $_name broken: $reason');
     }
     _broken = true;
   }
@@ -171,24 +195,40 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     if (_broken || model == null) {
       return BrokenSurface(onRemove: widget.onRemove);
     }
+    final footer = widget.footer;
+    final Widget frame = AgentContentFrame(
+      child: A2uiMarkdown(
+        builder: _markdown,
+        child: A2uiSurface(key: ObjectKey(model), surface: model),
+      ),
+    );
     return SurfaceErrorScope(
       // A new surface starts unbroken.
       key: ObjectKey(model),
       onRemove: widget.onRemove,
-      child: AgentContentFrame(
-        child: A2uiMarkdown(
-          builder: _markdown,
-          child: A2uiSurface(key: ObjectKey(model), surface: model),
-        ),
-      ),
+      child: footer == null
+          ? frame
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [frame, footer(model)],
+            ),
     );
   }
 }
 
+/// How wire messages are checked (see [_SurfaceViewState._load]).
+const _wireConfig = ValidationConfig(
+  allowOrphanComponents: true,
+  allowDanglingReferences: true,
+  allowMissingRoot: true,
+);
+
 /// Not selectable: a selectable text's gestures win over the Button around it, so a
-/// surface's buttons would never press.
+/// surface's buttons would never press. Links are plain text (upstream
+/// `markdown_subset.yaml`).
 Widget _markdown(BuildContext context, String markdown, TextStyle style) =>
-    SafeMarkdown(markdown, selectable: false);
+    SafeMarkdown(markdown, selectable: false, plainLinks: true);
 
 /// The tile of a surface that cannot render.
 class BrokenSurface extends StatelessWidget {

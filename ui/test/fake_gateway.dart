@@ -131,11 +131,17 @@ class FakeGateway implements Gateway {
     current ?? const UiStatus(status: 'starting', service: false),
   );
 
+  /// Every [pinSurface] input, in order.
+  final pinned = <UiSurfaceInput>[];
+
   @override
-  Future<String> pinSurface(UiSurfaceInput input) => _call(
-    'pinSurface(${input.surfaceKey}, ${input.conversationId})',
-    nextPinId,
-  );
+  Future<String> pinSurface(UiSurfaceInput input) {
+    pinned.add(input);
+    return _call(
+      'pinSurface(${input.surfaceKey}, ${input.conversationId})',
+      nextPinId,
+    );
+  }
 
   @override
   Future<void> unpinSurface(String id) => _call('unpinSurface($id)', null);

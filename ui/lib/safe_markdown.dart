@@ -7,20 +7,42 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 /// alt text and a broken-image icon, and a link is styled but inert (opening links is 1d's
 /// `device:intents.open`). Everything the agent writes, and the user's own text, renders
 /// through this.
+///
+/// With [plainLinks] (inside A2UI surfaces), a link is only its text: unstyled and with no
+/// tap target, as upstream's `conformance/adapter/markdown_subset.yaml` expects
+/// (`link_rendered_as_text_without_target`). A builder for `a` stops flutter_markdown_plus
+/// from making a link recognizer (`builder.dart` `visitElementBefore`), and returning no
+/// widget keeps the link's text.
 class SafeMarkdown extends StatelessWidget {
-  const SafeMarkdown(this.data, {super.key, this.selectable = true});
+  const SafeMarkdown(
+    this.data, {
+    super.key,
+    this.selectable = true,
+    this.plainLinks = false,
+  });
 
   final String data;
   final bool selectable;
+  final bool plainLinks;
 
   @override
-  Widget build(BuildContext context) => MarkdownBody(
-    data: data,
-    selectable: selectable,
-    imageBuilder: (uri, title, alt) => _ImagePlaceholder(alt: alt),
-    onTapLink: (text, href, title) {},
-  );
+  Widget build(BuildContext context) {
+    // The link style merges over the paragraph's, so a link styled as a paragraph looks
+    // like the text around it.
+    final sheet = MarkdownStyleSheet.fromTheme(Theme.of(context));
+    return MarkdownBody(
+      data: data,
+      selectable: selectable,
+      imageBuilder: (uri, title, alt) => _ImagePlaceholder(alt: alt),
+      onTapLink: (text, href, title) {},
+      styleSheet: plainLinks ? sheet.copyWith(a: sheet.p) : null,
+      builders: plainLinks ? {'a': _PlainLink()} : const {},
+    );
+  }
 }
+
+/// Leaves a link's children (its text) as they are.
+class _PlainLink extends MarkdownElementBuilder {}
 
 class _ImagePlaceholder extends StatelessWidget {
   const _ImagePlaceholder({required this.alt});

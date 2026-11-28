@@ -1,0 +1,149 @@
+import 'dart:convert';
+
+import 'package:a2ui_core/a2ui_core.dart';
+import 'package:a2ui_flutter/a2ui_flutter.dart';
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../gateway/gateway.dart';
+import '../home/surface_view.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+
+/// The surfaces a done, successful `render_ui` call created: its details' `messages` and
+/// `surfaceIds` (Task 5). Null for any other item, or details that do not hold both.
+({List<Map<String, Object?>> messages, List<String> surfaceIds})? renderUiCall(
+  UiItem item,
+) {
+  final tool = item.tool;
+  if (tool == null ||
+      tool.name != 'render_ui' ||
+      !tool.done ||
+      tool.isError ||
+      tool.detailsJson == null) {
+    return null;
+  }
+  try {
+    final details = jsonDecode(tool.detailsJson!);
+    if (details
+        case {
+          'messages': final List<Object?> messages,
+          'surfaceIds': final List<Object?> ids,
+        }
+        when messages.every((m) => m is Map<String, Object?>) &&
+            ids.every((i) => i is String)) {
+      return (
+        messages: messages.cast<Map<String, Object?>>(),
+        surfaceIds: ids.cast<String>(),
+      );
+    }
+  } on FormatException {
+    // Not JSON: not a render_ui result the UI can show.
+  }
+  return null;
+}
+
+/// The surfaces of a conversation: for each surfaceId, the latest render_ui call that created it.
+Map<String, String> latestSurfaceCalls(UiConversation conv) => {
+  for (final item in conv.items)
+    if (renderUiCall(item) case final call?)
+      for (final id in call.surfaceIds) id: item.tool!.callId,
+};
+
+/// The messages of [messages] about surface [surfaceId] (each v1.0 message names its
+/// surface in its one payload object).
+List<Map<String, Object?>> messagesFor(
+  List<Map<String, Object?>> messages,
+  String surfaceId,
+) => [
+  for (final m in messages)
+    if (m.values.any(
+      (v) => v is Map<String, Object?> && v['surfaceId'] == surfaceId,
+    ))
+      m,
+];
+
+/// What **Pin to Home** stores: the surface's components as upstream writes them
+/// (`ComponentModel.toJson()`: v1.0 keys, `@`-prefixed metadata kept) and its current data
+/// model, the user's edits included (upstream-a2ui.md P3 "Surface storage").
+UiSurfaceInput pinInput(
+  SurfaceModel model,
+  String surfaceId,
+  String conversationId,
+) => UiSurfaceInput(
+  catalogId: model.defaultCatalog?.id ?? '',
+  componentsJson: jsonEncode([
+    for (final c in model.componentsModel.all) c.toJson(),
+  ]),
+  dataJson: jsonEncode(model.dataModel.get('/') ?? const {}),
+  surfaceKey: surfaceId,
+  conversationId: conversationId.isEmpty ? null : conversationId,
+);
+
+/// One surface from one call's messages, in an AgentContentFrame, with a Pin button outside the frame.
+///
+/// The button is PiDroid chrome under the frame: it pins the surface as it is now, then
+/// shows `Pinned to Home`, or the error Rust gives (a component its schema refuses, a full
+/// Home). The surface is kept alive while scrolled out of the feed, so what the user typed
+/// stays.
+class InlineSurface extends StatefulWidget {
+  const InlineSurface({
+    super.key,
+    required this.surfaceId,
+    required this.messages,
+    required this.conversationId,
+    required this.gateway,
+  });
+
+  final String surfaceId;
+
+  /// The call's messages (all of them; those about [surfaceId] are used).
+  final List<Map<String, Object?>> messages;
+  final String conversationId;
+  final Gateway gateway;
+
+  @override
+  State<InlineSurface> createState() => _InlineSurfaceState();
+}
+
+class _InlineSurfaceState extends State<InlineSurface>
+    with AutomaticKeepAliveClientMixin {
+  bool _pinning = false;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  Future<void> _pin(SurfaceModel<ComponentImplementation> model) async {
+    setState(() => _pinning = true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    String text;
+    try {
+      await widget.gateway.pinSurface(
+        pinInput(model, widget.surfaceId, widget.conversationId),
+      );
+      text = 'Pinned to Home';
+    } on UiError catch (e) {
+      text = e.message;
+    }
+    if (!mounted) return;
+    setState(() => _pinning = false);
+    messenger?.showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return SurfaceView(
+      messages: messagesFor(widget.messages, widget.surfaceId),
+      footer: (model) => Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          onPressed: _pinning ? null : () => _pin(model),
+          icon: const Icon(Icons.push_pin_outlined),
+          label: const Text('Pin to Home'),
+        ),
+      ),
+    );
+  }
+}

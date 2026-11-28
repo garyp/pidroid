@@ -279,7 +279,8 @@ test("pidroid_fixtures_valid", () => {
   assert.deepEqual(files, ["button_check_error.json", "inline_modal.json", "media_placeholders.json"]);
   for (const file of files) {
     const fixture = JSON.parse(fs.readFileSync(path.join(FIXTURES, file), "utf8"));
-    assert.deepEqual(Object.keys(fixture).sort(), ["expectText", "messages"], file);
+    // `tap` (optional): a trigger the Flutter test taps before it looks for `expectText`.
+    assert.deepEqual(Object.keys(fixture).filter(k => k !== "tap").sort(), ["expectText", "messages"], file);
     assert.ok(fixture.expectText.length > 0, file);
     m.validatePayload([catalog], fixture.messages);
   }

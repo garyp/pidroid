@@ -65,6 +65,8 @@
   ],
   "expectText": [
     "Order 1042",
-    "Show details"
-  ]
+    "Show details",
+    "Shipped on 2026-11-20"
+  ],
+  "tap": "Show details"
 }

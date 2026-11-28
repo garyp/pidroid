@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../src/rust/ui/api/types.dart';
+import 'tool_view.dart' show oneLine;
 
 /// One rendered row: a conversation item with its live slot and pending approval, if any.
 /// A row with only a [slot] is a tool call the conversation does not hold yet; a row with
@@ -59,9 +60,6 @@ List<ChatRow> overlay(
   return rows;
 }
 
-/// Most characters [argsSummary] returns.
-const _maxSummary = 120;
-
 /// One line, at most 120 characters: the `key: value` pairs of [argsJson]'s top-level
 /// object (strings as they are, other values as JSON), or the JSON itself when it is not an
 /// object. Empty for `null`.
@@ -81,11 +79,5 @@ String argsSummary(String? argsJson) {
   } on FormatException {
     text = argsJson;
   }
-  text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-  if (text.length <= _maxSummary) return text;
-  var cut = text.substring(0, _maxSummary - 1);
-  // Never split a surrogate pair.
-  final last = cut.codeUnitAt(cut.length - 1);
-  if (last >= 0xD800 && last <= 0xDBFF) cut = cut.substring(0, cut.length - 1);
-  return '$cut…';
+  return oneLine(text);
 }

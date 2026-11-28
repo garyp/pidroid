@@ -10,8 +10,8 @@
         "summary": "{args.url}",
         "components": [
           { "id": "root", "component": "Column", "children": ["status", "type"] },
-          { "id": "status", "component": "Text", "text": { "path": "/details/statusText" } },
-          { "id": "type", "component": "Text", "text": { "path": "/details/contentType" } }
+          { "id": "status", "component": "Text", "text": { "@path": "/details/statusText" } },
+          { "id": "type", "component": "Text", "text": { "@path": "/details/contentType" } }
         ]
       }
     }
