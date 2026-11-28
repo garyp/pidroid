@@ -348,7 +348,7 @@ impl Vfs {
         let r = self.resolve_unchecked(vfs_path)?;
         let over = || FsError::invalid(format!("LimitExceeded: {} is larger than {max} bytes", r.vfs));
         if r.shared().is_some() {
-            let (bytes, _) =
+            let (bytes, _, ()) =
                 shared::read(self, &r, |size| if size > max { Err(over()) } else { Ok(()) })?;
             return if bytes.len() as u64 > max { Err(over()) } else { Ok(bytes) };
         }

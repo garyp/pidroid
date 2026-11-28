@@ -20,7 +20,9 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             "Permission needed".into(),
             format!(
                 "Something PiDroid ran in the background needed \"{}\". Allow it here, or dismiss.",
-                notice_capability(n).unwrap_or_default()
+                notice_capability(n)
+                    .or_else(|| n.detail["capability"].as_str().map(str::to_owned))
+                    .unwrap_or_default()
             ),
         ),
         NoticeKind::CapabilityOverflow => (
@@ -77,10 +79,12 @@ pub(crate) fn notice_conversation(n: &Notice) -> Option<&str> {
     }
 }
 
-/// A `CapabilityRequired` notice's capability, as the broker stored it.
+/// What a `CapabilityRequired` notice's grant would cover, from the request the broker stored
+/// ([`crate::broker::notice_shows`]): `fs:/shared:read /shared/Photos/a.jpg` for `fs`, the
+/// capability alone otherwise. `None` for a notice that stores no request (it grants nothing).
 pub(crate) fn notice_capability(n: &Notice) -> Option<String> {
     match n.kind {
-        NoticeKind::CapabilityRequired => n.detail["capability"].as_str().map(str::to_owned),
+        NoticeKind::CapabilityRequired => crate::broker::notice_shows(&n.detail),
         _ => None,
     }
 }
@@ -94,7 +98,11 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
         title,
         body,
         // A capability approved only on its card is never offered for a grant (dismiss only).
-        capability: notice_capability(n).filter(|c| !crate::broker::card_only(c)),
+        capability: notice_capability(n).filter(|_| {
+            !n.detail["capability"]
+                .as_str()
+                .is_some_and(crate::broker::card_only)
+        }),
     }
 }
 

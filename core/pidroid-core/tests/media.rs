@@ -396,3 +396,65 @@ async fn stalled_download_times_out() {
     assert!(started.elapsed() < Duration::from_secs(45));
     within("close", agent.close()).await.unwrap();
 }
+
+/// Task 2 (1d-R34): media downloads keep their bodies in a table of their own, so the runtime's
+/// `fetch_read` cannot read (or `fetch_abort` end) an open Home image download by id.
+#[tokio::test]
+async fn media_bodies_are_not_runtime_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+    let body = png(8, 8);
+    let (head, rest) = body.split_at(20);
+    let media = ScriptedServer::start(vec![(
+        "/home.png",
+        vec![vec![
+            Step::Header("content-type", "image/png".into()),
+            Step::Chunk(head.to_vec()),
+            Step::Gate(gate.clone()),
+            Step::Chunk(rest.to_vec()),
+            Step::End,
+        ]],
+    )])
+    .await;
+    let agent = std::sync::Arc::new(start(config(dir.path(), &model, &media)).await);
+    allow_always(&agent, MEDIA);
+    let staging = tokio::spawn({
+        let agent = agent.clone();
+        async move { stage(&agent, "http://media.test/home.png", MediaKind::Image).await }
+    });
+    within("the download", async {
+        while media.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Past the headers: the body is open and stalled at the gate.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in 1..=10 {
+        let msg = pidroid_core::runtime::Message::json(serde_json::json!({ "id": id }).to_string());
+        let read = tokio::time::timeout(
+            Duration::from_secs(2),
+            agent.debug_host_call("fetch_read", msg),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("fetch_read {id} reached the stalled media body"));
+        let err = read.expect_err("no runtime body is open");
+        assert!(
+            err.starts_with("BadHandle") || err.contains("not_found"),
+            "{id}: {err}"
+        );
+    }
+    gate.notify_one();
+    let staged = within("stage", staging).await.unwrap().unwrap();
+    assert_eq!(staged.mime, "image/png");
+    let agent = std::sync::Arc::into_inner(agent).unwrap();
+    within("close", agent.close()).await.unwrap();
+    // Its egress row is the media stage's.
+    let store =
+        pidroid_core::policy::PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    let rows = store.audit_tail(100).unwrap();
+    let egress: Vec<_> = rows.iter().filter(|r| r.kind == "Egress").collect();
+    assert_eq!(egress.len(), 1, "{rows:?}");
+    assert_eq!(egress[0].ext.as_deref(), Some("media"));
+}

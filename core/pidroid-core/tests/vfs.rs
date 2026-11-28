@@ -1673,3 +1673,143 @@ async fn shared_readers_closed_on_restart() {
     open("a").await.unwrap();
     open("b").await.unwrap();
 }
+
+/// A [`SharedFs`] whose reads wait until [`Gated::open`]; counts the reads started.
+struct Gated {
+    inner: Arc<DirSharedFs>,
+    reads: AtomicUsize,
+    open: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+}
+
+impl Gated {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+impl SharedFs for Gated {
+    fn trees(&self) -> Vec<String> {
+        self.inner.trees()
+    }
+    fn stat(&self, tree: &str, rel: &[&str]) -> Result<SharedStat, FsError> {
+        self.inner.stat(tree, rel)
+    }
+    fn list(&self, tree: &str, rel: &[&str]) -> Result<Vec<SharedEntry>, FsError> {
+        self.inner.list(tree, rel)
+    }
+    fn read(&self, tree: &str, rel: &[&str], max: u64) -> Result<Vec<u8>, FsError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let mut open = self.open.lock().unwrap();
+        while !*open {
+            open = self.opened.wait(open).unwrap();
+        }
+        drop(open);
+        self.inner.read(tree, rel, max)
+    }
+    fn write(&self, tree: &str, rel: &[&str], bytes: &[u8]) -> Result<(), FsError> {
+        self.inner.write(tree, rel, bytes)
+    }
+    fn mkdir(&self, tree: &str, rel: &[&str]) -> Result<(), FsError> {
+        self.inner.mkdir(tree, rel)
+    }
+    fn remove(&self, tree: &str, rel: &[&str], recursive: bool) -> Result<(), FsError> {
+        self.inner.remove(tree, rel, recursive)
+    }
+}
+
+/// Task 2 (1b): concurrent `/shared` opens reserve their stated size before the provider
+/// reads, so the reader budget holds while reads are in flight: of four 32 MiB opens under the
+/// 64 MiB budget, two read and two are refused at once. Closing gives every byte back.
+#[tokio::test]
+async fn concurrent_shared_reads_reserve_first() {
+    let tree_dir = tempfile::tempdir().unwrap();
+    let size = MAX_SHARED_READER_BYTES / 2;
+    for name in ["a", "b", "c", "d"] {
+        let file = std::fs::File::create(tree_dir.path().join(name)).unwrap();
+        file.set_len(size).unwrap();
+    }
+    let inner = Arc::new(DirSharedFs::new());
+    inner.add_tree("docs", tree_dir.path().to_path_buf());
+    let gated = Arc::new(Gated {
+        inner,
+        reads: AtomicUsize::new(0),
+        open: std::sync::Mutex::new(false),
+        opened: std::sync::Condvar::new(),
+    });
+    let provider = gated.clone();
+    let f = Fixture::with_config(move |cfg| cfg.shared = Some(provider)).await;
+    f.agent
+        .grants()
+        .set(read_grant(
+            Mount::Shared,
+            prefix("/shared/docs"),
+            Mode::Allow,
+            GrantScope::Always,
+        ))
+        .unwrap();
+    let open_fn = f.agent.debug_host_fn("vfs_open_reader").await.unwrap();
+    let open = |name: &str| {
+        let open_fn = open_fn.clone();
+        let msg = Message::json(
+            json!({"path": format!("/shared/docs/{name}"), "noFollow": false}).to_string(),
+        );
+        tokio::spawn(async move {
+            let out = open_fn(msg).await.unwrap();
+            serde_json::from_str::<Value>(&out.json).unwrap()
+        })
+    };
+    let tasks: Vec<_> = ["a", "b", "c", "d"].into_iter().map(open).collect();
+    // Two refusals while two reads are still held at the gate.
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let done = tasks.iter().filter(|t| t.is_finished()).count();
+            if done == 2 && gated.reads.load(Ordering::SeqCst) == 2 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let (started, finished) = (
+        gated.reads.load(Ordering::SeqCst),
+        tasks.iter().filter(|t| t.is_finished()).count(),
+    );
+    // Opened before asserting, so a failure does not leave reads blocked.
+    gated.open();
+    assert!(
+        refused.is_ok(),
+        "reads started: {started}, finished: {finished}"
+    );
+    let mut ids = Vec::new();
+    let mut limited = 0;
+    for t in tasks {
+        let v = t.await.unwrap();
+        if v["ok"] == json!(true) {
+            ids.push(v["value"]["id"].clone());
+        } else {
+            assert_eq!(v["error"]["code"], "invalid", "{v}");
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("LimitExceeded"),
+                "{v}"
+            );
+            limited += 1;
+        }
+    }
+    assert_eq!((ids.len(), limited), (2, 2));
+    assert_eq!(gated.reads.load(Ordering::SeqCst), 2);
+    for id in ids {
+        f.call("vfs_reader_close", json!({ "id": id }))
+            .await
+            .unwrap();
+    }
+    // The whole budget is free again: two more 32 MiB readers fit.
+    for name in ["c", "d"] {
+        let v = open(name).await.unwrap();
+        assert_eq!(v["ok"], json!(true), "{v}");
+    }
+}

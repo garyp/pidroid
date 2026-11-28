@@ -477,7 +477,8 @@ class UiNotice {
   final String title;
   final String body;
 
-  /// A `CapabilityRequired` notice's capability, which the notice can grant.
+  /// What a `CapabilityRequired` notice can grant: the capability, and for `fs` the path the
+  /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
   final String? capability;
 
   const UiNotice({

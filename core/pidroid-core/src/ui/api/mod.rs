@@ -466,7 +466,8 @@ pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> 
     run(|app| async move { app.retry_conversation(&conversation_id).await }).await
 }
 
-/// Grants a `CapabilityRequired` notice's capability for `scope` and dismisses it.
+/// Grants what a `CapabilityRequired` notice names (its `capability`: for `fs`, that path and
+/// below) for `scope` and dismisses it.
 pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
     run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
 }

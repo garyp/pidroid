@@ -394,12 +394,20 @@ async fn card_only_never_granted_from_notice() {
     let store = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
     let mut ids = Vec::new();
     for capability in ["device:intents.open", "device:share"] {
+        let args = match capability {
+            "device:share" => json!({"text": "t"}),
+            _ => json!({"url": "https://a.example/"}),
+        };
+        let request = json!({
+            "capability": capability,
+            "params": {"kind": "device", "args": args},
+        });
         let id = store
             .add_capability_notice(
                 capability,
                 "2026-11-28",
                 50,
-                json!({ "capability": capability }),
+                json!({ "capability": capability, "request": request }),
             )
             .unwrap()
             .unwrap();

@@ -121,7 +121,7 @@ enum Outcome {
     Runs,
     /// `denied` is `Some(reason)` for a `Deny`, `None` for `Required`.
     Refused {
-        capability: String,
+        request: CapabilityRequest,
         denied: Option<DenyReason>,
     },
     Asked {
@@ -155,12 +155,14 @@ impl Broker {
         let agent_says = agent_says.map(|s| s.chars().take(MAX_AGENT_SAYS).collect::<String>());
         let now = self.clock.now_ms();
         let outcome = self.policy.with_tx(|tx| {
-            // (request JSON, capability, existing pending approval or the attempt to create)
-            let mut plans: Vec<(String, String, Result<ApprovalId, i64>)> = Vec::new();
+            // (request, its JSON, capability, existing pending approval or the attempt to
+            // create)
+            let mut plans: Vec<(&CapabilityRequest, String, String, Result<ApprovalId, i64>)> =
+                Vec::new();
             for req in reqs {
                 let capability = req.capability().to_string();
                 let denied = |reason| Outcome::Refused {
-                    capability: capability.clone(),
+                    request: req.clone(),
                     denied: Some(reason),
                 };
                 match self.evaluate(tx, req, Leases::OfCall(task_id))? {
@@ -185,7 +187,7 @@ impl Broker {
                 }
                 if nested {
                     return Ok(Outcome::Refused {
-                        capability,
+                        request: req.clone(),
                         denied: None,
                     });
                 }
@@ -194,9 +196,9 @@ impl Broker {
                     Some((id, _, None)) => Ok(ApprovalId(id)),
                     Some((_, attempt, Some(_))) => Err(attempt + 1),
                 };
-                plans.push((rj, capability, plan));
+                plans.push((req, rj, capability, plan));
             }
-            let Some(first_cap) = plans.first().map(|p| p.1.clone()) else {
+            let Some(first) = plans.first().map(|p| p.0.clone()) else {
                 // The call runs: its leases' ten minutes start now (a later gate of the same
                 // call does not extend them).
                 tx.execute(
@@ -207,7 +209,7 @@ impl Broker {
                 )?;
                 return Ok(Outcome::Runs);
             };
-            let new = plans.iter().filter(|p| p.2.is_err()).count() as i64;
+            let new = plans.iter().filter(|p| p.3.is_err()).count() as i64;
             let pending: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM approvals WHERE answer IS NULL",
                 [],
@@ -215,13 +217,13 @@ impl Broker {
             )?;
             if new > 0 && pending + new > MAX_PENDING {
                 return Ok(Outcome::Refused {
-                    capability: first_cap,
+                    request: first,
                     denied: None,
                 });
             }
             let mut ids = Vec::new();
             let mut created = Vec::new();
-            for (rj, capability, plan) in plans {
+            for (_, rj, capability, plan) in plans {
                 let id = match plan {
                     Ok(id) => id,
                     Err(attempt) => {
@@ -246,8 +248,9 @@ impl Broker {
             Outcome::Runs => GateVerdict::Allow {
                 lease: self.lease_token(task_id)?,
             },
-            Outcome::Refused { capability, denied } => {
-                self.refused(&capability, denied.is_some(), None);
+            Outcome::Refused { request, denied } => {
+                self.refused(&request, denied.is_some(), None);
+                let capability = request.capability().to_string();
                 match denied {
                     Some(reason) => GateVerdict::Deny { capability, reason },
                     None => GateVerdict::Required { capability },

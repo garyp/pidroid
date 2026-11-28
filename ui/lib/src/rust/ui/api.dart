@@ -136,7 +136,8 @@ Future<void> retryConversation({required String conversationId}) => RustLib
     .api
     .crateUiApiRetryConversation(conversationId: conversationId);
 
-/// Grants a `CapabilityRequired` notice's capability for `scope` and dismisses it.
+/// Grants what a `CapabilityRequired` notice names (its `capability`: for `fs`, that path and
+/// below) for `scope` and dismisses it.
 Future<void> grantFromNotice({
   required PlatformInt64 id,
   required UiScope scope,

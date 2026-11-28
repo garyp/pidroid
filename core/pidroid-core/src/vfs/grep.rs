@@ -207,8 +207,8 @@ fn read_file(vfs: &Vfs, a: &GrepArgs) -> Result<(String, Option<Vec<u8>>), FsErr
                 Ok(())
             }
         }) {
-            Ok((bytes, _)) if bytes.len() as u64 > MAX_GREP_FILE => Ok((r.vfs, None)),
-            Ok((bytes, _)) => Ok((r.vfs, Some(bytes))),
+            Ok((bytes, _, ())) if bytes.len() as u64 > MAX_GREP_FILE => Ok((r.vfs, None)),
+            Ok((bytes, _, ())) => Ok((r.vfs, Some(bytes))),
             Err(e) if e.code == TOO_LARGE => Ok((r.vfs, None)),
             // Larger than any `/shared` read: too large here too.
             Err(e) if e.message.starts_with("LimitExceeded") => Ok((r.vfs, None)),

@@ -760,21 +760,18 @@ impl Agent {
     }
 
     /// What [`crate::media::stage`] needs, taken from the current runtime's parts: its VFS and
-    /// egress host functions (so every check of a runtime fetch applies), the broker, the
-    /// converter and the media cache. The parts' lock is not held after this returns.
+    /// a [`PrivateFetch`](crate::egress::PrivateFetch) over its egress (every check of a
+    /// runtime fetch applies, with a body table of its own), the broker, the converter and the
+    /// media cache. The parts' lock is not held after this returns.
     pub(crate) async fn media_host(&self) -> Result<crate::media::MediaHost, AgentError> {
         let p = self.parts.read().await;
-        let host = |name: &str| {
-            p.host
-                .get(name)
-                .cloned()
-                .ok_or_else(|| AgentError::BadResult(format!("no host function {name}")))
-        };
+        let egress = p
+            .egress
+            .as_ref()
+            .ok_or_else(|| AgentError::BadResult("no egress".into()))?;
         Ok(crate::media::MediaHost {
             vfs: p.vfs.clone(),
-            fetch_open: host("fetch_open")?,
-            fetch_read: host("fetch_read")?,
-            fetch_abort: host("fetch_abort")?,
+            fetch: egress.private_fetch(),
             broker: self.settings.broker.clone(),
             converter: self.settings.converter.clone(),
             cache: self.settings.media.clone(),

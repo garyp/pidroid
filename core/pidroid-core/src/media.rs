@@ -4,9 +4,10 @@
 //!
 //! **Sources.** An absolute VFS path under `/files`, `/inbox`, `/resources`, `/shared` or
 //! `/workspace`, read under the normal `fs:<mount>:read` rules; an `http(s)` URL, fetched
-//! through the runtime's own egress host functions (`fetch_open`/`fetch_read`), so the `net:`
-//! grant, the SSRF filter and the per-hop redirect checks all apply; or a `data:` URL (base64
-//! or percent-encoded), decoded here, fetching nothing.
+//! through the runtime's egress with a body table of its own ([`PrivateFetch`]: the runtime's
+//! `fetch_read` cannot read or abort a media body by id), so the `net:` grant, the SSRF filter
+//! and the per-hop redirect checks all apply, and its audit rows carry `ext: "media"`; or a
+//! `data:` URL (base64 or percent-encoded), decoded here, fetching nothing.
 //!
 //! **Never asks** (spec §7.3, "renderer fetches never prompt"): every call authorizes with no
 //! tool call and no lease, so a refusal is [`MediaError::Refused`] with the usual
@@ -42,14 +43,13 @@ use base64::Engine as _;
 use pidroid_convert_wire::{
     decode_image, image_read_limit, ImageLimits, ImageOutcome, ImageType, Op, Refusal,
 };
-use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::agent::Agent;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
 use crate::broker::{Broker, CapabilityError};
 use crate::convert::Converter;
-use crate::runtime::{HostFn, Message};
+use crate::egress::{EgressError, PrivateFetch};
 use crate::vfs::Vfs;
 
 /// Largest image source (a file, a download or a decoded `data:` URL).
@@ -276,9 +276,7 @@ impl MediaCache {
 /// What a stage uses, from the agent's current runtime ([`Agent::media_host`]).
 pub(crate) struct MediaHost {
     pub vfs: Arc<Vfs>,
-    pub fetch_open: HostFn,
-    pub fetch_read: HostFn,
-    pub fetch_abort: HostFn,
+    pub fetch: PrivateFetch,
     pub broker: Arc<Broker>,
     pub converter: Arc<dyn Converter>,
     pub cache: MediaCache,
@@ -323,14 +321,14 @@ fn refused(e: CapabilityError) -> MediaError {
     MediaError::Refused(what.split(' ').next().unwrap_or_default().to_string())
 }
 
-/// An egress error as JS would see it (`"<Code>: <detail>"`).
-fn egress_error(e: String) -> MediaError {
-    for code in ["CapabilityRequired: ", "CapabilityDenied: "] {
-        if let Some(rest) = e.strip_prefix(code) {
-            return MediaError::Refused(rest.split(' ').next().unwrap_or_default().to_string());
+/// A refusal's capability, or another egress failure.
+fn egress_error(e: EgressError) -> MediaError {
+    match e {
+        EgressError::CapabilityRequired(what) | EgressError::CapabilityDenied(what) => {
+            MediaError::Refused(what.split(' ').next().unwrap_or_default().to_string())
         }
+        e => MediaError::Failed(e.to_string()),
     }
-    MediaError::Failed(e)
 }
 
 /// `data:[<type>][;base64],<data>`, decoded (at most [`DATA_BYTES`]).
@@ -510,56 +508,45 @@ impl MediaHost {
         })
     }
 
-    /// GETs `url` through the runtime's egress, at most `cap` bytes of body, all within `limit`
-    /// (an open body is aborted at the deadline).
+    /// GETs `url` through the egress's [`PrivateFetch`], at most `cap` bytes of body, all
+    /// within `limit` (an open body is aborted at the deadline).
     async fn fetch(&self, url: &str, cap: u64, limit: Duration) -> Result<Vec<u8>, MediaError> {
         let deadline = tokio::time::Instant::now() + limit;
         let late = || MediaError::Failed(format!("the download took over {} s", limit.as_secs()));
-        let parse = |m: &Message| -> Result<Value, MediaError> {
-            serde_json::from_str(&m.json).map_err(|e| MediaError::Failed(format!("egress: {e}")))
-        };
-        let open = (self.fetch_open)(Message::json(json!({"url": url, "method": "GET"}).to_string()));
-        let open = tokio::time::timeout_at(deadline, open)
+        let head = tokio::time::timeout_at(deadline, self.fetch.open(url, "GET"))
             .await
             .map_err(|_| late())?
             .map_err(egress_error)?;
-        let head = parse(&open)?;
-        let id = head["id"].as_u64().ok_or_else(|| MediaError::Failed("egress: no body id".into()))?;
-        let abort = || (self.fetch_abort)(Message::json(json!({ "id": id }).to_string()));
-        let status = head["status"].as_u64().unwrap_or(0);
-        let length = head["headers"].as_array().and_then(|hs| {
-            hs.iter().find_map(|h| {
-                (h[0].as_str()?.eq_ignore_ascii_case("content-length"))
-                    .then(|| h[1].as_str()?.trim().parse::<u64>().ok())
-                    .flatten()
-            })
+        let id = head.id;
+        let length = head.headers.iter().find_map(|(name, value)| {
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<u64>().ok())
+                .flatten()
         });
-        if !(200..300).contains(&status) || length.is_some_and(|n| n > cap) {
-            let _ = abort().await;
-            return Err(if (200..300).contains(&status) {
+        let ok = (200..300).contains(&head.status);
+        if !ok || length.is_some_and(|n| n > cap) {
+            self.fetch.abort(id);
+            return Err(if ok {
                 MediaError::TooLarge
             } else {
-                MediaError::Failed(format!("HTTP {status}"))
+                MediaError::Failed(format!("HTTP {}", head.status))
             });
         }
         let mut body = Vec::new();
         loop {
-            let read = (self.fetch_read)(Message::json(json!({ "id": id }).to_string()));
-            let m = match tokio::time::timeout_at(deadline, read).await {
-                Ok(m) => m.map_err(egress_error)?,
+            let chunk = match tokio::time::timeout_at(deadline, self.fetch.read(id)).await {
+                Ok(c) => c.map_err(egress_error)?,
                 Err(_) => {
-                    let _ = abort().await;
+                    self.fetch.abort(id);
                     return Err(late());
                 }
             };
-            if parse(&m)?["done"].as_bool() == Some(true) {
+            let Some(chunk) = chunk else {
                 return Ok(body);
-            }
-            for chunk in m.bufs {
-                body.extend_from_slice(&chunk);
-            }
+            };
+            body.extend_from_slice(&chunk);
             if body.len() as u64 > cap {
-                let _ = abort().await;
+                self.fetch.abort(id);
                 return Err(MediaError::TooLarge);
             }
         }

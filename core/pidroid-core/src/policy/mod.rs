@@ -278,19 +278,19 @@ impl PolicyStore {
         Ok(id)
     }
 
-    /// Adds the `CapabilityRequired` notice for `capability` (`detail`), once per capability
-    /// and `local_day`, and at most `per_day` of them a day. Past that, one
-    /// `CapabilityOverflow` notice for the day stands for the rest. Returns the new notice's id,
-    /// or `None` when nothing was added.
+    /// Adds the `CapabilityRequired` notice `detail`, once per `key` (the broker's: the
+    /// capability, or `"<capability> <path>"` for `fs`) and `local_day`, and at most `per_day`
+    /// of them a day. Past that, one `CapabilityOverflow` notice for the day stands for the
+    /// rest. Returns the new notice's id, or `None` when nothing was added.
     pub fn add_capability_notice(
         &self,
-        capability: &str,
+        key: &str,
         local_day: &str,
         per_day: usize,
         detail: Value,
     ) -> Result<Option<i64>, PolicyError> {
         let required = NoticeKind::CapabilityRequired;
-        let own = dedupe_key(required, capability, local_day);
+        let own = dedupe_key(required, key, local_day);
         let id = self.with_tx(|tx| {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM notices WHERE dedupe_key = ?1)",

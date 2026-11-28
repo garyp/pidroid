@@ -281,8 +281,104 @@ struct Inner {
     /// `fetch_open` calls waiting for response headers, by `requestId`; `fetch_abort` sets
     /// the flag to cancel one.
     pending: Mutex<HashMap<String, watch::Sender<bool>>>,
-    bodies: Mutex<HashMap<u64, Arc<OpenBody>>>,
+    /// The runtime's open bodies (`fetch_read`); a [`PrivateFetch`] has its own.
+    bodies: Bodies,
+}
+
+/// Open response bodies by id, from 1.
+struct Bodies {
+    map: Mutex<HashMap<u64, Arc<OpenBody>>>,
     next_id: AtomicU64,
+}
+
+impl Bodies {
+    fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// Adds `resp`'s body and returns its id.
+    fn insert(&self, resp: reqwest::Response, budget: Option<Arc<ModelBudget>>) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (cancel, _) = watch::channel(false);
+        self.map.lock().unwrap().insert(
+            id,
+            Arc::new(OpenBody {
+                resp: tokio::sync::Mutex::new(Some(resp)),
+                cancel,
+                budget,
+            }),
+        );
+        id
+    }
+
+    /// The next chunk of body `id`, or `None` at its end (the body is then closed).
+    async fn read(&self, id: u64) -> Result<Option<bytes::Bytes>, EgressError> {
+        let body = self
+            .map
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| EgressError::BadHandle(format!("no open fetch body {id}")))?;
+        let mut cancelled = body.cancel.subscribe();
+        let mut resp = body.resp.lock().await;
+        let Some(r) = resp.as_mut() else {
+            return Err(EgressError::Aborted(format!("fetch body {id} was aborted")));
+        };
+        enum Got {
+            Chunk(Result<Option<bytes::Bytes>, reqwest::Error>),
+            Cancelled,
+        }
+        let got = tokio::select! {
+            c = r.chunk() => Got::Chunk(c),
+            _ = cancelled.wait_for(|c| *c) => Got::Cancelled,
+        };
+        match got {
+            Got::Chunk(Ok(Some(chunk))) => {
+                if let Some(budget) = &body.budget {
+                    budget.add_bytes(chunk.len() as u64);
+                }
+                Ok(Some(chunk))
+            }
+            Got::Chunk(Ok(None)) => {
+                *resp = None;
+                self.map.lock().unwrap().remove(&id);
+                Ok(None)
+            }
+            Got::Chunk(Err(e)) => {
+                *resp = None;
+                self.map.lock().unwrap().remove(&id);
+                Err(network(e))
+            }
+            Got::Cancelled => {
+                *resp = None;
+                Err(EgressError::Aborted(format!("fetch body {id} was aborted")))
+            }
+        }
+    }
+
+    /// Closes body `id`, cancelling a read in progress; an unknown id is ignored.
+    fn abort(&self, id: u64) {
+        let body = self.map.lock().unwrap().remove(&id);
+        if let Some(body) = body {
+            body.cancel.send_replace(true);
+            // Drop the connection now unless a read holds it; that read drops it on cancel.
+            if let Ok(mut resp) = body.resp.try_lock() {
+                *resp = None;
+            }
+        }
+    }
+}
+
+/// Who a fetch is for: the tool call it names (its lease token; see "Leases") and the
+/// extension its audit rows and refusals are attributed to.
+#[derive(Clone, Copy, Default)]
+struct Who<'a> {
+    call: Option<&'a str>,
+    ext: Option<&'a str>,
 }
 
 /// A response body JS reads with `fetch_read`.
@@ -369,8 +465,7 @@ impl Egress {
                 audit: cfg.audit,
                 budget: cfg.budget,
                 pending: Mutex::new(HashMap::new()),
-                bodies: Mutex::new(HashMap::new()),
-                next_id: AtomicU64::new(1),
+                bodies: Bodies::new(),
             }),
             io,
             stop,
@@ -399,6 +494,17 @@ impl Egress {
             refuse_bufs(self.host_fn(Inner::abort)),
         );
         m
+    }
+
+    /// A fetcher for Rust's own downloads (surface media, [`crate::media`]): every hop gets the
+    /// same policy, SSRF and redirect checks as the runtime's `fetch`, but its open bodies are
+    /// in a table of its own, so no runtime `fetch_read` or `fetch_abort` can name them. Its
+    /// audit rows and refusals carry `ext: "media"`.
+    pub fn private_fetch(self: &Arc<Self>) -> PrivateFetch {
+        PrivateFetch {
+            egress: self.clone(),
+            bodies: Arc::new(Bodies::new()),
+        }
     }
 
     /// Wraps `op`, run on the I/O thread. It takes the call's buffers and returns its reply's.
@@ -542,14 +648,17 @@ fn network(e: reqwest::Error) -> EgressError {
 }
 
 impl Inner {
-    fn audit(&self, kind: AuditKind) {
-        self.audit.record(AuditEvent { ext: None, kind });
+    fn audit(&self, ext: Option<&str>, kind: AuditKind) {
+        self.audit.record(AuditEvent {
+            ext: ext.map(str::to_owned),
+            kind,
+        });
     }
 
     /// Audits a placeholder refusal for a request to `origin`; passes `e` through.
-    fn audit_refusal(&self, origin: &str, e: EgressError) -> EgressError {
+    fn audit_refusal(&self, ext: Option<&str>, origin: &str, e: EgressError) -> EgressError {
         if let EgressError::PlaceholderMisuse { place, .. } = &e {
-            self.audit(AuditKind::PlaceholderRefused {
+            self.audit(ext, AuditKind::PlaceholderRefused {
                 origin: origin.to_string(),
                 place: place.clone(),
             });
@@ -560,13 +669,13 @@ impl Inner {
     /// Readies the hop to `req.url` (see the module docs): strips substituted secrets not
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
-    /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `call` is the tool
-    /// call it names, whose leases count.
+    /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
+    /// tool call it names, whose leases count.
     fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
-        call: Option<&str>,
+        who: Who<'_>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
             return Err(EgressError::OriginNotAllowed(format!(
@@ -593,8 +702,9 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
-        check_and_substitute(req, &set.bindings).map_err(|e| self.audit_refusal(&origin, e))?;
-        let hop = self.authorize_hop(req, origin, &set, auths, call)?;
+        check_and_substitute(req, &set.bindings)
+            .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
+        let hop = self.authorize_hop(req, origin, &set, auths, who)?;
         for name in used {
             let inject = CapabilityRequest::new(
                 Capability::Secret {
@@ -603,7 +713,7 @@ impl Inner {
                 Params::None,
             )
             .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
-            self.broker.authorize(&inject, None, call)?;
+            self.broker.authorize(&inject, who.ext, who.call)?;
         }
         Ok(hop)
     }
@@ -615,7 +725,7 @@ impl Inner {
         origin: String,
         set: &SecretSet,
         auths: &mut Vec<Authorized>,
-        call: Option<&str>,
+        who: Who<'_>,
     ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
@@ -634,7 +744,7 @@ impl Inner {
                 Params::None,
             )
             .map_err(invalid)?;
-            self.broker.authorize(&model, None, call)?;
+            self.broker.authorize(&model, who.ext, who.call)?;
             return Ok(HopOrigin(origin, metered));
         }
         let net = CapabilityRequest::new(
@@ -648,7 +758,7 @@ impl Inner {
         )
         .map_err(invalid)?;
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
-            auths.push(self.broker.authorize(&net, None, call)?);
+            auths.push(self.broker.authorize(&net, who.ext, who.call)?);
         }
         Ok(HopOrigin(origin, metered))
     }
@@ -686,13 +796,33 @@ impl Inner {
         out
     }
 
+    /// `fetch_open`: the response's head, its body added to the runtime's table.
     async fn open(
         self: Arc<Self>,
         args: Value,
-        mut bufs: Bufs,
+        bufs: Bufs,
     ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
         let a: OpenArgs = host_args::parse(&args)
             .map_err(|e| EgressError::Network(format!("bad host-call arguments: {e}")))?;
+        let call = a.call.clone();
+        let who = Who {
+            call: call.as_deref(),
+            ext: None,
+        };
+        let (mut head, resp, budget) = self.fetch(a, bufs, who).await?;
+        head["id"] = json!(self.bodies.insert(resp, budget));
+        Ok((head, Vec::new()))
+    }
+
+    /// Sends the request `a` describes and follows its redirects (see the module docs).
+    /// Returns the final response's head (without an `id`), the response, and the model
+    /// budget its body counts against (for a provider's origin).
+    async fn fetch(
+        self: &Arc<Self>,
+        a: OpenArgs,
+        mut bufs: Bufs,
+        who: Who<'_>,
+    ) -> Result<(Value, reqwest::Response, Option<Arc<ModelBudget>>), EgressError> {
         let url =
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
         let mut headers = Vec::new();
@@ -719,15 +849,14 @@ impl Inner {
         };
         // Registered before the first await, so a `fetch_abort` sent after this call finds it.
         let cancel = match a.request_id.as_deref() {
-            Some(rid) => Some(PendingGuard::register(&self, rid)?),
+            Some(rid) => Some(PendingGuard::register(self, rid)?),
             None => None,
         };
         let mut cancelled = cancel.as_ref().map(|g| g.rx.clone());
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let call = a.call.as_deref();
-        let mut origin = self.prepare_hop(&mut req, &mut auths, call)?;
+        let mut origin = self.prepare_hop(&mut req, &mut auths, who)?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -737,7 +866,7 @@ impl Inner {
         let mut redirects = 0;
         let resp = loop {
             self.admit(&req, &origin)?;
-            let resp = self.send(&req, &origin, cancelled.as_mut()).await?;
+            let resp = self.send(&req, &origin, who.ext, cancelled.as_mut()).await?;
             let status = resp.status();
             let location = resp.headers().get(LOCATION).cloned();
             let Some(location) = location.filter(|_| status.is_redirection()) else {
@@ -754,7 +883,7 @@ impl Inner {
             }
             redirects += 1;
             secrets::check_location(location.as_bytes())
-                .map_err(|e| self.audit_refusal(&origin.0, e))?;
+                .map_err(|e| self.audit_refusal(who.ext, &origin.0, e))?;
             let location = location
                 .to_str()
                 .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
@@ -762,34 +891,23 @@ impl Inner {
                 .url
                 .join(location)
                 .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
-            origin = self.redirect_hop(&mut req, status, next, &mut auths, call)?;
+            origin = self.redirect_hop(&mut req, status, next, &mut auths, who)?;
         };
 
         drop(cancel);
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let status = resp.status();
         let headers: Vec<Value> = resp
             .headers()
             .iter()
             .map(|(k, v)| json!([k.as_str(), latin1(v.as_bytes())]))
             .collect();
-        let result = json!({
-            "id": id,
+        let head = json!({
             "status": status.as_u16(),
             "statusText": status.canonical_reason().unwrap_or(""),
             "url": req.url.as_str(),
             "headers": headers,
         });
-        let (cancel, _) = watch::channel(false);
-        self.bodies.lock().unwrap().insert(
-            id,
-            Arc::new(OpenBody {
-                resp: tokio::sync::Mutex::new(Some(resp)),
-                cancel,
-                budget: self.budget.clone().filter(|_| origin.1),
-            }),
-        );
-        Ok((result, Vec::new()))
+        Ok((head, resp, self.budget.clone().filter(|_| origin.1)))
     }
 
     /// Moves `req` to the redirect target `next`: rewrites the method and body as `fetch`
@@ -800,7 +918,7 @@ impl Inner {
         status: StatusCode,
         next: Url,
         auths: &mut Vec<Authorized>,
-        call: Option<&str>,
+        who: Who<'_>,
     ) -> Result<HopOrigin, EgressError> {
         let to_get = match status.as_u16() {
             303 => req.method != "HEAD",
@@ -814,7 +932,7 @@ impl Inner {
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
         req.url = next;
-        self.prepare_hop(req, auths, call)
+        self.prepare_hop(req, auths, who)
     }
 
     /// Admits the hop to a metered origin with the model budget, counting its body.
@@ -835,10 +953,11 @@ impl Inner {
         &self,
         req: &PreparedRequest,
         origin: &HopOrigin,
+        ext: Option<&str>,
         cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<reqwest::Response, EgressError> {
         let res = self.send_unaudited(req, origin, cancelled).await;
-        self.audit(match &res {
+        self.audit(ext, match &res {
             Err(EgressError::SsrfBlocked { host, ip }) => AuditKind::SsrfBlocked {
                 host: host.clone(),
                 ip: ip.to_string(),
@@ -899,52 +1018,13 @@ impl Inner {
         args: Value,
         _: Bufs,
     ) -> Result<(Value, Vec<Vec<u8>>), EgressError> {
-        let id = id_arg(&args)?;
-        let body = self
-            .bodies
-            .lock()
-            .unwrap()
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| EgressError::BadHandle(format!("no open fetch body {id}")))?;
-        let mut cancelled = body.cancel.subscribe();
-        let mut resp = body.resp.lock().await;
-        let Some(r) = resp.as_mut() else {
-            return Err(EgressError::Aborted(format!("fetch body {id} was aborted")));
-        };
-        enum Got {
-            Chunk(Result<Option<bytes::Bytes>, reqwest::Error>),
-            Cancelled,
-        }
-        let got = tokio::select! {
-            c = r.chunk() => Got::Chunk(c),
-            _ = cancelled.wait_for(|c| *c) => Got::Cancelled,
-        };
-        match got {
-            Got::Chunk(Ok(Some(chunk))) => {
-                if let Some(budget) = &body.budget {
-                    budget.add_bytes(chunk.len() as u64);
-                }
-                Ok((
-                    json!({"done": false, "chunk": {"$buf": 0}}),
-                    vec![chunk.to_vec()],
-                ))
-            }
-            Got::Chunk(Ok(None)) => {
-                *resp = None;
-                self.bodies.lock().unwrap().remove(&id);
-                Ok((json!({"done": true, "chunk": null}), Vec::new()))
-            }
-            Got::Chunk(Err(e)) => {
-                *resp = None;
-                self.bodies.lock().unwrap().remove(&id);
-                Err(network(e))
-            }
-            Got::Cancelled => {
-                *resp = None;
-                Err(EgressError::Aborted(format!("fetch body {id} was aborted")))
-            }
-        }
+        Ok(match self.bodies.read(id_arg(&args)?).await? {
+            Some(chunk) => (
+                json!({"done": false, "chunk": {"$buf": 0}}),
+                vec![chunk.to_vec()],
+            ),
+            None => (json!({"done": true, "chunk": null}), Vec::new()),
+        })
     }
 
     async fn abort(
@@ -960,16 +1040,84 @@ impl Inner {
             }
             return Ok((json!({}), Vec::new()));
         }
-        let id = id_arg(&args)?;
-        let body = self.bodies.lock().unwrap().remove(&id);
-        if let Some(body) = body {
-            body.cancel.send_replace(true);
-            // Drop the connection now unless a read holds it; that read drops it on cancel.
-            if let Ok(mut resp) = body.resp.try_lock() {
-                *resp = None;
-            }
-        }
+        self.bodies.abort(id_arg(&args)?);
         Ok((json!({}), Vec::new()))
+    }
+}
+
+/// The head of a [`PrivateFetch`] response; its body is read by `id`.
+#[derive(Debug, Clone)]
+pub struct FetchHead {
+    pub id: u64,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
+/// Rust's own fetcher over an [`Egress`] ([`Egress::private_fetch`]): the runtime's policy,
+/// SSRF and redirect checks, with a body table of its own. It names no tool call (never a
+/// lease), and its audit rows and refusals carry `ext: "media"`. Its bodies close when it is
+/// dropped.
+pub struct PrivateFetch {
+    egress: Arc<Egress>,
+    bodies: Arc<Bodies>,
+}
+
+/// The `ext` of every [`PrivateFetch`] audit row.
+const PRIVATE_EXT: &str = "media";
+
+impl PrivateFetch {
+    /// Sends `method url` (no headers, no body) and waits for the response's head.
+    pub async fn open(&self, url: &str, method: &str) -> Result<FetchHead, EgressError> {
+        let a = OpenArgs {
+            method: Some(method.to_owned()),
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: None,
+            request_id: None,
+            call: None,
+        };
+        let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
+        self.on_io(async move {
+            let who = Who {
+                call: None,
+                ext: Some(PRIVATE_EXT),
+            };
+            let (head, resp, budget) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
+            let headers = resp
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str().to_owned(), latin1(v.as_bytes())))
+                .collect();
+            Ok(FetchHead {
+                id: bodies.insert(resp, budget),
+                status: head["status"].as_u64().unwrap_or(0) as u16,
+                headers,
+            })
+        })
+        .await
+    }
+
+    /// The next chunk of body `id`; `None` at its end.
+    pub async fn read(&self, id: u64) -> Result<Option<Vec<u8>>, EgressError> {
+        let bodies = self.bodies.clone();
+        self.on_io(async move { Ok(bodies.read(id).await?.map(|c| c.to_vec())) })
+            .await
+    }
+
+    /// Closes body `id`.
+    pub fn abort(&self, id: u64) {
+        self.bodies.abort(id);
+    }
+
+    /// Runs `f` on the egress's I/O thread, where its connections live.
+    async fn on_io<T: Send + 'static>(
+        &self,
+        f: impl Future<Output = Result<T, EgressError>> + Send + 'static,
+    ) -> Result<T, EgressError> {
+        match self.egress.io.spawn(f).await {
+            Ok(r) => r,
+            Err(e) => Err(EgressError::Network(format!("egress task failed: {e}"))),
+        }
     }
 }
 
@@ -1064,7 +1212,7 @@ mod tests {
             "http://[::ffff:192.168.0.1]/",
         ] {
             let err = inner
-                .prepare_hop(&mut req(url), &mut auths, None)
+                .prepare_hop(&mut req(url), &mut auths, Who::default())
                 .err()
                 .unwrap();
             assert!(
@@ -1075,10 +1223,10 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, None)
+            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default())
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
-            let err = inner.send(&req(url), &authorized, None).await.unwrap_err();
+            let err = inner.send(&req(url), &authorized, None, None).await.unwrap_err();
             assert!(
                 matches!(&err, EgressError::SsrfBlocked { .. }) && err.to_string().contains(" -> "),
                 "{url}: {err}"
@@ -1087,8 +1235,8 @@ mod tests {
         // The authorized origin's own literal and its rewrite target pass the check (the
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
-            let origin = inner.prepare_hop(&mut req(url), &mut auths, None).unwrap();
-            let err = inner.send(&req(url), &origin, None).await.unwrap_err();
+            let origin = inner.prepare_hop(&mut req(url), &mut auths, Who::default()).unwrap();
+            let err = inner.send(&req(url), &origin, None, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }
         // Ruling 8: a non-loopback rewrite target is ignored.

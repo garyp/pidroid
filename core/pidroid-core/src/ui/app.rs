@@ -885,9 +885,9 @@ impl App {
         Ok(self.running(&slot)?.dismiss_notice(id)?)
     }
 
-    /// Grants a `CapabilityRequired` notice's capability (read from the stored notice) for
-    /// `scope` over every use (`Target::Any`, ruling 1c-R13) and dismisses the notice, in one
-    /// transaction. Returns the grant's id. `Invalid`: `Once` (only an approval mints a lease),
+    /// Grants a `CapabilityRequired` notice's request (read from the stored notice) for
+    /// `scope` and dismisses the notice, in one transaction: for `fs`, the refused path and
+    /// below; otherwise every use (`Target::Any`, ruling 1c-R13). Returns the grant's id. `Invalid`: `Once` (only an approval mints a lease),
     /// a notice that is gone (answered already) or of another kind, or a capability denied now.
     pub async fn grant_from_notice(&self, id: i64, scope: GrantScope) -> Result<i64, AppError> {
         if scope == GrantScope::Once {

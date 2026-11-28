@@ -211,13 +211,15 @@ pub(super) fn list(vfs: &Vfs, r: &Resolved) -> Result<Value, FsError> {
     Ok(Value::Array(out.into_iter().map(|(_, v)| v).collect()))
 }
 
-/// `vfs_open_reader` (already authorized): the whole file and its mtime. `room` is asked
-/// whether a file of its stated size fits before the provider reads it.
-pub(super) fn read(
+/// A whole-file read (already authorized): the file, its mtime and what `reserve` returned.
+/// `reserve` is called with the file's stated size before the provider reads it: an error
+/// stops the read, and a reader's [`MemoryReservation`](super::readers::MemoryReservation)
+/// counts the bytes while the provider reads.
+pub(super) fn read<T>(
     vfs: &Vfs,
     r: &Resolved,
-    room: impl Fn(u64) -> Result<(), FsError>,
-) -> Result<(Vec<u8>, u64), FsError> {
+    reserve: impl FnOnce(u64) -> Result<T, FsError>,
+) -> Result<(Vec<u8>, u64, T), FsError> {
     let (p, at) = parts(vfs, r)?;
     let SharedAt::In { tree, rel } = at else {
         return Err(FsError::new(
@@ -238,7 +240,7 @@ pub(super) fn read(
             r.vfs
         )));
     }
-    room(s.size)?;
+    let reserved = reserve(s.size)?;
     let bytes = p.read(tree, &segs(rel), MAX_SHARED_READ)?;
     // The cap holds even for a provider that returns more than it was asked for.
     if bytes.len() as u64 > MAX_SHARED_READ {
@@ -247,7 +249,7 @@ pub(super) fn read(
             r.vfs
         )));
     }
-    Ok((bytes, s.mtime_ms))
+    Ok((bytes, s.mtime_ms, reserved))
 }
 
 /// `vfs_write` (not yet authorized): create or replace; `append` is `not_supported`.

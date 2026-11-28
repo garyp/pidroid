@@ -23,12 +23,12 @@ pub use approvals::{
     PendingApproval, REQUEST_GRANT,
 };
 use capability::{
-    default_mode, parse_capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
+    default_mode, CapabilityRequest, Defaults, Mode, Params,
 };
 #[cfg(feature = "test-hooks")]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
-use grants::Leases;
+use grants::{request_from_json, request_json, Leases};
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
@@ -142,7 +142,7 @@ impl Broker {
     /// id: an unknown or ended token names no call, so code that only knows a task id gets no
     /// lease. Consumes nothing: a lease of the call covers each of its matching host calls
     /// while it is live (ruling O9). A refusal is audited and adds a `CapabilityRequired`
-    /// notice (one per capability per local day).
+    /// notice ([`Broker::refused`]: one per local day per capability, or per path for `fs`).
     pub fn authorize(
         &self,
         req: &CapabilityRequest,
@@ -164,7 +164,7 @@ impl Broker {
             }
         };
         let denied = mode == Mode::Deny;
-        self.refused(&req.capability().to_string(), denied, ext);
+        self.refused(req, denied, ext);
         let what = describe(req);
         Err(if denied {
             CapabilityError::Denied(what)
@@ -233,11 +233,15 @@ impl Broker {
         })
     }
 
-    /// Audits a refusal of `capability` and, unless it was denied (a deny the user or the
-    /// defaults chose needs no prompt), adds its once-per-local-day Inbox notice, at most
-    /// [`MAX_CAPABILITY_NOTICES`] a day.
-    fn refused(&self, capability: &str, denied: bool, ext: Option<&str>) {
-        let capability = capability.to_owned();
+    /// Audits a refusal of `req` and, unless it was denied (a deny the user or the defaults
+    /// chose needs no prompt), adds its Inbox notice, at most [`MAX_CAPABILITY_NOTICES`] a day.
+    /// The notice stores the refused request, which [`Broker::grant_from_notice`] grants. Its
+    /// once-per-local-day key is what that grant covers: `"<capability> <path>"` for `fs`
+    /// (the grant covers that path), the capability alone otherwise (the grant covers every
+    /// use; `net:<origin>` is already origin-wide), so `net` refusals add one notice per
+    /// origin, not one per URL.
+    fn refused(&self, req: &CapabilityRequest, denied: bool, ext: Option<&str>) {
+        let capability = req.capability().to_string();
         let kind = if denied {
             AuditKind::CapabilityDenied {
                 capability: capability.clone(),
@@ -256,22 +260,30 @@ impl Broker {
         if denied || card_only(&capability) {
             return;
         }
+        let key = match req.params() {
+            Params::Fs { .. } => describe(req),
+            _ => capability.clone(),
+        };
+        let request: serde_json::Value =
+            serde_json::from_str(&request_json(req)).expect("request JSON parses");
         if let Err(e) = self.policy.add_capability_notice(
-            &capability,
+            &key,
             &local_day(self.clock.as_ref()),
             MAX_CAPABILITY_NOTICES,
-            json!({ "capability": capability }),
+            json!({ "capability": capability, "request": request }),
         ) {
             log::error!(target: "pidroid::broker", "refusal notice lost: {e}");
         }
     }
 
     /// From the trusted Inbox: in one transaction, reads undismissed `CapabilityRequired`
-    /// notice `notice`, mints an allow grant of its stored capability over every use
-    /// (`Target::Any`, ruling 1c-R13) for `scope`, and dismisses the notice. Refused when the
-    /// notice is gone or of another kind, or the capability is denied now (by default or by a
-    /// deny grant). A second call for the same notice is refused, so a double tap mints one
-    /// grant.
+    /// notice `notice`, mints an allow grant for `scope` of the request it stored, and
+    /// dismisses the notice. The grant covers what the notice card names
+    /// ([`notice_shows`]): for `fs`, the refused path and below (`Target::FsPrefix`); for
+    /// every other capability, every use (`Target::Any`, ruling 1c-R13). Refused when the
+    /// notice is gone, of another kind or stores no valid request, or the capability is denied
+    /// now (by default or by a deny grant). A second call for the same notice is refused, so a
+    /// double tap mints one grant.
     pub(crate) fn grant_from_notice(
         &self,
         notice: i64,
@@ -294,14 +306,18 @@ impl Broker {
             }
             let detail: serde_json::Value = serde_json::from_str(&detail)
                 .map_err(|e| PolicyError::Corrupt(format!("bad notice detail: {e}")))?;
-            let capability = match detail["capability"].as_str().map(parse_capability) {
-                Some(Ok(ParsedCapability::Capability(c))) => c,
-                _ => {
-                    return Ok(Err(format!(
-                        "notice {notice} names no grantable capability"
-                    )))
-                }
+            // A notice from before the request was stored has none: refused (no migration).
+            let request = detail
+                .get("request")
+                .and_then(|r| request_from_json(&r.to_string()).ok())
+                .filter(|r| {
+                    detail["capability"].as_str() == Some(r.capability().to_string().as_str())
+                });
+            let Some(request) = request else {
+                return Ok(Err(format!("notice {notice} names no grantable request")));
             };
+            let target = notice_target(&request);
+            let capability = request.into_parts().0;
             if card_only(&capability.to_string()) {
                 return Ok(Err(format!(
                     "{capability} is approved one at a time on its card"
@@ -316,7 +332,7 @@ impl Broker {
             }
             let spec = GrantSpec {
                 capability,
-                target: Target::Any,
+                target,
                 mode: Mode::Allow,
                 scope,
             };
@@ -349,6 +365,26 @@ impl Broker {
 /// (a link of any scheme; G2) and `device:share`. Their refusals add no notice.
 pub(crate) fn card_only(capability: &str) -> bool {
     matches!(capability, "device:intents.open" | "device:share")
+}
+
+/// What a grant from the notice of refused `req` covers: an `fs` request's path and below,
+/// any use of every other capability.
+fn notice_target(req: &CapabilityRequest) -> Target {
+    match req.params() {
+        Params::Fs { path } => Target::FsPrefix(path.clone()),
+        _ => Target::Any,
+    }
+}
+
+/// What a `CapabilityRequired` notice's grant would cover, for its card: `"<capability>
+/// <path>"` for `fs` (the grant covers that path and below), the capability alone otherwise.
+/// `None` for a detail with no valid request.
+pub(crate) fn notice_shows(detail: &serde_json::Value) -> Option<String> {
+    let req = request_from_json(&detail.get("request")?.to_string()).ok()?;
+    Some(match req.params() {
+        Params::Fs { .. } => describe(&req),
+        _ => req.capability().to_string(),
+    })
 }
 
 /// `"<capability> <params>"`, or the capability alone when there are no parameters.

@@ -256,7 +256,8 @@ pub struct UiNotice {
     pub kind: String,
     pub title: String,
     pub body: String,
-    /// A `CapabilityRequired` notice's capability, which the notice can grant.
+    /// What a `CapabilityRequired` notice can grant: the capability, and for `fs` the path the
+    /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
     pub capability: Option<String>,
 }
 

@@ -252,8 +252,13 @@ async fn notice_grant() {
     let n = &inbox.notices[0];
     assert_eq!(n.kind, "CapabilityRequired");
     assert_eq!(n.title, "Permission needed");
-    assert_eq!(n.capability.as_deref(), Some("fs:/files:write"));
-    assert!(n.body.contains("\"fs:/files:write\""), "{}", n.body);
+    // The card names what Always would grant: that path (Task 2, P7).
+    assert_eq!(n.capability.as_deref(), Some("fs:/files:write /files/x"));
+    assert!(
+        n.body.contains("\"fs:/files:write /files/x\""),
+        "{}",
+        n.body
+    );
 
     let res = app.grant_from_notice(n.id, GrantScope::Once).await;
     assert!(matches!(res, Err(AppError::Invalid(_))), "{res:?}");
@@ -280,7 +285,7 @@ async fn notice_grant() {
     assert_eq!(grants.len(), before + 1);
     let g = grants.iter().find(|g| g.id == gid).unwrap();
     assert_eq!(g.capability, "fs:/files:write");
-    assert_eq!(g.target, "any");
+    assert_eq!(g.target, "/files/x and below");
     assert_eq!(g.mode, "allow");
     assert_eq!(g.scope, "1h");
     let exp = g.expires_ms.unwrap();
@@ -477,5 +482,117 @@ async fn notice_grant_refused_when_denied() {
         .notices
         .iter()
         .any(|n| n.id == id));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A running app whose `/shared` has tree `Photos` holding `a.jpg` and `b.jpg`.
+async fn running_with_photos(dir: &Path, server: &ScriptedServer) -> (Arc<App>, tempfile::TempDir) {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("a.jpg"), b"a").unwrap();
+    std::fs::write(tree.path().join("b.jpg"), b"b").unwrap();
+    let fs = Arc::new(DirSharedFs::new());
+    fs.add_tree("Photos", tree.path().to_path_buf());
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.shared = Some(fs);
+    // No `add_shared_tree`: that would grant reads of the whole tree.
+    let (app, _p) = running_with(cfg).await;
+    (app, tree)
+}
+
+/// `vfs_info` of `path` with no lease: the host call's error message, or `None` when it ran.
+async fn info_error(app: &App, path: &str) -> Option<String> {
+    let msg = Message::json(json!({ "path": path }).to_string());
+    let out = app
+        .with_agent(async |a| a.debug_host_call("vfs_info", msg).await.unwrap())
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    (v["ok"] != json!(true)).then(|| v["error"]["message"].as_str().unwrap().to_owned())
+}
+
+fn capability_notices(app: &App) -> Vec<pidroid_core::ui::api::types::UiNotice> {
+    app.watch_inbox()
+        .borrow()
+        .notices
+        .iter()
+        .filter(|n| n.kind == "CapabilityRequired")
+        .cloned()
+        .collect()
+}
+
+/// Task 2 (1d): a notice's grant covers the refused path only, and its card names that path.
+#[tokio::test]
+async fn fs_notice_grant_covers_only_the_refused_path() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _tree) = running_with_photos(dir.path(), &server).await;
+    let m = info_error(&app, "/shared/Photos/a.jpg").await.unwrap();
+    assert!(m.starts_with("CapabilityRequired"), "{m}");
+    let mut rx = app.watch_inbox();
+    let inbox = until("the notice", &mut rx, |i: &Arc<UiInbox>| {
+        !i.notices.is_empty()
+    })
+    .await;
+    let n = &inbox.notices[0];
+    assert_eq!(
+        n.capability.as_deref(),
+        Some("fs:/shared:read /shared/Photos/a.jpg")
+    );
+    assert!(n.body.contains("/shared/Photos/a.jpg"), "{}", n.body);
+    let gid = app
+        .grant_from_notice(n.id, GrantScope::Always)
+        .await
+        .unwrap();
+    let grants = app.grants().await.unwrap();
+    let g = grants.iter().find(|g| g.id == gid).unwrap();
+    assert_eq!(g.capability, "fs:/shared:read");
+    assert_eq!(g.target, "/shared/Photos/a.jpg and below");
+    let stored = app
+        .with_agent(async |a| a.grants().list().unwrap())
+        .await
+        .unwrap();
+    let stored = stored.iter().find(|g| g.id == gid).unwrap();
+    assert_eq!(
+        stored.target,
+        Target::FsPrefix("/shared/Photos/a.jpg".into())
+    );
+    assert_eq!(info_error(&app, "/shared/Photos/a.jpg").await, None);
+    let m = info_error(&app, "/shared/Photos/b.jpg").await.unwrap();
+    assert!(m.starts_with("CapabilityRequired"), "{m}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Task 2 (1d): `fs` notices dedupe per path (per local day): one per refused path.
+#[tokio::test]
+async fn notices_dedupe_per_path() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _tree) = running_with_photos(dir.path(), &server).await;
+    for _ in 0..2 {
+        assert!(info_error(&app, "/shared/Photos/a.jpg").await.is_some());
+    }
+    let mut rx = app.watch_inbox();
+    until("one notice", &mut rx, |i: &Arc<UiInbox>| {
+        !i.notices.is_empty()
+    })
+    .await;
+    assert_eq!(capability_notices(&app).len(), 1);
+    assert!(info_error(&app, "/shared/Photos/b.jpg").await.is_some());
+    until("two notices", &mut rx, |i: &Arc<UiInbox>| {
+        i.notices.len() == 2
+    })
+    .await;
+    let mut shown: Vec<String> = capability_notices(&app)
+        .into_iter()
+        .map(|n| n.capability.unwrap())
+        .collect();
+    shown.sort();
+    assert_eq!(
+        shown,
+        [
+            "fs:/shared:read /shared/Photos/a.jpg",
+            "fs:/shared:read /shared/Photos/b.jpg"
+        ]
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }
