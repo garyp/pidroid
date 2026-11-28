@@ -36,3 +36,8 @@ Task 11b; the composer's pickers stay. See the plan 1d Task 11 notes.
 - `@a2ui/web_core`: the v1.0 `DataBindingSchema` accepts `{"path": …}` as well as `{"@path": …}`, which the v1.0
   spec and `a2ui_core` reject.
 - `a2ui_flutter`: a hook to load media through the host app, so PiDroid can drop its own copy of the media widgets.
+
+## Delete conversation (owner, 2026-11-28)
+
+Waits for upstream Pi Durable deletion: earendil-works/pi#11026 and PR #12562 (`Harness.deleteConversations`).
+Adopt it when released, with secure delete on, and delete the conversation's attachments, pins and surfaces too.
