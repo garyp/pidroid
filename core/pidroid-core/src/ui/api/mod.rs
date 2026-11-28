@@ -47,24 +47,46 @@ pub struct UiStatus {
     pub alarm_at_ms: Option<i64>,
 }
 
-/// How a submission ended.
+/// How a submission ended (P19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiSubmit {
+pub enum UiSubmitStatus {
     Answered,
     /// The turn waits on an approval or a later wake.
     Parked,
+    /// The input was admitted, then its run failed: `error` says why. Nothing to submit again
+    /// (the input is in the conversation; its Retry continues it).
+    Failed,
     /// A surface's message became no turn ([`submit_ui_message`]).
     Dropped,
 }
 
-impl From<SubmitOutcome> for UiSubmit {
-    fn from(o: SubmitOutcome) -> Self {
-        match o {
-            SubmitOutcome::Answered => Self::Answered,
-            SubmitOutcome::Parked => Self::Parked,
-            SubmitOutcome::Dropped => Self::Dropped,
-        }
-    }
+/// What [`submit`] and [`submit_ui_message`] return. An error thrown instead means nothing was
+/// admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSubmitResult {
+    pub status: UiSubmitStatus,
+    /// Why the run failed (`Failed` only).
+    pub error: Option<String>,
+}
+
+/// A submission's outcome for the UI: an `Unanswered: …` runtime error (the input was
+/// admitted, then the run failed) is `Failed`; every other error stays an error.
+fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, AppError> {
+    let status = match r {
+        Ok(SubmitOutcome::Answered) => UiSubmitStatus::Answered,
+        Ok(SubmitOutcome::Parked) => UiSubmitStatus::Parked,
+        Ok(SubmitOutcome::Dropped) => UiSubmitStatus::Dropped,
+        Err(e) => match super::app::run_failure(&e) {
+            Some(error) => {
+                return Ok(UiSubmitResult {
+                    status: UiSubmitStatus::Failed,
+                    error: Some(error),
+                })
+            }
+            None => return Err(e),
+        },
+    };
+    Ok(UiSubmitResult { status, error: None })
 }
 
 /// A refused or failed call.
@@ -344,9 +366,9 @@ pub async fn load_earlier() -> Result<bool, UiError> {
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8) and waits until it is answered or parks.
-pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmit, UiError> {
-    let out = run(|app| async move { app.submit_text(&text, attachments).await }).await?;
-    Ok(out.into())
+/// An admitted input whose run fails is `Failed` (with the reason), not an error.
+pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmitResult, UiError> {
+    run(|app| async move { submit_result(app.submit_text(&text, attachments).await) }).await
 }
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
@@ -354,9 +376,8 @@ pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmit, 
 /// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a
 /// message over 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes or
 /// a bad surface key.
-pub async fn submit_ui_message(m: UiRendererMessage) -> Result<UiSubmit, UiError> {
-    let out = run(|app| async move { app.submit_ui_message(m).await }).await?;
-    Ok(out.into())
+pub async fn submit_ui_message(m: UiRendererMessage) -> Result<UiSubmitResult, UiError> {
+    run(|app| async move { submit_result(app.submit_ui_message(m).await) }).await
 }
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
@@ -493,6 +514,27 @@ mod tests {
     use crate::broker::BrokerError;
     use crate::surfaces::SurfaceError;
     use tokio::sync::watch;
+
+    /// P19: a failed run after admission is `Failed` with its reason; a refusal stays an error.
+    #[test]
+    fn submit_result_failed_only_after_admission() {
+        use crate::agent::AgentError;
+        use crate::runtime::RuntimeError;
+        let js = |m: &str| Err(AppError::Agent(AgentError::Runtime(RuntimeError::Js(m.into()))));
+        assert_eq!(
+            submit_result(js("Error: Unanswered: model_error: 500")).unwrap(),
+            UiSubmitResult {
+                status: UiSubmitStatus::Failed,
+                error: Some("model_error: 500".into())
+            }
+        );
+        assert!(submit_result(js("Error: Busy: the conversation is busy")).is_err());
+        assert!(submit_result(Err(AppError::NotRunning(AppStatus::Paused))).is_err());
+        assert_eq!(
+            submit_result(Ok(SubmitOutcome::Parked)).unwrap(),
+            UiSubmitResult { status: UiSubmitStatus::Parked, error: None }
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn pump_sends_current_then_changes_and_stops() {

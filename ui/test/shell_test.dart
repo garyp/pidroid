@@ -1,10 +1,12 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
+import 'chat_fixtures.dart';
 import 'fake_gateway.dart';
 
 Future<void> openChat(WidgetTester tester) async {
@@ -114,6 +116,16 @@ void main() {
     expect(bar.selectedIndex, 2);
     expect(host.pendingRoute, isNull);
     expect(gateway.calls, contains('openConversation(c1)'));
+    // Chat shows the conversation, not the list, even when the list was open.
+    gateway.pushStatus(const UiStatus(status: 'running', service: true));
+    await tester.pump();
+    expect(find.byType(BackButton), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pump();
+    expect(find.text('New conversation'), findsOneWidget);
+    host.routeController.add('chat:c1');
+    await tester.pump();
+    expect(find.byType(BackButton), findsOneWidget);
     // A refused id (not listed) changes nothing else.
     gateway.failOn['openConversation'] = const UiError(
       code: 'invalid',
@@ -136,6 +148,7 @@ void main() {
       3,
     );
     expect(gateway.calls.where((c) => c.startsWith('openConversation')), [
+      'openConversation(c1)',
       'openConversation(c1)',
       'openConversation(999)',
     ]);
@@ -183,5 +196,53 @@ void main() {
     await tester.pumpAndSettle();
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.controller!.text, isEmpty);
+  });
+
+  testWidgets('chat_list_and_back', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openChat(tester);
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    gateway.conversationsController.add([
+      const UiConversationMeta(
+        id: '1',
+        title: 'Trip **plans**',
+        createdMs: 0,
+        updatedMs: 0,
+        pinned: false,
+      ),
+      const UiConversationMeta(
+        id: '2',
+        title: 'Groceries',
+        createdMs: 0,
+        updatedMs: 0,
+        pinned: false,
+      ),
+    ]);
+    await tester.pump();
+    // The app bar's title is the runtime's text: plain, in the agent box.
+    final title = find.text('Trip **plans**');
+    expect(title, findsOneWidget);
+    expect(
+      find.ancestor(of: title, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    await tester.tap(find.byType(BackButton));
+    await tester.pump();
+    gateway.conversationsController.add([
+      const UiConversationMeta(
+        id: '2',
+        title: 'Groceries',
+        createdMs: 0,
+        updatedMs: 0,
+        pinned: false,
+      ),
+    ]);
+    await tester.pump();
+    await tester.tap(find.text('Groceries'));
+    await tester.pump();
+    expect(gateway.calls, contains('openConversation(2)'));
+    expect(find.byType(BackButton), findsOneWidget);
   });
 }

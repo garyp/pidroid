@@ -34,18 +34,23 @@ abstract interface class Gateway {
   Future<bool> loadEarlier();
 
   /// Submits [text] with [attachments] (paths [importAttachment] returned, at most 8) to the
-  /// conversation shown. Throws [UiError] (`invalid`: an attachment is not in `/inbox`;
-  /// `limit`: more than 8).
-  Future<UiSubmit> submit(String text, {List<String> attachments = const []});
+  /// conversation shown, and waits until it is answered or parks. [UiSubmitStatus.failed]
+  /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
+  /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
+  /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`).
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+  });
 
   /// Sends a surface's action or renderer error to the agent as a turn in
   /// `message.conversationId` (null: the conversation shown), and waits until it is answered or
-  /// parks; [UiSubmit.dropped] when it became no turn (a repeat, an error past the cap, an
+  /// parks; [UiSubmitStatus.dropped] when it became no turn (a repeat, an error past the cap, an
   /// error not from an inline surface of the conversation shown). `message.messageJson` is
   /// a2ui_core's `ActionMessage`/`ErrorMessage` `toJson()`. Throws [UiError] (`invalid`: over
   /// 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes, a bad
   /// surface key; `not_running`).
-  Future<UiSubmit> sendUiMessage(UiRendererMessage message);
+  Future<UiSubmitResult> sendUiMessage(UiRendererMessage message);
 
   /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/…` under [name], sanitized
   /// by Rust ([kind]: `attachments`, the composer's picker; share-in is deferred to after v1);

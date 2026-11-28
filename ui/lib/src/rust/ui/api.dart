@@ -8,9 +8,9 @@ import 'api/types.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `attached`, `new`, `pump`, `run`, `spawn_on`, `spawn_pump`, `status_of`, `to_i64`
+// These functions are ignored because they are not marked as `pub`: `attached`, `new`, `pump`, `run`, `spawn_on`, `spawn_pump`, `status_of`, `submit_result`, `to_i64`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Attached`, `CoreAsyncRuntime`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `spawn`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `spawn`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `attach`, `set_init_failure`
 
 /// The status now.
@@ -63,7 +63,8 @@ Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
 /// most 8) and waits until it is answered or parks.
-Future<UiSubmit> submit({
+/// An admitted input whose run fails is `Failed` (with the reason), not an error.
+Future<UiSubmitResult> submit({
   required String text,
   required List<String> attachments,
 }) =>
@@ -74,7 +75,7 @@ Future<UiSubmit> submit({
 /// until it is answered or parks; `dropped` when it became no turn. Throws `invalid` for a
 /// message over 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes or
 /// a bad surface key.
-Future<UiSubmit> submitUiMessage({required UiRendererMessage m}) =>
+Future<UiSubmitResult> submitUiMessage({required UiRendererMessage m}) =>
     RustLib.instance.api.crateUiApiSubmitUiMessage(m: m);
 
 /// Moves the file Kotlin staged at `src` (directly inside the app's attachments staging
@@ -241,12 +242,38 @@ class UiStatus {
           alarmAtMs == other.alarmAtMs;
 }
 
-/// How a submission ended.
-enum UiSubmit {
+/// What [`submit`] and [`submit_ui_message`] return. An error thrown instead means nothing was
+/// admitted.
+class UiSubmitResult {
+  final UiSubmitStatus status;
+
+  /// Why the run failed (`Failed` only).
+  final String? error;
+
+  const UiSubmitResult({required this.status, this.error});
+
+  @override
+  int get hashCode => status.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSubmitResult &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          error == other.error;
+}
+
+/// How a submission ended (P19).
+enum UiSubmitStatus {
   answered,
 
   /// The turn waits on an approval or a later wake.
   parked,
+
+  /// The input was admitted, then its run failed: `error` says why. Nothing to submit again
+  /// (the input is in the conversation; its Retry continues it).
+  failed,
 
   /// A surface's message became no turn ([`submit_ui_message`]).
   dropped,

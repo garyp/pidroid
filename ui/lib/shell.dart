@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'composer.dart';
+import 'conversation/conversation_list_page.dart';
 import 'conversation/conversation_page.dart';
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
@@ -71,6 +72,12 @@ class PidroidShell extends StatefulWidget {
 
 class _PidroidShellState extends State<PidroidShell> {
   _Tab _tab = _Tab.home;
+
+  /// Chat shows the conversation list (else the conversation Rust shows).
+  bool _chatList = false;
+
+  /// The composer's text and staged files: here, so they survive Settings and tab switches.
+  final _composer = ComposerState();
   late UiStatus _status;
 
   /// Whether a core is attached; while not, each resume subscribes again.
@@ -101,6 +108,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _statusSub?.cancel();
     _inboxSub?.cancel();
     _routeSub?.cancel();
+    _composer.dispose();
     super.dispose();
   }
 
@@ -164,7 +172,10 @@ class _PidroidShellState extends State<PidroidShell> {
       final id = route.substring('chat:'.length);
       if (!_conversationId.hasMatch(id)) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
-      setState(() => _tab = _Tab.chat);
+      setState(() {
+        _tab = _Tab.chat;
+        _chatList = false;
+      });
       // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
       _gateway.openConversation(id).catchError((Object _) {});
     } else if (route.startsWith('export:')) {
@@ -179,19 +190,65 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  /// Submits [text]. The turn may run for a long time; the conversation feed shows it. A
-  /// refusal is reported here and rethrown, so the composer puts the text back.
-  Future<void> _send(String text) async {
-    setState(() => _tab = _Tab.chat);
+  void _tell(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  /// Submits [text] and [files] to the conversation Rust shows. The turn may run for a long
+  /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
+  /// rethrown, so the composer puts the text and files back. A run that failed after its
+  /// input was admitted returns normally (nothing to send again: no duplicate) and is
+  /// reported as `The turn failed: …`.
+  Future<void> _send(String text, List<StagedAttachment> files) async {
+    setState(() {
+      _tab = _Tab.chat;
+      _chatList = false;
+    });
+    final UiSubmitResult result;
     try {
-      await _gateway.submit(text);
+      result = await _gateway.submit(
+        text,
+        attachments: [for (final f in files) f.vfsPath],
+      );
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e is UiError ? e.message : '$e')),
-        );
-      }
+      _tell(e is UiError ? e.message : '$e');
       rethrow;
+    }
+    if (result.status == UiSubmitStatus.failed) {
+      _tell('The turn failed: ${result.error ?? 'unknown error'}');
+    }
+  }
+
+  /// Shows a picker (Task 11's `Host.pickAttachments`), then imports each picked file into
+  /// `/inbox/attachments/` and stages it in the composer. A file Rust refuses is reported and
+  /// left out; the rest are staged.
+  Future<void> _attach({required bool media}) async {
+    final List<StagedFile> picked;
+    try {
+      picked = await widget.host.pickAttachments(media: media);
+    } on HostError catch (e) {
+      if (!e.cancelled) _tell(e.message);
+      return;
+    }
+    for (final f in picked) {
+      try {
+        final path = await _gateway.importAttachment(
+          'attachments',
+          f.name,
+          f.path,
+        );
+        _composer.attachments.value = [
+          ..._composer.attachments.value,
+          StagedAttachment(
+            name: path.substring(path.lastIndexOf('/') + 1),
+            vfsPath: path,
+            mime: f.mime,
+          ),
+        ];
+      } catch (e) {
+        _tell(e is UiError ? e.message : '$e');
+      }
     }
   }
 
@@ -199,9 +256,17 @@ class _PidroidShellState extends State<PidroidShell> {
     _Tab.home => HomePage(gateway: _gateway, host: widget.host),
     _Tab.inbox => InboxPage(gateway: _gateway),
     _Tab.chat =>
-      _status.status == 'running'
-          ? ConversationPage(gateway: _gateway)
-          : _StatusPlaceholder(status: _status),
+      _status.status != 'running'
+          ? _StatusPlaceholder(status: _status)
+          : _chatList
+          ? ConversationListPage(
+              gateway: _gateway,
+              onOpen: (_) => setState(() => _chatList = false),
+            )
+          : ConversationPage(
+              gateway: _gateway,
+              onBack: () => setState(() => _chatList = true),
+            ),
     _Tab.settings => SettingsPage(gateway: _gateway, host: widget.host),
   };
 
@@ -220,7 +285,8 @@ class _PidroidShellState extends State<PidroidShell> {
                 ),
               ),
             ),
-            if (_tab != _Tab.settings) Composer(onSend: _send),
+            if (_tab != _Tab.settings)
+              Composer(state: _composer, onSend: _send, onAttach: _attach),
           ],
         ),
       ),

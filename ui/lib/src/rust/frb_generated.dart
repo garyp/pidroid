@@ -148,12 +148,14 @@ abstract class RustLibApi extends BaseApi {
 
   Future<UiStatus> crateUiApiSetProviderKey({required String key});
 
-  Future<UiSubmit> crateUiApiSubmit({
+  Future<UiSubmitResult> crateUiApiSubmit({
     required String text,
     required List<String> attachments,
   });
 
-  Future<UiSubmit> crateUiApiSubmitUiMessage({required UiRendererMessage m});
+  Future<UiSubmitResult> crateUiApiSubmitUiMessage({
+    required UiRendererMessage m,
+  });
 
   Future<List<UiToolView>> crateUiApiToolViews();
 
@@ -872,7 +874,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "set_provider_key", argNames: ["key"]);
 
   @override
-  Future<UiSubmit> crateUiApiSubmit({
+  Future<UiSubmitResult> crateUiApiSubmit({
     required String text,
     required List<String> attachments,
   }) {
@@ -890,7 +892,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_ui_submit,
+          decodeSuccessData: sse_decode_ui_submit_result,
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSubmitConstMeta,
@@ -906,7 +908,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<UiSubmit> crateUiApiSubmitUiMessage({required UiRendererMessage m}) {
+  Future<UiSubmitResult> crateUiApiSubmitUiMessage({
+    required UiRendererMessage m,
+  }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
@@ -920,7 +924,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_ui_submit,
+          decodeSuccessData: sse_decode_ui_submit_result,
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSubmitUiMessageConstMeta,
@@ -1797,9 +1801,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiSubmit dco_decode_ui_submit(dynamic raw) {
+  UiSubmitResult dco_decode_ui_submit_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return UiSubmit.values[raw as int];
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return UiSubmitResult(
+      status: dco_decode_ui_submit_status(arr[0]),
+      error: dco_decode_opt_String(arr[1]),
+    );
+  }
+
+  @protected
+  UiSubmitStatus dco_decode_ui_submit_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return UiSubmitStatus.values[raw as int];
   }
 
   @protected
@@ -2524,10 +2540,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  UiSubmit sse_decode_ui_submit(SseDeserializer deserializer) {
+  UiSubmitResult sse_decode_ui_submit_result(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_status = sse_decode_ui_submit_status(deserializer);
+    var var_error = sse_decode_opt_String(deserializer);
+    return UiSubmitResult(status: var_status, error: var_error);
+  }
+
+  @protected
+  UiSubmitStatus sse_decode_ui_submit_status(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
-    return UiSubmit.values[inner];
+    return UiSubmitStatus.values[inner];
   }
 
   @protected
@@ -3205,7 +3229,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_ui_submit(UiSubmit self, SseSerializer serializer) {
+  void sse_encode_ui_submit_result(
+    UiSubmitResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ui_submit_status(self.status, serializer);
+    sse_encode_opt_String(self.error, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_submit_status(
+    UiSubmitStatus self,
+    SseSerializer serializer,
+  ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
   }

@@ -1,5 +1,5 @@
 import '../src/rust/ui/api.dart' as api;
-import '../src/rust/ui/api.dart' show UiStatus, UiSubmit;
+import '../src/rust/ui/api.dart' show UiStatus, UiSubmitResult;
 import '../src/rust/ui/api/approval.dart' as approval;
 import '../src/rust/ui/api/types.dart';
 import 'gateway.dart';
@@ -41,11 +41,13 @@ class RustGateway implements Gateway {
   Future<bool> loadEarlier() => api.loadEarlier();
 
   @override
-  Future<UiSubmit> submit(String text, {List<String> attachments = const []}) =>
-      api.submit(text: text, attachments: attachments);
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+  }) => api.submit(text: text, attachments: attachments);
 
   @override
-  Future<UiSubmit> sendUiMessage(UiRendererMessage message) =>
+  Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) =>
       api.submitUiMessage(m: message);
 
   @override

@@ -30,7 +30,9 @@ class FakeGateway implements Gateway {
   /// When set, the core is not attached: [statusNow] throws it and [status] fails with it.
   UiError? detached;
   bool nextLoadEarlier = false;
-  UiSubmit nextSubmit = UiSubmit.answered;
+  UiSubmitResult nextSubmit = const UiSubmitResult(
+    status: UiSubmitStatus.answered,
+  );
   String nextPinId = 'srf_0000000000000000';
   List<UiGrant> nextGrants = [];
   List<UiAudit> nextActivity = [];
@@ -107,19 +109,21 @@ class FakeGateway implements Gateway {
   Future<bool> loadEarlier() => _call('loadEarlier', nextLoadEarlier);
 
   @override
-  Future<UiSubmit> submit(String text, {List<String> attachments = const []}) =>
-      _call(
-        attachments.isEmpty
-            ? 'submit($text)'
-            : 'submit($text, ${attachments.join(', ')})',
-        nextSubmit,
-      );
+  Future<UiSubmitResult> submit(
+    String text, {
+    List<String> attachments = const [],
+  }) => _call(
+    attachments.isEmpty
+        ? 'submit($text)'
+        : 'submit($text, ${attachments.join(', ')})',
+    nextSubmit,
+  );
 
   /// Every message [sendUiMessage] got, in order.
   final uiMessages = <UiRendererMessage>[];
 
   @override
-  Future<UiSubmit> sendUiMessage(UiRendererMessage message) {
+  Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) {
     uiMessages.add(message);
     return _call('sendUiMessage(${message.surfaceKey})', nextSubmit);
   }

@@ -2066,15 +2066,28 @@ impl SseDecode for crate::ui::api::UiStatus {
     }
 }
 
-impl SseDecode for crate::ui::api::UiSubmit {
+impl SseDecode for crate::ui::api::UiSubmitResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_status = <crate::ui::api::UiSubmitStatus>::sse_decode(deserializer);
+        let mut var_error = <Option<String>>::sse_decode(deserializer);
+        return crate::ui::api::UiSubmitResult {
+            status: var_status,
+            error: var_error,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::UiSubmitStatus {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <i32>::sse_decode(deserializer);
         return match inner {
-            0 => crate::ui::api::UiSubmit::Answered,
-            1 => crate::ui::api::UiSubmit::Parked,
-            2 => crate::ui::api::UiSubmit::Dropped,
-            _ => unreachable!("Invalid variant for UiSubmit: {}", inner),
+            0 => crate::ui::api::UiSubmitStatus::Answered,
+            1 => crate::ui::api::UiSubmitStatus::Parked,
+            2 => crate::ui::api::UiSubmitStatus::Failed,
+            3 => crate::ui::api::UiSubmitStatus::Dropped,
+            _ => unreachable!("Invalid variant for UiSubmitStatus: {}", inner),
         };
     }
 }
@@ -2714,19 +2727,46 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::UiStatus> for crate::ui::
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::ui::api::UiSubmit {
+impl flutter_rust_bridge::IntoDart for crate::ui::api::UiSubmitResult {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.status.into_into_dart().into_dart(),
+            self.error.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::UiSubmitResult
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::UiSubmitResult>
+    for crate::ui::api::UiSubmitResult
+{
+    fn into_into_dart(self) -> crate::ui::api::UiSubmitResult {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::UiSubmitStatus {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
             Self::Answered => 0.into_dart(),
             Self::Parked => 1.into_dart(),
-            Self::Dropped => 2.into_dart(),
+            Self::Failed => 2.into_dart(),
+            Self::Dropped => 3.into_dart(),
             _ => unreachable!(),
         }
     }
 }
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::ui::api::UiSubmit {}
-impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::UiSubmit> for crate::ui::api::UiSubmit {
-    fn into_into_dart(self) -> crate::ui::api::UiSubmit {
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::UiSubmitStatus
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::UiSubmitStatus>
+    for crate::ui::api::UiSubmitStatus
+{
+    fn into_into_dart(self) -> crate::ui::api::UiSubmitStatus {
         self
     }
 }
@@ -3369,14 +3409,23 @@ impl SseEncode for crate::ui::api::UiStatus {
     }
 }
 
-impl SseEncode for crate::ui::api::UiSubmit {
+impl SseEncode for crate::ui::api::UiSubmitResult {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::ui::api::UiSubmitStatus>::sse_encode(self.status, serializer);
+        <Option<String>>::sse_encode(self.error, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::UiSubmitStatus {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <i32>::sse_encode(
             match self {
-                crate::ui::api::UiSubmit::Answered => 0,
-                crate::ui::api::UiSubmit::Parked => 1,
-                crate::ui::api::UiSubmit::Dropped => 2,
+                crate::ui::api::UiSubmitStatus::Answered => 0,
+                crate::ui::api::UiSubmitStatus::Parked => 1,
+                crate::ui::api::UiSubmitStatus::Failed => 2,
+                crate::ui::api::UiSubmitStatus::Dropped => 3,
                 _ => {
                     unimplemented!("");
                 }

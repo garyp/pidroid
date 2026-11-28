@@ -1,0 +1,175 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/host.dart' show StagedFile;
+import 'package:pidroid/shell.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+
+import 'fake_gateway.dart';
+
+/// The composer's text field (the only one on Home).
+TextEditingController composerText(WidgetTester tester) =>
+    tester.widget<TextField>(find.byType(TextField)).controller!;
+
+Future<void> pickFiles(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Attach'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Files'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('failed_turn_does_not_restore', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSubmit = const UiSubmitResult(
+        status: UiSubmitStatus.failed,
+        error: 'model_error: Server Busy',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(gateway.calls, contains('submit(hello)'));
+    expect(
+      find.text('The turn failed: model_error: Server Busy'),
+      findsOneWidget,
+    );
+    expect(composerText(tester).text, isEmpty);
+  });
+
+  testWidgets('refusal_restores', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['submit'] = const UiError(
+        code: 'not_running',
+        message: 'PiDroid is not running.',
+      );
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.text('PiDroid is not running.'), findsOneWidget);
+    expect(composerText(tester).text, 'hello');
+    expect(find.widgetWithText(InputChip, 'a.txt'), findsOneWidget);
+  });
+
+  testWidgets('refusal_keeps_newer_text', (tester) async {
+    final gateway = FakeGateway()
+      ..hold = Completer<void>()
+      ..failWith = const UiError(code: 'not_running', message: 'no');
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.enterText(find.byType(TextField), 'first');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'second');
+    gateway.hold!.complete();
+    await tester.pump();
+    expect(composerText(tester).text, 'second');
+  });
+
+  testWidgets('text_survives_settings', (tester) async {
+    await tester.pumpWidget(
+      PidroidApp(gateway: FakeGateway(), host: FakeHost()),
+    );
+    await tester.enterText(find.byType(TextField), 'half a thought');
+    await tester.tap(find.text('Settings'));
+    await tester.pump();
+    expect(find.byTooltip('Send'), findsNothing);
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    expect(composerText(tester).text, 'half a thought');
+  });
+
+  testWidgets('attachments_sent_and_cleared', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+        StagedFile(name: 'b.png', path: '/stage/att2', mime: 'image/png'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    expect(host.calls, contains('pickAttachments(files)'));
+    expect(gateway.calls, [
+      'importAttachment(attachments, a.txt, /stage/att1)',
+      'importAttachment(attachments, b.png, /stage/att2)',
+    ]);
+    expect(find.byType(InputChip), findsNWidgets(2));
+    await tester.enterText(find.byType(TextField), 'look');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(
+      gateway.calls,
+      contains(
+        'submit(look, /inbox/attachments/s/a.txt, /inbox/attachments/s/b.png)',
+      ),
+    );
+    expect(find.byType(InputChip), findsNothing);
+  });
+
+  testWidgets('chip_removes_attachment', (tester) async {
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+        StagedFile(name: 'b.txt', path: '/stage/att2', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(InputChip, 'a.txt'),
+        matching: find.byTooltip('Delete'),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(InputChip), findsOneWidget);
+    // Attachments alone can be sent.
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(gateway.calls, contains('submit(, /inbox/attachments/s/b.txt)'));
+  });
+
+  testWidgets('heic_chip_warns', (tester) async {
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'IMG_1.HEIC', path: '/stage/att1', mime: 'image/heic'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await tester.tap(find.byTooltip('Attach'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Photos and videos'));
+    await tester.pumpAndSettle();
+    expect(host.calls, contains('pickAttachments(media)'));
+    expect(
+      find.descendant(
+        of: find.widgetWithText(InputChip, 'IMG_1.HEIC'),
+        matching: find.byIcon(Icons.warning_amber),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('HEIC or AVIF'), findsOneWidget);
+  });
+
+  testWidgets('import_refusal_shows_message', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['importAttachment'] = const UiError(
+        code: 'invalid',
+        message: 'The file is over 64 MiB.',
+      );
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'big.bin', path: '/stage/att1', mime: 'x/y'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    await pickFiles(tester);
+    expect(find.text('The file is over 64 MiB.'), findsOneWidget);
+    expect(find.byType(InputChip), findsNothing);
+  });
+}

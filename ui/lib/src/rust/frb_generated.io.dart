@@ -203,7 +203,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiStatus dco_decode_ui_status(dynamic raw);
 
   @protected
-  UiSubmit dco_decode_ui_submit(dynamic raw);
+  UiSubmitResult dco_decode_ui_submit_result(dynamic raw);
+
+  @protected
+  UiSubmitStatus dco_decode_ui_submit_status(dynamic raw);
 
   @protected
   UiSurface dco_decode_ui_surface(dynamic raw);
@@ -420,7 +423,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiStatus sse_decode_ui_status(SseDeserializer deserializer);
 
   @protected
-  UiSubmit sse_decode_ui_submit(SseDeserializer deserializer);
+  UiSubmitResult sse_decode_ui_submit_result(SseDeserializer deserializer);
+
+  @protected
+  UiSubmitStatus sse_decode_ui_submit_status(SseDeserializer deserializer);
 
   @protected
   UiSurface sse_decode_ui_surface(SseDeserializer deserializer);
@@ -675,7 +681,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ui_status(UiStatus self, SseSerializer serializer);
 
   @protected
-  void sse_encode_ui_submit(UiSubmit self, SseSerializer serializer);
+  void sse_encode_ui_submit_result(
+    UiSubmitResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_submit_status(
+    UiSubmitStatus self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_surface(UiSurface self, SseSerializer serializer);

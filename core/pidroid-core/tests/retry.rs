@@ -243,7 +243,9 @@ async fn retry_continues_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let res = within("submit", app.submit_text("hello", vec![])).await;
-    assert!(res.is_err(), "{res:?}");
+    // Admitted, then failed: the runtime's `Unanswered: …`, which the UI shows as `Failed` (P19).
+    let err = res.unwrap_err().to_string();
+    assert!(err.contains("Unanswered: "), "{err}");
     assert_eq!(server.requests().len(), ATTEMPTS);
     let mut live = app.watch_live();
     until("failure", &mut live, |l| l.failure.is_some() && !l.busy).await;

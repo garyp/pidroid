@@ -634,6 +634,22 @@ fn js_message(m: &str) -> &str {
     m.strip_prefix("Error: ").unwrap_or(m)
 }
 
+/// What the runtime's submit throws when it admitted the input and then the run failed
+/// (`harness-adapter.ts`: `Unanswered: <reason>[: <cause>]`).
+const UNANSWERED: &str = "Unanswered: ";
+
+/// The reason of a submission whose input was admitted and whose run then failed (the
+/// runtime's `Unanswered: …`), for the UI's `Failed` (P19); `None` for every other error, which
+/// means nothing was admitted.
+pub(crate) fn run_failure(e: &AppError) -> Option<String> {
+    match e {
+        AppError::Agent(AgentError::Runtime(RuntimeError::Js(m))) => {
+            js_message(m).strip_prefix(UNANSWERED).map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
 /// A fresh request id: `"ui_"` and 16 random hex digits.
 fn request_id() -> Result<String, AppError> {
     prefixed_id("ui_")
@@ -1198,6 +1214,21 @@ mod tests {
         assert_eq!(texts, ["t10", "t11"]);
         assert_eq!(c.conversation_id, "1");
         assert!(!feed.live.borrow().busy, "shown busy forever");
+    }
+
+    /// Only an `Unanswered: …` runtime error is a failed run; a refusal, or `Unanswered` inside
+    /// another error's text, is not.
+    #[test]
+    fn run_failure_by_prefix() {
+        let js = |m: &str| AppError::Agent(AgentError::Runtime(RuntimeError::Js(m.into())));
+        assert_eq!(
+            run_failure(&js("Error: Unanswered: model_error: Server Busy")).as_deref(),
+            Some("model_error: Server Busy")
+        );
+        assert_eq!(run_failure(&js("Unanswered: faulted")).as_deref(), Some("faulted"));
+        assert_eq!(run_failure(&js("Error: Busy: Unanswered: x")), None);
+        assert_eq!(run_failure(&js("Error: NotFound: no conversation 7")), None);
+        assert_eq!(run_failure(&AppError::Invalid("Unanswered: x".into())), None);
     }
 
     /// Only the JS error's leading text names a refusal: provider text inside another error
