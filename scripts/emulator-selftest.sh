@@ -28,7 +28,8 @@
 # `DRIVE-FAIL <n>: <why>`. Any DRIVE-FAIL fails the run. Commands: `home`, `back`, `launch`,
 # `terminate`, `shade` (opens the notification shade), `tap <label>` and `expect <label>` (the
 # first accessibility node whose label, value or hint is <label>, or starts with it for
-# `~<label>`, within 20 s), `type <text>`, `upload <file>` (a repository file into the gallery),
+# `~<label>`, or has role <role> for `#<role>`, within 20 s; the last such node, which draws on
+# top), `tap? <label>` (the same, but nothing happens when none shows within 6 s), `type <text>`, `upload <file>` (a repository file into the gallery),
 # `open <url>` and `sleep <s>`.
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
@@ -150,20 +151,24 @@ find_node() {
     const texts = n => [n.label, n.value, n.native?.contentDescription, n.native?.hint, n.native?.text]
       .filter(t => typeof t === "string").map(t => t.trim());
     const hit = t => (prefix ? t.startsWith(label) : t === label);
+    // `#<role>`: a node of that role (say `#text-field`).
+    const match = n => (want.startsWith("#") ? n.role === want.slice(1) : texts(n).some(hit));
     const found = [];
-    const walk = n => { if (texts(n).some(hit)) found.push(n); (n.children ?? []).forEach(walk); };
+    const walk = n => { if (match(n)) found.push(n); (n.children ?? []).forEach(walk); };
     (tree.roots ?? []).forEach(walk);
-    const n = found.find(n => n.states?.enabled !== false && n.bounds.width > 0) ?? found[0];
+    // The last enabled match: later nodes draw on top (an open drawer over the breadcrumb that
+    // repeats its root name).
+    const n = found.filter(n => n.states?.enabled !== false && n.bounds.width > 0).pop() ?? found.pop();
     if (!n) process.exit(1);
     const b = n.bounds;
     console.log(((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4));
   ' "$1"
 }
 
-# Waits up to 20 s for a node matching $1; prints its center.
+# Waits up to $2 s (default 20) for a node matching $1; prints its center.
 wait_node() {
   local i xy
-  for i in $(seq 1 10); do
+  for i in $(seq 1 $(( ${2:-20} / 2 ))); do
     if xy="$(find_node "$1")"; then
       echo "$xy"
       return 0
@@ -201,6 +206,12 @@ drive() {
         fi
         # shellcheck disable=SC2086
         if [ "${cmd%% *}" = tap ]; then "$RC" android tap "$EMU" $xy >/dev/null; fi ;;
+      'tap?')
+        # An optional tap: nothing to do when no node matches within 6 s.
+        if xy="$(wait_node "$arg" 6)"; then
+          # shellcheck disable=SC2086
+          "$RC" android tap "$EMU" $xy >/dev/null
+        fi ;;
       type) "$RC" android type-text "$EMU" "$arg" >/dev/null ;;
       upload) "$RC" android upload-media "$EMU" "$ROOT/$arg" >&2 ;;
       open) "$RC" android open-url --id "$EMU" "$arg" >&2 ;;

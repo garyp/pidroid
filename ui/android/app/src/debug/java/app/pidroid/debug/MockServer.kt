@@ -40,8 +40,9 @@ import org.json.JSONObject
  *   that ends the line. The request after it ran ends with that call's `tool_result`, and the
  *   model answers `Tool result: <its text>` (`Tool error: ...` for an error result), so a test
  *   sees what the tool returned, whitespace folded and Markdown marks dropped ([echo]).
- * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request's
- *   system prompt contains `<needle>` (the rest of the line), else `Probe missing`.
+ * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request
+ *   holds `<needle>` (the rest of the line) outside its last message (in the system prompt, or
+ *   an earlier message), else `Probe missing`.
  * - `pidroid-attach-echo` ([ATTACH_ECHO_MARKER]): the answer lists the message's images (type and
  *   size from their bytes) and the `/inbox/attachments/` paths its text names.
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
@@ -65,7 +66,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         const val GREP_MARKER = "pidroid-grep"
         /** `pidroid-call:<tool> <json>`: the scripted call of any tool (see the class doc). */
         const val CALL_MARKER = "pidroid-call:"
-        /** `pidroid-probe:<needle>`: whether the system prompt holds `<needle>`. */
+        /** `pidroid-probe:<needle>`: whether the request holds `<needle>` before its last message. */
         const val PROBE_MARKER = "pidroid-probe:"
         /** The answer describes the message's attachments. */
         const val ATTACH_ECHO_MARKER = "pidroid-attach-echo"
@@ -334,8 +335,11 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             return toolCallSse("$CALL_ID${calls.incrementAndGet()}", m.groupValues[1], input)
         }
         Regex(Regex.escape(PROBE_MARKER) + "([^\\n]+)").find(text)?.let { m ->
-            val system = JSONObject(body).opt("system")?.toString() ?: ""
-            return textSse(if (system.contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
+            // The system prompt and the earlier messages (Durable may send a changed section as a
+            // message); not the probe's own message, which holds the needle.
+            val request = JSONObject(body)
+            request.optJSONArray("messages")?.let { it.remove(it.length() - 1) }
+            return textSse(if (request.toString().contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
         }
         if (text.contains(ATTACH_ECHO_MARKER)) {
             val images = mutableListOf<String>()
