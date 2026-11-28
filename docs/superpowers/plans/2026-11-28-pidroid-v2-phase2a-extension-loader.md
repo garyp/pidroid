@@ -206,39 +206,48 @@ What upstream has no equivalent for, so PiDroid builds it:
 
 ---
 
-### Task 0: Attachments belong to their conversation; Delete conversation; attachments in backups
+### Task 0: A hidden root; attachments belong to their conversation and are in backups
 
-Owner decisions (2026-11-28): attachments are associated with their conversation; deleting the conversation deletes
-its attachments, otherwise they are kept; attachments (and the rest of `/inbox`) are part of backups.
+Owner decisions (2026-11-28):
+- **Root is a hidden system conversation.** Durable's root (id 1) holds no messages and never appears in the list.
+  The first real conversation is created automatically as conversation 2 (at first boot, and whenever no listed
+  conversation remains); every visible conversation is a created one. Nothing is ever submitted to root.
+- **Attachments are associated with their conversation**, kept while it exists, and part of backups.
+- **Delete conversation is deferred** until upstream Pi Durable ships real deletion — earendil-works/pi#11026 (open,
+  in progress) and PR #12562 (`Harness.deleteConversations(ids)`, refuses root/owned/forks, opt-in `secureDelete` for
+  SQLite; StoreStorage in #12582). When it is released: adopt it, implement whatever Storage support it needs in the
+  Rust SQLite facade, turn secure delete on, and delete the conversation's attachments, pins and surfaces with it.
+  No hide-only delete in the meantime.
 
 **Files:**
-- Modify: `core/pidroid-core/src/ui/attachments.rs` (import into `/inbox/attachments/<conversationId>/<stamp>/<name>`;
-  `check_attachments` requires the submitting conversation's own directory), `ui/app.rs` (`import_attachment` takes the
-  conversation; new `delete_conversation`), `export.rs` (include `vfs/inbox`; restore swaps it; size caps as for
-  `/files`), the runtime's conversation-meta built-in and `harness-adapter.ts` (remove the conversation: check pi-durable
-  1.6.1 for an upstream way to delete or archive a conversation and use it; if none, remove its row from the
-  conversation list and record that the Durable entries stay), the frb API, the Flutter conversation list (a
-  **Delete** action in the long-press sheet with a confirmation dialog), `runtime-js/src/builtins/attachments` and
+- Modify: `runtime-js/src/harness-adapter.ts` and the conversation-meta built-in (root excluded from the list and from
+  selection; create conversation 2 when none is listed; submissions never target root), `core/pidroid-core/src/agent.rs`
+  / `ui/app.rs` (fallbacks: kept selection → newest listed → create one; never root), `ui/attachments.rs` (import into
+  `/inbox/attachments/<conversationId>/<stamp>/<name>`; `check_attachments` requires the submitting conversation's own
+  directory, checked against the same conversation the submit targets — preflight P1), `ui/app.rs` (`import_attachment`
+  takes the conversation), `export.rs` (include `vfs/inbox` — restore already swaps it — with the same entry rules as
+  `/files`; export `FORMAT` 2, older bundles refused — preflight P3), `runtime-js/src/builtins/attachments` and
   `image-budget.ts` (path shape), docs (plan 1d layout line, agent docs).
-- Test: `tests/attachments.rs`, `tests/conversations.rs`, `tests/export.rs`, `ui/test/conversation_list_test.dart`
+- Test: `tests/conversations.rs`, `tests/attachments.rs`, `tests/export.rs`, `runtime-js/test/*`
 
 **Interfaces:**
-- Produces: `App::delete_conversation(id: String) -> Result<(), AppError>`; attachment paths
-  `/inbox/attachments/<conversationId>/<stamp>/<name>` (conversation id per `valid_conversation_id`).
+- Produces: attachment paths `/inbox/attachments/<conversationId>/<stamp>/<name>`; root id `1` never listed,
+  selected or submitted to; the first listed conversation is `2` on a fresh data dir.
 
 - [ ] **Step 1: Write the failing tests.**
+  - `root_is_hidden`: a fresh data dir lists exactly one conversation, id `2`, selected; `open_conversation("1")` and a
+    submit to `1` are refused; after a restart the selection is `2`.
+  - `last_conversation_replaced`: (via a test hook that drops rows) when no conversation is listed, boot creates a new
+    one and selects it, never root.
   - `attachments_live_under_their_conversation`: an import for conversation 7 lands under `/inbox/attachments/7/`;
     submitting it from conversation 8 is refused `Invalid`.
-  - `delete_conversation_removes_its_attachments`: delete conversation 7 → its row is gone from the list, its
-    attachment directory is gone, conversation 8's attachments remain; deleting the shown conversation selects another.
   - `export_includes_inbox`: an export then restore round-trips `/inbox/attachments/7/...` byte for byte, and an image
-    reference in conversation 7 re-fits after the restore.
-  - Dart `delete_conversation_confirms`: long-press → Delete → confirm calls the gateway; Cancel does not.
-- [ ] **Step 2: Run them and confirm they fail.** Run `cargo test -p pidroid-core --features test-hooks --test attachments --test conversations --test export` and `cd ui && flutter test test/conversation_list_test.dart`. Expected: FAIL.
-- [ ] **Step 3: Implement it.** No migration: bump the export bundle version if its layout changes, and refuse older
-  bundles with the "delete the data dir" style error (CLAUDE.md).
+    reference in conversation 7 re-fits after the restore; a FORMAT 1 bundle is refused.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cargo test -p pidroid-core --features test-hooks --test conversations --test attachments --test export`. Expected: FAIL.
+- [ ] **Step 3: Implement it.** No migration (CLAUDE.md): refuse a data dir whose conversation list contains root
+  with a "delete the data directory" error.
 - [ ] **Step 4: Verify.** Run `scripts/test.sh`. Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git add -A core runtime-js ui docs && git commit -m "feat: attachments per conversation, Delete conversation, inbox in backups"`.
+- [ ] **Step 5: Commit.** Stage the changed paths explicitly (preflight P23) and commit `feat: hidden root conversation; attachments per conversation; inbox in backups`.
 
 ### Task 1: Leases named by Rust-minted tokens; fetch named by context; raw host functions out of reach
 
@@ -750,8 +759,9 @@ Answered by the owner on 2026-11-28 ("your calls all sound good"):
 4. **Background awake cap:** 60 minutes, then pause — **plus a "Keep going" notification** (owner): see Task 3.
 5. **Codemode in plan 2c:** spike A′ first; prefer it over option B if deterministic replay works on native QuickJS.
 
-Owner decisions on attachments (2026-11-28), implemented in Task 0: attachments belong to their conversation —
-deleting a conversation deletes its attachments; otherwise they are kept; attachments are part of backups.
+Owner decisions (2026-11-28), implemented in Task 0: root is a hidden, message-less conversation and the first real
+conversation is #2; attachments belong to their conversation and are in backups; Delete conversation waits for
+upstream Pi Durable deletion (earendil-works/pi#11026, PR #12562) and will delete attachments, pins and surfaces too.
 
 ## Self-review
 
