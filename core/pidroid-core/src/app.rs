@@ -54,7 +54,12 @@
 //! polls) send nothing until the pause clears; Durable then resumes them. A task already
 //! running is not aborted: pi-durable (1.6.1, also 1.7.0) cannot pause scheduling once
 //! enabled, so it goes on until it sleeps, parks or ends, and with the plan OFF the OS may
-//! freeze the process first. Opening the app ([`App::app_opened`]) or [`App::keep_going`]
+//! freeze the process first. An approval answered while paused (a user action, from its
+//! notification) lets its task run on the same way. `apply_lock` is held across the
+//! runtime call that pauses or unpauses; that call is bounded (a quick JS call, or a runtime
+//! restart that fails it), so it delays plans only briefly. A boot pushes the current flag
+//! once booted and [`App::app_opened`] always unpauses the runtime, so a clearing call lost
+//! to a racing restart cannot leave the runtime paused. Opening the app ([`App::app_opened`]) or [`App::keep_going`]
 //! clears the pause, and the next window starts then. The pause is in memory only (preflight
 //! P16): after a process death the window starts over, and a boot dismisses any `AwakePaused`
 //! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
@@ -353,7 +358,16 @@ impl App {
         self.paused.store(false, Ordering::SeqCst);
         self.ui_visible.store(true, Ordering::SeqCst);
         *self.failed_resumes.lock().unwrap() = (0, None);
-        self.clear_awake_pause().await;
+        if !self.clear_awake_pause().await {
+            // No pause in Rust, but a runtime may still hold one whose clearing call was lost
+            // (a restart raced it): unpausing is idempotent.
+            let _apply = self.apply_lock.lock().await;
+            if let Some(agent) = self.agent.read().await.as_ref() {
+                if let Err(e) = agent.set_scheduling_paused(false).await {
+                    log::error!(target: LOG, "unpausing the runtime's scheduling: {e}");
+                }
+            }
+        }
         self.boot().await;
         self.wake();
         self.reapply().await;

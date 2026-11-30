@@ -454,6 +454,14 @@ struct Settings {
     /// Set while `App`'s awake cap pauses the work ([`Agent::set_scheduling_paused`]); every
     /// runtime boots with it, so a restarted runtime stays paused.
     scheduling_paused: std::sync::atomic::AtomicBool,
+    /// Test-only: each boot waits for this gate after reading `scheduling_paused`
+    /// ([`Agent::debug_hold_boot`]).
+    #[cfg(feature = "test-hooks")]
+    debug_hold_boot: std::sync::Mutex<Option<BootGate>>,
+    /// Test-only: the next [`Agent::set_scheduling_paused`] stores the flag, then fails with
+    /// [`AgentError::RuntimeRestarted`] without reaching the runtime.
+    #[cfg(feature = "test-hooks")]
+    debug_lose_set_paused: std::sync::atomic::AtomicBool,
     /// The latest `ui_conversation` push, parsed and capped ([`Agent::ui_window`]). From the
     /// untrusted runtime: it only feeds the conversation view.
     ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
@@ -502,6 +510,14 @@ struct Parts {
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
     restart_took: Option<Duration>,
+}
+
+/// Test-only: [`Agent::debug_hold_boot`]'s pair of gates.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Default)]
+pub struct BootGate {
+    pub reached: Arc<tokio::sync::Notify>,
+    pub release: Arc<tokio::sync::Notify>,
 }
 
 /// A booted harness with its conversations on the provider's model (Durable's root is hidden:
@@ -579,6 +595,10 @@ impl Agent {
             close_timeout: cfg.close_timeout,
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
             scheduling_paused: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            debug_hold_boot: std::sync::Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            debug_lose_set_paused: std::sync::atomic::AtomicBool::new(false),
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
             // Root is never selected (plan 2a Task 0): without a kept selection the runtime picks.
@@ -855,12 +875,46 @@ impl Agent {
     /// The awake cap's pause (`App` module doc): while `paused`, the runtime arms no wake
     /// timer and its `resume` enables no scheduling, so sleeping tasks (retry backoffs, short
     /// polls) stay asleep. A task already running is not stopped (Durable has no way to pause
-    /// scheduling once enabled). Kept in the settings, so a runtime that restarts boots paused.
+    /// scheduling once enabled). Kept in the settings, so a runtime that restarts boots paused;
+    /// a boot also pushes the flag again once booted, so a write that raced the rebuild (its
+    /// call lost to the restart) still wins. Idempotent.
     pub async fn set_scheduling_paused(&self, paused: bool) -> Result<(), AgentError> {
         self.settings
             .scheduling_paused
             .store(paused, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "test-hooks")]
+        if self
+            .settings
+            .debug_lose_set_paused
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(AgentError::RuntimeRestarted);
+        }
         self.call("setPaused", json!([paused])).await.map(|_| ())
+    }
+
+    /// Test-only: the runtime's own pause flag (`debugSchedulingPaused`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_runtime_paused(&self) -> Result<bool, AgentError> {
+        let v = self.call("debugSchedulingPaused", json!([])).await?;
+        v.as_bool()
+            .ok_or_else(|| AgentError::BadResult(format!("debugSchedulingPaused: {v}")))
+    }
+
+    /// Test-only: while set, each runtime boot, once it has read the pause flag, notifies
+    /// `reached` and waits for `release`.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hold_boot(&self, gate: Option<BootGate>) {
+        *self.settings.debug_hold_boot.lock().unwrap() = gate;
+    }
+
+    /// Test-only: the next [`Agent::set_scheduling_paused`] loses its runtime call, as one
+    /// racing a restart would.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_lose_next_set_paused(&self) {
+        self.settings
+            .debug_lose_set_paused
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
@@ -1502,6 +1556,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let paused = settings
         .scheduling_paused
         .load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "test-hooks")]
+    {
+        let gate = settings.debug_hold_boot.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.reached.notify_one();
+            gate.release.notified().await;
+        }
+    }
     let selected = settings
         .selected
         .lock()
@@ -1600,6 +1662,18 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             if let Some(id) = shown.filter(|id| visible_conversation_id(id)) {
                 *settings.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
             }
+        }
+    }
+    // The awake cap's pause may have changed while this runtime booted with the value read
+    // above, and a write whose call was lost to this restart left only the flag: push the
+    // current flag, so the last write wins.
+    let now_paused = settings
+        .scheduling_paused
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if now_paused != paused {
+        let args = Message::json(json!([now_paused]).to_string());
+        if let Err(e) = parts.rt.call(MODULE, "setPaused", args).await {
+            log::error!(target: "pidroid::agent", "setPaused after boot: {e}");
         }
     }
     // Answers recorded while no runtime ran (or whose delivery failed).

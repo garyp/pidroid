@@ -22,7 +22,8 @@
 // Rust's awake cap (plan 2a Task 3) pauses the work with `setPaused` (and `BootConfig.paused` for a restarted
 // runtime): no wake timer is armed and `resume` enables no scheduling, so sleeping tasks stay asleep until Keep going
 // or an app open. pi-durable (1.6.1; also 1.7.0) has no way to pause scheduling once `resume()` enabled it, so a task
-// already running goes on until it sleeps, parks or ends.
+// already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
+// (a user action).
 import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -626,6 +627,11 @@ export async function resume(): Promise<Wake> {
 export function setPaused(paused: boolean): void {
   schedulingPaused = paused;
   armWakeTimer(harness?.wake().at);
+}
+
+/** Test-only: the awake cap's pause flag as this runtime holds it. */
+export function debugSchedulingPaused(): boolean {
+  return schedulingPaused;
 }
 
 function textOf(entry: EntryRecord): string {

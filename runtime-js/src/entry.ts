@@ -13,6 +13,7 @@ export {
   submit,
   resume,
   setPaused,
+  debugSchedulingPaused,
   transcript,
   restartCount,
   usage,

@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{config_without_key, test_config, TEST_KEY};
-use pidroid_core::agent::{AgentConfig, AgentError, AgentState, SubmitOutcome, WakeState};
+use pidroid_core::agent::{
+    AgentConfig, AgentError, AgentState, BootGate, SubmitOutcome, WakeState,
+};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::{Clock, ManualClock, SystemClock};
 use pidroid_core::datadir::DataDir;
@@ -1097,5 +1099,64 @@ async fn failed_resumes_count_only_awake_work_and_reset_on_open() {
     within("open", app.app_opened()).await;
     resume_settled_after(&app, calls).await;
     assert_eq!(app.last_plan(), Some(awake_at(T0)));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+async fn runtime_paused(app: &App) -> bool {
+    app.with_agent(async |a| a.debug_runtime_paused().await.unwrap())
+        .await
+        .unwrap()
+}
+
+/// Re-review A: a runtime rebuild that read the pause flag (true) races Keep going, whose
+/// call to the old runtime is lost. The boot pushes the current flag once booted, so the new
+/// runtime ends unpaused. And an app open always unpauses the runtime, even when Rust shows no
+/// pause (a lost clearing call with no rebuild).
+#[tokio::test]
+async fn rebuild_racing_keep_going_leaves_the_runtime_unpaused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p, _clock) = manual_app(dir.path()).await;
+    app.debug_awake_pause().await;
+    assert!(runtime_paused(&app).await);
+    // The rebuild reads `paused = true`, then waits at the gate.
+    let gate = BootGate::default();
+    let g = gate.clone();
+    app.with_agent(async |a| a.debug_hold_boot(Some(g)))
+        .await
+        .unwrap();
+    let app2 = app.clone();
+    let poison = tokio::spawn(async move {
+        app2.with_agent(async |a| a.debug_poison_runtime().await.map(|_| ()))
+            .await
+            .unwrap()
+    });
+    within("rebuild reads the flag", gate.reached.notified()).await;
+    // Keep going stores `false`; its runtime call is lost to the restart.
+    app.with_agent(async |a| a.debug_lose_next_set_paused())
+        .await
+        .unwrap();
+    within("keep going", app.keep_going()).await;
+    app.with_agent(async |a| a.debug_hold_boot(None))
+        .await
+        .unwrap();
+    gate.release.notify_one();
+    within("rebuild", poison).await.unwrap().unwrap();
+    assert!(
+        !runtime_paused(&app).await,
+        "the rebuilt runtime stayed paused"
+    );
+
+    // (a) No rebuild: a lost clearing call leaves the runtime paused until an app open.
+    app.debug_awake_pause().await;
+    app.with_agent(async |a| a.debug_lose_next_set_paused())
+        .await
+        .unwrap();
+    within("keep going", app.keep_going()).await;
+    assert!(runtime_paused(&app).await);
+    within("open", app.app_opened()).await;
+    assert!(
+        !runtime_paused(&app).await,
+        "app open left the runtime paused"
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }
