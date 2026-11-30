@@ -19,6 +19,10 @@
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
 // within the grace window means nothing in the whole Harness can run until a signal arrives (`resume`). Whether one
 // submission's turn is parked is read from its own conversation's `pi.live` instead (`isParked`, F11).
+// Rust's awake cap (plan 2a Task 3) pauses the work with `setPaused` (and `BootConfig.paused` for a restarted
+// runtime): no wake timer is armed and `resume` enables no scheduling, so sleeping tasks stay asleep until Keep going
+// or an app open. pi-durable (1.6.1; also 1.7.0) has no way to pause scheduling once `resume()` enabled it, so a task
+// already running goes on until it sleeps, parks or ends.
 import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
@@ -92,6 +96,8 @@ export type BootConfig = {
   uiWindowMin?: number;
   /** Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`). */
   debugTools?: boolean;
+  /** Boots with the awake cap's pause on (`setPaused`). */
+  paused?: boolean;
   /**
    * The conversation the feed shows from boot (Rust's selection, kept across runtime restarts); absent, malformed or
    * not listed: the most recently updated listed conversation (one is created when none is listed); never root.
@@ -130,6 +136,8 @@ const RESTART_LIMIT = 10;
 const GRACE_MS = 120_000;
 /** The timer armed for the latest `onWake` value's `at`. */
 let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+/** Set by the awake cap's pause (`setPaused`): no wake timer, and `resume` enables no scheduling. */
+let schedulingPaused = false;
 /** Called with every `onWake` value, after the timer is armed. */
 const wakeListeners = new Set<(wake: Wake) => void>();
 
@@ -142,7 +150,7 @@ function harnessParked(wake: Wake): boolean {
 function armWakeTimer(at: number | undefined): void {
   if (wakeTimer !== undefined) clearTimeout(wakeTimer);
   wakeTimer = undefined;
-  if (at === undefined) return;
+  if (at === undefined || schedulingPaused) return;
   wakeTimer = setTimeout(() => {
     wakeTimer = undefined;
     if (Date.now() < at) return armWakeTimer(at);
@@ -188,6 +196,7 @@ const ROOT_ID = String(ROOT_CONVERSATION_ID);
 /** Boots; resolves with the conversation the feed shows (Rust keeps it as its selection). */
 export async function boot(cfg: BootConfig): Promise<string> {
   if (harness) throw new Error("already booted");
+  schedulingPaused = cfg.paused === true;
   // v1 bundles the Anthropic provider only (OD-30).
   if (cfg.provider !== "anthropic") throw new Error(`unsupported provider ${cfg.provider}`);
   const models = createModels({
@@ -597,6 +606,8 @@ export function debugReport(r: ReportInfo): Promise<void> {
  */
 export async function resume(): Promise<Wake> {
   const { harness } = booted();
+  // Paused by the awake cap: refused; what the Harness needs is answered as it stands.
+  if (schedulingPaused) return harness.wake();
   harness.resume();
   const now = harness.wake();
   if (harnessParked(now)) return now;
@@ -606,6 +617,15 @@ export async function resume(): Promise<Wake> {
   } finally {
     park.cancel();
   }
+}
+
+/**
+ * The awake cap's pause (Rust `Agent::set_scheduling_paused`): `true` disarms the wake timer and makes `resume` refuse;
+ * `false` arms it again from the Harness's wake (the resume that follows enables scheduling).
+ */
+export function setPaused(paused: boolean): void {
+  schedulingPaused = paused;
+  armWakeTimer(harness?.wake().at);
 }
 
 function textOf(entry: EntryRecord): string {

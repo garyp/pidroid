@@ -43,16 +43,28 @@
 //! ([`App::set_ui_visible`]: the app process is in the foreground), a window runs; after
 //! [`AWAKE_CAP_MS`] of it the work is paused as after a user Stop (the plan is
 //! [`WakePlan::OFF`] and nothing resumes), with an `AwakePaused` notice and
-//! [`Platform::awake_paused`] (Android's notification with **Keep going**). Opening the app
-//! ([`App::app_opened`]) or [`App::keep_going`] clears the pause, and the next window starts
-//! then. The pause is in memory only (preflight P16): after a process death the window starts
-//! over. That is accepted: it is a battery guard, not a boundary, and the OFF plan cancels the
-//! alarm, so nothing restarts the process by itself.
+//! [`Platform::awake_paused`] (Android's notification with **Keep going**). The window runs
+//! while the plan before the cap would hold the wakelock (active work, or a sleep due within
+//! the grace window, so a short poll loop counts as awake throughout), on the clock's
+//! monotonic time ([`crate::broker::Clock::monotonic_ms`]: a wall-clock change does not move
+//! it).
 //!
-//! **Failed resumes.** After [`MAX_FAILED_RESUMES`] resumes in a row fail (other than with
-//! [`AgentError::RuntimeRestarted`], which is retried in place), the plan treats the wake as
-//! idle with a sleep [`FAILED_RESUME_RETRY_MS`] after the last failure: no service or wakelock,
-//! one alarm that tries again. A successful resume resets the count.
+//! The pause also parks in-process work ([`Agent::set_scheduling_paused`]): the runtime arms
+//! no wake timer and refuses to enable scheduling, so sleeping tasks (retry backoffs, short
+//! polls) send nothing until the pause clears; Durable then resumes them. A task already
+//! running is not aborted: pi-durable (1.6.1, also 1.7.0) cannot pause scheduling once
+//! enabled, so it goes on until it sleeps, parks or ends, and with the plan OFF the OS may
+//! freeze the process first. Opening the app ([`App::app_opened`]) or [`App::keep_going`]
+//! clears the pause, and the next window starts then. The pause is in memory only (preflight
+//! P16): after a process death the window starts over, and a boot dismisses any `AwakePaused`
+//! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
+//! cancels the alarm, so nothing restarts the process by itself.
+//!
+//! **Failed resumes.** After [`MAX_FAILED_RESUMES`] resumes in a row fail while the last wake
+//! kept the process awake (other than with [`AgentError::RuntimeRestarted`], which is retried
+//! in place), the plan treats the wake as idle with a sleep [`FAILED_RESUME_RETRY_MS`] after the
+//! last failure: no service or wakelock, one alarm that tries again. A successful resume or
+//! an app open resets the count. The retry time is wall-clock: it is the alarm's epoch time.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -340,6 +352,7 @@ impl App {
     pub async fn app_opened(self: &Arc<Self>) -> AppStatus {
         self.paused.store(false, Ordering::SeqCst);
         self.ui_visible.store(true, Ordering::SeqCst);
+        *self.failed_resumes.lock().unwrap() = (0, None);
         self.clear_awake_pause().await;
         self.boot().await;
         self.wake();
@@ -383,9 +396,14 @@ impl App {
         self.cfg.platform.awake_paused(false);
         // The waker task stopped ticking with the OFF plan.
         self.kick.send_replace(());
-        if let (Some(id), Some(agent)) = (notice, self.agent.read().await.as_ref()) {
-            if let Err(e) = agent.dismiss_notice(id) {
-                log::error!(target: LOG, "dismissing the awake notice: {e}");
+        if let Some(agent) = self.agent.read().await.as_ref() {
+            if let Err(e) = agent.set_scheduling_paused(false).await {
+                log::error!(target: LOG, "unpausing the runtime's scheduling: {e}");
+            }
+            if let Some(id) = notice {
+                if let Err(e) = agent.dismiss_notice(id) {
+                    log::error!(target: LOG, "dismissing the awake notice: {e}");
+                }
             }
         }
         true
@@ -686,6 +704,17 @@ impl App {
                     agent.notice_changes(),
                     agent.surfaces().changes(),
                 ));
+                // A new agent is never paused: a notice an earlier process left is stale.
+                match agent.notices() {
+                    Ok(list) => {
+                        for n in list.iter().filter(|n| n.kind == NoticeKind::AwakePaused) {
+                            if let Err(e) = agent.dismiss_notice(n.id) {
+                                log::error!(target: LOG, "dismissing a stale awake notice: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => log::error!(target: LOG, "reading notices: {e}"),
+                }
                 *self.agent.write().await = Some(agent);
                 // The started agent may have created the store, or a restore replaced it.
                 self.reload_home();
@@ -802,12 +831,7 @@ impl App {
                 Err(e) => {
                     log::error!(target: LOG, "resume failed: {e}");
                     if !matches!(e, AgentError::RuntimeRestarted) {
-                        let mut failed = self.failed_resumes.lock().unwrap();
-                        failed.0 = failed.0.saturating_add(1);
-                        if failed.0 >= MAX_FAILED_RESUMES {
-                            let now = self.cfg.agent.clock.now_ms();
-                            failed.1 = Some(now.saturating_add(FAILED_RESUME_RETRY_MS));
-                        }
+                        self.count_failed_resume();
                     }
                     let report = json!({"error": e.to_string()});
                     if let Err(e) = agent.report("resume_failed", &report) {
@@ -816,6 +840,24 @@ impl App {
                     return;
                 }
             }
+        }
+    }
+
+    /// Counts a failed resume (module doc): only while the last wake keeps the process awake
+    /// (a failure with nothing to run renews nothing). Once the count has reached
+    /// [`MAX_FAILED_RESUMES`], every failure, counted or not, moves the retry alarm an hour
+    /// past it, so a retry that fails never leaves an alarm in the past.
+    fn count_failed_resume(&self) {
+        let now = self.cfg.agent.clock.now_ms();
+        let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let awake = wake.is_some_and(|w| plan(w, now, false).wakelock_ms.is_some());
+        let mut failed = self.failed_resumes.lock().unwrap();
+        if awake {
+            failed.0 = failed.0.saturating_add(1);
+        }
+        if failed.0 >= MAX_FAILED_RESUMES {
+            // Wall clock: the platform's alarm takes an epoch time.
+            failed.1 = Some(now.saturating_add(FAILED_RESUME_RETRY_MS));
         }
     }
 
@@ -837,8 +879,12 @@ impl App {
                     None => wake,
                 };
                 let paused = self.paused.load(Ordering::SeqCst);
-                let capped = self.awake_cap(wake, now, paused).await;
-                plan(wake, now, paused || capped)
+                let next = plan(wake, now, paused);
+                if self.awake_cap(next.wakelock_ms.is_some()).await {
+                    WakePlan::OFF
+                } else {
+                    next
+                }
             }
             _ => WakePlan::OFF,
         };
@@ -861,16 +907,20 @@ impl App {
         next
     }
 
-    /// The awake cap (module doc) for `wake` at `now`; returns whether the work is paused by
-    /// it. Starts the window when active work has no UI attached, ends it otherwise, and
-    /// pauses once the window reaches [`AWAKE_CAP_MS`]. The caller holds `apply_lock`.
-    async fn awake_cap(&self, wake: WakeState, now: u64, user_paused: bool) -> bool {
+    /// The awake cap (module doc); `held` is whether the plan before the cap keeps the
+    /// process awake (the wakelock: active work, or a sleep due within the grace window, so a
+    /// short poll loop counts as awake throughout). Returns whether the work is paused by it.
+    /// Starts the window when the plan holds the wakelock with no UI attached, ends it
+    /// otherwise, and pauses once the window reaches [`AWAKE_CAP_MS`] on the monotonic clock.
+    /// The caller holds `apply_lock`.
+    async fn awake_cap(&self, held: bool) -> bool {
+        let now = self.cfg.agent.clock.monotonic_ms();
         {
             let mut cap = self.awake.lock().unwrap();
             if cap.paused {
                 return true;
             }
-            if !wake.active || user_paused || self.ui_visible.load(Ordering::SeqCst) {
+            if !held || self.ui_visible.load(Ordering::SeqCst) {
                 cap.since_ms = None;
                 return false;
             }
@@ -883,7 +933,8 @@ impl App {
         true
     }
 
-    /// Pauses the work for the awake cap: the notification and the `AwakePaused` notice. The
+    /// Pauses the work for the awake cap: the runtime's scheduling
+    /// ([`Agent::set_scheduling_paused`]), the notification and the `AwakePaused` notice. The
     /// caller holds `apply_lock`.
     async fn enter_awake_pause(&self) {
         {
@@ -894,10 +945,16 @@ impl App {
         log::warn!(target: LOG, "awake cap: background work paused after {AWAKE_CAP_MS} ms");
         self.cfg.platform.awake_paused(true);
         let notice = match self.agent.read().await.as_ref() {
-            Some(agent) => agent
-                .add_notice(NoticeKind::AwakePaused, json!({"capMs": AWAKE_CAP_MS}))
-                .map_err(|e| log::error!(target: LOG, "awake notice: {e}"))
-                .ok(),
+            Some(agent) => {
+                // Kept in the agent even when the call fails: a restarted runtime boots paused.
+                if let Err(e) = agent.set_scheduling_paused(true).await {
+                    log::error!(target: LOG, "pausing the runtime's scheduling: {e}");
+                }
+                agent
+                    .add_notice(NoticeKind::AwakePaused, json!({"capMs": AWAKE_CAP_MS}))
+                    .map_err(|e| log::error!(target: LOG, "awake notice: {e}"))
+                    .ok()
+            }
             None => None,
         };
         self.awake.lock().unwrap().notice = notice;

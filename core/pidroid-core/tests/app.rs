@@ -969,3 +969,133 @@ async fn awake_pause_is_in_memory() {
     assert!(awake_paused(&platform).is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// Review #1: a poll loop of short sleeps (inactive, a sleep due within the grace window)
+/// between active steps keeps the plan awake throughout, so it is capped like active work.
+#[tokio::test]
+async fn short_sleep_loop_still_pauses_after_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, platform, clock) = manual_app(dir.path()).await;
+    let mut t = 0;
+    while t < AWAKE_CAP_MS - MIN {
+        clock.set_ms(T0 + t);
+        let (wake, want) = if (t / MIN).is_multiple_of(2) {
+            (ACTIVE, awake_at(T0 + t))
+        } else {
+            let at = T0 + t + 30_000;
+            let wake = WakeState {
+                active: false,
+                at_ms: Some(at),
+            };
+            let want = WakePlan {
+                alarm_at_ms: Some(at),
+                ..awake_at(T0)
+            };
+            (wake, want)
+        };
+        app.with_agent(async |a| a.debug_set_wake(wake))
+            .await
+            .unwrap();
+        // This exact plan: the inactive wake (a sleep within the grace window) was applied.
+        last_plan_becomes(&app, want).await;
+        t += MIN;
+    }
+    assert!(awake_paused(&platform).is_empty());
+    set_active(&app).await;
+    at(&app, &clock, AWAKE_CAP_MS, WakePlan::OFF).await;
+    assert_eq!(awake_paused(&platform), vec![true]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+fn error_500() -> Vec<Step> {
+    vec![
+        Step::Status(500),
+        Step::Header("content-type", "application/json".into()),
+        Step::Chunk(br#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#.to_vec()),
+        Step::End,
+    ]
+}
+
+/// Review #2: the pause parks in-process work. A turn whose first model request failed sleeps
+/// for Durable's retry backoff; while paused, the runtime's wake timer does not resume it and
+/// no second request is sent. Keep going resumes it: the retry runs and the turn is answered.
+#[tokio::test]
+async fn pause_parks_sleeping_work_until_keep_going() {
+    let server =
+        ScriptedServer::start(vec![("/v1/messages", vec![error_500(), script(FIXTURE)])]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.retry_base_delay_ms = Some(1_500);
+    let (app, platform) = app_with(cfg, Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let app2 = app.clone();
+    let turn = tokio::spawn(async move { app2.submit("hello", "r1").await });
+    within("first request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    app.debug_awake_pause().await;
+    assert_eq!(awake_paused(&platform), vec![true]);
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    // Well past the backoff: nothing resumed the sleeping retry.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        server.requests().len(),
+        1,
+        "a request was sent while paused"
+    );
+    assert!(!turn.is_finished());
+    within("keep going", app.keep_going()).await;
+    let outcome = within("turn", turn).await.unwrap().unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    assert_eq!(server.requests().len(), 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review #4: a boot dismisses an `AwakePaused` notice an earlier process left (a new process
+/// is never paused).
+#[tokio::test]
+async fn boot_dismisses_a_stale_awake_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p, _clock) = manual_app(dir.path()).await;
+    app.debug_awake_pause().await;
+    assert_eq!(awake_notices(&app).await, 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let (app, _p, _clock) = manual_app(dir.path()).await;
+    assert_eq!(awake_notices(&app).await, 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Review #5: failures while nothing keeps the process awake are not counted, and an app
+/// open resets the count.
+#[tokio::test]
+async fn failed_resumes_count_only_awake_work_and_reset_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _p, _clock) = manual_app(dir.path()).await;
+    app.set_ui_visible(true);
+    // Idle: three failures renew nothing, so none counts.
+    app.debug_fail_next_resumes(MAX_FAILED_RESUMES);
+    for _ in 0..MAX_FAILED_RESUMES {
+        let calls = app.debug_resume_calls();
+        app.alarm();
+        resume_settled_after(&app, calls).await;
+    }
+    set_active(&app).await;
+    last_plan_becomes(&app, awake_at(T0)).await;
+    // Two awake failures, an open (whose resume also fails), then one more: still under the cap.
+    app.debug_fail_next_resumes(MAX_FAILED_RESUMES - 1);
+    for _ in 0..MAX_FAILED_RESUMES - 1 {
+        let calls = app.debug_resume_calls();
+        app.alarm();
+        resume_settled_after(&app, calls).await;
+    }
+    app.debug_fail_next_resumes(1);
+    let calls = app.debug_resume_calls();
+    within("open", app.app_opened()).await;
+    resume_settled_after(&app, calls).await;
+    assert_eq!(app.last_plan(), Some(awake_at(T0)));
+    within("shutdown", app.shutdown()).await.unwrap();
+}

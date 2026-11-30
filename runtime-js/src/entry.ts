@@ -12,6 +12,7 @@ export {
   boot,
   submit,
   resume,
+  setPaused,
   transcript,
   restartCount,
   usage,

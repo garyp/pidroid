@@ -10,6 +10,12 @@ pub trait Clock: Send + Sync {
     fn now_ms(&self) -> u64;
     /// The device's UTC offset at instant `at_ms`, in seconds east of UTC.
     fn local_offset_secs(&self, at_ms: u64) -> i32;
+    /// Milliseconds on a clock that never jumps (wall-clock changes do not move it), for
+    /// measuring durations such as the awake cap's window. The default is [`Clock::now_ms`]
+    /// (a test clock moves both together).
+    fn monotonic_ms(&self) -> u64 {
+        self.now_ms()
+    }
 }
 
 extern "C" {
@@ -25,6 +31,15 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// Since the first call in this process (`Instant`: `CLOCK_MONOTONIC`, which on Linux and
+    /// Android does not count suspended time; the awake cap counts only time the process is
+    /// kept awake anyway).
+    fn monotonic_ms(&self) -> u64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(std::time::Instant::now);
+        u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     fn local_offset_secs(&self, at_ms: u64) -> i32 {

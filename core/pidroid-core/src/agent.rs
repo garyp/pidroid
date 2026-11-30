@@ -451,6 +451,9 @@ struct Settings {
     /// The latest wake the runtime reported (`wake_changed`) or [`Agent::resume`] returned.
     /// A hint from the untrusted runtime: it only steers scheduling.
     wake: Arc<watch::Sender<WakeState>>,
+    /// Set while `App`'s awake cap pauses the work ([`Agent::set_scheduling_paused`]); every
+    /// runtime boots with it, so a restarted runtime stays paused.
+    scheduling_paused: std::sync::atomic::AtomicBool,
     /// The latest `ui_conversation` push, parsed and capped ([`Agent::ui_window`]). From the
     /// untrusted runtime: it only feeds the conversation view.
     ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
@@ -575,6 +578,7 @@ impl Agent {
             storage_backoff: cfg.storage_backoff,
             close_timeout: cfg.close_timeout,
             wake: Arc::new(watch::Sender::new(WakeState::IDLE)),
+            scheduling_paused: std::sync::atomic::AtomicBool::new(false),
             ui_window: Arc::new(watch::Sender::new(None)),
             conversations: Arc::new(watch::Sender::new(None)),
             // Root is never selected (plan 2a Task 0): without a kept selection the runtime picks.
@@ -846,6 +850,17 @@ impl Agent {
     /// The newest `limit` audit rows, newest first.
     pub(crate) fn audit_tail(&self, limit: usize) -> Result<Vec<AuditRecord>, PolicyError> {
         self.settings.policy.audit_tail(limit)
+    }
+
+    /// The awake cap's pause (`App` module doc): while `paused`, the runtime arms no wake
+    /// timer and its `resume` enables no scheduling, so sleeping tasks (retry backoffs, short
+    /// polls) stay asleep. A task already running is not stopped (Durable has no way to pause
+    /// scheduling once enabled). Kept in the settings, so a runtime that restarts boots paused.
+    pub async fn set_scheduling_paused(&self, paused: bool) -> Result<(), AgentError> {
+        self.settings
+            .scheduling_paused
+            .store(paused, std::sync::atomic::Ordering::SeqCst);
+        self.call("setPaused", json!([paused])).await.map(|_| ())
     }
 
     /// Adds a host-side Inbox notice (the awake cap's `AwakePaused`); its id.
@@ -1484,6 +1499,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let debug_tools = settings.debug_tools;
+    let paused = settings
+        .scheduling_paused
+        .load(std::sync::atomic::Ordering::SeqCst);
     let selected = settings
         .selected
         .lock()
@@ -1552,6 +1570,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         }
         if debug_tools {
             cfg["debugTools"] = json!(true);
+        }
+        if paused {
+            cfg["paused"] = json!(true);
         }
         if let Some(id) = selected {
             cfg["conversationId"] = json!(id);
