@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use oxc::allocator::Allocator;
 use oxc::ast::ast::Decorator;
 use oxc::ast_visit::Visit;
-use oxc::codegen::Codegen;
+use oxc_codegen::Codegen;
 use oxc::diagnostics::OxcDiagnostic;
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;

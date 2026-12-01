@@ -72,6 +72,7 @@ time = { workspace = true }
 flutter_rust_bridge = { workspace = true }
 # Strips TypeScript from installed extensions' sources (src/ext/transpile.rs).
 oxc = { workspace = true }
+oxc_codegen = { workspace = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
