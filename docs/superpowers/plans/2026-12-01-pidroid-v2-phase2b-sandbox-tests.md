@@ -605,7 +605,7 @@ async fn refresh_blocked_notice(settings: &Settings, parts: &Parts);
 
 | Criterion (spec §7.8) | Where | Value | Date, device | Commit |
 |---|---|---|---|---|
-| Reference suite in the sandbox within 10 s | `selftest/core` `ext_tests_in_sandbox` | `ext_tests_ms=513` (passed=2 failed=0; 524 in `all`) | 2026-12-01, run.cloud emulator, Android 16 (API 36) | _(this commit)_ |
+| Reference suite in the sandbox within 10 s | `selftest/core` `ext_tests_in_sandbox` | `ext_tests_ms=513` (passed=2 failed=0; 524 in `all`) | 2026-12-01, run.cloud emulator, Android 16 (API 36) | 2b7fc1e |
 | Same, on the Pixel 10 Pro | Pixel checklist item 36 | owner | owner | — |
 | `Harness.deleteConversations` in pi-durable 1.7.0 | Task 9 | absent (`Harness.prototype.deleteConversations` undefined; Delete conversation stays deferred) | 2026-12-01, npm 1.7.0 | df09ee8 |
 
