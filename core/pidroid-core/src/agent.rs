@@ -129,6 +129,9 @@ const TOO_MUCH_RUNNING: &str = "it used too much time or memory";
 /// Reason of a version turned off by a failed re-test (spec §7.7), followed by `: <case>:
 /// <error>` or `: <error>`.
 const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
+/// Load error (no notice) of an active version whose re-test could not run (fix wave M2),
+/// followed by ` (<why>)`; cleared once a re-test passes.
+const RETEST_UNAVAILABLE: &str = "its tests could not run yet; turn it off and on to retry";
 /// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
 const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -2247,7 +2250,9 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             e => Loaded::Unavailable(format!("its files could not be read ({e})")),
         })?;
         crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| match e {
-            TranspileError::Refused(e) => Loaded::Failed(failed_to_load(&e)),
+            TranspileError::Refused(e) | TranspileError::FailedTwice(e) => {
+                Loaded::Failed(failed_to_load(&e))
+            }
             TranspileError::Unavailable { message, .. } => Loaded::Unavailable(message),
         })
     })
@@ -2317,7 +2322,10 @@ async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Resu
             None => ext_error_text(&format!("{prefix}: no test passed")),
         })),
         Err(TestError::Failed(e)) => Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}")))),
-        Err(TestError::Unavailable(e)) => Err(NotPassed::Unavailable(e)),
+        // A converter that keeps crashing is not the version's fault (fix wave M4).
+        Err(TestError::Unavailable(e) | TestError::ConverterFailed(e)) => {
+            Err(NotPassed::Unavailable(e))
+        }
     };
     let verdict = match &outcome {
         Ok(()) => "passed".to_string(),
@@ -2419,7 +2427,8 @@ async fn hot_load(
 /// order, is re-tested ([`retest`]; outside [`Settings::activation`], which is taken only to check
 /// the row again and act on the result). One that passes is loaded
 /// hot ([`hot_load`]); one that fails is turned off with an `ExtensionFailed` notice; one that
-/// could not be tested stays active, stale and unloaded until the next start's pass. Holds the
+/// could not be tested stays active, stale and unloaded until the next start's pass (or until
+/// it is turned on again), with the load error [`RETEST_UNAVAILABLE`] and no notice. Holds the
 /// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
 /// interrupted mid-test keeps its old stamp, so it is never loaded untested.
 async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done: watch::Sender<()>) {
@@ -2469,8 +2478,13 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
                 }
             }
             Err(NotPassed::Failed(reason)) => turn_off(&settings, &v, &reason),
+            // Settings shows why it is not loaded (no notice: not its fault).
             Err(NotPassed::Unavailable(reason)) => {
                 log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
+                let error = ext_error_text(&format!("{RETEST_UNAVAILABLE} ({reason})"));
+                if let Err(e) = settings.extensions.set_load_error(&v.name, &v.version, Some(&error)) {
+                    log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
+                }
             }
         }
     }

@@ -65,14 +65,24 @@ pub enum TestError {
     /// try again later.
     #[error("{0}")]
     Unavailable(String),
+    /// `its tests failed to load: <e>` where the converter timed out or crashed on one of its
+    /// files twice in a row ([`TranspileError::FailedTwice`]): [`Failed`](Self::Failed) for a
+    /// proposal, [`Unavailable`](Self::Unavailable) for a re-test (fix wave M4).
+    #[error("{0}")]
+    ConverterFailed(String),
 }
 
 /// `its tests failed to load: <e>`, cleaned.
-fn failed_to_load(e: &str) -> TestError {
-    TestError::Failed(format!(
+fn load_error_text(e: &str) -> String {
+    format!(
         "its tests failed to load: {}",
         crate::agent::ext_error_text(e.strip_prefix("Error: ").unwrap_or(e))
-    ))
+    )
+}
+
+/// [`TestError::Failed`] with [`load_error_text`].
+fn failed_to_load(e: &str) -> TestError {
+    TestError::Failed(load_error_text(e))
 }
 
 /// `runTests()`'s result.
@@ -159,6 +169,7 @@ impl ExtTests {
             let p = prepare(&snap, &m, &cache).map_err(|e| match e {
                 TranspileError::Refused(e) => failed_to_load(&e),
                 TranspileError::Unavailable { message, .. } => TestError::Unavailable(message),
+                TranspileError::FailedTwice(e) => TestError::ConverterFailed(load_error_text(&e)),
             })?;
             Ok((p, m.test))
         })

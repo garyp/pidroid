@@ -51,6 +51,11 @@ pub enum TranspileError {
     /// or crashed. The same file may transpile when asked again (fix wave item 1).
     #[error("{message}")]
     Unavailable { message: String, busy: bool },
+    /// The converter timed out or crashed on the file twice in a row ([`TranspileCache::get`]):
+    /// refused like [`Refused`](Self::Refused), except by a re-test, where a converter that
+    /// keeps crashing is not the extension's fault (fix wave M4).
+    #[error("{0}")]
+    FailedTwice(String),
 }
 
 /// `source`, the file at `path` (relative, as in a snapshot), as JavaScript, through
@@ -152,7 +157,7 @@ impl TranspileCache {
 
     /// [`transpile`]`(path, source)`, from the cache when it holds it; a busy converter is
     /// asked once more after [`BUSY_RETRY_PAUSE`], one that timed out or crashed at once; a
-    /// second timeout or crash in a row is `Refused` (a busy answer then a timeout is one
+    /// second timeout or crash in a row is `FailedTwice` (a busy answer then a timeout is one
     /// timeout: no third call). A cache that cannot be read or written only
     /// costs the work again. Blocking: call it on a blocking thread.
     pub fn get(&self, path: &str, source: &str) -> Result<String, TranspileError> {
@@ -175,7 +180,7 @@ impl TranspileCache {
                 Err(TranspileError::Unavailable {
                     message,
                     busy: false,
-                }) => Err(TranspileError::Refused(format!(
+                }) => Err(TranspileError::FailedTwice(format!(
                     "{message} (twice in a row)"
                 ))),
                 res => res,

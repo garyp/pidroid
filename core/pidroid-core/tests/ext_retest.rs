@@ -308,32 +308,69 @@ impl Converter for Flaky {
     }
 }
 
-/// A re-test that could not run (the converter stays busy) is not the version's fault: it
-/// stays active and stale, unloaded, with no notice, and the next start re-tests it.
+/// The load error of a version whose re-test could not run (fix wave M2).
+const COULD_NOT_RUN: &str = "its tests could not run yet; turn it off and on to retry";
+
+/// A re-test that could not run (the converter stays busy, or crashes on a file twice in a
+/// row: fix wave M4) is not the version's fault: it stays active and stale, unloaded, with no
+/// notice; its load error says why (fix wave M2), and the next start re-tests it and clears it.
 #[tokio::test]
 async fn unavailable_retest_stays_stale() {
+    for error in [ConvertError::Busy, ConvertError::Crashed("gone".into())] {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &[(fixture("greeter"), true)]);
+        let model = ScriptedServer::start(vec![]).await;
+        let mut cfg = test_config(dir.path(), &model.origin());
+        cfg.converter = Flaky::new(error.clone(), usize::MAX);
+        let agent = start(cfg).await;
+        within("re-tests", agent.debug_retests_done()).await;
+        let v = version(&agent, "greeter", "1.0.0");
+        assert!(v.active, "{error}");
+        assert_eq!(v.tests_stamp.as_deref(), Some("old"), "{error}");
+        let err = v.load_error.unwrap_or_default();
+        assert!(err.starts_with(COULD_NOT_RUN), "{error}: {err}");
+        assert!(!loaded(&agent, "greeter").await, "{error}");
+        assert!(agent.notices().unwrap().is_empty(), "{error}");
+        within("close", agent.close()).await.unwrap();
+
+        let agent = start(test_config(dir.path(), &model.origin())).await;
+        within("re-tests", agent.debug_retests_done()).await;
+        assert!(loaded(&agent, "greeter").await, "{error}");
+        let v = version(&agent, "greeter", "1.0.0");
+        assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()), "{error}");
+        assert_eq!(v.load_error, None, "{error}");
+        within("close", agent.close()).await.unwrap();
+    }
+}
+
+/// Turning a version on again after its re-test could not run re-tests it; once they pass,
+/// its load error is cleared (fix wave M2).
+#[tokio::test]
+async fn turning_on_after_unavailable_retest_clears_the_error() {
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[(fixture("greeter"), true)]);
     let model = ScriptedServer::start(vec![]).await;
     let mut cfg = test_config(dir.path(), &model.origin());
-    cfg.converter = Flaky::new(ConvertError::Busy, usize::MAX);
+    // Busy for the whole pass (a retried transpile asks twice), then working.
+    cfg.converter = Flaky::new(ConvertError::Busy, 2);
     let agent = start(cfg).await;
     within("re-tests", agent.debug_retests_done()).await;
+    let err = version(&agent, "greeter", "1.0.0")
+        .load_error
+        .unwrap_or_default();
+    assert!(err.starts_with(COULD_NOT_RUN), "{err}");
+    within("turn off", agent.deactivate("greeter"))
+        .await
+        .unwrap();
+    within("turn on", agent.activate("greeter", "1.0.0"))
+        .await
+        .unwrap();
     let v = version(&agent, "greeter", "1.0.0");
     assert!(v.active);
-    assert_eq!(v.tests_stamp.as_deref(), Some("old"));
     assert_eq!(v.load_error, None);
-    assert!(!loaded(&agent, "greeter").await);
-    assert!(agent.notices().unwrap().is_empty());
-    within("close", agent.close()).await.unwrap();
-
-    let agent = start(test_config(dir.path(), &model.origin())).await;
-    within("re-tests", agent.debug_retests_done()).await;
+    assert_eq!(v.tests_stamp.as_deref(), Some(api_stamp()));
     assert!(loaded(&agent, "greeter").await);
-    assert_eq!(
-        version(&agent, "greeter", "1.0.0").tests_stamp.as_deref(),
-        Some(api_stamp())
-    );
+    assert!(agent.notices().unwrap().is_empty());
     within("close", agent.close()).await.unwrap();
 }
 

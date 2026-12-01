@@ -289,13 +289,14 @@ impl Converter for FailsThenWorks {
     }
 }
 
+/// Two timeouts in a row are `FailedTwice` (refused, except by a re-test: fix wave M4).
 #[test]
 fn timeout_twice_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let conv = Arc::new(Failing(ConvertError::Timeout));
     let cache = TranspileCache::new(dir.path().to_path_buf(), conv);
     match cache.get("a.ts", "1") {
-        Err(TranspileError::Refused(m)) => {
+        Err(TranspileError::FailedTwice(m)) => {
             assert!(
                 m.ends_with("transpiling took too long (twice in a row)"),
                 "{m}"

@@ -320,7 +320,7 @@ pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtT
             let check = store.clone();
             let snap = blocking(move || read(&vfs, &check, &json)).await?;
             let report = tests.run(&snap).await.map_err(|e| match e {
-                TestError::Failed(r) => {
+                TestError::Failed(r) | TestError::ConverterFailed(r) => {
                     format!("The tests could not run, so nothing was proposed: {r}")
                 }
                 TestError::Unavailable(r) => {
