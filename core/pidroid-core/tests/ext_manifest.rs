@@ -286,3 +286,19 @@ fn write_to_round_trips() {
     // An existing version is never overwritten.
     assert!(snapshot.write_to(&dest).is_err());
 }
+
+/// The manifest in the shipped example's header comment is valid.
+#[test]
+fn example_manifest_parses() {
+    let src =
+        include_str!("../../../runtime-js/agent-docs/examples/extensions/ask-before-sharing.ts");
+    let json: String = src
+        .lines()
+        .skip_while(|l| *l != "//   {")
+        .take_while(|l| *l != "//")
+        .map(|l| format!("{}\n", l.trim_start_matches("//")))
+        .collect();
+    let m = parse_manifest(json.as_bytes()).unwrap_or_else(|e| panic!("{e}: {json}"));
+    assert_eq!(m.name, "ask-before-sharing");
+    assert_eq!(m.capabilities.len(), 1);
+}

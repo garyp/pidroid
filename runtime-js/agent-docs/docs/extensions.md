@@ -73,7 +73,7 @@ The extension's `package.json` names it and its entry:
 {
   "name": "greeter",
   "version": "1.0.0",
-  "pidroid": { "extensions": ["./index.ts"] }
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
 }
 ```
 
@@ -85,14 +85,14 @@ An extension is a directory with a `package.json` and its TypeScript files. Inst
 
 | Field | Purpose |
 |---|---|
-| `name` | The extension's name, the same as `defineExtension({ name })`: lowercase letters, digits and hyphens |
-| `version` | Its version; every tool result of the extension is stamped with name and version, which picks its tool view |
-| `pidroid.extensions` | Entry paths, each exporting one `defineExtension` |
+| `name` | The extension's name, the same as `defineExtension({ name })`: 1–64 lowercase letters, digits and hyphens, not a built-in's name |
+| `version` | Its version (1–32 of letters, digits, `.`, `+` and `-`; compared as text); every tool result of the extension is stamped with name and version, which picks its tool view |
+| `pidroid.extensions` | 1–8 relative entry paths (`.ts` or `.js`), each exporting one `defineExtension` |
 | `pidroid.capabilities` | What each tool's calls use, with concrete parameters (see [Declaring capabilities](#declaring-capabilities)) |
 | `pidroid.toolViews` | How the app shows each tool's calls (see [Custom UI](#custom-ui)) |
-| `pidroid.test` | The test entry, run when the bundled harness changes |
+| `pidroid.test` | Required: the relative path of the test entry, run when the bundled harness changes |
 
-`description`, `type`, `exports` and `dependencies` are allowed and ignored. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API.
+`description`, `type`, `exports` and `dependencies` are allowed and ignored. Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
 
 ## Available Imports
 
@@ -301,26 +301,34 @@ Every side effect of a tool is a host call that the core checks against the user
 6. On wake, Durable runs the hooks again, then `execute()` once.
 7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings.
 
-Declarations are lists of capability requests per tool. A string `{args.<key>}` is replaced by that argument of the call. This `pidroid.capabilities` format is provisional until installing extensions arrives in Phase 2:
+Declarations are lists of capability requests per tool, keyed by the tool's name (one of the extension's own tools):
 
 ```json
 "pidroid": {
   "capabilities": {
     "save_page": [
-      { "kind": "net", "origin": "https://example.com", "method": "GET", "url": "{args.url}" },
-      { "kind": "fs", "mount": "/files", "op": "write", "path": "{args.path}" }
+      { "kind": "net", "method": "GET", "url": "{args.url}" },
+      { "kind": "fs", "op": "write", "path": "{args.path}" }
     ],
     "share_file": [{ "kind": "device", "op": "share", "args": { "path": "{args.path}" } }]
   }
 }
 ```
 
+Each request has the shape in the table below, with these rules:
+
+- **Placeholders.** A string value that is exactly `"{args.<key>}"` (key: letters, digits and `_`) is replaced by that top-level string argument of the call. A device request's top-level `args` values may be placeholders too. A placeholder must be the whole value (`"/files/{args.name}"` is refused), and `kind`, `mount` and `op` cannot be placeholders.
+- **`fs`:** `path` is resolved like the file tools resolve it (relative to the working directory). `mount` may be left out: it is the mount the path is under.
+- **`net`:** `url` is normalized and must be `http` or `https`. `origin` may be left out: it is the URL's origin. A `method` needs a `url`.
+- **Literal values are checked at install**, the same way the core checks a request: a path must be absolute and inside its mount, a URL on its origin, a name made of letters, digits, `.`, `_` and `-`.
+- **Unfillable requests are dropped.** A missing or non-string argument, a non-http(s) URL or a path outside every mount drops that request. The call then runs undeclared, and its host call fails with `CapabilityRequired`.
+
 The capability requests and their defaults:
 
 | Request | Capability | Default |
 |---|---|---|
-| `{ kind: "fs", mount, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/inbox` write, `/resources` write and `/extensions` denied |
-| `{ kind: "net", origin, method?, url? }` | `net:<origin>` | ask |
+| `{ kind: "fs", mount?, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/inbox` write, `/resources` write and `/extensions` denied |
+| `{ kind: "net", origin?, method?, url? }` | `net:<origin>` | ask |
 | `{ kind: "device", op, args? }` | `device:<op>` | `share`, `intents.open` ask; `notify.post` allow |
 | `{ kind: "surface" }` | `surface:write` | allow |
 | `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider; other providers denied |

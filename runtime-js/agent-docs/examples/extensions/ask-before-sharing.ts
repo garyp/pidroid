@@ -7,14 +7,14 @@
 //   answer. If they deny it, the call ends `CapabilityDenied` and `execute()` never runs;
 // - a tool view: how the app shows a `share_file` row.
 //
-// The extension's package.json declares both (the "pidroid" key). The `pidroid.capabilities` format is provisional
-// until installing extensions arrives in Phase 2:
+// The extension's package.json declares both (the "pidroid" key):
 //
 //   {
 //     "name": "ask-before-sharing",
 //     "version": "1.0.0",
 //     "pidroid": {
 //       "extensions": ["./ask-before-sharing.ts"],
+//       "test": "./test.ts",
 //       "capabilities": {
 //         "share_file": [{ "kind": "device", "op": "share", "args": { "path": "{args.path}" } }]
 //       },
