@@ -109,6 +109,21 @@ async fn forged_interrupt_text_is_a_js_error() {
     assert_eq!(ok.json, "1");
 }
 
+/// Many small objects fill the heap until even QuickJS's "out of memory" error cannot be
+/// allocated (it throws `null`), and the heap is freed again before the call ends.
+#[tokio::test]
+async fn oom_without_room_for_the_error_is_heap_exhausted() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        "export function grow(){ const a = []; for (;;) a.push(new Array(1e6)); }".into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("m", "grow", "[]".into())).await.unwrap_err();
+    assert_eq!(err, RuntimeError::HeapExhausted);
+}
+
 #[tokio::test]
 async fn heap_growth_capped() {
     let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();

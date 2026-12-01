@@ -257,3 +257,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ext_propose"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "sandbox"
+required-features = ["test-hooks"]

@@ -35,6 +35,8 @@ pub(super) struct Tripwire {
     cpu_cause: AtomicBool,
     /// Set with `poisoned` when the heap reached its cap ([`Tripwire::trip_heap`]).
     heap_cause: AtomicBool,
+    /// Allocations the heap cap refused so far ([`Tripwire::heap_refused`]).
+    heap_refusals: AtomicU64,
     /// Woken whenever `poisoned` is set, so commands whose JS was killed without settling the
     /// promise they await (an uncatchable error in a promise job) still end.
     notify: tokio::sync::Notify,
@@ -83,9 +85,15 @@ impl Tripwire {
     /// extension on the JS stack, if any (the latest one wins; a refusal with no extension
     /// code running, such as [`Engine::heap_at_cap`]'s probe, changes nothing).
     fn heap_refused(&self) {
+        self.heap_refusals.fetch_add(1, Ordering::Relaxed);
         if let Some(ext) = self.ext_on_stack() {
             *self.heap_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
         }
+    }
+
+    /// Allocations the heap cap refused so far.
+    pub(super) fn heap_refusals(&self) -> u64 {
+        self.heap_refusals.load(Ordering::Relaxed)
     }
 
     /// `Some` once the runtime hit a limit (CPU or heap), with the installed extension

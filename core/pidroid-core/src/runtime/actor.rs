@@ -4,10 +4,10 @@
 //!
 //! The actor is poisoned when the CPU watchdog trips (in a command or in a job run by the
 //! drive future), when the heap is found at its cap around a command (a caught or detached
-//! OOM), when a command fails with `HeapExhausted`, or when a command task panics. The first
-//! command to observe a limit error reports it; every other later or in-flight command returns
-//! [`RuntimeError::Poisoned`]. Callers must spawn a new runtime. A dead actor thread reads as
-//! `Poisoned` too.
+//! OOM), when a command fails with `HeapExhausted` or fails after an allocation was refused,
+//! or when a command task panics. The first command to observe a limit error reports it; every
+//! other later or in-flight command returns [`RuntimeError::Poisoned`]. Callers must spawn a
+//! new runtime. A dead actor thread reads as `Poisoned` too.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -68,12 +68,22 @@ impl RuntimeHandle {
         host: HostTable,
         modules: Arc<dyn ModuleSource>,
     ) -> Result<Self, RuntimeError> {
+        Self::spawn_named("pidroid-js", limits, host, modules)
+    }
+
+    /// [`RuntimeHandle::spawn_with_modules`] on an actor thread named `thread`.
+    pub fn spawn_named(
+        thread: &str,
+        limits: RuntimeLimits,
+        host: HostTable,
+        modules: Arc<dyn ModuleSource>,
+    ) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
         let trip = Arc::new(Tripwire::default());
         let actor_trip = trip.clone();
         let thread = std::thread::Builder::new()
-            .name("pidroid-js".into())
+            .name(thread.into())
             .spawn(move || actor_main(limits, host, modules, actor_trip, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
         init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
@@ -369,6 +379,7 @@ impl Poison {
             self.trip.trip_heap();
             return Err(self.poisoned_error());
         }
+        let refusals = self.trip.heap_refusals();
         let res = tokio::select! {
             biased;
             res = op => res,
@@ -377,6 +388,12 @@ impl Poison {
         // Recorded before any await, so the command that hit the limit is the one to report it.
         if let Err(e @ (RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)) = res {
             return Err(self.report(e));
+        }
+        // An error after a refused allocation is the heap's, whatever JS saw: when even the
+        // "out of memory" error cannot be allocated, QuickJS throws `null`, and the memory may
+        // be freed again (the heap no longer at its cap) by the time the command ends.
+        if res.is_err() && self.trip.heap_refusals() != refusals {
+            return Err(self.report(RuntimeError::HeapExhausted));
         }
         if engine.heap_at_cap().await {
             return Err(self.report(RuntimeError::HeapExhausted));

@@ -3,6 +3,7 @@
 mod actor;
 mod cpu;
 mod quickjs;
+mod sandbox;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -14,6 +15,10 @@ use futures::FutureExt;
 
 pub use actor::RuntimeHandle;
 pub use cpu::ThreadCpuClock;
+pub use sandbox::{
+    QuickJsSandbox, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES,
+    SANDBOX_WALL,
+};
 
 /// Resource limits for one runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

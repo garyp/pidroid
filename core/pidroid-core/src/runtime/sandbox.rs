@@ -1,0 +1,132 @@
+//! The sandbox runtime (spec §6.3, §7.8): one fresh QuickJS engine per job, on an actor thread
+//! of its own (`pidroid-sandbox`) with its own heap cap and CPU watchdog. It holds no
+//! capability but the host functions Rust installs for the job ([`SandboxJob::host`]): not the
+//! agent's host table, leases, egress, secrets or VFS. Nothing is shared between jobs; the
+//! engine is stopped before [`SandboxRuntime::run`] returns.
+//!
+//! Plan 2c runs codemode here. Upstream pi-codemode's `RemoteCodemodeSandbox`
+//! (`dist/runtime/remote.d.ts`, 1.6.1 and 1.7.0) makes "one RPC call per execution":
+//! `remote.execute(request, exchange)` runs the VM and calls back `exchange(messages)` once per
+//! tool call and once with the terminal message. That maps onto one [`SandboxJob`] per
+//! execution, `execute` as its `export`, and `exchange` as a job host function.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::{HostTable, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits, Trust};
+
+/// The sandbox's heap cap.
+pub const SANDBOX_HEAP_BYTES: usize = 128 << 20;
+/// Wall time of one job, the bundle's load included.
+pub const SANDBOX_WALL: Duration = Duration::from_secs(30);
+
+/// The name the bundle is loaded under when [`SandboxJob::load_bundle`] is set.
+const BUNDLE_MODULE: &str = "agent";
+
+/// Limits of one sandbox job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxLimits {
+    /// The engine's heap cap and CPU slices.
+    pub runtime: RuntimeLimits,
+    /// Wall time of the whole job.
+    pub wall: Duration,
+}
+
+impl Default for SandboxLimits {
+    fn default() -> Self {
+        Self {
+            runtime: RuntimeLimits {
+                heap_bytes: SANDBOX_HEAP_BYTES,
+                cpu_slice: Duration::from_secs(2),
+                trusted_load_slice: Duration::from_secs(20),
+            },
+            wall: SANDBOX_WALL,
+        }
+    }
+}
+
+/// One job: a fresh engine with exactly `host`, its imports from `modules`; optionally the
+/// embedded bundle loaded as `agent` first; then `module` loaded and `export` called with `args`.
+pub struct SandboxJob {
+    pub host: HostTable,
+    pub modules: Arc<dyn ModuleSource>,
+    pub load_bundle: bool,
+    pub module: String,
+    pub export: String,
+    pub args: Message,
+    pub limits: SandboxLimits,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SandboxError {
+    /// The CPU budget or heap cap was hit (or the engine died).
+    #[error("used too much time or memory")]
+    Limit,
+    /// The job did not finish within [`SandboxLimits::wall`] (whole seconds).
+    #[error("did not finish within {0} s")]
+    TimedOut(u64),
+    /// A load or call error, as JS reported it.
+    #[error("{0}")]
+    Js(String),
+    #[error("the sandbox could not start: {0}")]
+    Start(String),
+}
+
+impl From<RuntimeError> for SandboxError {
+    fn from(e: RuntimeError) -> Self {
+        match e {
+            RuntimeError::CpuBudgetExceeded
+            | RuntimeError::HeapExhausted
+            | RuntimeError::Poisoned => Self::Limit,
+            RuntimeError::Js(e) => Self::Js(e),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+pub trait SandboxRuntime: Send + Sync {
+    /// Runs `job` on a thread of its own and stops its engine before returning, whatever the outcome.
+    async fn run(&self, job: SandboxJob) -> Result<Message, SandboxError>;
+}
+
+/// The QuickJS sandbox: each job gets a new [`RuntimeHandle`] on a thread named
+/// `pidroid-sandbox`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct QuickJsSandbox;
+
+#[async_trait::async_trait]
+impl SandboxRuntime for QuickJsSandbox {
+    async fn run(&self, job: SandboxJob) -> Result<Message, SandboxError> {
+        let SandboxJob {
+            host,
+            modules,
+            load_bundle,
+            module,
+            export,
+            args,
+            limits,
+        } = job;
+        let source = modules.clone();
+        // `spawn_named` blocks until the engine is set up.
+        let rt = tokio::task::spawn_blocking(move || {
+            RuntimeHandle::spawn_named("pidroid-sandbox", limits.runtime, host, source)
+        })
+        .await
+        .map_err(|e| SandboxError::Start(e.to_string()))?
+        .map_err(|e| SandboxError::Start(e.to_string()))?;
+        let work = async {
+            if load_bundle {
+                rt.load_bytecode(BUNDLE_MODULE, crate::agent::BUNDLE_BYTECODE, Trust::Bundled)
+                    .await?;
+            }
+            let code = modules.load(&module).map_err(SandboxError::Js)?;
+            rt.load_module_with(&module, code, Trust::Untrusted).await?;
+            Ok(rt.call(&module, &export, args).await?)
+        };
+        let res = tokio::time::timeout(limits.wall, work)
+            .await
+            .unwrap_or(Err(SandboxError::TimedOut(limits.wall.as_secs())));
+        rt.shutdown().await;
+        res
+    }
+}
