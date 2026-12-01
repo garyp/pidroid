@@ -15,6 +15,7 @@ use crate::app::UI_OPEN_PREFIX;
 use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::media::{MediaError, MediaKind};
+use crate::policy::NoticeKind;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
@@ -616,6 +617,25 @@ impl App {
         };
         self.dismiss_notice(id).await?;
         res
+    }
+
+    /// **Stop them** on `TasksBlocked` notice `id`: aborts every task blocked on a missing
+    /// definition ([`crate::agent::Agent::stop_blocked_tasks`]; each settles `orphaned`), then
+    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind.
+    pub async fn stop_blocked_tasks(&self, id: i64) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        if !agent
+            .notices()?
+            .iter()
+            .any(|n| n.id == id && n.kind == NoticeKind::TasksBlocked)
+        {
+            return Err(AppError::Invalid(
+                "only a blocked-tasks notice can stop tasks".into(),
+            ));
+        }
+        agent.stop_blocked_tasks().await?;
+        Ok(agent.dismiss_notice(id)?)
     }
 
     /// `<data>/vfs`.

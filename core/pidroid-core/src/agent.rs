@@ -1161,7 +1161,10 @@ impl Agent {
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
         let parts = self.parts.read().await;
-        hot_load(&self.settings, &self.parts, parts, &v, true).await
+        hot_load(&self.settings, &self.parts, parts, &v, true).await?;
+        // Its tasks that were blocked can run again.
+        refresh_blocked_notice(&self.settings, &*self.parts.read().await).await;
+        Ok(())
     }
 
     /// Turns `name` off (trusted UI only): no version is active, and the runtime uninstalls it
@@ -1169,7 +1172,9 @@ impl Agent {
     /// of one in an old conversation gets the Harness's `unavailable` error result. Holds the
     /// parts while it changes the store, the loaded set and that runtime, so no rebuild loads
     /// it in between; when the runtime cannot uninstall it, the runtime is rebuilt (loading
-    /// only the active versions) rather than left offering its tools.
+    /// only the active versions) rather than left offering its tools. Tasks of its own kinds
+    /// are then blocked: the `TasksBlocked` notice offers to stop them
+    /// ([`refresh_blocked_notice`]).
     pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
@@ -1181,17 +1186,29 @@ impl Agent {
         self.settings.known.remove(name);
         let args = Message::json(json!([name]).to_string());
         match parts.rt.call(MODULE, "uninstallExtension", args).await {
-            Ok(_) => return Ok(()),
+            Ok(_) => {}
             // Not loaded in this runtime (turned off, or skipped): nothing to remove.
-            Err(RuntimeError::Js(e)) if e.contains("is not an installed extension") => {
-                return Ok(())
-            }
+            Err(RuntimeError::Js(e)) if e.contains("is not an installed extension") => {}
             Err(e) => {
                 log::warn!(target: "pidroid::agent", "uninstalling {name}: {e}; rebuilding the runtime");
+                drop(parts);
+                return restart(self.parts.clone(), self.settings.clone(), generation).await;
             }
         }
-        drop(parts);
-        restart(self.parts.clone(), self.settings.clone(), generation).await
+        // Its own task kinds have no definition now.
+        refresh_blocked_notice(&self.settings, &parts).await;
+        Ok(())
+    }
+
+    /// **Stop them** on the `TasksBlocked` notice (trusted UI only): aborts every task blocked
+    /// on a missing definition with upstream `Harness.abortTask` (runtime `abortBlockedTasks`),
+    /// which settles each as `orphaned`, so the conversations waiting on them can go on.
+    /// Returns how many it stopped.
+    pub async fn stop_blocked_tasks(&self) -> Result<u32, AgentError> {
+        let v = self.call("abortBlockedTasks", json!([])).await?;
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| AgentError::BadResult(format!("abortBlockedTasks: {v}")))
     }
 
     /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
@@ -2007,6 +2024,75 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         }
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
+    // A version waiting for its re-test is not loaded yet: the pass's end counts then.
+    if !retests_due(settings) {
+        refresh_blocked_notice(settings, parts).await;
+    }
+}
+
+/// Whether an active version waits for the re-test pass ([`still_due`]).
+fn retests_due(settings: &Settings) -> bool {
+    settings.extensions_unreadable.is_none()
+        && settings
+            .extensions
+            .active()
+            .unwrap_or_default()
+            .iter()
+            .any(|v| still_due(settings, v).is_some())
+}
+
+/// Keeps the one `TasksBlocked` notice (plan 2a P21) in step with the runtime: counts the
+/// tasks that cannot run because no definition takes their kind (runtime `blockedTasks`,
+/// upstream `Harness.inspect`'s `missing_task`); with some and no open notice adds one
+/// `{count}`, with none dismisses any. Called at the end of each boot when no version waits
+/// for its re-test, at the end of the re-test pass, and after [`Agent::activate`] and
+/// [`Agent::deactivate`]. A boot owns `parts` (at start) or holds them for writing (a
+/// restart); every other caller holds them for reading and holds [`Settings::activation`], so
+/// two calls never both add one.
+async fn refresh_blocked_notice(settings: &Settings, parts: &Parts) {
+    let n = match parts
+        .rt
+        .call(MODULE, "blockedTasks", Message::json("[]"))
+        .await
+        .and_then(json_result)
+    {
+        Ok(out) => match serde_json::from_str::<u32>(&out) {
+            Ok(n) => n,
+            Err(e) => {
+                log::error!(target: "pidroid::agent", "blockedTasks: {e}: {out}");
+                return;
+            }
+        },
+        Err(e) => {
+            log::warn!(target: "pidroid::agent", "counting blocked tasks: {e}");
+            return;
+        }
+    };
+    let open: Vec<i64> = match settings.policy.notices() {
+        Ok(list) => list
+            .into_iter()
+            .filter(|x| x.kind == NoticeKind::TasksBlocked)
+            .map(|x| x.id)
+            .collect(),
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "reading notices: {e}");
+            return;
+        }
+    };
+    let res = if n == 0 {
+        open.into_iter()
+            .try_for_each(|id| settings.policy.dismiss_notice(id))
+    } else if open.is_empty() {
+        settings
+            .policy
+            .add_notice(NoticeKind::TasksBlocked, json!({ "count": n }))
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    if let Err(e) = res {
+        log::error!(target: "pidroid::agent", "blocked-tasks notice: {e}");
+    }
 }
 
 /// Loads each active extension version into `parts`' runtime, in install order (plan 2a Task 7):
@@ -2361,6 +2447,12 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
             }
         }
     }
+    // Every version is loaded or off now: count the tasks left without a definition.
+    let (Some(settings), Some(parts)) = (settings.upgrade(), parts.upgrade()) else {
+        return;
+    };
+    let _one = settings.activation.lock().await;
+    refresh_blocked_notice(&settings, &*parts.read().await).await;
 }
 
 /// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not

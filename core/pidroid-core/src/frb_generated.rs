@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1794806189;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -560367707;
 
 // Section: executor
 
@@ -995,6 +995,42 @@ fn wire__crate__ui__api__set_provider_key_impl(
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok = crate::ui::api::set_provider_key(api_key).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__ui__api__stop_blocked_tasks_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "stop_blocked_tasks",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_id = <i64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::ui::api::UiError>(
+                    (move || async move {
+                        let output_ok = crate::ui::api::stop_blocked_tasks(api_id).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2553,25 +2589,26 @@ fn pde_ffi_dispatcher_primary_impl(
         24 => wire__crate__ui__api__set_extension_active_impl(port, ptr, rust_vec_len, data_len),
         25 => wire__crate__ui__api__set_instructions_impl(port, ptr, rust_vec_len, data_len),
         26 => wire__crate__ui__api__set_provider_key_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__ui__api__types__ui_conversation_default_impl(
+        27 => wire__crate__ui__api__stop_blocked_tasks_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__ui__api__submit_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__ui__api__submit_ui_message_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__ui__api__tool_views_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__ui__api__types__ui_conversation_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        31 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
-        36 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
-        38 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
-        39 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
-        41 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__ui__api__types__ui_inbox_default_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__ui__api__types__ui_live_default_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__ui__api__unpin_surface_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__ui__api__watch_conversation_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__ui__api__watch_conversations_impl(port, ptr, rust_vec_len, data_len),
+        38 => wire__crate__ui__api__watch_extensions_impl(port, ptr, rust_vec_len, data_len),
+        39 => wire__crate__ui__api__watch_home_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__ui__api__watch_inbox_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__ui__api__watch_live_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__ui__api__watch_status_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2584,7 +2621,7 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        33 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__ui__api__ui_status_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

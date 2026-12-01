@@ -667,7 +667,8 @@ class UiNotice {
 
   /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
   /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
-  /// `ExtensionFailed` or `ExtensionFaulted` (which can turn its extension off).
+  /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off) or
+  /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension).
   final String kind;
   final String title;
   final String body;

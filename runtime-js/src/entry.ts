@@ -39,6 +39,9 @@ export {
   retryConversation,
   submitUiMessage,
   debugReport,
+  blockedTasks,
+  abortBlockedTasks,
+  debugTaskStatus,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";

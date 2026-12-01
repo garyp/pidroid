@@ -21,9 +21,11 @@ String retryFailure(UiError e) => switch (e.code) {
 /// **Allow for 1 hour** and **Always allow**. A `RunFailed` notice can retry its
 /// conversation's failed run (**Retry**), in a [TrustedFrame] too, and so can an
 /// `ExtensionFaulted` one turn its extension off (**Turn off `<ext>`**, the name Rust checked
-/// and put in [UiNotice.extension_]), which dismisses it. An extension notice
-/// (`ExtensionFailed`, `ExtensionFaulted`) also has **Open Extensions** (Settings →
-/// Extensions). One action runs at a time: a double tap sends one call.
+/// and put in [UiNotice.extension_]), which dismisses it, and a `TasksBlocked` one stop the
+/// tasks blocked on a turned-off extension (**Stop them**; Rust aborts them and dismisses
+/// it). An extension notice (`ExtensionFailed`, `ExtensionFaulted`, `TasksBlocked`) also has
+/// **Open Extensions** (Settings → Extensions). One action runs at a time: a double tap sends
+/// one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({super.key, required this.notice, required this.gateway});
 
@@ -49,8 +51,12 @@ class _NoticeCardState extends State<NoticeCard> {
   String? get _turnsOff =>
       _notice.kind == 'ExtensionFaulted' ? _notice.extension_ : null;
 
+  bool get _stopsTasks => _notice.kind == 'TasksBlocked';
+
   bool get _aboutExtensions =>
-      _notice.kind == 'ExtensionFailed' || _notice.kind == 'ExtensionFaulted';
+      _notice.kind == 'ExtensionFailed' ||
+      _notice.kind == 'ExtensionFaulted' ||
+      _stopsTasks;
 
   @override
   void didUpdateWidget(NoticeCard old) {
@@ -136,6 +142,13 @@ class _NoticeCardState extends State<NoticeCard> {
                       }),
                 child: Text('Turn off $ext'),
               ),
+            if (_stopsTasks)
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() => gateway.stopBlockedTasks(id)),
+                child: const Text('Stop them'),
+              ),
             if (_retries)
               FilledButton(
                 onPressed: _busy
@@ -168,7 +181,7 @@ class _NoticeCardState extends State<NoticeCard> {
         ),
       ],
     );
-    if (_grants || _retries || _turnsOff != null) {
+    if (_grants || _retries || _stopsTasks || _turnsOff != null) {
       return TrustedFrame(child: content);
     }
     return Card(

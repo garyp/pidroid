@@ -25,7 +25,7 @@
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
 import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -649,6 +649,58 @@ export async function resume(): Promise<Wake> {
 export function setPaused(paused: boolean): void {
   schedulingPaused = paused;
   armWakeTimer(harness?.wake().at);
+}
+
+/**
+ * The live tasks that cannot run because no registered definition takes their kind (an installed extension's, turned
+ * off; plan 2a P21): `blocked` with reason `missing_task` (pi-durable `Harness.inspect()`, `TaskInspection.state`,
+ * `dist/harness/types.d.ts`), and those asleep or waiting with such a kind, which `inspect()` shows as `sleeping` or
+ * `waiting` until they wake and then as blocked. A `running` one finishes under its old definition, and a
+ * `completing` one needs none.
+ */
+async function missingTasks(): Promise<TaskId[]> {
+  const { harness } = booted();
+  const snapshot = bootRegistry!.snapshot();
+  const { tasks } = await harness.inspect(BACKGROUND_CONTEXT);
+  return tasks
+    .filter(({ record, state }) =>
+      state.kind === "blocked"
+        ? state.reason === "missing_task"
+        : state.kind !== "running" && state.kind !== "completing" && snapshot.task(record.kind) === undefined,
+    )
+    .map(t => t.record.id);
+}
+
+/** How many live tasks cannot run because their definition is missing (`missingTasks`). */
+export async function blockedTasks(): Promise<number> {
+  return (await missingTasks()).length;
+}
+
+/**
+ * Aborts every task `blockedTasks` counts with upstream `Harness.abortTask()`, which settles a task no definition can
+ * take as `orphaned` (once the work it owns has ended). Returns how many were marked or ended; one that ended meanwhile
+ * is skipped.
+ */
+export async function abortBlockedTasks(): Promise<number> {
+  const { harness } = booted();
+  let n = 0;
+  for (const id of await missingTasks()) {
+    try {
+      await harness.abortTask(id, BACKGROUND_CONTEXT);
+      n++;
+    } catch {
+      // Gone already (`Task <id> does not exist`).
+    }
+  }
+  return n;
+}
+
+/** Test-only: task `id`'s status, and its outcome's once terminal (`terminal:orphaned`); `gone` when not stored. */
+export async function debugTaskStatus(id: string): Promise<string> {
+  const record = await booted().harness.getTask(Number(id) as TaskId, BACKGROUND_CONTEXT);
+  if (record === undefined) return "gone";
+  const { state } = record;
+  return state.status === "terminal" ? `terminal:${state.outcome.status}` : state.status;
 }
 
 /** Test-only: each installed extension's tool names, `{ "<name>": ["<tool>", …] }`, in install order. */

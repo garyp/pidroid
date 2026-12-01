@@ -269,3 +269,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ext_retest"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_blocked"
+required-features = ["test-hooks"]

@@ -78,10 +78,14 @@ pub enum NoticeKind {
     /// stopped; the notice can turn the extension off (spec §7.10 step 5).
     /// `{name, version, taskId}`.
     ExtensionFaulted,
+    /// Tasks cannot run because the extension that defines them is off (Durable's
+    /// `missing_task`, plan 2a P21); one notice for all of them, whose action aborts them
+    /// ([`crate::agent::Agent::stop_blocked_tasks`]). `{count}`.
+    TasksBlocked,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 9] = [
+    const ALL: [NoticeKind; 10] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -91,6 +95,7 @@ impl NoticeKind {
         Self::AwakePaused,
         Self::ExtensionFailed,
         Self::ExtensionFaulted,
+        Self::TasksBlocked,
     ];
 
     /// The stored name.
@@ -105,6 +110,7 @@ impl NoticeKind {
             Self::AwakePaused => "AwakePaused",
             Self::ExtensionFailed => "ExtensionFailed",
             Self::ExtensionFaulted => "ExtensionFaulted",
+            Self::TasksBlocked => "TasksBlocked",
         }
     }
 

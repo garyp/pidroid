@@ -133,6 +133,11 @@ Future<void> dismissNotice({required PlatformInt64 id}) =>
 Future<void> retryNotice({required PlatformInt64 id}) =>
     RustLib.instance.api.crateUiApiRetryNotice(id: id);
 
+/// **Stop them** on a `TasksBlocked` notice: aborts every task blocked on a turned-off
+/// extension, then dismisses the notice. Throws `invalid` for a notice of another kind.
+Future<void> stopBlockedTasks({required PlatformInt64 id}) =>
+    RustLib.instance.api.crateUiApiStopBlockedTasks(id: id);
+
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
 /// is answered or parks. Throws `invalid` while it is busy, or with nothing to retry.
 Future<void> retryConversation({required String conversationId}) => RustLib

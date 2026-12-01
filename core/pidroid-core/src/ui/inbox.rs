@@ -113,6 +113,19 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 n.detail["version"].as_str().unwrap_or("?")
             ),
         ),
+        // `count` is Rust's (`Agent`'s `refresh_blocked_notice`).
+        NoticeKind::TasksBlocked => {
+            let n = n.detail["count"].as_u64().unwrap_or(0);
+            let tasks = if n == 1 { "task" } else { "tasks" };
+            (
+                "Tasks are waiting for an extension".into(),
+                format!(
+                    "{n} {tasks} cannot run because the extension that runs them is turned off. \
+                     Stop them so their conversations can continue, or turn the extension on \
+                     again in Settings → Extensions."
+                ),
+            )
+        }
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -460,6 +473,14 @@ mod tests {
         assert_eq!(notice_view(&faulted).extension.as_deref(), Some("greeter"));
         let off = notice(NoticeKind::ExtensionFailed, json!({"name": "greeter"}));
         assert_eq!(notice_view(&off).extension, None);
+        let blocked = notice_text(&notice(NoticeKind::TasksBlocked, json!({"count": 2})));
+        assert_eq!(blocked.0, "Tasks are waiting for an extension");
+        assert_eq!(
+            blocked.1,
+            "2 tasks cannot run because the extension that runs them is turned off. Stop them \
+             so their conversations can continue, or turn the extension on again in Settings → \
+             Extensions."
+        );
         let paused = notice_text(&notice(NoticeKind::AwakePaused, json!({})));
         assert_eq!(paused.0, "Background work paused");
         assert!(paused.1.contains("Keep going"), "{}", paused.1);

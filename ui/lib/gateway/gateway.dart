@@ -83,6 +83,10 @@ abstract interface class Gateway {
   /// [UiError] (`invalid`: another kind, a busy conversation, nothing to retry).
   Future<void> retryNotice(int id);
 
+  /// **Stop them** on `TasksBlocked` notice [id]: Rust aborts every task blocked on a
+  /// turned-off extension, then dismisses the notice. Throws [UiError] (`invalid`: another kind).
+  Future<void> stopBlockedTasks(int id);
+
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
   /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry).
   Future<void> retryConversation(String conversationId);

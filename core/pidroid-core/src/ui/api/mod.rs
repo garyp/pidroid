@@ -466,6 +466,12 @@ pub async fn retry_notice(id: i64) -> Result<(), UiError> {
     run(|app| async move { app.retry_notice(id).await }).await
 }
 
+/// **Stop them** on a `TasksBlocked` notice: aborts every task blocked on a turned-off
+/// extension, then dismisses the notice. Throws `invalid` for a notice of another kind.
+pub async fn stop_blocked_tasks(id: i64) -> Result<(), UiError> {
+    run(|app| async move { app.stop_blocked_tasks(id).await }).await
+}
+
 /// Retries conversation `conversation_id`'s failed run (`Last run failed: …`) and waits until it
 /// is answered or parks. Throws `invalid` while it is busy, or with nothing to retry.
 pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> {

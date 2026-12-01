@@ -257,7 +257,8 @@ pub struct UiNotice {
     pub at_ms: i64,
     /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
     /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
-    /// `ExtensionFailed` or `ExtensionFaulted` (which can turn its extension off).
+    /// `ExtensionFailed`, `ExtensionFaulted` (which can turn its extension off) or
+    /// `TasksBlocked` (which can stop the tasks blocked on a turned-off extension).
     pub kind: String,
     pub title: String,
     pub body: String,
