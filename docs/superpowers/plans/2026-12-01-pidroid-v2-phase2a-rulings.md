@@ -8,7 +8,6 @@ Every decision recorded in the plan 2a execution ledger (`.superpowers/sdd/2026-
 - Owner 2026-11-28 (plan questions): no frozen JS intrinsics before extensions load (`ses` lockdown not adopted; the Phase 4 split is the fix); Pi packages to 1.7.0 in plan 2b; install sources are agent drafts only (no "Install from a folder"); background awake cap of 60 minutes, then pause, plus a **Keep going** notification; codemode in plan 2c tries spike A′ first.
 - Owner 2026-11-28: attachments belong to their conversation, are deleted with it, and are in backups (Task 0).
 - Owner 2026-11-28: root is a hidden, message-less system conversation; the first real conversation is auto-created as #2; every visible conversation is deletable. Delete waits for upstream Pi Durable deletion (earendil-works/pi#11026, PR #12562 `Harness.deleteConversations`), so Task 0 ships the hidden root, attachments per conversation and the inbox in backups, without Delete.
-- Owner (final review): pi-durable 1.7.0 bump goes to plan 2b, not the final fix wave.
 
 ## Pre-flight rulings (P1–P27)
 
@@ -96,3 +95,10 @@ Plan 2b follow-ups:
 - Tests that a revoked read blocks proposals, and for the JS `toolViewError` path.
 - Pi packages (pi-durable and friends) to 1.7.0, checking the changelog for `Harness.deleteConversations` (earendil-works/pi#11026) and then Delete conversation.
 - Abort the blocked task kinds of a removed extension (P21).
+- Bound the converter retries: a version whose source times out or crashes the converter on every load is retried at
+  every runtime build (up to ~10 s of boot each) and shows as active with no tools. Retry Timeout/Crashed once, then
+  treat a second failure on the same file as Refused (turned off with the usual notice). Ruling (fix-wave re-review):
+  parked to 2b — no loop or notice spam; cost if wrong: slow boots for a user with such an extension until 2b.
+- `ext/proposal.rs` ~110–119: when the previous version's pin check fails with an I/O error the card diffs against
+  no files (all code shows as new); fix the comment and consider showing "previous files unreadable".
+- scripts/test.sh: add `oxc_[a-z_]+-[0-9.]+/src` to the release core string grep (release core is now stripped).
