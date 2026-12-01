@@ -163,7 +163,7 @@ fn transpile(core: &Core, a: TranspileArgs) -> Result<Value, String> {
     let ms = started.elapsed().as_millis() as u64;
     Ok(match res {
         Ok(js) => json!({ "js": js, "ms": ms }),
-        Err(e) => json!({ "refused": e, "ms": ms }),
+        Err(e) => json!({ "refused": e.to_string(), "ms": ms }),
     })
 }
 

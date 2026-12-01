@@ -7,6 +7,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::card_fields;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::{read_draft, ExtensionStore, ExtensionVersion, Snapshot};
@@ -715,4 +717,174 @@ fn import_map_parses() {
         map["pidroid"]["device"],
         json!(["ext", "share", "notify", "open"])
     );
+}
+
+/// A converter whose transpiles fail with `error` the first `fails` times (all of them with
+/// `usize::MAX`), then run in the desktop child.
+struct Flaky {
+    error: ConvertError,
+    fails: AtomicUsize,
+    inner: ChildRunner,
+}
+
+impl Flaky {
+    fn new(error: ConvertError, fails: usize) -> Arc<Self> {
+        Arc::new(Self {
+            error,
+            fails: AtomicUsize::new(fails),
+            inner: ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")),
+        })
+    }
+}
+
+impl Converter for Flaky {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        limit: usize,
+        t: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        if matches!(op, Op::Transpile { .. })
+            && self
+                .fails
+                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Err(self.error.clone());
+        }
+        self.inner.run(op, input, limit, t)
+    }
+}
+
+/// A converter that is busy, times out or crashes (fix wave item 1) does not turn a working
+/// version off: it is not loaded in that runtime, stays active with no notice, and loads in
+/// the next one.
+#[tokio::test]
+async fn transient_converter_failure_keeps_the_version_active() {
+    for error in [
+        ConvertError::Busy,
+        ConvertError::Timeout,
+        ConvertError::Crashed("gone".into()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &[fixture("greeter")]);
+        let model = ScriptedServer::start(vec![]).await;
+        let mut cfg = test_config(dir.path(), &model.origin());
+        cfg.converter = Flaky::new(error.clone(), usize::MAX);
+        let agent = start(cfg).await;
+        let v = version(&agent, "greeter");
+        assert!(v.active, "{error}: turned off");
+        assert_eq!(v.load_error, None, "{error}");
+        assert!(failed_notices(&agent).is_empty(), "{error}");
+        assert!(
+            !agent
+                .debug_extensions()
+                .await
+                .unwrap()
+                .contains_key("greeter"),
+            "{error}: loaded"
+        );
+        within("close", agent.close()).await.unwrap();
+
+        let agent = start(test_config(dir.path(), &model.origin())).await;
+        assert!(
+            agent
+                .debug_extensions()
+                .await
+                .unwrap()
+                .contains_key("greeter"),
+            "{error}: not loaded on the next build"
+        );
+        assert!(failed_notices(&agent).is_empty(), "{error}");
+        within("close", agent.close()).await.unwrap();
+    }
+}
+
+/// A busy converter is asked once more after a short wait.
+#[tokio::test]
+async fn busy_converter_is_retried_once() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let model = ScriptedServer::start(vec![]).await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.converter = Flaky::new(ConvertError::Busy, 1);
+    let agent = start(cfg).await;
+    assert!(agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A file that does not transpile (bad source) still turns its version off.
+#[tokio::test]
+async fn transpile_error_turns_off() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[inline("broken", "export const x: = 1;\n")]);
+    let model = ScriptedServer::start(vec![]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert_turned_off(&agent, "broken", "it failed to load: index.ts:");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A pin check that cannot read the files (here: a directory it may not list) is not a
+/// mismatch: the version stays active and loads once the files read again.
+#[tokio::test]
+async fn unreadable_files_keep_the_version_active() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let installed = dir.path().join("vfs/extensions/greeter/1.0.0");
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&installed).is_ok() {
+        // Running as root: permissions do not stop the read.
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipped: permissions do not apply to this user");
+        return;
+    }
+    let model = ScriptedServer::start(vec![]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    let v = version(&agent, "greeter");
+    assert!(v.active && v.load_error.is_none(), "{v:?}");
+    assert!(failed_notices(&agent).is_empty());
+    within("close", agent.close()).await.unwrap();
+    std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert!(agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The pin covers the manifest the loader uses (fix wave item 2): a row whose manifest is not
+/// its files' `package.json` (a restored row, say) is a pin mismatch.
+#[tokio::test]
+async fn manifest_row_differing_from_package_json_turns_off() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let pkg = std::fs::read_to_string(dir.path().join("vfs/extensions/greeter/1.0.0/package.json"))
+        .unwrap();
+    let mut m: Value = serde_json::from_str(&pkg).unwrap();
+    m["pidroid"]["toolViews"]["greet"]["summary"] = json!("{args.path}");
+    let conn = rusqlite::Connection::open(dir.path().join("policy/policy.db")).unwrap();
+    let n = conn
+        .execute(
+            "UPDATE extensions SET manifest_json = ?1 WHERE name = 'greeter'",
+            [m.to_string()],
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    drop(conn);
+    let model = ScriptedServer::start(vec![]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert_turned_off(
+        &agent,
+        "greeter",
+        "its files no longer match what you installed",
+    );
+    within("close", agent.close()).await.unwrap();
 }

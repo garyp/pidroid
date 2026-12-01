@@ -20,7 +20,7 @@ use rusqlite::{params, OptionalExtension};
 use tokio::sync::watch;
 
 use super::manifest::{is_name, is_version, parse_manifest, Manifest};
-use super::snapshot::{read_installed, Snapshot, PACKAGE_JSON};
+use super::snapshot::{read_installed, ReadError, Snapshot, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
@@ -38,7 +38,8 @@ pub enum ExtError {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
-    /// The installed files are not the pinned snapshot (changed, missing or unreadable).
+    /// The installed files are not the pinned snapshot (changed, missing, breaking the snapshot
+    /// rules, or a `package.json` that is not the row's manifest).
     #[error("{name} {version}: its files no longer match what you installed")]
     PinMismatch { name: String, version: String },
     #[error("extension files: {0}")]
@@ -263,7 +264,7 @@ impl ExtensionStore {
         let _w = self.lock();
         let (name, version, digest) = self.proposal(proposal)?;
         let staged = self.staging(proposal);
-        let snap = read_installed(&staged).map_err(ExtError::Io)?;
+        let snap = read_installed(&staged).map_err(|e| ExtError::Io(e.to_string()))?;
         if hex(&snap.digest()) != digest {
             return Err(ExtError::PinMismatch { name, version });
         }
@@ -390,8 +391,11 @@ impl ExtensionStore {
         Ok(())
     }
 
-    /// Reads `v`'s installed files; they must hash to its pin, else
-    /// [`ExtError::PinMismatch`] (also when they are missing or break the snapshot rules).
+    /// Reads `v`'s installed files; they must hash to its pin and their `package.json` must be
+    /// the row's manifest (the one the loader uses), else [`ExtError::PinMismatch`] (also when
+    /// they are missing or break the snapshot rules). [`ExtError::Io`] when they could not be
+    /// read (out of file descriptors, an I/O error): not a mismatch, and they may read when
+    /// tried again.
     pub fn verify(&self, v: &ExtensionVersion) -> Result<Snapshot, ExtError> {
         let mismatch = || ExtError::PinMismatch {
             name: v.name.clone(),
@@ -403,9 +407,16 @@ impl ExtensionStore {
         }
         let snap = read_installed(&self.installed_dir(&v.name, &v.version)).map_err(|e| {
             log::warn!(target: "pidroid::ext", "{} {}: {e}", v.name, v.version);
-            mismatch()
+            match e {
+                ReadError::Rules(_) => mismatch(),
+                ReadError::Io(e) => ExtError::Io(format!("{} {}: {e}", v.name, v.version)),
+            }
         })?;
         if hex(&snap.digest()) != v.digest {
+            return Err(mismatch());
+        }
+        if snap.manifest().ok().as_ref() != Some(&v.manifest) {
+            log::warn!(target: "pidroid::ext", "{} {}: package.json is not the row's manifest", v.name, v.version);
             return Err(mismatch());
         }
         Ok(snap)

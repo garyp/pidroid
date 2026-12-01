@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use serde::Deserialize;
 
 use super::snapshot::snapshot_key;
-use super::{builtin_extensions, Manifest, Snapshot, TranspileCache};
+use super::{builtin_extensions, Manifest, Snapshot, TranspileCache, TranspileError};
 use crate::runtime::{imports_core_module, ModuleSource};
 
 /// `runtime-js/dist/import-map.json`, written by `build.mjs`: the package specs the bundle serves
@@ -94,13 +94,18 @@ pub struct Prepared(Version);
 /// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap`, whose manifest is `m`, through
 /// `cache`. Blocking: run it on a blocking thread, outside the runtime's CPU slice (P12). The
 /// error names the file.
-pub fn prepare(snap: &Snapshot, m: &Manifest, cache: &TranspileCache) -> Result<Prepared, String> {
+pub fn prepare(
+    snap: &Snapshot,
+    m: &Manifest,
+    cache: &TranspileCache,
+) -> Result<Prepared, TranspileError> {
     let mut js = BTreeMap::new();
     for (path, bytes) in &snap.files {
         if ![".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e)) {
             continue;
         }
-        let source = std::str::from_utf8(bytes).map_err(|_| format!("{path}: not UTF-8"))?;
+        let source = std::str::from_utf8(bytes)
+            .map_err(|_| TranspileError::Refused(format!("{path}: not UTF-8")))?;
         js.insert(path.clone(), cache.get(path, source)?);
     }
     let entries = m
@@ -109,7 +114,9 @@ pub fn prepare(snap: &Snapshot, m: &Manifest, cache: &TranspileCache) -> Result<
         .map(|e| snapshot_key(e).to_string())
         .collect::<Vec<_>>();
     if let Some(e) = entries.iter().find(|e| !js.contains_key(*e)) {
-        return Err(format!("entry {e} is not a .ts, .js or .mjs file of the extension"));
+        return Err(TranspileError::Refused(format!(
+            "entry {e} is not a .ts, .js or .mjs file of the extension"
+        )));
     }
     Ok(Prepared(Version {
         name: m.name.clone(),

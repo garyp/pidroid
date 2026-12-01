@@ -2,10 +2,11 @@
 //! the transpile cache.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use pidroid_core::convert::ChildRunner;
+use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::ext::transpile::OXC_VERSION;
-use pidroid_core::ext::TranspileCache;
+use pidroid_core::ext::{TranspileCache, TranspileError};
 use rquickjs::{Context, Function, Module, Runtime};
 
 fn runner() -> ChildRunner {
@@ -14,7 +15,7 @@ fn runner() -> ChildRunner {
 
 /// [`pidroid_core::ext::transpile`] through the desktop child.
 fn transpile(path: &str, source: &str) -> Result<String, String> {
-    pidroid_core::ext::transpile(&runner(), path, source)
+    pidroid_core::ext::transpile(&runner(), path, source).map_err(|e| e.to_string())
 }
 
 /// Evaluates `js` as an ES module and calls its export `name` with `arg`.
@@ -184,7 +185,8 @@ fn deep_input_never_aborts() {
 fn converter_failures_are_errors() {
     let missing = ChildRunner::new("/nonexistent/pidroid-convert");
     let e = pidroid_core::ext::transpile(&missing, "index.ts", "let x = 1;").unwrap_err();
-    assert!(e.starts_with("index.ts: "), "{e}");
+    assert!(matches!(e, TranspileError::Refused(_)), "{e:?}");
+    assert!(e.to_string().starts_with("index.ts: "), "{e}");
     let e = transpile("index.ts", &"x".repeat(512 * 1024 + 1)).unwrap_err();
     assert!(e.contains("at most 524288"), "{e}");
 }
@@ -222,4 +224,46 @@ fn oversize_paths_and_inputs_are_refused() {
     );
     let e = out.unwrap_err().to_string();
     assert!(e.contains("input over"), "{e}");
+}
+
+/// A converter that always fails with its error.
+struct Failing(ConvertError);
+
+impl Converter for Failing {
+    fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+        Err(self.0.clone())
+    }
+}
+
+/// A busy, timed-out or crashed converter is `Unavailable` (worth asking again: fix wave item
+/// 1); one that reports a failure is `Refused`. The cache asks a busy converter twice.
+#[test]
+fn converter_errors_are_typed() {
+    for (error, busy) in [
+        (ConvertError::Busy, Some(true)),
+        (ConvertError::Timeout, Some(false)),
+        (ConvertError::Crashed("x".into()), Some(false)),
+        (ConvertError::Failed("x".into()), None),
+    ] {
+        let e = pidroid_core::ext::transpile(&Failing(error.clone()), "a.ts", "1").unwrap_err();
+        match (busy, &e) {
+            (Some(b), TranspileError::Unavailable { busy, .. }) => assert_eq!(*busy, b, "{error}"),
+            (None, TranspileError::Refused(_)) => {}
+            _ => panic!("{error}: {e:?}"),
+        }
+        assert!(e.to_string().starts_with("a.ts: "), "{e}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let cache = TranspileCache::new(
+        dir.path().to_path_buf(),
+        Arc::new(Failing(ConvertError::Busy)),
+    );
+    assert!(cache.get("a.ts", "1").is_err());
+    assert_eq!(cache.debug_transpiled(), 2, "one retry");
+    let cache = TranspileCache::new(
+        dir.path().to_path_buf(),
+        Arc::new(Failing(ConvertError::Timeout)),
+    );
+    assert!(cache.get("a.ts", "1").is_err());
+    assert_eq!(cache.debug_transpiled(), 1, "no retry");
 }

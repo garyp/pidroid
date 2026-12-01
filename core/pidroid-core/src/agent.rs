@@ -56,7 +56,10 @@ pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
-use crate::ext::{ExtError, ExtModules, ExtensionStore, ExtensionVersion, KnownExtensions, TranspileCache};
+use crate::ext::{
+    ExtError, ExtModules, ExtensionStore, ExtensionVersion, KnownExtensions, TranspileCache,
+    TranspileError,
+};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
@@ -1094,6 +1097,8 @@ impl Agent {
                 record_failure(&self.settings, &v, &reason);
                 Err(failed(&reason))
             }
+            // Not the version's fault: no load error, and the active version stays.
+            Loaded::Unavailable(reason) => Err(failed(&reason)),
             Loaded::Stopped(e) => {
                 log::warn!(target: "pidroid::agent", "the runtime stopped while {name} {version} loaded: {e}");
                 drop(parts);
@@ -1959,7 +1964,8 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
 /// checks its pin ([`ExtensionStore::verify`]), transpiles its files outside the runtime (P12),
 /// then loads its generated `install:<name>@<version>` module and calls its `install` with the
 /// manifest's capability declarations. A version that fails is turned off with an
-/// `ExtensionFailed` notice ([`turn_off`]) and the others load. Returns `false` when the runtime
+/// `ExtensionFailed` notice ([`turn_off`]) and the others load; one the converter or the disk
+/// could not serve this time ([`Loaded::Unavailable`]) is skipped and stays active. Returns `false` when the runtime
 /// stopped (a limit, poisoned, or a load still unfinished after [`EXT_LOAD_TIMEOUT`], which
 /// turns off the version loading): the runtime must be discarded, and [`note_trip`] decides
 /// whom a limit trip turns off. Versions this agent turned off are skipped.
@@ -2004,6 +2010,9 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
                 }
             }
             Loaded::Failed(reason) => turn_off(settings, &v, &reason),
+            Loaded::Unavailable(reason) => {
+                log::warn!(target: "pidroid::agent", "{} {} not loaded this time: {reason}", v.name, v.version);
+            }
             // Not blamed on the version loading: whoever was on the stack is (`note_trip`).
             Loaded::Stopped(e) => {
                 log::warn!(target: "pidroid::agent", "the runtime stopped while {} {} loaded: {e}", v.name, v.version);
@@ -2041,6 +2050,9 @@ enum Loaded {
     Ok,
     /// It failed on its own: the reason for its load error and notice.
     Failed(String),
+    /// Not loaded this time, through no fault of its own (the converter was busy, timed out or
+    /// crashed; its files could not be read): it stays active and loads in the next runtime.
+    Unavailable(String),
     /// The runtime stopped (a limit, or poisoned): it must be discarded.
     Stopped(RuntimeError),
     /// Still loading after [`EXT_LOAD_TIMEOUT`]: the runtime must be discarded.
@@ -2058,18 +2070,23 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     // The pin check and the transpile read files and may call the converter: off the
     // runtime's threads and outside its CPU slice.
     let prepared = tokio::task::spawn_blocking(move || {
-        let snap = ext.verify(&checked).map_err(|e| (true, e.to_string()))?;
-        crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| (false, e))
+        let snap = ext.verify(&checked).map_err(|e| match e {
+            ExtError::PinMismatch { .. } => {
+                log::warn!(target: "pidroid::agent", "{e}");
+                Loaded::Failed("its files no longer match what you installed".into())
+            }
+            e => Loaded::Unavailable(format!("its files could not be read ({e})")),
+        })?;
+        crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| match e {
+            TranspileError::Refused(e) => Loaded::Failed(failed_to_load(&e)),
+            TranspileError::Unavailable { message, .. } => Loaded::Unavailable(message),
+        })
     })
     .await
-    .unwrap_or_else(|e| Err((false, format!("preparing panicked: {e}"))));
+    .unwrap_or_else(|e| Err(Loaded::Failed(failed_to_load(&format!("preparing panicked: {e}")))));
     let prepared = match prepared {
         Ok(p) => p,
-        Err((true, e)) => {
-            log::warn!(target: "pidroid::agent", "{e}");
-            return Loaded::Failed("its files no longer match what you installed".into());
-        }
-        Err((false, e)) => return Loaded::Failed(failed_to_load(&e)),
+        Err(not) => return not,
     };
     let install = parts.modules.add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));

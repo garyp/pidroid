@@ -15,9 +15,9 @@ pub mod transpile;
 pub use loader::{prepare, ExtModules, KnownExtensions, IMPORT_MAP};
 pub use manifest::{parse_manifest, Manifest};
 pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
-pub use snapshot::{read_draft, read_installed, Snapshot};
+pub use snapshot::{read_draft, read_installed, ReadError, Snapshot};
 pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};
-pub use transpile::{transpile, TranspileCache};
+pub use transpile::{transpile, TranspileCache, TranspileError};
 
 /// The extensions the runtime installs itself, with their tools: `{"<name>": ["<tool>", …]}`.
 /// `runtime-js/build.mjs` writes it: the built-ins under `src/builtins` (from `checkBuiltins`),
