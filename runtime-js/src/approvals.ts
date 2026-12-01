@@ -34,15 +34,20 @@ export function declareCapabilities(tool: string, declare: Declare, agentSays?: 
   declarations.set(tool, { declare, agentSays });
 }
 
+/** Removes `tool`'s declaration (an installed extension's tool, when it is uninstalled or replaced). */
+export function undeclareCapabilities(tool: string): void {
+  declarations.delete(tool);
+}
+
 /** The declaration of `tool`, if any. */
 export function declarationOf(tool: string): Declaration | undefined {
   return declarations.get(tool);
 }
 
-const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared", "/resources"] as const;
+export const MOUNTS = ["/files", "/inbox", "/workspace", "/extensions", "/shared", "/resources"] as const;
 
 /** `fs:<mount>:<op>` on the absolute VFS `path`; nothing outside every mount (the host call fails on its own). */
-function fsRequest(op: "read" | "write", path: string): CapabilityRequestJson[] {
+export function fsRequest(op: "read" | "write", path: string): CapabilityRequestJson[] {
   const mount = MOUNTS.find(m => path === m || path.startsWith(`${m}/`));
   return mount ? [{ kind: "fs", mount, op, path }] : [];
 }

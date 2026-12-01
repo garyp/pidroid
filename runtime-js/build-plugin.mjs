@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { isExtension } from "./src/extension-shape.js";
 
 /** The sources of the `pidroid:*` modules. */
 const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src", "pidroid");
@@ -75,16 +76,6 @@ export function pidroidModules({ roots }) {
       });
     },
   };
-}
-
-/** Whether `v` looks like an extension (`defineExtension`): a named object with tools, hooks or sections. */
-function isExtension(v) {
-  return (
-    v !== null &&
-    typeof v === "object" &&
-    typeof v.name === "string" &&
-    (Array.isArray(v.tools) || Array.isArray(v.hooks) || Array.isArray(v.sections))
-  );
 }
 
 /**

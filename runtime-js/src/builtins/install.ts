@@ -1,6 +1,7 @@
 // Installing a built-in extension (spec §7.6): every tool result of a built-in carries the extension's name and
 // version in its details, `"_pidroid": {"ext", "ver"}`, which the UI uses to pick the tool's view. The stamp is added
-// last, so a tool cannot set another extension's.
+// last, so a tool cannot set another extension's. Installed extensions (src/extensions.ts) are stamped the same way and
+// share `toolOwners`.
 import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 
@@ -20,7 +21,7 @@ export function stampDetails(details: unknown, ext: string, ver: string): JsonOb
 }
 
 /** `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. */
-function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
+export function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
   return {
     ...tool,
     execute: async (args, api, context) => {
@@ -45,17 +46,21 @@ function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegist
   };
 }
 
-/** Each built-in tool's extension and version, by tool name, for the `stamp` extension's `afterTool` hook. */
-const builtinTools = new Map<string, { ext: string; ver: string }>();
+/**
+ * Each stamped tool's extension and version, by tool name: the built-ins' (`installBuiltin`) and the installed
+ * extensions' (`installExtension`). Read by the `stamp` extension's `afterTool` hook, and by `installExtension`'s
+ * tool-name check.
+ */
+export const toolOwners = new Map<string, { ext: string; ver: string }>();
 
-/** The built-in that installed tool `name`, if one did. */
-export function builtinOf(name: string): { ext: string; ver: string } | undefined {
-  return builtinTools.get(name);
+/** The extension that installed tool `name`, if a stamped one did. */
+export function ownerOf(name: string): { ext: string; ver: string } | undefined {
+  return toolOwners.get(name);
 }
 
 /** Installs built-in `extension` (named `ext`) at `version`, with every tool stamped. */
 export function installBuiltin(registry: Registry, ext: string, version: string, extension: Extension): void {
   if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
-  for (const t of extension.tools ?? []) builtinTools.set(t.name, { ext, ver: version });
+  for (const t of extension.tools ?? []) toolOwners.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
 }

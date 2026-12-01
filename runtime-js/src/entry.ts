@@ -5,7 +5,12 @@ import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import * as durableTools from "@earendil-works/pi-durable/tools";
+import * as schema from "@earendil-works/pi-schema";
+import * as chordContext from "@earendil-works/chord/context";
+import * as a2uiAgent from "@a2ui/agent";
 import { bind as bindSurface } from "./pidroid/surface.ts";
+import { bind as bindDevice } from "./pidroid/device.ts";
 import { compileUi } from "./builtins/a2ui/compile.ts";
 
 export {
@@ -36,14 +41,46 @@ export {
   debugReport,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
-/** Test-only: one `pidroid:surface` update, as extension `surface-probe` makes it outside any tool call. */
+export { installExtension, uninstallExtension } from "./extensions.ts";
+
+/**
+ * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as
+ * pi-coding-agent 1.7.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
+ * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
+ * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. build.mjs writes each
+ * spec's export names to `dist/import-map.json`, which Rust embeds.
+ */
+export const virtualModules: Record<string, object> = Object.freeze({
+  "@earendil-works/pi-durable": durable,
+  "@earendil-works/pi-durable/tools": durableTools,
+  "@earendil-works/pi-schema": schema,
+  "@earendil-works/chord/context": chordContext,
+  "@a2ui/agent": a2uiAgent,
+});
+
+/**
+ * Extension `ext`'s instance of `pidroid:<module>`: Rust serves `pidroid:<module>@<ext>` as a module re-exporting
+ * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
+ * build-plugin.mjs).
+ */
+export function pidroidBind(module: "surface" | "device", ext: string): object {
+  switch (module) {
+    case "surface":
+      return bindSurface(ext);
+    case "device":
+      return bindDevice(ext);
+    default:
+      throw new Error(`unknown module pidroid:${String(module)}`);
+  }
+}
+/** Test-only: one `pidroid:surface` update, as the `a2ui` built-in's instance makes it outside any tool call. */
 export function debugSurfaceUpdate(
   surfaceId: string,
   path: string,
   value: unknown,
   opts?: { conversationId?: string },
 ): Promise<{ updated: number }> {
-  return bindSurface("surface-probe").update(surfaceId, path, value, opts);
+  return bindSurface("a2ui").update(surfaceId, path, value, opts);
 }
 /** Test-only: `render_ui`'s parse (`compileUi`) of `ui`, timed inside the runtime (the `renderUiProbe` measurement). */
 export function debugCompileUi(ui: string): { ms: number; messages?: number; error?: string } {

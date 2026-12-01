@@ -76,6 +76,7 @@ import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { bindHarness } from "./approvals.ts";
+import { bindRegistry } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
@@ -233,6 +234,8 @@ export async function boot(cfg: BootConfig): Promise<string> {
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).
   registry.install(Stamp);
+  // Installed extensions (Rust loads them after `boot`, before `resume`) go in before `Stamp`, which stays last.
+  bindRegistry(registry, Stamp);
   const storage = await SqliteStorage.open(await hostSqliteDatabase(cfg.dbName));
   const telDb = await hostSqliteDatabase(TELEMETRY_DB);
   const tel = await createSqliteTelemetry(telDb, { retentionMs: TELEMETRY_RETENTION_MS });

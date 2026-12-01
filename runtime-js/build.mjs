@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkBuiltins, collectToolViews, pidroidModules } from "./build-plugin.mjs";
+import { PIDROID_MODULES, checkBuiltins, collectToolViews, pidroidModules } from "./build-plugin.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 
 const conformance = process.argv.includes("--conformance");
@@ -85,6 +85,25 @@ const OTHER_EXTENSIONS = {
   "debug-tools": ["debug_image"],
 };
 fs.writeFileSync("dist/builtins.json", JSON.stringify({ ...builtinTools, ...OTHER_EXTENSIONS }, null, 2) + "\n");
+
+// The import map of installed extensions (plan 2a Task 7), which Rust embeds (`ext::loader`): each package spec the
+// bundle serves them (`virtualModules` in src/entry.ts) with its export names, and each `pidroid:*` module's keys.
+// Export names are read from the packages as Node loads them; the bundle's namespaces are the same modules
+// (test/extensions.test.mjs compares them).
+const VIRTUAL_SPECS = [
+  "@earendil-works/pi-durable",
+  "@earendil-works/pi-durable/tools",
+  "@earendil-works/pi-schema",
+  "@earendil-works/chord/context",
+  "@a2ui/agent",
+];
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const importMap = { virtual: {}, pidroid: PIDROID_MODULES };
+for (const spec of VIRTUAL_SPECS) {
+  const names = Object.keys(await import(spec)).filter(n => n !== "default" && IDENTIFIER.test(n)).sort();
+  importMap.virtual[spec] = names;
+}
+fs.writeFileSync("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n");
 
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
