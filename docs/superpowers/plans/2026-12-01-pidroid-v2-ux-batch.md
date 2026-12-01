@@ -234,7 +234,7 @@ pub async fn answer_approval(id: String, allow: bool, scope: UiScope, site: bool
 // allow && site → AllowSite(scope); !allow ignores `site`.
 ```
 
-  JNI `answer_approval` (notification actions) is unchanged: "Allow once" there means this page, once (Owner question 3).
+  JNI `answer_approval` (notification actions) gains "Allow site once" (owner answer 3, see Owner questions); "Allow once" stays this page, once.
 
 - [ ] **Step 1: Write the failing tests.**
   - `broker.rs`:
@@ -530,6 +530,19 @@ Future<void> goTo(WidgetTester tester, String destination);
 ---
 
 ## Owner questions
+
+**Answered by the owner on 2026-12-01 (binding; these override the task text where they differ):**
+1. **New conversations start from a fixed default set in Settings** (not the shown conversation's choice). Settings
+   gets "Default model" and "Default thinking level"; stored in Rust (policy.db, bump its schema version, no
+   migration); `createConversation` uses the stored default; the chat picker changes only the current conversation.
+   Replace Task 5's `new_conversation_inherits_shown_choice` with `new_conversation_uses_settings_default`, and add the
+   Settings rows to Task 8 (or Task 5's UI part) with a widget test.
+2. Literal-valued inputs: the catalog note only (as recommended).
+3. **Notifications get "Allow site once" too** (Kotlin `ApprovalNotifier`/`ApprovalReceiver`, the JNI scope string,
+   one more button that needs unlock, like "Allow once"). Rust still decides; the action maps to
+   `ApprovalAnswer::AllowSite`. Add a Kotlin/JNI test to Task 4 and a notification step to Task 9's journey.
+4. Date range: today ± 100 years (as recommended).
+
 
 1. **Which model does a new conversation start with?**
    - **Recommended:** the shown conversation's model and thinking level (Task 5 `createConversation`). It needs no new store, but after a switch a new chat follows whichever conversation was open.
