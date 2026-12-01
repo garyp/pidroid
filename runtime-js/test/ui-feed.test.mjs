@@ -20,6 +20,8 @@ await build({
 });
 const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
 
+import { estimateMessageTokens, estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+
 const KIB = 1024;
 
 function user(id, content) {
@@ -268,13 +270,53 @@ test("agent_stats_from_docs_and_usage", () => {
   });
 });
 
-test("agent_stats_after_compaction_unknown", () => {
+const U = (total) => ({ input: total, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: total, cost: {} });
+const BIG = "x".repeat(35000);
+const tok = (m) => estimateMessageTokens(m);
+
+test("agent_context_counts_messages_after_the_last_reply", () => {
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: U(1234) })];
+  const base = shapeAgent({ docs, entries }, describe).contextTokens;
+  assert.equal(base, 1234);
+  const big = toolResult("e3", [{ type: "text", text: BIG }]);
+  const more = shapeAgent({ docs, entries: [...entries, big] }, describe).contextTokens;
+  assert.equal(more, 1234 + tok(big.model[0]));
+  assert.ok(more > base + 9000);
+});
+
+test("agent_context_skips_a_newest_reply_without_usage", () => {
+  const a2 = assistant("e4", [], { usage: U(0), stopReason: "aborted" });
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: U(500) }), user("e3", "again"), a2];
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, 500 + tok(entries[2].model[0]) + tok(a2.model[0]));
+});
+
+test("agent_context_after_compaction_counts_only_the_post_head_reply", () => {
+  const summary = { id: "e5", conversationId: "c", kind: "pi.compaction", head: "e3", model: [{ role: "user", content: "summary", timestamp: 1 }] };
   const entries = [
-    user("e1", "hi"),
-    assistant("e2", [{ type: "text", text: "yo" }], { usage: { totalTokens: 1234 } }),
-    { id: "e3", conversationId: "c", kind: "pi.compaction", head: "e2" },
+    user("e1", "old"),
+    assistant("e2", [{ type: "text", text: "old" }], { usage: U(9000) }),
+    user("e3", "kept"),
+    assistant("e4", [{ type: "text", text: "kept" }], { usage: U(8000) }),
+    summary,
   ];
-  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, undefined);
+  // No reply after the head yet: estimates of the summary and the kept entries only.
+  const kept = tok(summary.model[0]) + tok(entries[2].model[0]) + tok(entries[3].model[0]);
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, kept);
+  const after = [...entries, user("e6", "next"), assistant("e7", [{ type: "text", text: "ok" }], { usage: U(300) }), user("e8", "more")];
+  assert.equal(shapeAgent({ docs, entries: after }, describe).contextTokens, 300 + tok(after[7].model[0]));
+});
+
+test("agent_context_matches_durable_estimate_context", () => {
+  const entries = [
+    user("e1", "q"),
+    assistant("e2", [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "a" } }], { usage: U(700), stopReason: "toolUse" }),
+    toolResult("e3", [{ type: "text", text: "file contents ".repeat(50) }], { toolCallId: "t1" }),
+    assistant("e4", [{ type: "text", text: "done" }], { usage: U(1500) }),
+    user("e5", "and then?"),
+  ];
+  const messages = entries.flatMap(e => e.model);
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, estimateContextTokens(messages).tokens);
+  assert.equal(estimateContextTokens(messages).tokens, 1500 + tok(messages[4]));
 });
 
 test("agent_stats_absent_without_model", () => {

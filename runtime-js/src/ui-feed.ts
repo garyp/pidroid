@@ -5,6 +5,8 @@
 // megabyte tool output is not stringified again on every push.
 import { refKey } from "./image-budget.ts";
 import type { Conversation, ConversationView, ConversationWatch, ConversationWindow, Cursor, EntryId, EntryRecord, LiveState } from "@earendil-works/pi-durable";
+import type { Message } from "@earendil-works/pi-ai";
+import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { hostCall } from "./host.ts";
 
@@ -252,8 +254,39 @@ export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
 }
 
 /**
- * `pi.agent`'s model (absent: undefined) and level (absent: "off"); `contextTokens`: pi-ai `Usage.totalTokens` of the
- * newest `pi.assistant` entry after the newest entry with a `head` marker (a compaction or reset; none after it: absent).
+ * Size of the request the conversation's next turn would send, as Pi Durable's `estimateContext(view, [])` computes it
+ * (`harness/compaction.js`, used for its compaction thresholds; not exported, so mirrored with pi-ai's
+ * `utils/estimate`): the context is the newest head marker (a compaction or reset) followed by the entries from the one
+ * it keeps (`head`) on; the newest assistant message after the marker with `calculateContextTokens` > 0 (an aborted or
+ * failed reply has none) gives its usage, plus `estimateMessageTokens` of every message after it; without one, the
+ * estimates of every message. Not mirrored: context edits and tool-result reordering (neither changes the sum), and
+ * entries outside the watch window.
+ */
+function contextTokens(entries: readonly EntryRecord[]): number {
+  let marker = -1;
+  for (let i = entries.length - 1; i >= 0 && marker < 0; i--) if (entries[i]!.head !== undefined) marker = i;
+  let first = 0;
+  if (marker >= 0) {
+    const kept = entries.findIndex(e => e.id === entries[marker]!.head);
+    if (kept >= 0) first = kept;
+  }
+  const messages: Message[] = [];
+  const add = (e: EntryRecord) => messages.push(...(e.model ?? []));
+  if (marker >= 0) add(entries[marker]!);
+  for (let i = first; i < entries.length; i++) if (i !== marker && entries[i]!.head === undefined) add(entries[i]!);
+  let measured: Message | undefined;
+  for (let i = entries.length - 1; i > marker && measured === undefined; i--) {
+    measured = entries[i]!.model?.findLast(m => m.role === "assistant" && calculateContextTokens(m.usage) > 0);
+  }
+  const from = measured === undefined ? 0 : messages.lastIndexOf(measured) + 1;
+  let tokens = measured?.role === "assistant" ? calculateContextTokens(measured.usage) : 0;
+  for (const m of messages.slice(from)) tokens += estimateMessageTokens(m);
+  return tokens;
+}
+
+/**
+ * `pi.agent`'s model (absent: undefined) and level (absent: "off"); `contextTokens`: the conversation's context size
+ * (`contextTokens()`).
  */
 export function shapeAgent(
   view: { docs: Readonly<Record<string, unknown>>; entries: readonly EntryRecord[] },
@@ -269,15 +302,7 @@ export function shapeAgent(
     modelName: info?.name ?? modelId,
     thinkingLevel: typeof agent?.thinkingLevel === "string" ? agent.thinkingLevel : "off",
   };
-  for (let i = view.entries.length - 1; i >= 0; i--) {
-    const e = view.entries[i]!;
-    if (e.head !== undefined) break;
-    const total = e.kind === ASSISTANT ? (e.model?.[0] as { usage?: { totalTokens?: unknown } } | undefined)?.usage?.totalTokens : undefined;
-    if (e.kind === ASSISTANT) {
-      if (typeof total === "number" && Number.isFinite(total)) out.contextTokens = total;
-      break;
-    }
-  }
+  out.contextTokens = contextTokens(view.entries);
   if (info && Number.isFinite(info.contextWindow)) out.contextWindow = info.contextWindow;
   return out;
 }

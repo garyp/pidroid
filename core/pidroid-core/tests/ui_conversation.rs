@@ -286,8 +286,11 @@ async fn push_carries_agent_stats() {
         .await
         .unwrap();
     let mut live = app.watch_live();
+    // Before the reply the count is an estimate of the messages alone (as Durable's); the reply's usage makes it 13.
     let first = until("stats", &mut live, |l: &UiLive| {
-        l.agent.as_ref().is_some_and(|a| a.context_tokens.is_some())
+        l.agent
+            .as_ref()
+            .is_some_and(|a| a.context_tokens == Some(13))
     })
     .await;
     let a = first.agent.clone().unwrap();
