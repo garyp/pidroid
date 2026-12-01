@@ -171,13 +171,39 @@ class _PidroidShellState extends State<PidroidShell> {
     );
   }
 
+  /// The files [_requesting] took out of the composer, with the conversation they belong to,
+  /// until the request fails ([_requestFailed]) or another conversation is shown.
+  ({String conversation, List<StagedAttachment> files})? _parked;
+
   /// Another conversation ([id]; `null`: a new one) is asked for: files staged for the one shown
-  /// are dropped at once, before any send can carry them, and nothing is imported until Rust
-  /// shows a conversation again (its push, or the one before when the open is refused).
+  /// are taken out of the composer at once, before any send can carry them, and nothing is
+  /// imported until Rust shows a conversation again (its push, or the one before when the
+  /// request fails: [_requestFailed]).
   void _requesting(String? id) {
     if (id != null && id == _shown) return;
+    if (_shown case final shown?) {
+      _parked = (conversation: shown, files: _composer.attachments.value);
+    }
     _composer.attachments.value = const [];
     _shown = null;
+  }
+
+  /// The request failed (`chat:<id>` refused, or no new conversation): Rust still shows the
+  /// conversation before, so its files go back into the composer and attaching works again,
+  /// unless another conversation was shown meanwhile.
+  void _requestFailed() {
+    final parked = _parked;
+    _parked = null;
+    if (parked == null || (_shown != null && _shown != parked.conversation)) {
+      return;
+    }
+    _shown = parked.conversation;
+    final kept = _composer.attachments.value;
+    _composer.attachments.value = [
+      ...parked.files,
+      for (final f in kept)
+        if (!parked.files.any((p) => p.vfsPath == f.vfsPath)) f,
+    ].take(maxAttachments).toList();
   }
 
   /// Another conversation is shown: files staged for the one before are dropped (Rust refuses
@@ -185,6 +211,7 @@ class _PidroidShellState extends State<PidroidShell> {
   void _showing(String id) {
     if (id.isEmpty || id == _shown) return;
     if (_shown != null) _composer.attachments.value = const [];
+    if (_parked?.conversation != id) _parked = null;
     _shown = id;
   }
 
@@ -216,7 +243,9 @@ class _PidroidShellState extends State<PidroidShell> {
       });
       // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
       _requesting(id);
-      _gateway.openConversation(id).catchError((Object _) {});
+      _gateway
+          .openConversation(id)
+          .then((_) {}, onError: (Object _) => _requestFailed());
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
       if (target.isEmpty) return;
@@ -315,6 +344,7 @@ class _PidroidShellState extends State<PidroidShell> {
               gateway: _gateway,
               onOpen: (_) => setState(() => _chatList = false),
               onRequest: _requesting,
+              onRequestFailed: _requestFailed,
             )
           : ConversationPage(
               gateway: _gateway,

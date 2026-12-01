@@ -287,4 +287,63 @@ void main() {
       1,
     );
   });
+  // Plan 2a final fix wave (Task 0 ruling): a requested switch that fails leaves Rust on the
+  // conversation shown, so its staged files come back and attaching works again.
+  testWidgets('staged_restored_when_open_fails', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['openConversation'] = const UiError(
+        code: 'invalid',
+        message: 'no such conversation',
+      );
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    show(gateway, '7');
+    await pickFiles(tester);
+    expect(find.byType(InputChip), findsOneWidget);
+    host.routeController.add('chat:8');
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(8)'));
+    expect(find.byType(InputChip), findsOneWidget);
+    // Still conversation 7's: a second file is imported for it.
+    await pickFiles(tester);
+    expect(
+      gateway.calls.where((c) => c.startsWith('importAttachment')).toList(),
+      [
+        'importAttachment(attachments, 7, a.txt, /stage/att1)',
+        'importAttachment(attachments, 7, a.txt, /stage/att1)',
+      ],
+    );
+  });
+
+  testWidgets('staged_restored_when_new_conversation_fails', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['newConversation'] = const UiError(
+        code: 'failed',
+        message: 'no new conversation',
+      );
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    gateway.pushStatus(const UiStatus(status: 'running', service: true));
+    show(gateway, '7');
+    host.routeController.add('chat:7');
+    await tester.pumpAndSettle();
+    await pickFiles(tester);
+    expect(find.byType(InputChip), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New conversation'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('newConversation'));
+    expect(find.text('no new conversation'), findsOneWidget);
+    // Back on conversation 7 (still the one Rust shows): its file is staged again.
+    host.routeController.add('chat:7');
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsOneWidget);
+  });
 }
