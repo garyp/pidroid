@@ -1,6 +1,6 @@
 > Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
-> PiDroid can install the extensions you write, with the user's approval. Draft the extension as files under `/workspace/ext-drafts/<name>` (a `package.json` and its TypeScript files), then call the `propose_extension` tool with its name. PiDroid takes a snapshot of the draft and shows the user an install card in the Inbox: the description, the capabilities it declares, and its files or changes. Nothing is installed until the user approves; then PiDroid installs the snapshot, not the draft as it is by then, and loads it without a restart. Say plainly that the user has to approve it. Running the extension's tests in a sandbox comes later (its card says "not run" for now); `pidroid.test` is still required. The model may make several tool calls in one answer and they run in parallel, so do not rely on the order of your own calls.
+> PiDroid can install the extensions you write, with the user's approval. Draft the extension as files under `/workspace/ext-drafts/<name>` (a `package.json` and its TypeScript files), then call the `propose_extension` tool with its name. PiDroid takes a snapshot of the draft and shows the user an install card in the Inbox: the description, the capabilities it declares, and its files or changes. Nothing is installed until the user approves; then PiDroid installs the snapshot, not the draft as it is by then, and loads it without a restart. Say plainly that the user has to approve it. Before the card is made, PiDroid runs the extension's tests (`pidroid.test`, required) in a sandbox with no files, network or device; if a test fails, there is no card and the tool result lists the failures: fix the draft and propose again. The card shows the passed run (see [Testing](#testing)). The model may make several tool calls in one answer and they run in parallel, so do not rely on the order of your own calls.
 
 # Extensions
 
@@ -45,6 +45,7 @@ See [Examples Reference](#examples-reference) for working implementations.
   - [Calling Other Tools](#calling-other-tools)
 - [Custom UI](#custom-ui)
 - [Error Handling](#error-handling)
+- [Testing](#testing)
 - [Examples Reference](#examples-reference)
 
 ## Quick Start
@@ -92,7 +93,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `pidroid.extensions` | 1–8 relative entry paths (`.ts` or `.js`), each exporting one `defineExtension` |
 | `pidroid.capabilities` | What each tool's calls use, with concrete parameters (see [Declaring capabilities](#declaring-capabilities)) |
 | `pidroid.toolViews` | How the app shows each tool's calls (see [Custom UI](#custom-ui)) |
-| `pidroid.test` | Required: the relative path of the test entry, run when the bundled harness changes |
+| `pidroid.test` | Required: the relative path of the test entry, run in a sandbox before the install card, after PiDroid updates and before an older version is turned on (see [Testing](#testing)) |
 
 `description`, `type`, `exports` and `dependencies` are allowed and ignored. Any other key under `"pidroid"` is refused. Pi's own `"pi"` key is not used: it names pi-coding-agent extensions, a different API, and a `pi.extensions` key is refused.
 
@@ -387,6 +388,75 @@ Approval cards are drawn by the app from the core's data, with a frame no extens
 - A throwing commit callback rolls that commit back.
 - Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (ask with `request_grant`), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
 - An engine that runs out of memory or time is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
+
+## Testing
+
+An extension's tests are its `pidroid.test` file. PiDroid runs them in a sandbox before it makes the install card: a separate JavaScript engine with the same Pi Durable the extension runs on, and no files, network or device. A passing run is shown on the card (`passed: 2 tests in 1.4 s`); a failing one makes no card, and `propose_extension` returns `The tests failed (<f> of <n>), so nothing was proposed:` with one `- <test name>: <error>` line per failure (the first 10). A file that does not load, registers no tests or exceeds a limit gives `The tests could not run, so nothing was proposed: <reason>`.
+
+Test the extension the way Pi Durable's own examples do: open a real `Harness` over `MemoryStorage` with your extension in its registry, and let pi-ai's faux provider play the model. The reference is `/resources/examples/extensions/ask-before-sharing/test.ts`; its core:
+
+```typescript
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { share } from "pidroid:device";
+import { beforeEach, describe, expect, it, type Mock } from "vitest";
+import { AskBeforeSharing } from "./index.ts";
+
+const context = BACKGROUND_CONTEXT;
+const shareMock = share as unknown as Mock;
+
+describe("share_file", () => {
+  beforeEach(() => {
+    shareMock.mockReset();
+  });
+
+  it("shares the path the model names", async () => {
+    const faux = fauxProvider();
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("share_file", { path: "/files/report.pdf" })], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("Done.")]),
+    ]);
+    const registry = createRegistry();
+    registry.install(AskBeforeSharing);
+    const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+    try {
+      const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+      const settled = await (await root.submit({ type: "input", content: "Share my report." }, context)).wait(context);
+      expect(settled.status).toBe("done");
+      expect(shareMock).toHaveBeenCalledTimes(1);
+      expect(shareMock.mock.calls[0][0]).toEqual({ path: "/files/report.pdf" });
+    } finally {
+      await harness.close(context);
+    }
+  });
+});
+```
+
+What a test can import:
+
+| Package | Exports |
+|---|---|
+| `vitest` | `describe(name, fn)`, `it(name, fn, timeoutMs?)`, `test` (the same as `it`), `beforeEach(fn)`, `afterEach(fn)`, `expect`, `vi` (`vi.fn(impl?)`, with `.mock.calls`, `mockImplementation`, `mockResolvedValue`, `mockRejectedValue`, `mockReset`) |
+| `@earendil-works/pi-ai/models` | pi-ai's own exports: `createModels` and the rest |
+| `@earendil-works/pi-ai/providers/faux` | pi-ai's faux provider: `fauxProvider`, `fauxAssistantMessage`, `fauxText`, `fauxToolCall`, ... (pi-ai README, "Faux Provider for Tests") |
+| The [Available Imports](#available-imports) | As for the extension; `pidroid:*` are mocks (below) |
+| The extension's own files | Relative imports, sharing one instance with the test |
+
+`expect(x)` has the matchers `toBe`, `toEqual`, `toMatchObject`, `toBeTruthy`, `toBeFalsy`, `toBeDefined`, `toBeUndefined`, `toContain`, `toHaveLength`, `toThrow(substring?)`, `toHaveBeenCalled`, `toHaveBeenCalledTimes(n)` and `toHaveBeenCalledWith(...args)`, and the modifiers `.not`, `.resolves` and `.rejects`. Full test names join `describe` and `it` names with ` > `.
+
+The sandbox has no files, network or device:
+
+- `pidroid:*` are mocks: each function is a `vi.fn` resolving `{ shown: "sheet" }` (`share`, `notify`, `open`) or `{ updated: 0 }` (`update`). The extension's code and its test share one instance, so a test can check what the extension asked for.
+- There is no environment: a tool that uses `api.env` gets none unless the test passes its own to the Harness (`Harness.open(storage, { models, registry, env: () => myStubEnv }, context)`, `HarnessOptions.env`).
+- `fetch` rejects, and there is no Node API.
+
+Limits: each test may run 5,000 ms (pass `timeoutMs` to `it` to change it), and a whole run, with loading, 30 s. A run that exceeds the time or memory limit fails.
+
+The tests run again after PiDroid updates its bundled packages (an extension stays unloaded until its tests pass again) and before an older version is turned on. A failure then turns the extension off, with a notice that names the failing test.
 
 ## Examples Reference
 

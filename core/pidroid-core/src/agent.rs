@@ -1840,7 +1840,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "ext_propose".into(),
-        crate::ext::proposal::host_fn(vfs.clone(), settings.extensions.clone()),
+        crate::ext::proposal::host_fn(
+            vfs.clone(),
+            settings.extensions.clone(),
+            settings.tests.clone(),
+        ),
     );
     host.insert(
         "surface_update".into(),

@@ -344,7 +344,7 @@ class UiExtensionProposal {
   /// How many diff lines were left out.
   final PlatformInt64 diffTruncated;
 
-  /// Its tests' outcome: `not run` for now.
+  /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
   final String tests;
 
   const UiExtensionProposal({

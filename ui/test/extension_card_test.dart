@@ -126,7 +126,10 @@ void main() {
     );
     expect(inCard(find.text('Files: 3')), findsOneWidget);
     expect(inCard(find.text('Source changes')), findsOneWidget);
-    expect(inCard(find.text('Tests: not run')), findsOneWidget);
+    expect(
+      inCard(find.text('Tests: passed: 2 tests in 1.4 s')),
+      findsOneWidget,
+    );
     expect(inCard(find.text('Digest: 0123456789ab')), findsOneWidget);
     final diff = tester.widget<Text>(
       inCard(find.byKey(const ValueKey('extension-diff'))),

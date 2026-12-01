@@ -22,3 +22,17 @@ test("extensions_doc_matches_the_loader", () => {
   assert.ok(doc.includes("pidroidContext"));
   assert.ok(!/provisional/i.test(doc));
 });
+
+// Plan 2b Task 6: the "Testing" section names what tests can import (preflight Q13: each spec of the import map's
+// `test` section and every `vitest` export, not every pi-ai name) and the limits; nothing says tests do not run yet.
+test("extensions_doc_describes_tests", () => {
+  const testing = section("Testing");
+  for (const spec of Object.keys(map.test)) assert.ok(testing.includes(`\`${spec}\``), `${spec} is not in Testing`);
+  assert.ok(map.test.vitest.length >= 7);
+  for (const name of map.test.vitest) assert.ok(testing.includes(`\`${name}`), `vitest ${name} is not in Testing`);
+  assert.ok(testing.includes("5,000 ms"), "the per-test limit");
+  assert.ok(testing.includes("30 s"), "the per-run limit");
+  // The 2a card value, quoted; the refusal text "The tests could not run, ..." is fine.
+  assert.ok(!doc.includes('"not run"'));
+  assert.ok(!doc.includes("comes later"));
+});

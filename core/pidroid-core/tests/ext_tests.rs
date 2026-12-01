@@ -385,7 +385,7 @@ fn install(dir: &Path, snaps: &[Snapshot]) {
     let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
     let store = ExtensionStore::new(data, policy).unwrap();
     for snap in snaps {
-        let id = store.stage(snap, "{}").unwrap();
+        let id = store.stage(snap, "{}", pidroid_core::ext::api_stamp()).unwrap();
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();
     }

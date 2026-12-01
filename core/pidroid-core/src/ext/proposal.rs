@@ -6,10 +6,12 @@
 //! The card is built here, in Rust, from the staged snapshot and the active version: every
 //! string on it that the extension supplied (its description, file names, diff, capability
 //! values) has card-unsafe characters replaced, and the UI shows it as untrusted plain text.
+//!
+//! The draft's tests run in the sandbox first (plan 2b Task 6; owner decision): a failing suite
+//! makes no card, and the agent gets the failures as its tool error. So a card always shows a
+//! passed result.
 
 use std::collections::BTreeMap;
-use std::path::Path;
-
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,7 @@ use serde_json::{json, Value};
 use super::manifest::is_name;
 use super::snapshot::{read_draft, Snapshot};
 use super::store::{hex, ExtError, ExtensionStore};
+use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, fill_card_template, FsOp};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
@@ -33,7 +36,10 @@ pub const MAX_DIFF_BYTES: usize = 256 * 1024;
 const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
-/// The card's `tests` until plan 2b runs them.
+/// Most failures a refused proposal lists (plan 2b "Caps and values").
+pub const MAX_LISTED_FAILURES: usize = 10;
+/// Longest failure error listed, in characters.
+pub const MAX_FAILURE_CHARS: usize = 300;
 /// The first line of a card's `diff` when the active version's files cannot be read, so every
 /// file shows as new (`<previous>` is replaced by that version).
 pub const PREVIOUS_UNREADABLE: &str =
@@ -41,7 +47,6 @@ pub const PREVIOUS_UNREADABLE: &str =
 /// The same, when they were read and no longer match what was installed.
 pub const PREVIOUS_CHANGED: &str =
     "(The files of <previous> no longer match what was installed, so every file shows as new.)";
-pub const TESTS_NOT_RUN: &str = "not run";
 
 /// How a capability declaration changed from the active version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,22 +95,28 @@ pub struct ProposalCard {
     /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
     /// (`… N more lines` ends the diff then).
     pub diff_truncated: u64,
-    /// `"not run"` (plan 2b fills it).
+    /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]).
     pub tests: String,
 }
 
-/// Snapshots the draft at `draft` (a disk directory the caller resolved and authorized), builds
-/// its card against the active version of its name, and stages both. Returns the proposal's
-/// id and card. The error is for the agent: the snapshot's, the manifest's or the store's.
-pub fn propose(store: &ExtensionStore, draft: &Path) -> Result<(String, ProposalCard), String> {
-    let snap = read_draft(draft)?;
-    let card = card(store, &snap)?;
+/// Builds the card of `snap`, whose tests passed with `report`, against the active version of
+/// its name, and stages both with the current [`api_stamp`](super::api_stamp). Returns the
+/// proposal's id and card. The error is for the agent: the manifest's or the store's.
+pub fn propose(
+    store: &ExtensionStore,
+    snap: &Snapshot,
+    report: &TestReport,
+) -> Result<(String, ProposalCard), String> {
+    let mut card = card(store, snap)?;
+    card.tests = report.card_text();
     let json = serde_json::to_string(&card).map_err(|e| e.to_string())?;
-    let id = store.stage(&snap, &json).map_err(|e| e.to_string())?;
+    let id = store
+        .stage(snap, &json, super::api_stamp())
+        .map_err(|e| e.to_string())?;
     Ok((id, card))
 }
 
-/// The card of `snap` against the active version of its name in `store`.
+/// The card of `snap` against the active version of its name in `store`, its `tests` empty.
 pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, String> {
     let m = snap.manifest()?;
     let previous = store
@@ -157,7 +168,7 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
             .collect(),
         diff,
         diff_truncated,
-        tests: TESTS_NOT_RUN.into(),
+        tests: String::new(),
     })
 }
 
@@ -300,18 +311,58 @@ struct ProposeArgs {
 /// [`PROPOSER`] may call it. The draft is resolved with the VFS's own [`Vfs::resolve`], which
 /// authorizes `fs:/workspace:read` for tool call `call` (its lease counts), so a revoked read
 /// blocks proposals too. It stages a proposal and never installs: only the user's answer does.
-pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>) -> HostFn {
+///
+/// In order: the draft is snapshotted and its manifest checked, its tests run in the sandbox
+/// (`tests`, holding no lock meanwhile), and only a passing suite is staged with its card.
+pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtTests>) -> HostFn {
     json_host_fn(move |json: String| {
-        let (vfs, store) = (vfs.clone(), store.clone());
+        let (vfs, store, tests) = (vfs.clone(), store.clone(), tests.clone());
         async move {
-            tokio::task::spawn_blocking(move || ext_propose(&vfs, &store, &json))
-                .await
-                .map_err(|e| format!("invalid: ext_propose panicked: {e}"))?
+            let snap = blocking(move || read(&vfs, &json)).await?;
+            let report = tests.run(&snap).await.map_err(|e| match e {
+                TestError::Failed(r) => {
+                    format!("The tests could not run, so nothing was proposed: {r}")
+                }
+                TestError::Unavailable(r) => {
+                    format!("The tests could not run right now ({r}); propose again.")
+                }
+            })?;
+            if !report.ok() {
+                return Err(failures(&report));
+            }
+            let (id, card) = blocking(move || propose(&store, &snap, &report)).await?;
+            Ok(json!({"proposalId": id, "version": card.version, "digest": card.digest12})
+                .to_string())
         }
     })
 }
 
-fn ext_propose(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<String, String> {
+/// Runs `f` on a blocking thread.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("invalid: ext_propose panicked: {e}"))?
+}
+
+/// The agent's error for a run whose cases failed: the counts, then the first
+/// [`MAX_LISTED_FAILURES`] failures, one per line.
+fn failures(report: &TestReport) -> String {
+    let n = report.passed_count + report.failed_count;
+    let mut out = format!(
+        "The tests failed ({} of {n}), so nothing was proposed:",
+        report.failed_count
+    );
+    for (name, error) in report.failed.iter().take(MAX_LISTED_FAILURES) {
+        let error: String = error.chars().take(MAX_FAILURE_CHARS).collect();
+        out.push_str(&format!("\n- {name}: {error}"));
+    }
+    out
+}
+
+/// Checks the arguments, resolves and snapshots the draft, and checks its manifest.
+fn read(vfs: &Vfs, json: &str) -> Result<Snapshot, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)
@@ -333,14 +384,38 @@ fn ext_propose(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<String, 
         Ok(m) if m.is_dir() => {}
         _ => return Err(format!("{path}: no such directory")),
     }
-    let (id, card) = propose(store, disk)?;
-    Ok(json!({"proposalId": id, "version": card.version, "digest": card.digest12}).to_string())
+    let snap = read_draft(disk)?;
+    snap.manifest()?;
+    Ok(snap)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The counts are the report's, not its lists' lengths (capped at 50); at most ten
+    /// failures are listed, each error cut.
+    #[test]
+    fn failures_use_the_counts() {
+        let report = TestReport {
+            passed: vec!["p".into()],
+            failed: (0..50)
+                .map(|i| (format!("case {i}"), "e".repeat(400)))
+                .collect(),
+            passed_count: 3,
+            failed_count: 70,
+            ms: 10,
+        };
+        let text = failures(&report);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "The tests failed (70 of 73), so nothing was proposed:"
+        );
+        assert_eq!(lines.len(), 1 + MAX_LISTED_FAILURES);
+        assert_eq!(lines[1], format!("- case 0: {}", "e".repeat(300)));
+    }
 
     #[test]
     fn describes_templates_like_the_card() {

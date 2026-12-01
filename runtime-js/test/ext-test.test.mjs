@@ -80,6 +80,20 @@ test("report_texts_are_cut", async () => {
   assert.deepEqual(failed, [{ name: "f".repeat(300), error: "e".repeat(300) }]);
 });
 
+// Carry-over from Task 5: a cut inside a surrogate pair would leave a lone surrogate, whose JSON escape Rust's serde
+// refuses (a spurious "failed to load"). The cut keeps whole code points.
+test("report_texts_are_cut_on_code_points", async () => {
+  const { it, runTests } = await fresh();
+  const name = "n".repeat(299) + "😀" + "tail";
+  it(name, () => {
+    throw new Error(name);
+  });
+  const { failed } = await runTests();
+  assert.deepEqual(failed, [{ name: "n".repeat(299), error: "n".repeat(299) }]);
+  assert.ok(JSON.stringify(failed).isWellFormed());
+  assert.doesNotMatch(JSON.stringify(failed), /\\ud/);
+});
+
 test("timeout_fails_the_case", async () => {
   const { it, runTests } = await fresh();
   it("slow", () => new Promise(() => {}), 50);

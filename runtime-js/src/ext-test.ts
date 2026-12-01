@@ -19,6 +19,13 @@ const CASE_TIMEOUT_MS = 5_000;
 /** Most characters of a name or error in the report (Rust shows at most 300 and refuses a report over 1 MiB). */
 const TEXT_CHARS = 300;
 
+/** `s` cut to `TEXT_CHARS` UTF-16 units, never inside a surrogate pair (a lone surrogate's JSON escape is refused by
+ * Rust's serde, which would turn the report into a spurious load failure). */
+function cut(s: string): string {
+  const t = s.slice(0, TEXT_CHARS);
+  return /[\uD800-\uDBFF]$/.test(t) && s.length > TEXT_CHARS ? t.slice(0, -1) : t;
+}
+
 type Fn = () => unknown;
 type Suite = { names: string[]; parent?: Suite; before: Fn[]; after: Fn[] };
 type Case = { name: string; suite: Suite; fn: Fn; timeoutMs: number };
@@ -143,9 +150,9 @@ export async function runTests(): Promise<{ passed: string[]; failed: { name: st
     } catch (e) {
       error ??= { e };
     }
-    const name = c.name.slice(0, TEXT_CHARS);
+    const name = cut(c.name);
     if (error === undefined) passed.push(name);
-    else failed.push({ name, error: errorText(error.e).slice(0, TEXT_CHARS) });
+    else failed.push({ name, error: cut(errorText(error.e)) });
   }
   return { passed, failed };
 }

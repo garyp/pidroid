@@ -69,6 +69,9 @@ pub struct ExtensionVersion {
     pub installed_ms: u64,
     pub active: bool,
     pub load_error: Option<String>,
+    /// The API stamp ([`api_stamp`](super::api_stamp)) its tests last passed under; `None`:
+    /// they never passed.
+    pub tests_stamp: Option<String>,
 }
 
 pub struct ExtensionStore {
@@ -82,7 +85,8 @@ pub struct ExtensionStore {
     proposal_reads: std::sync::atomic::AtomicU32,
 }
 
-const COLUMNS: &str = "name, version, digest, manifest_json, installed_ms, active, load_error";
+const COLUMNS: &str =
+    "name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp";
 
 impl ExtensionStore {
     /// The store of `dir`, whose `policy.db` is `policy`. Removes what no row names: staging
@@ -164,10 +168,16 @@ impl ExtensionStore {
     }
 
     /// Stages `snap` as a proposal with the card `card_json` (opaque JSON, Task 8's
-    /// `ProposalCard`; P9) and returns its id. It replaces the name's pending proposal. Refused
+    /// `ProposalCard`; P9) and returns its id. `tests_stamp` is the API stamp its tests passed
+    /// under; the installed version keeps it. It replaces the name's pending proposal. Refused
     /// when the manifest is invalid, the version is installed, or [`MAX_PENDING`] other names
     /// are pending.
-    pub fn stage(&self, snap: &Snapshot, card_json: &str) -> Result<String, ExtError> {
+    pub fn stage(
+        &self,
+        snap: &Snapshot,
+        card_json: &str,
+        tests_stamp: &str,
+    ) -> Result<String, ExtError> {
         let m = snap.manifest().map_err(ExtError::Invalid)?;
         if card_json.len() > MAX_CARD_BYTES {
             return Err(ExtError::Invalid(format!(
@@ -217,9 +227,9 @@ impl ExtensionStore {
         let stored = self.policy.with_tx(|tx| {
             tx.execute("DELETE FROM ext_proposals WHERE name = ?1", [&m.name])?;
             tx.execute(
-                "INSERT INTO ext_proposals(id, name, version, digest, card_json, created_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, m.name, m.version, digest, card_json, now_ms()],
+                "INSERT INTO ext_proposals(id, name, version, digest, card_json, created_ms, \
+                 tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![id, m.name, m.version, digest, card_json, now_ms(), tests_stamp],
             )?;
             Ok(())
         });
@@ -262,7 +272,7 @@ impl ExtensionStore {
     /// is added and the proposal removed in one transaction.
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
         let _w = self.lock();
-        let (name, version, digest) = self.proposal(proposal)?;
+        let (name, version, digest, tests_stamp) = self.proposal(proposal)?;
         let staged = self.staging(proposal);
         let snap = read_installed(&staged).map_err(|e| ExtError::Io(e.to_string()))?;
         if hex(&snap.digest()) != digest {
@@ -302,10 +312,10 @@ impl ExtensionStore {
         let manifest_json = String::from_utf8_lossy(&snap.files[PACKAGE_JSON]).into_owned();
         let stored = self.policy.with_tx(|tx| {
             tx.execute(
-                "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, \
-                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions))",
-                params![name, version, digest, manifest_json, now_ms()],
+                "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq, \
+                 tests_stamp) VALUES (?1, ?2, ?3, ?4, ?5, \
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions), ?6)",
+                params![name, version, digest, manifest_json, now_ms(), tests_stamp],
             )?;
             tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
             Ok(())
@@ -391,6 +401,20 @@ impl ExtensionStore {
         Ok(())
     }
 
+    /// Records that the version's tests passed under API stamp `stamp`.
+    pub fn set_tests_stamp(&self, name: &str, version: &str, stamp: &str) -> Result<(), ExtError> {
+        let n = self.policy.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE extensions SET tests_stamp = ?3 WHERE name = ?1 AND version = ?2",
+                params![name, version, stamp],
+            )?)
+        })?;
+        if n == 0 {
+            return Err(ExtError::NotFound(format!("version {version} of {name}")));
+        }
+        Ok(())
+    }
+
     /// Reads `v`'s installed files; they must hash to its pin and their `package.json` must be
     /// the row's manifest (the one the loader uses), else [`ExtError::PinMismatch`] (also when
     /// they are missing or break the snapshot rules). [`ExtError::Io`] when they could not be
@@ -425,7 +449,7 @@ impl ExtensionStore {
     /// Drops proposal `proposal` and its staged files.
     pub fn reject(&self, proposal: &str) -> Result<(), ExtError> {
         let _w = self.lock();
-        let (name, version, _) = self.proposal(proposal)?;
+        let (name, version, _, _) = self.proposal(proposal)?;
         self.policy.with_tx(|tx| {
             tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
             Ok(())
@@ -436,14 +460,16 @@ impl ExtensionStore {
         Ok(())
     }
 
-    fn proposal(&self, id: &str) -> Result<(String, String, String), ExtError> {
+    /// Proposal `id`'s name, version, digest and tests stamp.
+    fn proposal(&self, id: &str) -> Result<(String, String, String, String), ExtError> {
         self.policy
             .with_tx(|tx| {
                 Ok(tx
                     .query_row(
-                        "SELECT name, version, digest FROM ext_proposals WHERE id = ?1",
+                        "SELECT name, version, digest, tests_stamp FROM ext_proposals \
+                         WHERE id = ?1",
                         [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?)
             })?
@@ -529,7 +555,16 @@ impl ExtensionStore {
     }
 }
 
-type Row = (String, String, String, String, i64, bool, Option<String>);
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    i64,
+    bool,
+    Option<String>,
+    Option<String>,
+);
 
 fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok((
@@ -540,11 +575,12 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         r.get(4)?,
         r.get(5)?,
         r.get(6)?,
+        r.get(7)?,
     ))
 }
 
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
-    let (name, version, digest, manifest_json, installed_ms, active, load_error) = row;
+    let (name, version, digest, manifest_json, installed_ms, active, load_error, tests_stamp) = row;
     let manifest = check_row(&name, &version, &digest, &manifest_json)
         .map_err(|e| PolicyError::Corrupt(format!("extension {name:?} {version:?}: {e}")))?;
     Ok(ExtensionVersion {
@@ -555,6 +591,7 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
         installed_ms: u64::try_from(installed_ms).unwrap_or(0),
         active,
         load_error,
+        tests_stamp,
     })
 }
 

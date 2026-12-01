@@ -301,7 +301,7 @@ pub struct UiExtensionProposal {
     pub diff: String,
     /// How many diff lines were left out.
     pub diff_truncated: i64,
-    /// Its tests' outcome: `not run` for now.
+    /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
     pub tests: String,
 }
 

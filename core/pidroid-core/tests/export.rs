@@ -1256,7 +1256,7 @@ fn restore_keeps_pins_and_checks_them() {
         let dir = Arc::new(DataDir::open(root.clone()).unwrap());
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
-        let id = store.stage(&greeter, "{}").unwrap();
+        let id = store.stage(&greeter, "{}", pidroid_core::ext::api_stamp()).unwrap();
         store.install(&id).unwrap();
         store.set_active("greeter", Some("1.0.0")).unwrap();
         let mut other = greeter.clone();
@@ -1267,7 +1267,7 @@ fn restore_keeps_pins_and_checks_them() {
                 .replace("\"greeter\"", "\"other\"")
                 .into_bytes(),
         );
-        store.stage(&other, "{}").unwrap()
+        store.stage(&other, "{}", pidroid_core::ext::api_stamp()).unwrap()
     };
     let out = tmp.path().join("out.age");
     export::export_dir(&root, &out, PASS).unwrap();
@@ -1326,7 +1326,7 @@ fn restore_refuses_bad_extension_rows() {
         let dir = Arc::new(DataDir::open(root.clone()).unwrap());
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
-        let id = store.stage(&greeter, "{}").unwrap();
+        let id = store.stage(&greeter, "{}", pidroid_core::ext::api_stamp()).unwrap();
         store.install(&id).unwrap();
     }
     let out = tmp.path().join("out.age");
@@ -1361,4 +1361,54 @@ fn restore_refuses_bad_extension_rows() {
     }
     // The unedited archive restores.
     restore(&root, &out).unwrap();
+}
+
+/// Plan 2b Task 6: a restore keeps each version's tests stamp; an archive whose `policy.db` is
+/// the previous version (4) is refused and changes nothing.
+#[test]
+fn restore_keeps_stamps() {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store.stage(&greeter, "{}", "stamp-1").unwrap();
+        store.install(&id).unwrap();
+    }
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let before = snapshot(&root);
+    let v4 = tmp.path().join("v4.age");
+    rebuild(
+        &out,
+        &v4,
+        |p, d| {
+            Some(if p == "policy/policy.db" {
+                edit_db(d, "PRAGMA user_version = 4;")
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "version 4",
+        &root,
+        &before,
+        restore(&root, &v4),
+        |e| matches!(e, ExportError::Corrupt(m) if m.contains("version 4")),
+    );
+    restore(&root, &out).unwrap();
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    let versions = store.versions().unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].tests_stamp.as_deref(), Some("stamp-1"));
 }

@@ -164,5 +164,5 @@ UiExtensionProposal updateProposal({
           '+const GREETING = "Hi";\n'
           ' export const E = defineExtension({ name: "greeter" });',
   diffTruncated: 0,
-  tests: 'not run',
+  tests: 'passed: 2 tests in 1.4 s',
 );

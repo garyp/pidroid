@@ -74,7 +74,7 @@ fn schema_reopens() {
     let v: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(v, 4);
+    assert_eq!(v, 5);
     let mode: String = c
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .unwrap();
@@ -94,7 +94,7 @@ fn schema_reopens() {
 /// an error that says to delete the data directory. Nothing is changed.
 #[test]
 fn other_schema_versions_refused() {
-    for version in [1, 2, 3, 5, 99, -1] {
+    for version in [1, 2, 3, 4, 6, 99, -1] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.db");
         let c = rusqlite::Connection::open(&path).unwrap();
@@ -116,21 +116,20 @@ fn other_schema_versions_refused() {
     }
 }
 
-/// Plan 2a P4: v4 (the extension tables, the per-conversation attachment layout and the notice
-/// `request` detail) refuses a v3 database, with no migration.
+/// Plan 2b Task 6: v5 (the extensions' tests stamps) refuses a v4 database, with no migration.
 #[test]
-fn version_3_refused() {
+fn version_4_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("policy.db");
     let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("CREATE TABLE audit (id INTEGER PRIMARY KEY); PRAGMA user_version = 3")
+    c.execute_batch("CREATE TABLE audit (id INTEGER PRIMARY KEY); PRAGMA user_version = 4")
         .unwrap();
     drop(c);
     let err = PolicyStore::open(&path)
         .err()
-        .expect("a v3 database opened");
+        .expect("a v4 database opened");
     let msg = err.to_string();
-    assert!(msg.contains("version 3"), "{msg}");
+    assert!(msg.contains("version 4"), "{msg}");
     assert!(msg.contains("delete the data directory"), "{msg}");
 }
 

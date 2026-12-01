@@ -13,7 +13,9 @@ use super::PolicyError;
 /// approval or notice would no longer read. 4 (plan 2a, P4): the extension tables, and every
 /// other stored-format change of plan 2a with them: attachments per conversation
 /// (`inbox/attachments/<conversation id>/…`) and the `request` detail of capability notices.
-pub(crate) const VERSION: i64 = 4;
+/// 5 (plan 2b Task 6): the API stamp each proposal's tests passed under, kept by the version
+/// it installs (`tests_stamp`).
+pub(crate) const VERSION: i64 = 5;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -92,7 +94,8 @@ const SCHEMA: &str = r#"
 
     -- Installed extension versions (plan 2a Task 6). `digest` is the pin: the snapshot's
     -- SHA-256, hex. `manifest_json` is the version's package.json. `seq` is the install order.
-    -- A version is immutable; at most one version of a name is active.
+    -- A version is immutable; at most one version of a name is active. `tests_stamp` is the
+    -- API stamp (`ext::api_stamp()`) its tests last passed under; NULL: they never passed.
     CREATE TABLE extensions (
         name TEXT NOT NULL,
         version TEXT NOT NULL,
@@ -102,17 +105,20 @@ const SCHEMA: &str = r#"
         seq INTEGER NOT NULL,
         active INTEGER NOT NULL DEFAULT 0,
         load_error TEXT,
+        tests_stamp TEXT,
         PRIMARY KEY (name, version)
     );
     CREATE UNIQUE INDEX extensions_active ON extensions(name) WHERE active = 1;
 
-    -- Pending proposals, one per name; their files are in <data>/ext-staging/<id>.
+    -- Pending proposals, one per name; their files are in <data>/ext-staging/<id>. Its tests
+    -- passed before it was staged, under `tests_stamp`.
     CREATE TABLE ext_proposals (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL UNIQUE,
         version TEXT NOT NULL,
         digest TEXT NOT NULL,
         card_json TEXT NOT NULL,
+        tests_stamp TEXT NOT NULL,
         created_ms INTEGER NOT NULL
     );
 "#;

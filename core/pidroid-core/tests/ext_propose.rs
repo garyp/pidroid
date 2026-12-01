@@ -1,6 +1,9 @@
 //! Plan 2a Task 8: the agent proposes an extension from its draft (`propose_extension`), Rust
 //! stages a snapshot of the draft with a card the user reviews in the Inbox, and only the
 //! user's answer installs it, hot, keeping the previous version when the new one fails.
+//!
+//! Plan 2b Task 6: the draft's tests run in the sandbox first; a failing suite makes no card,
+//! and the card shows the passed run.
 
 mod common;
 
@@ -15,7 +18,7 @@ use pidroid_core::broker::capability::{card_fields, Capability, FsOp, Mode, Moun
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
 use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
-use pidroid_core::ext::read_draft;
+use pidroid_core::ext::{api_stamp, read_draft};
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiExtensionProposal, UiInbox};
@@ -27,6 +30,13 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const PROPOSE: &str = include_str!("fixtures/anthropic_tool_propose.sse");
 const GREETER_TS: &str = include_str!("fixtures/ext/greeter/index.ts");
 const GREETER_TEST: &str = include_str!("fixtures/ext/greeter/test.ts");
+const GREETER_PKG: &str = include_str!("fixtures/ext/greeter/package.json");
+const NOTIFIER: [(&str, &str); 4] = [
+    ("package.json", include_str!("fixtures/ext/notifier/package.json")),
+    ("index.ts", include_str!("fixtures/ext/notifier/index.ts")),
+    ("lib/text.ts", include_str!("fixtures/ext/notifier/lib/text.ts")),
+    ("test.ts", include_str!("fixtures/ext/notifier/test.ts")),
+];
 const PROPOSED: &str =
     "Proposed greeter 1.0.0. The user reviews it in the Inbox; it is not installed until they approve.";
 const NET: &str = r#"{"kind":"net","origin":"https://api.example.com"}"#;
@@ -151,7 +161,25 @@ fn write_draft(dir: &Path, version: &str, greeting: &str, prelude: &str, extra: 
         format!("{prelude}{}", GREETER_TS.replace("Hello", greeting)),
     )
     .unwrap();
-    std::fs::write(d.join("test.ts"), GREETER_TEST).unwrap();
+    std::fs::write(d.join("test.ts"), GREETER_TEST.replace("Hello", greeting)).unwrap();
+}
+
+/// The greeter draft's `test.ts` replaced by `test`.
+fn write_test(dir: &Path, test: &str) {
+    std::fs::write(draft_dir(dir).join("test.ts"), test).unwrap();
+}
+
+/// Asserts `tests` is a card's passed line for `n` tests: `passed: 1 test in 0.4 s`.
+fn assert_passed(tests: &str, n: usize) {
+    let unit = if n == 1 { "test" } else { "tests" };
+    let re = regex::Regex::new(&format!(r"^passed: {n} {unit} in \d+\.\d s$")).unwrap();
+    assert!(re.is_match(tests), "{tests}");
+}
+
+/// What only the agent runtime throws at load: in the sandbox, `pidroid:device` is a mock
+/// (`vi.fn` has `.mock`), so the draft's tests still pass (preflight Q10).
+fn agent_only(statement: &str) -> String {
+    format!("import {{ share }} from \"pidroid:device\";\nif (!(\"mock\" in share)) {statement}\n")
 }
 
 async fn tool_results(app: &App) -> Vec<String> {
@@ -299,11 +327,167 @@ async fn proposal_card_shows_the_snapshot() {
         "{index}"
     );
     assert_eq!(card.diff_truncated, 0);
-    assert_eq!(card.tests, "not run");
+    assert_passed(&card.tests, 1);
     assert_eq!(card.digest12, digest12(&draft_dir(dir.path())));
     // Nothing is installed by a proposal.
     assert!(app.extensions().await.unwrap().is_empty());
     assert!(!dir.path().join("vfs/extensions/greeter").exists());
+}
+
+/// Spec §10 target "extension without rebuild" (the Phase 2 authoring-loop test): the model
+/// writes a draft with its tests and proposes it; the card shows the passed tests; the user
+/// approves; the next turn calls the new tool. All in one running `App`, with no restart.
+#[tokio::test]
+async fn authoring_loop_draft_to_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = "/workspace/ext-drafts/greeter";
+    let server = model(&[
+        Turn::Calls(vec![
+            (
+                "write",
+                json!({"path": format!("{base}/package.json"), "content": GREETER_PKG}),
+            ),
+            (
+                "write",
+                json!({"path": format!("{base}/index.ts"), "content": GREETER_TS}),
+            ),
+            (
+                "write",
+                json!({"path": format!("{base}/test.ts"), "content": GREETER_TEST}),
+            ),
+        ]),
+        Turn::Propose,
+        Turn::Greet,
+    ])
+    .await;
+    let app = running(dir.path(), &server).await;
+    let boots = app.with_agent(async |a| a.debug_boots()).await.unwrap();
+    within("submit", app.submit_text("write the draft", vec![]))
+        .await
+        .unwrap();
+    let card = propose(&app).await;
+    assert_eq!(last_result(&app).await, PROPOSED);
+    assert_passed(&card.tests, 1);
+    within("answer", app.answer_extension_proposal(card.id, true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    assert_eq!(greet(&app).await, "Hello, Ada!");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("vfs/workspace/hello.txt")).unwrap(),
+        "Hello, Ada!"
+    );
+    let after = app.with_agent(async |a| a.debug_boots()).await.unwrap();
+    assert_eq!(after, boots, "no runtime restart");
+}
+
+/// Asserts that no card and no staging directory exist.
+fn assert_nothing_staged(app: &App, dir: &Path) {
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert_eq!(
+        std::fs::read_dir(dir.join("ext-staging"))
+            .map(|d| d.count())
+            .unwrap_or(0),
+        0
+    );
+}
+
+/// Owner decision: a failing suite refuses the proposal; the agent gets the failures.
+#[tokio::test]
+async fn failing_tests_make_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    write_test(dir.path(), &GREETER_TEST.replace("Hello", "Bye"));
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let result = last_result(&app).await;
+    assert!(
+        result.starts_with("The tests failed (1 of 1), so nothing was proposed:\n"),
+        "{result}"
+    );
+    assert!(
+        result.contains("\n- greet > greets by name and saves the greeting: "),
+        "{result}"
+    );
+    assert_nothing_staged(&app, dir.path());
+}
+
+#[tokio::test]
+async fn tests_that_cannot_load_make_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    write_test(dir.path(), "import { nope } from \"nowhere\";\nnope();\n");
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let result = last_result(&app).await;
+    assert!(
+        result.starts_with(
+            "The tests could not run, so nothing was proposed: its tests failed to load:"
+        ),
+        "{result}"
+    );
+    assert_nothing_staged(&app, dir.path());
+}
+
+/// Review Focus 4: two proposals in one answer (parallel tool calls) both run their tests, one
+/// after the other, and both get cards.
+#[tokio::test]
+async fn parallel_proposals_both_get_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let notifier = dir.path().join("vfs/workspace/ext-drafts/notifier");
+    for (path, text) in NOTIFIER {
+        let file = notifier.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let server = model(&[Turn::Calls(vec![
+        ("propose_extension", json!({"name": "greeter"})),
+        ("propose_extension", json!({"name": "notifier"})),
+    ])])
+    .await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("propose both", vec![]))
+        .await
+        .unwrap();
+    let inbox = inbox_until(&app, "two cards", |i| i.extensions.len() == 2).await;
+    let mut names: Vec<&str> = inbox.extensions.iter().map(|c| c.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["greeter", "notifier"]);
+    for card in &inbox.extensions {
+        assert_passed(&card.tests, 1);
+    }
+    let runs = app
+        .with_agent(async |a| a.extension_tests().debug_runs())
+        .await
+        .unwrap();
+    assert_eq!(runs, 2);
+}
+
+/// The installed version keeps the API stamp its tests passed under.
+#[tokio::test]
+async fn install_records_the_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("answer", app.answer_extension_proposal(card.id, true))
+        .await
+        .unwrap();
+    let versions = app
+        .with_agent(async |a| a.extensions().versions().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].tests_stamp.as_deref(), Some(api_stamp()));
 }
 
 /// Review Focus 1.
@@ -373,9 +557,15 @@ async fn update_shows_capability_and_source_diff() {
             "+    const text = `Hi, ${args.name}!`;"
         ]
     );
-    assert!(
-        !card.diff.contains("+++ b/test.ts"),
-        "unchanged files: no diff"
+    // The draft's test follows its greeting (preflight Q9).
+    assert_eq!(
+        changed_lines(diff_of(&card.diff, "test.ts")),
+        vec![
+            "-      expect(text).toBe(\"Hello, Ada!\");",
+            "-      expect(writes).toEqual([[\"/workspace/hello.txt\", \"Hello, Ada!\"]]);",
+            "+      expect(text).toBe(\"Hi, Ada!\");",
+            "+      expect(writes).toEqual([[\"/workspace/hello.txt\", \"Hi, Ada!\"]]);",
+        ]
     );
 }
 
@@ -395,7 +585,7 @@ async fn failed_update_keeps_the_old_version() {
         dir.path(),
         "1.0.1",
         "Hi",
-        "throw new Error(\"boom at load\");\n",
+        &agent_only("throw new Error(\"boom at load\");"),
         &[],
     );
     let card = propose(&app).await;
@@ -440,7 +630,7 @@ async fn hot_install_that_trips_keeps_the_old_version() {
         .await
         .unwrap();
     inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
-    write_draft(dir.path(), "1.0.1", "Hi", "while (true) {}\n", &[]);
+    write_draft(dir.path(), "1.0.1", "Hi", &agent_only("while (true) {}"), &[]);
     let card = propose(&app).await;
     let res = within("answer", app.answer_extension_proposal(card.id, true)).await;
     let err = res.unwrap_err().to_string();
