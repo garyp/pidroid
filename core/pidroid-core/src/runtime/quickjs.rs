@@ -3,7 +3,7 @@
 //!
 //! Everything here lives on the actor thread; nothing is shared across threads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,7 +111,12 @@ impl Tripwire {
     /// compiled by `eval` or `new Function` is `<input>` and is passed over. Allocation-free
     /// for ASCII names (`JS_ToCStringLen2` returns the string's own bytes), so it is safe in
     /// the allocator's refusal path. Must run on the actor thread inside a QuickJS call.
+    ///
+    /// Not re-entrant: a non-ASCII name is copied with QuickJS's allocator, and a refusal
+    /// there would call this again from [`Tripwire::heap_refused`]; the inner call finds
+    /// nothing ([`Walking`]) instead of recursing.
     fn ext_on_stack(&self) -> Option<String> {
+        let _walking = Walking::enter()?;
         let ctx = self.ctx.load(Ordering::Relaxed);
         if ctx.is_null() {
             return None;
@@ -148,6 +153,27 @@ impl Tripwire {
     /// after creating it, not before.
     pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.notify.notified()
+    }
+}
+
+thread_local! {
+    /// Set while [`Tripwire::ext_on_stack`] walks the stack on this thread.
+    static WALKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// [`WALKING`] set while it lives; `None` when it already was (a re-entered walk).
+struct Walking;
+
+impl Walking {
+    fn enter() -> Option<Self> {
+        // Not `then_some(Self)`: a guard built and dropped on a re-entry would clear the flag.
+        (!WALKING.with(|w| w.replace(true))).then(|| Self)
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        WALKING.with(|w| w.set(false));
     }
 }
 
@@ -1030,4 +1056,27 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         Err(_) => "<unprintable exception>".to_string(),
     };
     RuntimeError::Js(text)
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A walk re-entered on its thread (an allocation refused while the first one copies a
+    /// name) returns `None` at once, touching no context; the guard clears on the way out.
+    #[test]
+    fn ext_on_stack_is_not_reentered() {
+        let trip = Tripwire::default();
+        // Never dereferenced: the re-entered walk returns before reading it.
+        trip.ctx
+            .store(std::ptr::NonNull::dangling().as_ptr(), Ordering::Relaxed);
+        {
+            let _outer = Walking::enter().unwrap();
+            assert!(Walking::enter().is_none());
+            assert_eq!(trip.ext_on_stack(), None);
+        }
+        trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
+        assert!(Walking::enter().is_some(), "cleared after the walk");
+        assert_eq!(trip.ext_on_stack(), None);
+    }
 }
