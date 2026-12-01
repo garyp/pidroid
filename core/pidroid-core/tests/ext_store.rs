@@ -316,7 +316,7 @@ fn unknown_name_and_card_cap() {
         .store
         .stage(&snapshot("greeter", "1.0.0"), &big)
         .unwrap_err();
-    assert!(err.to_string().contains("card: over"), "{err}");
+    assert!(err.to_string().contains("the install card is "), "{err}");
     assert!(staging_entries(&f.root).is_empty());
 }
 

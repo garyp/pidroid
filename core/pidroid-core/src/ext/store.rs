@@ -27,9 +27,9 @@ use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
 
 /// Most pending proposals (plan 2a "Extension rules").
 pub const MAX_PENDING: usize = 8;
-/// Most bytes of a proposal's card JSON: room for the card's capped source diff (3,000 lines of
-/// at most 300 characters; Task 8).
-pub const MAX_CARD_BYTES: usize = 4 * 1024 * 1024;
+/// Most bytes of a proposal's card JSON: room for the card's source diff (at most 256 KiB,
+/// `proposal::MAX_DIFF_BYTES`) and the rest of the card.
+pub const MAX_CARD_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExtError {
@@ -77,6 +77,8 @@ pub struct ExtensionStore {
     write: Mutex<()>,
     /// Bumped by every change of the versions or proposals ([`ExtensionStore::subscribe`]).
     changes: watch::Sender<u64>,
+    #[cfg(feature = "test-hooks")]
+    proposal_reads: std::sync::atomic::AtomicU32,
 }
 
 const COLUMNS: &str = "name, version, digest, manifest_json, installed_ms, active, load_error";
@@ -91,6 +93,8 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            #[cfg(feature = "test-hooks")]
+            proposal_reads: Default::default(),
         };
         store.sweep()?;
         Ok(store)
@@ -104,6 +108,8 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            #[cfg(feature = "test-hooks")]
+            proposal_reads: Default::default(),
         }
     }
 
@@ -113,12 +119,26 @@ impl ExtensionStore {
         self.changes.subscribe()
     }
 
+    /// The change counter's current value ([`ExtensionStore::subscribe`]).
+    pub fn generation(&self) -> u64 {
+        *self.changes.borrow()
+    }
+
+    /// Test-only: how many times [`ExtensionStore::proposals`] read the proposals.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_proposal_reads(&self) -> u32 {
+        self.proposal_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn changed(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// The pending proposals, oldest first: each id with its card JSON.
     pub fn proposals(&self) -> Result<Vec<(String, String)>, ExtError> {
+        #[cfg(feature = "test-hooks")]
+        self.proposal_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.policy.with_tx(|tx| {
             let mut stmt =
                 tx.prepare("SELECT id, card_json FROM ext_proposals ORDER BY created_ms, id")?;
@@ -150,7 +170,8 @@ impl ExtensionStore {
         let m = snap.manifest().map_err(ExtError::Invalid)?;
         if card_json.len() > MAX_CARD_BYTES {
             return Err(ExtError::Invalid(format!(
-                "card: over {MAX_CARD_BYTES} bytes"
+                "the install card is {} bytes; at most {MAX_CARD_BYTES}",
+                card_json.len()
             )));
         }
         serde_json::from_str::<serde_json::Value>(card_json)

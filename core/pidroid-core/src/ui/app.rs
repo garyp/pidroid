@@ -18,7 +18,7 @@ use crate::media::{MediaError, MediaKind};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
-use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
+use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
 use crate::ui::api::types::{
     UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
     UiMedia, UiOpenLink,
@@ -1246,12 +1246,36 @@ impl App {
                 return;
             }
         };
-        let store = agent.extensions();
-        let proposals = match store.proposals() {
+        let proposals = self.extension_views(agent.extensions());
+        let inbox = UiInbox {
+            approvals: pending.iter().map(approval_view).collect(),
+            notices: notices.iter().map(notice_view).collect(),
+            extensions: proposals,
+        };
+        self.inbox.send_replace(Arc::new(inbox));
+        let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
+        if last.as_ref() != Some(&ids) {
+            self.cfg.platform.approvals(&pending);
+            *last = Some(ids);
+        }
+    }
+
+    /// The proposal cards of `store`, and the installed list published: read again only when
+    /// the store changed since the last read (an approval or notice change reuses them, since
+    /// cards can be large).
+    fn extension_views(&self, store: &Arc<ExtensionStore>) -> Vec<UiExtensionProposal> {
+        let key = (Arc::as_ptr(store) as usize, store.generation());
+        let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ptr, generation, cards)) = cache.as_ref() {
+            if (*ptr, *generation) == key {
+                return cards.clone();
+            }
+        }
+        let cards: Vec<UiExtensionProposal> = match store.proposals() {
             Ok(p) => p.iter().filter_map(|(id, card)| proposal_view(id, card)).collect(),
             Err(e) => {
                 log::error!(target: LOG, "reading the extension proposals: {e}");
-                Vec::new()
+                return Vec::new();
             }
         };
         match store.versions() {
@@ -1267,22 +1291,14 @@ impl App {
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }
-        let inbox = UiInbox {
-            approvals: pending.iter().map(approval_view).collect(),
-            notices: notices.iter().map(notice_view).collect(),
-            extensions: proposals,
-        };
-        self.inbox.send_replace(Arc::new(inbox));
-        let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
-        if last.as_ref() != Some(&ids) {
-            self.cfg.platform.approvals(&pending);
-            *last = Some(ids);
-        }
+        *cache = Some((key.0, key.1, cards.clone()));
+        cards
     }
 
     /// Publishes an empty Inbox and tells the platform no approval is pending (the agent left
     /// `Running`).
     pub(crate) fn clear_inbox(&self) {
+        *self.proposals.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.send_if_modified(|cur| {
             let empty =

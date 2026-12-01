@@ -26,6 +26,11 @@ use crate::vfs::Vfs;
 pub const MAX_DIFF_LINES: usize = 3_000;
 /// Longest diff line, in characters; the rest is cut.
 pub const MAX_DIFF_LINE_CHARS: usize = 300;
+/// Most UTF-8 bytes of the card's diff (fix round 1): lines past it are left out and counted.
+pub const MAX_DIFF_BYTES: usize = 256 * 1024;
+/// How long one file's diff may search for the smallest edit before it settles for a larger one
+/// (`similar`'s deadline): the input is the agent's.
+const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// The card's `tests` until plan 2b runs them.
@@ -75,7 +80,8 @@ pub struct ProposalCard {
     /// A unified diff against the active version's files (or of the new files, whole), at most
     /// [`MAX_DIFF_LINES`] lines of at most [`MAX_DIFF_LINE_CHARS`] characters.
     pub diff: String,
-    /// How many diff lines were left out (`… N more lines` ends the diff then).
+    /// How many diff lines were left out, past [`MAX_DIFF_LINES`] or [`MAX_DIFF_BYTES`]
+    /// (`… N more lines` ends the diff then).
     pub diff_truncated: u64,
     /// `"not run"` (plan 2b fills it).
     pub tests: String,
@@ -206,8 +212,8 @@ fn describe(t: &Value) -> String {
 }
 
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
-/// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters; returns it
-/// and how many lines were left out.
+/// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters and
+/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out.
 fn source_diff(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
@@ -227,7 +233,9 @@ fn source_diff(
         if a == b {
             continue;
         }
-        let diff = similar::TextDiff::from_lines(&a, &b);
+        let diff = similar::TextDiff::configure()
+            .timeout(DIFF_TIMEOUT)
+            .diff_lines(&a, &b);
         let unified = diff
             .unified_diff()
             .context_radius(3)
@@ -235,8 +243,18 @@ fn source_diff(
             .to_string();
         lines.extend(unified.lines().map(|l| clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>())));
     }
-    let more = lines.len().saturating_sub(MAX_DIFF_LINES);
-    lines.truncate(MAX_DIFF_LINES);
+    // The lines that fit both caps; each takes its length and a newline.
+    let mut bytes = 0;
+    let kept = lines
+        .iter()
+        .take(MAX_DIFF_LINES)
+        .take_while(|l| {
+            bytes += l.len() + 1;
+            bytes <= MAX_DIFF_BYTES
+        })
+        .count();
+    let more = lines.len() - kept;
+    lines.truncate(kept);
     if more > 0 {
         lines.push(format!("… {more} more lines"));
     }
@@ -361,6 +379,14 @@ mod tests {
         assert!(diff.ends_with("… 103 more lines\n"), "{}", &diff[diff.len() - 40..]);
         assert!(!diff.contains('\u{202E}'));
         assert_eq!(diff.lines().count(), MAX_DIFF_LINES + 1);
+        // 2,000 lines of 300 characters: past 256 KiB long before the line cap.
+        let wide: String = (0..2_000).map(|_| format!("{}\n", "y".repeat(299))).collect();
+        let wide = BTreeMap::from([("w.ts".to_string(), wide.into_bytes())]);
+        let (diff, more) = source_diff(&old, &wide);
+        let kept = diff.lines().count() - 1;
+        assert_eq!(kept as u64 + more, 2_003);
+        assert!(diff.len() <= MAX_DIFF_BYTES + 40, "{}", diff.len());
+        assert!(diff.ends_with(&format!("… {more} more lines\n")));
         let long = BTreeMap::from([("b.ts".to_string(), "x".repeat(1_000).into_bytes())]);
         let (diff, _) = source_diff(&old, &long);
         assert!(diff.lines().all(|l| l.chars().count() <= MAX_DIFF_LINE_CHARS));

@@ -9,10 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::test_config;
+use common::{gate, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::ext::proposal::MAX_DIFF_BYTES;
 use pidroid_core::ext::read_draft;
 use pidroid_core::policy::NoticeKind;
+use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiExtensionProposal, UiInbox};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
@@ -502,6 +504,18 @@ async fn rollback_and_disable() {
         .await
         .unwrap();
     assert_eq!(app.extensions().await.unwrap()[0].active, None);
+    // Fix round 1: its `pidroid:*` instances are refused at once (the loaded set dropped it).
+    let refused = app
+        .with_agent(async |a| {
+            let args =
+                json!({"ext": "greeter", "op": "notify.post", "args": {"title": "t", "text": "x"}});
+            a.debug_host_call("device_call", Message::json(args.to_string()))
+                .await
+                .unwrap_err()
+        })
+        .await
+        .unwrap();
+    assert_eq!(refused, "BadHandle: unknown extension greeter");
     let before = server.requests().len();
     // P21: the Harness writes its `unavailable` error result for the removed tool.
     let unavailable = greet(&app).await;
@@ -527,6 +541,57 @@ async fn rollback_and_disable() {
         .filter_map(|c| c["tool"]["name"].as_str())
         .collect();
     assert_eq!(removed, vec!["greet"], "{body}");
+}
+
+/// Fix round 1: a diff past 256 KiB is cut (the rest counted), so the card fits its cap and
+/// stages; and the Inbox reuses the cards when only an approval or notice changed.
+#[tokio::test]
+async fn large_diff_is_cut_and_cards_are_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    // 1,200 lines of 299 characters (~360 KiB): within the 512 KiB file cap.
+    let wide: String = (0..1_200)
+        .map(|i| format!("// {i:04} {}\n", "z".repeat(291)))
+        .collect();
+    write_draft(dir.path(), "1.0.0", "Hello", &wide, &[]);
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    assert!(card.diff_truncated > 0, "{}", card.diff_truncated);
+    assert!(
+        card.diff.len() <= MAX_DIFF_BYTES + 64,
+        "{}",
+        card.diff.len()
+    );
+    assert!(
+        card.diff
+            .ends_with(&format!("… {} more lines\n", card.diff_truncated)),
+        "{}",
+        &card.diff[card.diff.len() - 60..]
+    );
+
+    let reads = app
+        .with_agent(async |a| a.extensions().debug_proposal_reads())
+        .await
+        .unwrap();
+    // An approval appears: the Inbox is recomputed, the cards are not read again.
+    app.with_agent(async |a| {
+        let v = gate(
+            a,
+            "t1",
+            json!([{"kind": "fs", "mount": "/files", "op": "write", "path": "/files/a"}]),
+        )
+        .await;
+        assert_eq!(v["verdict"], "ask", "{v}");
+    })
+    .await
+    .unwrap();
+    let inbox = inbox_until(&app, "the approval", |i| i.approvals.len() == 1).await;
+    assert_eq!(inbox.extensions.len(), 1);
+    let after = app
+        .with_agent(async |a| a.extensions().debug_proposal_reads())
+        .await
+        .unwrap();
+    assert_eq!(after, reads, "proposals read again on an approval change");
 }
 
 #[tokio::test]

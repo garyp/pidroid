@@ -1074,9 +1074,9 @@ impl Agent {
         // (it would load the old active version).
         let parts = self.parts.read().await;
         let generation = parts.generation;
-        *self.settings.activating.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(format!("{name}@{version}"));
-        let res = match load_version(&self.settings, &parts, &v).await {
+        // Cleared on every way out (an early `?` included), so no later trip is blamed on it.
+        let _activating = Activating::set(&self.settings.activating, format!("{name}@{version}"));
+        match load_version(&self.settings, &parts, &v).await {
             Loaded::Ok => {
                 self.settings.known.insert(name);
                 let stored = self
@@ -1119,31 +1119,37 @@ impl Agent {
                 restart(self.parts.clone(), self.settings.clone(), generation).await?;
                 Err(failed(TOO_MUCH_LOADING))
             }
-        };
-        *self.settings.activating.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        res
+        }
     }
 
     /// Turns `name` off (trusted UI only): no version is active, and the runtime uninstalls it
     /// (upstream `Registry.uninstall`), so its tools are gone from the next request on; a call
-    /// of one in an old conversation gets the Harness's `unavailable` error result. The store
-    /// changes first, so a restart in between does not load it again.
+    /// of one in an old conversation gets the Harness's `unavailable` error result. Holds the
+    /// parts while it changes the store, the loaded set and that runtime, so no rebuild loads
+    /// it in between; when the runtime cannot uninstall it, the runtime is rebuilt (loading
+    /// only the active versions) rather than left offering its tools.
     pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        let parts = self.parts.read().await;
+        let generation = parts.generation;
         self.settings.extensions.set_active(name, None)?;
         self.settings.known.remove(name);
-        match self.call("uninstallExtension", json!([name])).await {
-            Ok(_) => Ok(()),
+        let args = Message::json(json!([name]).to_string());
+        match parts.rt.call(MODULE, "uninstallExtension", args).await {
+            Ok(_) => return Ok(()),
             // Not loaded in this runtime (turned off, or skipped): nothing to remove.
-            Err(AgentError::Runtime(RuntimeError::Js(e)))
-                if e.contains("is not an installed extension") =>
-            {
-                Ok(())
+            Err(RuntimeError::Js(e)) if e.contains("is not an installed extension") => {
+                return Ok(())
             }
-            // The new runtime loaded the active versions only.
-            Err(AgentError::RuntimeRestarted) => Ok(()),
-            Err(e) => Err(e),
+            Err(e) => {
+                log::warn!(target: "pidroid::agent", "uninstalling {name}: {e}; rebuilding the runtime");
+            }
         }
+        drop(parts);
+        restart(self.parts.clone(), self.settings.clone(), generation).await
     }
 
     /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
@@ -2004,6 +2010,22 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
     }
     true
+}
+
+/// Sets [`Settings::activating`] while it lives.
+struct Activating<'a>(&'a std::sync::Mutex<Option<String>>);
+
+impl<'a> Activating<'a> {
+    fn set(slot: &'a std::sync::Mutex<Option<String>>, key: String) -> Self {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        Self(slot)
+    }
+}
+
+impl Drop for Activating<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// How one version's load ended ([`load_version`]).
