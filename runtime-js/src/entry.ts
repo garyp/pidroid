@@ -42,6 +42,7 @@ export {
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
+export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 
 /**
  * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as

@@ -3,6 +3,7 @@
 // (each also reachable as node:<name>). Shims: load-time calls are no-ops, all else throws.
 // `pidroid:*` modules resolve per built-in extension (build-plugin.mjs).
 import { build } from "esbuild";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -97,12 +98,27 @@ const VIRTUAL_SPECS = [
   "@earendil-works/chord/context",
   "@a2ui/agent",
 ];
+// The specs only an extension's tests import, in the sandbox (plan 2b Task 4; `testModules` in src/ext-test.ts):
+// `vitest` with the names below, then pi-ai's test helpers with their export names, read like the virtual specs'.
+const VITEST_EXPORTS = ["describe", "it", "test", "beforeEach", "afterEach", "expect", "vi"];
+const TEST_SPECS = ["@earendil-works/pi-ai/models", "@earendil-works/pi-ai/providers/faux"];
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const importMap = { virtual: {}, pidroid: PIDROID_MODULES };
-for (const spec of VIRTUAL_SPECS) {
-  const names = Object.keys(await import(spec)).filter(n => n !== "default" && IDENTIFIER.test(n)).sort();
-  importMap.virtual[spec] = names;
-}
+const exportNames = async spec => Object.keys(await import(spec)).filter(n => n !== "default" && IDENTIFIER.test(n)).sort();
+const importMap = { virtual: {}, pidroid: PIDROID_MODULES, test: { vitest: VITEST_EXPORTS } };
+for (const spec of VIRTUAL_SPECS) importMap.virtual[spec] = await exportNames(spec);
+for (const spec of TEST_SPECS) importMap.test[spec] = await exportNames(spec);
+// The API stamp (plan 2b "Caps and values"): the bundled packages' installed versions and a hash of the map, which
+// Rust compares with each installed version's to know whether its tests passed against this bundle.
+const STAMPED_PACKAGES = [
+  "@earendil-works/pi-durable",
+  "@earendil-works/pi-schema",
+  "@earendil-works/chord",
+  "@earendil-works/pi-ai",
+  "@a2ui/agent",
+];
+const versions = STAMPED_PACKAGES.map(p => `${p}@${JSON.parse(fs.readFileSync(`node_modules/${p}/package.json`, "utf8")).version}`);
+const mapHash = createHash("sha256").update(JSON.stringify(importMap)).digest("hex").slice(0, 12);
+importMap.stamp = `${versions.join(" ")} map:${mapHash}`;
 fs.writeFileSync("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n");
 
 const result = await build({
