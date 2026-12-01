@@ -133,6 +133,7 @@ object SelfTest {
             "html_hostile_times_out" to ::htmlHostileTimesOut,
             "html_crash_mid_call" to ::htmlCrashMidCall,
             "html_latency_and_size" to ::htmlLatencyAndSize,
+            "transpile_in_converter" to ::transpileInConverter,
         ),
         // Image prepare in the isolated ConvertService (Task 11b): every image decode happens
         // there, except HEIF/AVIF, which the platform's media service decodes first
@@ -1442,6 +1443,33 @@ object SelfTest {
             val after = coreHtmlText(article(8 * 1024))
             check(!after.has("failure")) { "after crash $i: $after" }
         }
+    }
+
+    /**
+     * Extensions' TypeScript is transpiled in the isolated service too (plan 2a Task 5): an
+     * ordinary file comes back as JavaScript; a hostile one (512 KiB of brackets hidden from the
+     * core's nesting check by strings) overflows the converter's stack, which ends the service
+     * process, never the app's; the next file transpiles in a fresh process.
+     */
+    private fun transpileInConverter(ctx: Ctx) {
+        val pid = Process.myPid()
+        fun transpile(source: String) =
+            call("transpile", JSONObject().put("path", "index.ts").put("source", source))
+        val ok = transpile("export const f = (x: number): number => x + 1;\ninterface I {}\n")
+        check(ok.optString("js").contains("export const f = (x) => x + 1;")) { "ordinary: $ok" }
+        val syntax = transpile("let x: = 1;")
+        check(syntax.optString("refused").startsWith("index.ts:1:")) { "syntax error: $syntax" }
+        val hostile = transpile("(\")\"".repeat(131_072))
+        check(hostile.optString("refused").contains("the transpiler stopped")) { "hostile: $hostile" }
+        val after = transpile("export const a: number = 1;")
+        check(after.optString("js").trim() == "export const a = 1;") { "after: $after" }
+        check(Process.myPid() == pid) { "the app process changed" }
+        val status = JSONObject(Native.status()).getString("status")
+        check(status != "failed") { "core $status" }
+        info(
+            "transpile_in_converter",
+            "ordinary ${ok.getLong("ms")} ms; hostile refused after ${hostile.getLong("ms")} ms; next ${after.getLong("ms")} ms",
+        )
     }
 
     /**

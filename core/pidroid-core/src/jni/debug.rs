@@ -148,6 +148,26 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranspileArgs {
+    path: String,
+    source: String,
+}
+
+/// `transpile {path, source}`: the core's extension transpile path
+/// ([`crate::ext::transpile`]: the Android bridge's `Converter`, JNI upcall, `ConvertClient`,
+/// the isolated service): `{js, ms}` or `{refused, ms}` (an `error` would fail the debug call).
+fn transpile(core: &Core, a: TranspileArgs) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let res = crate::ext::transpile(core.bridge.as_ref(), &a.path, &a.source);
+    let ms = started.elapsed().as_millis() as u64;
+    Ok(match res {
+        Ok(js) => json!({ "js": js, "ms": ms }),
+        Err(e) => json!({ "refused": e, "ms": ms }),
+    })
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ImagePrepareArgs {
     /// A file in the app's own storage (a self-test fixture).
@@ -220,6 +240,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "pending" => pending(core()?),
         "htmlText" => html_text(core()?, parse(op, args)?),
         "imagePrepare" => image_prepare(core()?, parse(op, args)?),
+        "transpile" => transpile(core()?, parse(op, args)?),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
