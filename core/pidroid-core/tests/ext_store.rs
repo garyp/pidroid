@@ -296,3 +296,67 @@ fn install_never_touches_an_installed_version() {
         "kept"
     );
 }
+
+/// Review M2/M3: disabling an unknown name is `NotFound` with no audit row; a card over 64 KiB
+/// is refused.
+#[test]
+fn unknown_name_and_card_cap() {
+    let f = fixture();
+    let before = audit_kinds(&f.policy);
+    assert!(matches!(
+        f.store.set_active("nobody", None),
+        Err(ExtError::NotFound(_))
+    ));
+    assert_eq!(audit_kinds(&f.policy), before);
+    let big = format!(
+        "\"{}\"",
+        "x".repeat(pidroid_core::ext::store::MAX_CARD_BYTES)
+    );
+    let err = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), &big)
+        .unwrap_err();
+    assert!(err.to_string().contains("card: over"), "{err}");
+    assert!(staging_entries(&f.root).is_empty());
+}
+
+/// Review I1: a row whose name or version is not a valid path component, or does not match its
+/// manifest, or whose digest is not hex, reads as corrupt; `verify` never builds a path from an
+/// invalid name or version.
+#[test]
+fn bad_rows_fail_closed() {
+    let f = fixture();
+    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}").unwrap();
+    let good = f.store.install(&id).unwrap();
+    // A file outside vfs/extensions that a `..` row would point at.
+    std::fs::create_dir_all(f.root.join("vfs/workspace/x")).unwrap();
+    let mut bad = good.clone();
+    bad.name = "../workspace/x".into();
+    assert!(matches!(
+        f.store.verify(&bad),
+        Err(ExtError::PinMismatch { .. })
+    ));
+    let mut bad = good.clone();
+    bad.version = "../../files".into();
+    assert!(matches!(
+        f.store.verify(&bad),
+        Err(ExtError::PinMismatch { .. })
+    ));
+    let c = rusqlite::Connection::open(f.root.join("policy/policy.db")).unwrap();
+    for sql in [
+        "UPDATE extensions SET name = '../workspace/x'",
+        "UPDATE extensions SET version = '../../files/y'",
+        "UPDATE extensions SET version = '2.0.0'",
+        "UPDATE extensions SET digest = upper(digest)",
+    ] {
+        c.execute_batch(sql).unwrap();
+        let err = f.store.versions().unwrap_err();
+        assert!(err.to_string().contains("extension"), "{sql}: {err}");
+        c.execute(
+            "UPDATE extensions SET name = 'greeter', version = '1.0.0', digest = ?1",
+            [&good.digest],
+        )
+        .unwrap();
+    }
+    assert_eq!(f.store.versions().unwrap(), vec![good]);
+}

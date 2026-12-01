@@ -121,7 +121,7 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
 }
 
 /// `^[a-z0-9-]{1,64}$`.
-fn is_name(s: &str) -> bool {
+pub(crate) fn is_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s
             .bytes()
@@ -130,7 +130,7 @@ fn is_name(s: &str) -> bool {
 
 /// `^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$`, not ending `.tmp`: it names the installed version's
 /// directory, so it is never `.`, `..` or the name of an install's temporary directory.
-fn is_version(s: &str) -> bool {
+pub(crate) fn is_version(s: &str) -> bool {
     (1..=32).contains(&s.len())
         && s.as_bytes()[0].is_ascii_alphanumeric()
         && !s.ends_with(".tmp")

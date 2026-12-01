@@ -1299,3 +1299,56 @@ fn restore_keeps_pins_and_checks_them() {
     std::fs::write(&file, b"// changed\n").unwrap();
     assert!(matches!(store.verify(v), Err(ExtError::PinMismatch { .. })));
 }
+
+/// Review I1: a restored `extensions` row whose name or version would leave
+/// `vfs/extensions`, or that does not match its manifest, or whose digest is not hex, refuses
+/// the restore and changes nothing.
+#[test]
+fn restore_refuses_bad_extension_rows() {
+    use pidroid_core::ext::{read_draft, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store.stage(&greeter, "{}").unwrap();
+        store.install(&id).unwrap();
+    }
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let before = snapshot(&root);
+    for sql in [
+        "UPDATE extensions SET name = '../workspace/x';",
+        "UPDATE extensions SET version = '../../files/y';",
+        "UPDATE extensions SET version = '2.0.0';",
+        "UPDATE extensions SET digest = 'zz';",
+    ] {
+        let bad = tmp.path().join("bad.age");
+        rebuild(
+            &out,
+            &bad,
+            |p, d| {
+                Some(if p == "policy/policy.db" {
+                    edit_db(d, sql)
+                } else {
+                    d
+                })
+            },
+            &[],
+        );
+        assert_untouched(
+            sql,
+            &root,
+            &before,
+            restore(&root, &bad),
+            |e| matches!(e, ExportError::Corrupt(m) if m.contains("extension")),
+        );
+    }
+    // The unedited archive restores.
+    restore(&root, &out).unwrap();
+}

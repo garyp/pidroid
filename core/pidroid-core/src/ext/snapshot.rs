@@ -196,7 +196,7 @@ impl Snapshot {
     }
 
     /// Writes the files under `dir`, which must not exist: into `<dir>.tmp` (removed first if a
-    /// crash left one), each file synced, then renamed to `dir`. Every path is checked against
+    /// crash left one), the whole tree synced, then renamed to `dir`. Every path is checked against
     /// the path rules first ([`Snapshot::files`] is public), so none leaves `dir`.
     pub fn write_to(&self, dir: &Path) -> std::io::Result<()> {
         for rel in self.files.keys() {
@@ -216,10 +216,10 @@ impl Snapshot {
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut f = fs::File::create(&path)?;
-            f.write_all(bytes)?;
-            f.sync_all()?;
+            fs::File::create(&path)?.write_all(bytes)?;
         }
+        // Every file and directory of the tree, before the rename publishes it.
+        crate::export::sync_tree(tmp)?;
         fs::rename(tmp, dir)?;
         if let Some(parent) = dir.parent() {
             fs::File::open(parent)?.sync_all()?;

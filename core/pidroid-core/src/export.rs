@@ -722,6 +722,22 @@ fn stage(
             Ok(())
         })
         .map_err(corrupt)?;
+    // The kept rows name installed directories: each must be a valid, self-consistent version
+    // before anything builds a path from it.
+    let rows: Vec<(String, String, String, String)> = policy
+        .with_tx(|tx| {
+            let mut stmt =
+                tx.prepare("SELECT name, version, digest, manifest_json FROM extensions")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .map_err(corrupt)?;
+    for (name, version, digest, manifest_json) in &rows {
+        crate::ext::store::check_row(name, version, digest, manifest_json)
+            .map_err(|e| corrupt(format!("extension {name:?} {version:?}: {e}")))?;
+    }
     let broker = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock));
     let grants_restored = broker.admin().list().map_err(corrupt)?;
     for g in &grants_restored {

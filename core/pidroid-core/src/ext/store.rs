@@ -18,14 +18,16 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, OptionalExtension};
 
-use super::manifest::{parse_manifest, Manifest};
+use super::manifest::{is_name, is_version, parse_manifest, Manifest};
 use super::snapshot::{read_installed, Snapshot, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
-use crate::datadir::DataDir;
+use crate::datadir::{sync_dir, DataDir};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
 
 /// Most pending proposals (plan 2a "Extension rules").
 pub const MAX_PENDING: usize = 8;
+/// Most bytes of a proposal's card JSON.
+pub const MAX_CARD_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExtError {
@@ -110,6 +112,11 @@ impl ExtensionStore {
     /// are pending.
     pub fn stage(&self, snap: &Snapshot, card_json: &str) -> Result<String, ExtError> {
         let m = snap.manifest().map_err(ExtError::Invalid)?;
+        if card_json.len() > MAX_CARD_BYTES {
+            return Err(ExtError::Invalid(format!(
+                "card: over {MAX_CARD_BYTES} bytes"
+            )));
+        }
         serde_json::from_str::<serde_json::Value>(card_json)
             .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
         let _w = self.lock();
@@ -222,7 +229,11 @@ impl ExtensionStore {
         }
         let dest = self.installed_dir(&name, &version);
         let parent = dest.parent().expect("an installed dir has a parent");
-        std::fs::create_dir_all(parent).map_err(io(parent))?;
+        if !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(io(parent))?;
+            let installed = self.dir.vfs_root().join("extensions");
+            sync_dir(&installed).map_err(io(&installed))?;
+        }
         // No row names this directory, so anything here is a crash's leftover.
         match std::fs::remove_dir_all(&dest) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dest)(e)),
@@ -263,15 +274,15 @@ impl ExtensionStore {
     pub fn set_active(&self, name: &str, version: Option<&str>) -> Result<(), ExtError> {
         let _w = self.lock();
         let found = self.policy.with_tx(|tx| {
-            if let Some(v) = version {
-                let exists: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
-                    params![name, v],
-                    |r| r.get(0),
-                )?;
-                if !exists {
-                    return Ok(false);
-                }
+            // `version IS NULL` when disabling: the name must have some installed version.
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 \
+                 AND (?2 IS NULL OR version = ?2))",
+                params![name, version],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Ok(false);
             }
             tx.execute("UPDATE extensions SET active = 0 WHERE name = ?1", [name])?;
             if let Some(v) = version {
@@ -283,10 +294,10 @@ impl ExtensionStore {
             Ok(true)
         })?;
         if !found {
-            return Err(ExtError::NotFound(format!(
-                "version {} of {name}",
-                version.unwrap_or_default()
-            )));
+            return Err(ExtError::NotFound(match version {
+                Some(v) => format!("version {v} of {name}"),
+                None => format!("extension {name}"),
+            }));
         }
         let kind = match version {
             Some(v) => AuditKind::ExtensionEnabled {
@@ -325,6 +336,10 @@ impl ExtensionStore {
             name: v.name.clone(),
             version: v.version.clone(),
         };
+        // `ExtensionVersion`'s fields are public: never build a path from unchecked parts.
+        if !is_name(&v.name) || !is_version(&v.version) {
+            return Err(mismatch());
+        }
         let snap = read_installed(&self.installed_dir(&v.name, &v.version)).map_err(|e| {
             log::warn!(target: "pidroid::ext", "{} {}: {e}", v.name, v.version);
             mismatch()
@@ -457,8 +472,8 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 
 fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
     let (name, version, digest, manifest_json, installed_ms, active, load_error) = row;
-    let manifest = parse_manifest(manifest_json.as_bytes())
-        .map_err(|e| PolicyError::Corrupt(format!("extension {name} {version}: {e}")))?;
+    let manifest = check_row(&name, &version, &digest, &manifest_json)
+        .map_err(|e| PolicyError::Corrupt(format!("extension {name:?} {version:?}: {e}")))?;
     Ok(ExtensionVersion {
         name,
         version,
@@ -468,6 +483,28 @@ fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
         active,
         load_error,
     })
+}
+
+/// Checks an `extensions` row, which may come from a restored archive: its manifest must parse
+/// and name exactly the row's name and version (so both are valid path components), and the
+/// digest must be 64 lowercase hex digits. Returns the manifest.
+pub(crate) fn check_row(
+    name: &str,
+    version: &str,
+    digest: &str,
+    manifest_json: &str,
+) -> Result<Manifest, String> {
+    let m = parse_manifest(manifest_json.as_bytes())?;
+    if !is_name(name) || !is_version(version) || m.name != name || m.version != version {
+        return Err(format!(
+            "the row does not match its manifest ({:?} {:?})",
+            m.name, m.version
+        ));
+    }
+    if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("digest: not 64 lowercase hex digits".into());
+    }
+    Ok(m)
 }
 
 /// The entries of `dir` with their names (none if it does not exist); a name that is not
