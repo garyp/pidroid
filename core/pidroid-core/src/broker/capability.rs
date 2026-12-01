@@ -44,7 +44,7 @@ impl Mount {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         [
             Self::Files,
             Self::Inbox,
@@ -72,7 +72,7 @@ impl FsOp {
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         [Self::Read, Self::Write]
             .into_iter()
             .find(|o| o.as_str() == s)
@@ -148,7 +148,7 @@ fn err(msg: impl Into<String>) -> CapabilityParseError {
 
 /// The rule for secret names, model providers and MCP server and tool names:
 /// 1–128 bytes of `[A-Za-z0-9._-]`. It keeps capability strings unambiguous (no `:` or `/`).
-fn is_identifier(s: &str) -> bool {
+pub(crate) fn is_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()
@@ -179,7 +179,7 @@ pub(crate) fn card_unsafe(c: char) -> bool {
 
 /// Refuses [card-unsafe](card_unsafe) characters: the URL parser would silently drop some
 /// (tab, newline), and values reach the trusted card text.
-fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
+pub(crate) fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
     if s.chars().any(card_unsafe) {
         Err(err(format!(
             "{what} {s:?} contains a control or format character"
@@ -190,7 +190,7 @@ fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, Capabilit
 }
 
 /// Parses an `http`/`https` URL without credentials or a trailing-dot host.
-fn parse_http_url(what: &str, s: &str) -> Result<url::Url, CapabilityParseError> {
+pub(crate) fn parse_http_url(what: &str, s: &str) -> Result<url::Url, CapabilityParseError> {
     let bad = |why: &str| err(format!("{what} {s:?} {why}"));
     let url = url::Url::parse(no_card_unsafe_chars(what, s)?).map_err(|e| bad(&e.to_string()))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -207,7 +207,7 @@ fn parse_http_url(what: &str, s: &str) -> Result<url::Url, CapabilityParseError>
 
 /// Canonicalizes an `http`/`https` origin (lowercase, default port dropped, no trailing `/`).
 /// A path must normalize to `/`; a query or fragment is refused.
-fn normalize_origin(s: &str) -> Result<String, CapabilityParseError> {
+pub(crate) fn normalize_origin(s: &str) -> Result<String, CapabilityParseError> {
     let url = parse_http_url("origin", s)?;
     if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return Err(err(format!("{s:?} is not an origin")));

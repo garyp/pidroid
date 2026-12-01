@@ -74,7 +74,17 @@ const resources = await buildResources({ out: "dist/resources", skills });
 console.log(`dist/resources: ${resources.files} files, ${resources.bytes} bytes`);
 
 // Each built-in's directory, package.json `name` and extension `name` agree, or the build fails.
-await checkBuiltins("src/builtins");
+const builtinTools = await checkBuiltins("src/builtins");
+// The names an installed extension may not take, with their tools (plan 2a, P13), which Rust embeds
+// (`ext::BUILTIN_EXTENSIONS`): the built-ins under src/builtins, then the other extensions harness-adapter.ts installs.
+// A Rust test (ext_manifest.rs `registry_names_are_reserved`) checks this list against the booted registry.
+const OTHER_EXTENSIONS = {
+  "fit-images": [],
+  "image-budget": [],
+  // Installed only in test builds (`BootConfig.debugTools`).
+  "debug-tools": ["debug_image"],
+};
+fs.writeFileSync("dist/builtins.json", JSON.stringify({ ...builtinTools, ...OTHER_EXTENSIONS }, null, 2) + "\n");
 
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.

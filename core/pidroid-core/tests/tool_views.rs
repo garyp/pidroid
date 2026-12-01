@@ -4,13 +4,14 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use common::test_config;
-use pidroid_core::a2ui::{validate_components, TOOL_VIEW_ICONS};
+use pidroid_core::a2ui::check_tool_view;
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
@@ -18,25 +19,12 @@ use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use pidroid_core::surfaces::MAX_SURFACE_BYTES;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind};
 use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
-
-/// The placeholders of a summary pattern (`{…}`); `Err` for an unclosed one.
-fn placeholders(summary: &str) -> Result<Vec<&str>, String> {
-    let mut out = Vec::new();
-    let mut rest = summary;
-    while let Some(i) = rest.find('{') {
-        let Some(j) = rest[i..].find('}') else {
-            return Err(format!("unclosed placeholder in {summary:?}"));
-        };
-        out.push(&rest[i + 1..i + j]);
-        rest = &rest[i + j + 1..];
-    }
-    Ok(out)
-}
 
 #[test]
 fn embedded_views_valid() {
@@ -48,31 +36,56 @@ fn embedded_views_valid() {
                 == ("fs-tools", "1.0.0", "write")),
         "{app_views:?}"
     );
-    for v in app_views.iter() {
-        let what = format!("{}@{} {}", v.ext, v.ver, v.tool);
-        assert!(!v.display_name.is_empty(), "{what}");
-        assert!(
-            TOOL_VIEW_ICONS.contains(&v.icon.as_str()),
-            "{what}: icon {:?}",
-            v.icon
-        );
-        for p in placeholders(&v.summary).unwrap() {
-            let key = p
-                .strip_prefix("args.")
-                .or_else(|| p.strip_prefix("details."));
-            assert!(
-                key.is_some_and(|k| !k.is_empty()),
-                "{what}: placeholder {p:?}"
-            );
-        }
-        if let Some(c) = &v.components_json {
-            assert!(c.len() <= MAX_SURFACE_BYTES, "{what}: {} bytes", c.len());
-            let components = serde_json::from_str(c).unwrap();
-            validate_components(&components).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let all: BTreeMap<String, BTreeMap<String, Value>> =
+        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+    for (key, views) in &all {
+        for (tool, view) in views {
+            check_tool_view(view).unwrap_or_else(|e| panic!("{key} {tool}: {e}"));
         }
     }
     let fetch = app_views.iter().find(|v| v.tool == "web_fetch").unwrap();
     assert!(fetch.components_json.is_some(), "{fetch:?}");
+}
+
+#[test]
+fn tool_view_checks_name_the_field() {
+    let ok = json!({"displayName": "Greet", "icon": "tool", "summary": "{args.name} {details.n}"});
+    check_tool_view(&ok).unwrap();
+    let cases = [
+        (
+            json!({"displayName": "", "icon": "tool", "summary": ""}),
+            "displayName",
+        ),
+        (
+            json!({"displayName": "G", "icon": "rocket", "summary": ""}),
+            "icon",
+        ),
+        (
+            json!({"displayName": "G", "icon": "tool", "summary": "{name}"}),
+            "summary",
+        ),
+        (
+            json!({"displayName": "G", "icon": "tool", "summary": "{args."}),
+            "summary",
+        ),
+        (
+            json!({"displayName": "G", "icon": "tool", "summary": "", "x": 1}),
+            "unknown field `x`",
+        ),
+        (
+            json!({"displayName": "G", "icon": "tool", "summary": "", "components": [{"id": "a", "component": "Text"}]}),
+            "components",
+        ),
+        (
+            json!({"displayName": "G", "icon": "tool", "summary": "",
+                   "components": [{"id": "root", "component": "Text", "text": "x".repeat(MAX_SURFACE_BYTES)}]}),
+            "components",
+        ),
+    ];
+    for (view, field) in cases {
+        let e = check_tool_view(&view).unwrap_err();
+        assert!(e.starts_with(field), "{view}: {e}");
+    }
 }
 
 fn script(fixture: &str) -> Vec<Step> {

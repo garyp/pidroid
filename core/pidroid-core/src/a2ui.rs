@@ -16,7 +16,7 @@ use crate::ui::api::types::UiToolView;
 
 /// The built-ins' tool views (spec §7.6), as `runtime-js/build.mjs` writes them after checking
 /// each view's components with `@a2ui/agent`'s `validatePayload`: `{"<ext>@<ver>": {"<tool>":
-/// view}}`. `tests/tool_views.rs` checks the rest (icons, summaries, shape and size).
+/// view}}`. `tests/tool_views.rs` checks each with [`check_tool_view`].
 pub const TOOL_VIEWS: &str = include_str!("../../../runtime-js/dist/tool-views.json");
 
 /// The icons a tool view may name.
@@ -30,6 +30,51 @@ struct ToolViewDecl {
     summary: String,
     #[serde(default)]
     components: Option<Value>,
+}
+
+/// Checks one tool view (spec §7.6; a `pidroid.toolViews` value): only the keys `displayName`
+/// (a non-empty string), `icon` (one of [`TOOL_VIEW_ICONS`]), `summary` (a string whose `{…}`
+/// placeholders are each `args.<key>` or `details.<key>`) and `components` (at most
+/// [`MAX_SURFACE_BYTES`](crate::surfaces::MAX_SURFACE_BYTES) as JSON, and
+/// [`validate_components`]). The error starts with the field it is about. The catalog check of
+/// `components` is JS's (`build.mjs` for the built-ins).
+pub fn check_tool_view(view: &Value) -> Result<(), String> {
+    let v = ToolViewDecl::deserialize(view).map_err(|e| e.to_string())?;
+    if v.display_name.is_empty() {
+        return Err("displayName: empty".into());
+    }
+    if !TOOL_VIEW_ICONS.contains(&v.icon.as_str()) {
+        return Err(format!(
+            "icon: {:?} is not one of {}",
+            v.icon,
+            TOOL_VIEW_ICONS.join(", ")
+        ));
+    }
+    let mut rest = v.summary.as_str();
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else {
+            return Err(format!("summary: unclosed placeholder in {:?}", v.summary));
+        };
+        let p = &rest[i + 1..i + j];
+        let key = p.strip_prefix("args.").or_else(|| p.strip_prefix("details."));
+        if !key.is_some_and(|k| !k.is_empty()) {
+            return Err(format!(
+                "summary: placeholder {{{p}}} is not {{args.<key>}} or {{details.<key>}}"
+            ));
+        }
+        rest = &rest[i + j + 1..];
+    }
+    if let Some(c) = &v.components {
+        let len = c.to_string().len();
+        if len > crate::surfaces::MAX_SURFACE_BYTES {
+            return Err(format!(
+                "components: {len} bytes; at most {}",
+                crate::surfaces::MAX_SURFACE_BYTES
+            ));
+        }
+        validate_components(c).map_err(|e| format!("components: {e}"))?;
+    }
+    Ok(())
 }
 
 /// [`TOOL_VIEWS`] as a list, by extension then tool; parsed once. Empty (and logged) if the

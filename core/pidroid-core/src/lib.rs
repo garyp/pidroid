@@ -29,6 +29,7 @@ frb_hidden! {
     pub mod diag;
     pub mod egress;
     pub mod export;
+    pub mod ext;
     pub mod gateway;
     mod host_args;
     pub mod html_text;

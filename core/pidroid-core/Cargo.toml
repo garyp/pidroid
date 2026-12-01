@@ -70,6 +70,8 @@ form_urlencoded = { workspace = true }
 mime_guess = { workspace = true }
 time = { workspace = true }
 flutter_rust_bridge = { workspace = true }
+# Strips TypeScript from installed extensions' sources (src/ext/transpile.rs).
+oxc = { workspace = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.
@@ -239,4 +241,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "open_url"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_transpile"
 required-features = ["test-hooks"]

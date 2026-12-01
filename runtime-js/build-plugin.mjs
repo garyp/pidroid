@@ -90,7 +90,8 @@ function isExtension(v) {
 /**
  * Fails unless every built-in under `root` agrees on its name: the directory name, its `package.json` `name`, and the
  * `name` of the one extension its `index.ts` exports. Bundles the built-ins for Node and imports them to read the
- * last; their module code must run without the host (it does: tools are only defined at load).
+ * last; their module code must run without the host (it does: tools are only defined at load). Resolves with each
+ * built-in's tool names, `{ "<name>": ["<tool>", …] }`, for `dist/builtins.json`.
  */
 export async function checkBuiltins(root) {
   const absRoot = path.resolve(root);
@@ -100,6 +101,7 @@ export async function checkBuiltins(root) {
     .map(d => d.name)
     .sort();
   const errors = [];
+  const tools = {};
   for (const dir of dirs) {
     const pkgPath = path.join(absRoot, dir, "package.json");
     const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, "utf8")) : undefined;
@@ -125,15 +127,19 @@ export async function checkBuiltins(root) {
     });
     const m = await import(pathToFileURL(out).href);
     dirs.forEach((dir, i) => {
-      const names = Object.values(m[`m${i}`]).filter(isExtension).map(e => e.name);
+      const exts = Object.values(m[`m${i}`]).filter(isExtension);
+      const names = exts.map(e => e.name);
       if (names.length !== 1 || names[0] !== dir) {
         errors.push(`built-in ${dir}: index.ts must export one extension named "${dir}", found ${JSON.stringify(names)}`);
+      } else {
+        tools[dir] = (exts[0].tools ?? []).map(t => t.name);
       }
     });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   if (errors.length > 0) throw new Error(`built-in names disagree:\n${errors.join("\n")}`);
+  return tools;
 }
 
 /**

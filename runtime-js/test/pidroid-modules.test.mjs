@@ -136,8 +136,10 @@ function builtinsRoot(spec) {
 
 test("builtin_names_must_agree", async () => {
   const { checkBuiltins } = await import("../build-plugin.mjs");
-  await checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["y", "y"] }));
-  await checkBuiltins("src/builtins");
+  assert.deepEqual(await checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["y", "y"] })), { x: [], y: [] });
+  const tools = await checkBuiltins("src/builtins");
+  assert.ok(tools["fs-tools"].includes("write"), JSON.stringify(tools));
+  assert.deepEqual(tools.stamp, []);
   await assert.rejects(checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["z", "y"] })), /built-in y: package\.json name/);
   await assert.rejects(checkBuiltins(builtinsRoot({ y: ["y", "other"] })), /built-in y: index\.ts must export one extension named "y"/);
 });

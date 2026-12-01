@@ -1,0 +1,212 @@
+//! An extension's files as one immutable value (spec §7.10; plan 2a Task 5): read from a draft
+//! with the snapshot caps, hashed for the card and the pin, and written into place.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+
+use super::manifest::{parse_manifest, Manifest};
+
+/// Most files in a snapshot.
+pub const MAX_FILES: usize = 128;
+/// Largest file, in bytes.
+pub const MAX_FILE_BYTES: u64 = 512 * 1024;
+/// Largest snapshot, all files together, in bytes.
+pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024;
+/// Most path segments in a file's relative path, its name included (`a/b/c/d/e/f.ts`).
+pub const MAX_DEPTH: usize = 6;
+/// The file types a snapshot may hold.
+pub const FILE_TYPES: [&str; 6] = [".ts", ".js", ".mjs", ".json", ".md", ".txt"];
+/// The manifest's file.
+pub const PACKAGE_JSON: &str = "package.json";
+
+/// An extension's files: relative path (`/`-separated) → bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Snapshot {
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// Reads the draft at `dir` (the agent's `/workspace/ext-drafts/<name>`) within the caps:
+/// at most [`MAX_FILES`] regular files (symlinks and other special files refused) of at most
+/// [`MAX_FILE_BYTES`] each and [`MAX_TOTAL_BYTES`] together; path segments of
+/// `[A-Za-z0-9._-]{1,64}` (not `.` or `..`), at most [`MAX_DEPTH`] deep; types in
+/// [`FILE_TYPES`]; UTF-8 text. Empty directories are skipped. The first file that breaks a
+/// cap, in path order, is named in the error with the cap.
+pub fn read_draft(dir: &Path) -> Result<Snapshot, String> {
+    read(dir)
+}
+
+/// Reads an installed version's directory (`<data>/vfs/extensions/<name>/<version>`), with the
+/// same rules as [`read_draft`]: it was written from a snapshot that met them, and anything
+/// else in it is a change since the install.
+pub fn read_installed(dir: &Path) -> Result<Snapshot, String> {
+    read(dir)
+}
+
+fn read(dir: &Path) -> Result<Snapshot, String> {
+    let meta = fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    let walk = walkdir::WalkDir::new(dir)
+        .min_depth(1)
+        .follow_links(false)
+        .sort_by_file_name();
+    for entry in walk {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let rel = entry
+            .path()
+            .strip_prefix(dir)
+            .map_err(|e| e.to_string())?
+            .to_str()
+            .ok_or_else(|| format!("{}: the name is not UTF-8", entry.path().display()))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        check_path(&rel)?;
+        let ft = entry.file_type();
+        if ft.is_dir() {
+            continue;
+        }
+        if !ft.is_file() {
+            return Err(format!("{rel}: only regular files are allowed (no symlinks)"));
+        }
+        if !FILE_TYPES.iter().any(|t| rel.ends_with(t)) {
+            return Err(format!(
+                "{rel}: file type not allowed (only {})",
+                FILE_TYPES.join(" ")
+            ));
+        }
+        if files.len() == MAX_FILES {
+            return Err(format!("{rel}: more than {MAX_FILES} files"));
+        }
+        let len = entry.metadata().map_err(|e| format!("{rel}: {e}"))?.len();
+        if len > MAX_FILE_BYTES {
+            return Err(format!(
+                "{rel}: {len} bytes; a file may have at most {MAX_FILE_BYTES}"
+            ));
+        }
+        // Read at most one byte past the cap, so a file that grew since the stat is caught.
+        let mut bytes = Vec::with_capacity(len as usize);
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(
+                fs::File::open(entry.path()).map_err(|e| format!("{rel}: {e}"))?,
+                MAX_FILE_BYTES + 1,
+            ),
+            &mut bytes,
+        )
+        .map_err(|e| format!("{rel}: {e}"))?;
+        let len = bytes.len() as u64;
+        if len > MAX_FILE_BYTES {
+            return Err(format!(
+                "{rel}: {len} bytes; a file may have at most {MAX_FILE_BYTES}"
+            ));
+        }
+        total += len;
+        if total > MAX_TOTAL_BYTES {
+            return Err(format!(
+                "{rel}: the files reach {total} bytes; at most {MAX_TOTAL_BYTES} in total"
+            ));
+        }
+        if std::str::from_utf8(&bytes).is_err() {
+            return Err(format!("{rel}: not UTF-8 text"));
+        }
+        files.insert(rel, bytes);
+    }
+    Ok(Snapshot { files })
+}
+
+/// The path rules: `/`-separated segments of `[A-Za-z0-9._-]{1,64}`, none `.` or `..`, at most
+/// [`MAX_DEPTH`] of them.
+pub(crate) fn check_path(rel: &str) -> Result<(), String> {
+    let segments: Vec<&str> = rel.split('/').collect();
+    for s in &segments {
+        let ok = (1..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && *s != "."
+            && *s != "..";
+        if !ok {
+            return Err(format!(
+                "{rel}: path segment {s:?} is not 1-64 characters of [A-Za-z0-9._-]"
+            ));
+        }
+    }
+    if segments.len() > MAX_DEPTH {
+        return Err(format!(
+            "{rel}: {} levels deep; at most {MAX_DEPTH}",
+            segments.len()
+        ));
+    }
+    Ok(())
+}
+
+impl Snapshot {
+    /// SHA-256 over the files in path order, each as `path \0 len(u64 BE) bytes`.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        for (path, bytes) in &self.files {
+            h.update(path.as_bytes());
+            h.update([0]);
+            h.update((bytes.len() as u64).to_be_bytes());
+            h.update(bytes);
+        }
+        h.finalize().into()
+    }
+
+    /// `package.json`, parsed ([`parse_manifest`]), whose entries and test are files of this
+    /// snapshot (a leading `./` stripped).
+    pub fn manifest(&self) -> Result<Manifest, String> {
+        let json = self
+            .files
+            .get(PACKAGE_JSON)
+            .ok_or_else(|| format!("{PACKAGE_JSON}: missing"))?;
+        let m = parse_manifest(json)?;
+        for (field, path) in m
+            .entries
+            .iter()
+            .map(|p| ("pidroid.extensions", p))
+            .chain([("pidroid.test", &m.test)])
+        {
+            if !self.files.contains_key(snapshot_key(path)) {
+                return Err(format!("{field}: {path:?} is not a file of the extension"));
+            }
+        }
+        Ok(m)
+    }
+
+    /// Writes the files under `dir`, which must not exist: into `<dir>.tmp` (removed first if a
+    /// crash left one), each file synced, then renamed to `dir`.
+    pub fn write_to(&self, dir: &Path) -> std::io::Result<()> {
+        let mut tmp = dir.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = Path::new(&tmp);
+        match fs::remove_dir_all(tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        fs::create_dir_all(tmp)?;
+        for (rel, bytes) in &self.files {
+            let path = tmp.join(rel);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut f = fs::File::create(&path)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+        }
+        fs::rename(tmp, dir)?;
+        if let Some(parent) = dir.parent() {
+            fs::File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// The snapshot key of a manifest path: `./index.ts` → `index.ts`.
+pub(crate) fn snapshot_key(path: &str) -> &str {
+    path.strip_prefix("./").unwrap_or(path)
+}

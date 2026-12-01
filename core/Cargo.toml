@@ -61,6 +61,10 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 time = { version = "=0.3.55", default-features = false }
 clap = { version = "=4.6.10", features = ["derive"] }
 rpassword = "=7.5.5"
+# Strips TypeScript from installed extensions (plan 2a Task 5, pidroid-core src/ext/transpile.rs).
+# 0.158.0, as the plan pins: 0.159.0 and later (to 0.161.0, 2026-11-30) need rustc 1.98, and the
+# toolchain here is 1.97.
+oxc = { version = "=0.158.0", default-features = false, features = ["transformer", "codegen", "semantic", "ast_visit"] }
 # The Flutter UI bridge (plan 1c). No `user-utils`: the core installs its own android_logger.
 flutter_rust_bridge = { version = "=2.13.0", default-features = false, features = ["anyhow", "dart-opaque", "log", "portable-atomic", "rust-async", "thread-pool"] }
 
