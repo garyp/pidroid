@@ -43,6 +43,17 @@ test("nested_describes_join_names", async () => {
   assert.deepEqual((await runTests()).passed, ["a > b > c"]);
 });
 
+test("async_describe_is_refused", async () => {
+  const { describe, it, runTests } = await fresh();
+  assert.throws(
+    () => describe("a", async () => it("x", () => {})),
+    { message: 'describe("a") must not be async: register its cases synchronously' },
+  );
+  // The suite was left: later cases are not named under it.
+  it("y", () => {});
+  assert.deepEqual((await runTests()).passed, ["a > x", "y"]);
+});
+
 test("failures_carry_the_message", async () => {
   const { describe, it, expect, runTests } = await fresh();
   describe("a", () => it("x", () => expect(1).toBe(2)));

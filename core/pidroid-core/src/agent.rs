@@ -57,7 +57,8 @@ use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
-    ExtError, ExtModules, ExtensionStore, ExtensionVersion, KnownExtensions, TranspileCache,
+    ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
+    TranspileCache,
     TranspileError,
 };
 use crate::gateway::ModelBudget;
@@ -66,7 +67,8 @@ use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
+    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, QuickJsSandbox,
+    RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
@@ -299,6 +301,10 @@ pub struct AgentConfig {
     /// [`EXT_LOAD_TIMEOUT`] (30 s).
     #[cfg(feature = "test-hooks")]
     pub debug_ext_load_timeout: Option<Duration>,
+    /// Test-only: the agent's [`ExtTests`] runs each wait at this gate once they hold the
+    /// permit ([`ExtTests::debug_hold`]), from the start on.
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_tests_hold: Option<BootGate>,
 }
 
 impl AgentConfig {
@@ -337,6 +343,8 @@ impl AgentConfig {
             debug_dns_overrides: Vec::new(),
             #[cfg(feature = "test-hooks")]
             debug_ext_load_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_ext_tests_hold: None,
         }
     }
 }
@@ -526,6 +534,8 @@ struct Settings {
     extensions: Arc<ExtensionStore>,
     /// Installed extensions' files as JS (`cache/ext-js`), transpiled by `converter`.
     transpile: Arc<TranspileCache>,
+    /// Runs extensions' tests in the sandbox, over `transpile`.
+    tests: Arc<ExtTests>,
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
@@ -648,6 +658,10 @@ impl Agent {
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
         ));
+        let tests = ExtTests::new(Arc::new(QuickJsSandbox), transpile.clone());
+        #[cfg(feature = "test-hooks")]
+        tests.debug_hold(cfg.debug_ext_tests_hold);
+        let tests = Arc::new(tests);
         let defaults = Defaults {
             model_providers: vec![name.clone()],
             ..Defaults::default()
@@ -727,6 +741,7 @@ impl Agent {
             dns_overrides: cfg.debug_dns_overrides,
             extensions,
             transpile,
+            tests,
             known: KnownExtensions::default(),
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
@@ -1053,6 +1068,11 @@ impl Agent {
     /// The installed extensions (the data directory's one [`ExtensionStore`]).
     pub fn extensions(&self) -> &Arc<ExtensionStore> {
         &self.settings.extensions
+    }
+
+    /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
+    pub fn extension_tests(&self) -> &Arc<ExtTests> {
+        &self.settings.tests
     }
 
     /// Bumped by every change of the installed versions or the pending proposals.
@@ -2192,20 +2212,26 @@ fn extensions_skipped(settings: &Settings, cause: &str) {
     }
 }
 
-/// `it failed to load: <e>`, `e` cut to [`EXT_ERROR_CHARS`] characters with card-unsafe ones
-/// replaced (it may quote the extension's own text).
+/// `it failed to load: <e>`, `e` without a leading `Error: `, as [`ext_error_text`].
 fn failed_to_load(e: &str) -> String {
-    let e = e.strip_prefix("Error: ").unwrap_or(e);
-    let e: String = e
-        .chars()
+    format!(
+        "it failed to load: {}",
+        ext_error_text(e.strip_prefix("Error: ").unwrap_or(e))
+    )
+}
+
+/// An extension's own text (a load error, a test's name or error) for a card or notice: cut to
+/// [`EXT_ERROR_CHARS`] characters, line breaks and tabs as spaces, card-unsafe characters
+/// replaced.
+pub(crate) fn ext_error_text(e: &str) -> String {
+    e.chars()
         .take(EXT_ERROR_CHARS)
         .map(|c| match c {
             '\n' | '\t' => ' ',
             c if crate::broker::capability::card_unsafe(c) => '\u{FFFD}',
             c => c,
         })
-        .collect();
-    format!("it failed to load: {e}")
+        .collect()
 }
 
 /// Turns version `v` off after a failed load: its load error (shown in Settings) is `reason`,

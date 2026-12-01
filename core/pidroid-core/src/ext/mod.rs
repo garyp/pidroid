@@ -10,13 +10,15 @@ pub mod manifest;
 pub mod proposal;
 pub mod snapshot;
 pub mod store;
+pub mod tests;
 pub mod transpile;
 
-pub use loader::{prepare, ExtModules, KnownExtensions, IMPORT_MAP};
+pub use loader::{api_stamp, prepare, ExtModules, KnownExtensions, Prepared, IMPORT_MAP};
 pub use manifest::{parse_manifest, Manifest};
 pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
 pub use snapshot::{read_draft, read_installed, ReadError, Snapshot};
 pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};
+pub use tests::{ExtTests, TestError, TestReport};
 pub use transpile::{transpile, TranspileCache, TranspileError};
 
 /// The extensions the runtime installs itself, with their tools: `{"<name>": ["<tool>", …]}`.

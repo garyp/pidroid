@@ -155,6 +155,20 @@ async fn cpu_and_heap_limits() {
     assert_eq!(QuickJsSandbox.run(bomb).await, Err(SandboxError::Limit));
 }
 
+/// A job that catches the heap cap's `out of memory` error and returns normally still hit its
+/// limit (plan 2b Task 5: a test runner catches every case's error).
+#[tokio::test]
+async fn caught_out_of_memory_is_a_limit() {
+    let mut bomb = job(
+        r#"export function main() {
+  try { const a = []; for (;;) a.push(new Array(1e6)); } catch (e) { return String(e); }
+}"#,
+        "[]",
+    );
+    bomb.limits.runtime.heap_bytes = 32 << 20;
+    assert_eq!(QuickJsSandbox.run(bomb).await, Err(SandboxError::Limit));
+}
+
 /// Sets its flag when dropped: the engine (and the host table holding it) is gone.
 struct DropProbe(Arc<AtomicBool>);
 

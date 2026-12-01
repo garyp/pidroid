@@ -29,10 +29,15 @@ function describe(name: string, fn: () => void): void {
   const suite: Suite = { names: [...current.names, name], parent: current, before: [], after: [] };
   const parent = current;
   current = suite;
+  let body: unknown;
   try {
-    fn();
+    body = fn();
   } finally {
     current = parent;
+  }
+  // Cases an async body registers after its first `await` would land outside the suite, or after the run started.
+  if (typeof (body as { then?: unknown } | null)?.then === "function") {
+    throw new Error(`describe(${JSON.stringify(name)}) must not be async: register its cases synchronously`);
   }
 }
 
@@ -48,12 +53,15 @@ function afterEach(fn: Fn): void {
   current.after.push(fn);
 }
 
+/** The `vitest` module: the subset of vitest's API the sandbox offers (`src/pidroid/modules.d.ts` types it). */
+export const vitest = Object.freeze({ describe, it, test: it, beforeEach, afterEach, expect, vi });
+
 /**
  * The modules tests import by spec, beside the 2a `virtualModules`. Their names are build.mjs's `VITEST_EXPORTS` and
  * `TEST_SPECS` (test/extensions.test.mjs compares them).
  */
 export const testModules: Record<string, object> = Object.freeze({
-  vitest: Object.freeze({ describe, it, test: it, beforeEach, afterEach, expect, vi }),
+  vitest,
   "@earendil-works/pi-ai/models": piAiModels,
   "@earendil-works/pi-ai/providers/faux": piAiFaux,
 });

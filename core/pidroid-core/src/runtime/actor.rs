@@ -116,6 +116,12 @@ impl RuntimeHandle {
         self.limits
     }
 
+    /// Whether the heap cap refused any allocation of this engine, also one whose
+    /// `out of memory` error JS caught.
+    pub(crate) fn heap_refused(&self) -> bool {
+        self.trip.heap_refusals() > 0
+    }
+
     /// Declares and evaluates an ES module (awaiting top-level await) under `name`, as
     /// [`Trust::Untrusted`].
     pub async fn load_module(&self, name: &str, source: String) -> Result<(), RuntimeError> {

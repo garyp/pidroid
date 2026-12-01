@@ -63,7 +63,8 @@ pub struct SandboxJob {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SandboxError {
-    /// The CPU budget or heap cap was hit (or the engine died).
+    /// The CPU budget or heap cap was hit (also when the job's JS caught the `out of memory`
+    /// error), or the engine died.
     #[error("used too much time or memory")]
     Limit,
     /// The job did not finish within [`SandboxLimits::wall`] (whole seconds).
@@ -130,9 +131,13 @@ impl SandboxRuntime for QuickJsSandbox {
             rt.load_module_with(&module, code, Trust::Untrusted).await?;
             Ok(rt.call(&module, &export, args).await?)
         };
-        let res = tokio::time::timeout(limits.wall, work)
-            .await
-            .unwrap_or(Err(SandboxError::TimedOut(limits.wall.as_secs())));
+        let res = match tokio::time::timeout(limits.wall, work).await {
+            // The engine is the job's alone: a refused allocation is the job reaching its cap,
+            // even when its JS caught the error (a test runner catches every case's).
+            Ok(Ok(_)) if rt.heap_refused() => Err(SandboxError::Limit),
+            Ok(res) => res,
+            Err(_) => Err(SandboxError::TimedOut(limits.wall.as_secs())),
+        };
         rt.shutdown().await;
         res
     }

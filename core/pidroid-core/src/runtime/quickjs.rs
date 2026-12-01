@@ -92,7 +92,7 @@ impl Tripwire {
     }
 
     /// Allocations the heap cap refused so far.
-    fn heap_refusals(&self) -> u64 {
+    pub(super) fn heap_refusals(&self) -> u64 {
         self.heap_refusals.load(Ordering::Relaxed)
     }
 
