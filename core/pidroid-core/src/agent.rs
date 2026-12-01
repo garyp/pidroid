@@ -1144,7 +1144,11 @@ impl Agent {
             if let Err(not) = retest(&self.settings, &v, "its tests failed").await {
                 return Err(match not {
                     NotPassed::Failed(reason) => {
-                        record_failure(&self.settings, &v, &reason);
+                        if v.active {
+                            turn_off(&self.settings, &v, &reason);
+                        } else {
+                            record_failure(&self.settings, &v, &reason);
+                        }
                         failed(&reason)
                     }
                     NotPassed::Unavailable(reason) => {
@@ -2237,11 +2241,13 @@ async fn hot_load(
     let (name, version) = (v.name.as_str(), v.version.as_str());
     let failed =
         |reason: &str| AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")));
+    // One rule with `note_trip`: an active version is turned off (it would load again in the
+    // next runtime), any other one only gets its load error.
     let blame = |reason: &str| {
-        if make_active {
-            record_failure(settings, v, reason)
-        } else {
+        if v.active {
             turn_off(settings, v, reason)
+        } else {
+            record_failure(settings, v, reason)
         }
     };
     let generation = parts.generation;
@@ -2297,7 +2303,8 @@ async fn hot_load(
 
 /// The re-test pass [`Agent::start`] spawns once its first runtime is up (spec §7.7): each
 /// active version that is stale ([`is_stale`]; [`load_extensions`] skipped it), in install
-/// order, under [`Settings::activation`], is re-tested ([`retest`]). One that passes is loaded
+/// order, is re-tested ([`retest`]; outside [`Settings::activation`], which is taken only to check
+/// the row again and act on the result). One that passes is loaded
 /// hot ([`hot_load`]); one that fails is turned off with an `ExtensionFailed` notice; one that
 /// could not be tested stays active, stale and unloaded until the next start's pass. Holds the
 /// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
@@ -2316,24 +2323,18 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
         let Some(settings) = settings.upgrade() else {
             return;
         };
-        let _one = settings.activation.lock().await;
-        // Re-read under the lock: the user may have turned it off or on another version.
-        let current = settings.extensions.active().ok().and_then(|a| {
-            a.into_iter()
-                .find(|a| a.name == v.name && a.version == v.version)
-        });
-        let Some(v) = current.filter(is_stale) else {
-            continue;
-        };
-        let off = settings
-            .turned_off
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&(v.name.clone(), v.version.clone()));
-        if off || settings.skip_extensions.load(std::sync::atomic::Ordering::SeqCst) {
+        if still_due(&settings, &v).is_none() {
             continue;
         }
-        match retest(&settings, &v, RETEST_FAILED).await {
+        // Run without `activation`, so turning an extension on or off never waits for a
+        // sandbox run; the row is checked again under the lock (a run may then be wasted).
+        let outcome = retest(&settings, &v, RETEST_FAILED).await;
+        let _one = settings.activation.lock().await;
+        let Some(v) = still_due(&settings, &v) else {
+            log::info!(target: "pidroid::agent", "{} {} changed during its re-test; result dropped", v.name, v.version);
+            continue;
+        };
+        match outcome {
             Ok(()) => {
                 let Some(parts) = parts.upgrade() else {
                     return;
@@ -2341,6 +2342,11 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
                 // The stamp is written under the parts, so a restart either loads the version
                 // (stamped) or runs before it is stamped, never both this and `hot_load`.
                 let held = parts.read().await;
+                // A restart while the parts were awaited may have skipped extensions or
+                // turned this one off.
+                let Some(v) = still_due(&settings, &v) else {
+                    continue;
+                };
                 if let Err(e) = record_passed(&settings, &v) {
                     log::error!(target: "pidroid::agent", "recording the re-test of {} {}: {e}", v.name, v.version);
                     continue;
@@ -2355,6 +2361,29 @@ async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done
             }
         }
     }
+}
+
+/// `v` as the store has it now, if the re-test pass should still handle it: active, stale, not
+/// turned off by this agent, and extensions not skipped.
+fn still_due(settings: &Settings, v: &ExtensionVersion) -> Option<ExtensionVersion> {
+    if settings.skip_extensions.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    let off = settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(v.name.clone(), v.version.clone()));
+    if off {
+        return None;
+    }
+    settings
+        .extensions
+        .active()
+        .ok()?
+        .into_iter()
+        .find(|a| a.name == v.name && a.version == v.version)
+        .filter(is_stale)
 }
 
 /// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code

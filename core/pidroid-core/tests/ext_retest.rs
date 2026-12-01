@@ -426,3 +426,36 @@ async fn fresh_versions_load_at_boot() {
     assert_eq!(agent.extension_tests().debug_runs(), 0);
     within("close", agent.close()).await.unwrap();
 }
+
+/// Turning an extension off does not wait for its re-test, and a run that finishes after it
+/// changes nothing: the extension stays off and unloaded, with no notice.
+#[tokio::test]
+async fn deactivate_during_retest_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[(fixture("greeter"), true)]);
+    let model = ScriptedServer::start(vec![]).await;
+    let gate = BootGate::default();
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.debug_ext_tests_hold = Some(gate.clone());
+    let agent = Arc::new(start(cfg).await);
+    within("the held run", gate.reached.notified()).await;
+    let off = tokio::spawn({
+        let agent = agent.clone();
+        async move { agent.deactivate("greeter").await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), off)
+        .await
+        .expect("deactivate waited for the re-test")
+        .unwrap()
+        .unwrap();
+    gate.release.notify_one();
+    within("re-tests", agent.debug_retests_done()).await;
+    assert_eq!(agent.extension_tests().debug_runs(), 1);
+    assert!(!loaded(&agent, "greeter").await);
+    let v = version(&agent, "greeter", "1.0.0");
+    assert!(!v.active);
+    assert_eq!(v.tests_stamp.as_deref(), Some("old"));
+    assert!(agent.notices().unwrap().is_empty());
+    let agent = Arc::try_unwrap(agent).ok().unwrap();
+    within("close", agent.close()).await.unwrap();
+}
