@@ -1210,14 +1210,24 @@ impl Agent {
     /// Returns how many it stopped.
     pub async fn stop_blocked_tasks(&self, notice_id: i64) -> Result<u32, AgentError> {
         let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        // Held for the check and the call, so no restart (which takes no `activation`) can
+        // rebuild the runtime in between and leave an extension that is on unloaded. Not
+        // through `with_runtime`, which takes the parts itself.
+        let parts = self.parts.read().await;
         if !all_active_loaded(&self.settings) {
             return Err(ExtError::Invalid(STILL_LOADING.into()).into());
         }
-        let v = self.call("abortBlockedTasks", json!([])).await?;
-        let n = v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| AgentError::BadResult(format!("abortBlockedTasks: {v}")))?;
+        let out = parts
+            .rt
+            .call(MODULE, "abortBlockedTasks", Message::json("[]"))
+            .await
+            .and_then(json_result)?;
+        drop(parts);
+        let n = serde_json::from_str::<u32>(&out)
+            .map_err(|e| AgentError::BadResult(format!("abortBlockedTasks: {e}: {out}")))?;
         self.settings.policy.dismiss_notice(notice_id)?;
         Ok(n)
     }
