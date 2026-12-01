@@ -41,3 +41,24 @@ Task 11b; the composer's pickers stay. See the plan 1d Task 11 notes.
 
 Waits for upstream Pi Durable deletion: earendil-works/pi#11026 and PR #12562 (`Harness.deleteConversations`).
 Adopt it when released, with secure delete on, and delete the conversation's attachments, pins and surfaces too.
+
+## From the owner's app notes (2026-11-29 / 2026-11-30)
+
+- **Editable built-in extensions.** Work on updates to the bundled extensions inside PiDroid like any other
+  extension, without an app update; later, a way to export those changes back into the Git source so future builds
+  bundle them (design open: how in-app edits and the repository stay in sync).
+- **Update any JS without reinstalling the APK.** Including moving to a new Pi Durable version by prompting the agent
+  and reloading the JS bundle.
+- **Several AI providers.** Keys for more than one provider; choose the provider and model per conversation (v1 stays
+  one provider, spec OD-30).
+- **Per-message actions** like Pi coding agent's: fork from a message, copy, retry (delete waits for upstream
+  conversation deletion).
+- **Voice input.** A built-in voice button that transcribes and sends, like the Claude app, preferably with an
+  on-device speech-to-text model.
+- **Projects.** Group conversations into projects with shared instructions/context and shared attachments used by
+  every conversation in the project.
+- **Scheduling tool.** The agent schedules work for later or on a recurring basis and is woken to do it (phone alarms
+  could be a device provider too).
+- **Agent roles.** Named agents: a prompt plus a fixed set of tools and permissions (e.g. a read-only code reviewer, a
+  scheduling agent with calendar access), used to start conversations or as subagents of the main agent. Check prior
+  art in other apps first.
