@@ -130,6 +130,7 @@ impl From<AppError> for UiError {
             }
             AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
             AppError::Invalid(_)
+            | AppError::Broker(BrokerError::InvalidGrant(_))
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_) => "limit",
@@ -655,6 +656,10 @@ mod tests {
             "already_answered"
         );
         assert_eq!(code(AppError::Invalid("x".into())).0, "invalid");
+        assert_eq!(
+            code(AppError::Broker(BrokerError::InvalidGrant("x".into()))).0,
+            "invalid"
+        );
         assert_eq!(
             code(AppError::Io("saving the instructions: EACCES".into())),
             (

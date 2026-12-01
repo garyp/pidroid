@@ -108,13 +108,15 @@ fn wire__crate__ui__api__approval__answer_approval_impl(
             let api_id = <String>::sse_decode(&mut deserializer);
             let api_allow = <bool>::sse_decode(&mut deserializer);
             let api_scope = <crate::ui::api::types::UiScope>::sse_decode(&mut deserializer);
+            let api_site = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok =
-                            crate::ui::api::approval::answer_approval(api_id, api_allow, api_scope)
-                                .await?;
+                        let output_ok = crate::ui::api::approval::answer_approval(
+                            api_id, api_allow, api_scope, api_site,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1997,6 +1999,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_agentSays = <Option<String>>::sse_decode(deserializer);
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_onceAllowed = <bool>::sse_decode(deserializer);
+        let mut var_siteAllowed = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
@@ -2007,6 +2010,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             agent_says: var_agentSays,
             created_ms: var_createdMs,
             once_allowed: var_onceAllowed,
+            site_allowed: var_siteAllowed,
         };
     }
 }
@@ -2641,6 +2645,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.agent_says.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
             self.once_allowed.into_into_dart().into_dart(),
+            self.site_allowed.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3737,6 +3742,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <Option<String>>::sse_encode(self.agent_says, serializer);
         <i64>::sse_encode(self.created_ms, serializer);
         <bool>::sse_encode(self.once_allowed, serializer);
+        <bool>::sse_encode(self.site_allowed, serializer);
     }
 }
 

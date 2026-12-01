@@ -101,6 +101,7 @@ UiApproval fsApproval({
   agentSays: 'I am saving the meeting notes you dictated.',
   createdMs: 1764200000000,
   onceAllowed: onceAllowed,
+  siteAllowed: false,
 );
 
 /// A look-alike origin with a 2,000-character URL (Review Focus 2).
@@ -120,6 +121,7 @@ UiApproval netApproval() => UiApproval(
   description: 'Connect to $evilOrigin.',
   createdMs: 1764200000000,
   onceAllowed: true,
+  siteAllowed: false,
 );
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.

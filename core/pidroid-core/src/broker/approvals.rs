@@ -42,6 +42,9 @@ pub struct PendingApproval {
     /// Whether `Allow(Once)` is an answer this card takes (false for [`REQUEST_GRANT`]); a UI
     /// hides the option when it is not.
     pub once_allowed: bool,
+    /// Whether [`ApprovalAnswer::AllowSite`] is an answer this card takes: the request is a
+    /// page request (`net` with [`Params::Net`], method `GET`).
+    pub site_allowed: bool,
 }
 
 /// The built-in tool with which the agent asks for a capability. Its call does nothing but
@@ -52,6 +55,11 @@ pub const REQUEST_GRANT: &str = "request_grant";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAnswer {
     Allow(GrantScope),
+    /// Allow a page request (`net` with [`Params::Net`], method `GET`) for its whole origin:
+    /// mints `net:<origin>` with [`Target::Any`] in `scope` (`Once`: a lease on the call).
+    /// Refused ([`BrokerError::InvalidGrant`]) for any other request; `Once` on a
+    /// [`REQUEST_GRANT`] card is [`BrokerError::OnceNotAllowed`], as for `Allow`.
+    AllowSite(GrantScope),
     Deny(GrantScope),
 }
 
@@ -83,6 +91,12 @@ impl DenyReason {
             Self::Answer => "answer",
         }
     }
+}
+
+/// Whether `req` is a page request, which "Allow this site" can grant for its origin. Only a
+/// `GET`: a site grant covers every method, so a card for another method never offers it.
+fn site_allowed(req: &CapabilityRequest) -> bool {
+    matches!(req.params(), Params::Net { method, .. } if method == "GET")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,12 +293,14 @@ impl Broker {
     /// scoped `1h` or `always`, the URL's origin, [`Target::Origin`]); scoped `once`, that grant is a lease on the
     /// approval's task, unopened until its gate lets the call run (ruling O9). A deny scoped `1h` or `always` mints a
     /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
-    /// that task and request from then on.
+    /// that task and request from then on. [`ApprovalAnswer::AllowSite`] on a page request
+    /// mints `net:<origin>` with [`Target::Any`] instead of the exact page.
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
-        let (allow, scope) = match answer {
-            ApprovalAnswer::Allow(s) => (true, s),
-            ApprovalAnswer::Deny(s) => (false, s),
+        let (allow, site, scope) = match answer {
+            ApprovalAnswer::Allow(s) => (true, false, s),
+            ApprovalAnswer::AllowSite(s) => (true, true, s),
+            ApprovalAnswer::Deny(s) => (false, false, s),
         };
         let decision = if allow { "allow" } else { "deny" };
         let answered = self.policy.with_tx(|tx| {
@@ -301,18 +317,25 @@ impl Broker {
             if previous.is_some() {
                 return Ok(Err(BrokerError::AlreadyAnswered(id.0.clone())));
             }
-            if answer == ApprovalAnswer::Allow(GrantScope::Once) && tool == REQUEST_GRANT {
+            if allow && scope == GrantScope::Once && tool == REQUEST_GRANT {
                 return Ok(Err(BrokerError::OnceNotAllowed(id.0.clone())));
+            }
+            let request = request_from_json(&rj)?;
+            if site && !site_allowed(&request) {
+                return Ok(Err(BrokerError::InvalidGrant(format!(
+                    "approval {} is not for a web page: it cannot be allowed for its site",
+                    id.0
+                ))));
             }
             tx.execute(
                 "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
                 params![id.0, decision, scope.as_str(), now as i64],
             )?;
             if allow || scope != GrantScope::Once {
-                let (capability, params) = request_from_json(&rj)?.into_parts();
+                let (capability, params) = request.into_parts();
                 let target = match params {
                     Params::None => Target::Any,
-                    _ if !allow => Target::Any,
+                    _ if !allow || site => Target::Any,
                     // G2: a lasting answer to an http(s) link covers its origin; any other
                     // scheme has no meaningful origin, so the exact URI.
                     Params::Device { args }
@@ -377,6 +400,7 @@ impl Broker {
                 let request = request_from_json(&rj)?;
                 Ok(PendingApproval {
                     once_allowed: tool != REQUEST_GRANT,
+                    site_allowed: site_allowed(&request),
                     id: ApprovalId(id),
                     task_id,
                     tool,

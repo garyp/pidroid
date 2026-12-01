@@ -248,6 +248,8 @@ pub struct UiApproval {
     pub created_ms: i64,
     /// Whether "Allow once" is an answer this card takes.
     pub once_allowed: bool,
+    /// Whether the card offers "Allow this site" (a page request: `net` with a URL, `GET`).
+    pub site_allowed: bool,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.

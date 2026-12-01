@@ -128,3 +128,13 @@ pub async fn end_task(agent: &Agent, task: &str) {
         .await
         .unwrap();
 }
+
+/// Each tool result's `details`, in order (the runtime's `debugToolDetails`).
+#[cfg(feature = "test-hooks")]
+pub async fn tool_details(agent: &Agent) -> Vec<Value> {
+    let out = agent
+        .debug_call("agent", "debugToolDetails", "[]")
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}

@@ -32,6 +32,9 @@ class UiApproval {
   /// Whether "Allow once" is an answer this card takes.
   final bool onceAllowed;
 
+  /// Whether the card offers "Allow this site" (a page request: `net` with a URL, `GET`).
+  final bool siteAllowed;
+
   const UiApproval({
     required this.id,
     required this.taskId,
@@ -42,6 +45,7 @@ class UiApproval {
     this.agentSays,
     required this.createdMs,
     required this.onceAllowed,
+    required this.siteAllowed,
   });
 
   @override
@@ -54,7 +58,8 @@ class UiApproval {
       description.hashCode ^
       agentSays.hashCode ^
       createdMs.hashCode ^
-      onceAllowed.hashCode;
+      onceAllowed.hashCode ^
+      siteAllowed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -69,7 +74,8 @@ class UiApproval {
           description == other.description &&
           agentSays == other.agentSays &&
           createdMs == other.createdMs &&
-          onceAllowed == other.onceAllowed;
+          onceAllowed == other.onceAllowed &&
+          siteAllowed == other.siteAllowed;
 }
 
 /// One audit row, for Settings → Activity.

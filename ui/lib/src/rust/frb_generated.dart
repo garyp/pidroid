@@ -87,6 +87,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
     required bool allow,
     required UiScope scope,
+    required bool site,
   });
 
   Future<void> crateUiApiAnswerExtensionProposal({
@@ -240,6 +241,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String id,
     required bool allow,
     required UiScope scope,
+    required bool site,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -248,6 +250,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(id, serializer);
           sse_encode_bool(allow, serializer);
           sse_encode_ui_scope(scope, serializer);
+          sse_encode_bool(site, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -260,7 +263,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiApprovalAnswerApprovalConstMeta,
-        argValues: [id, allow, scope],
+        argValues: [id, allow, scope, site],
         apiImpl: this,
       ),
     );
@@ -269,7 +272,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateUiApiApprovalAnswerApprovalConstMeta =>
       const TaskConstMeta(
         debugName: "answer_approval",
-        argNames: ["id", "allow", "scope"],
+        argNames: ["id", "allow", "scope", "site"],
       );
 
   @override
@@ -1737,8 +1740,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -1749,6 +1752,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       agentSays: dco_decode_opt_String(arr[6]),
       createdMs: dco_decode_i_64(arr[7]),
       onceAllowed: dco_decode_bool(arr[8]),
+      siteAllowed: dco_decode_bool(arr[9]),
     );
   }
 
@@ -2614,6 +2618,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_agentSays = sse_decode_opt_String(deserializer);
     var var_createdMs = sse_decode_i_64(deserializer);
     var var_onceAllowed = sse_decode_bool(deserializer);
+    var var_siteAllowed = sse_decode_bool(deserializer);
     return UiApproval(
       id: var_id,
       taskId: var_taskId,
@@ -2624,6 +2629,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       agentSays: var_agentSays,
       createdMs: var_createdMs,
       onceAllowed: var_onceAllowed,
+      siteAllowed: var_siteAllowed,
     );
   }
 
@@ -3579,6 +3585,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.agentSays, serializer);
     sse_encode_i_64(self.createdMs, serializer);
     sse_encode_bool(self.onceAllowed, serializer);
+    sse_encode_bool(self.siteAllowed, serializer);
   }
 
   @protected

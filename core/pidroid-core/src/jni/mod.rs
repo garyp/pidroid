@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::agent::{AgentConfig, SubmitOutcome};
 use crate::app::{App, AppConfig, AppError, AppStatus};
-use crate::broker::{ApprovalAnswer, GrantScope, SystemClock, Target};
+use crate::broker::{SystemClock, Target};
 use crate::export::{self, ExportError, RestoreConfirm, RestoreSummary};
 use crate::secrets::FileKeyCipher;
 use bridge::AndroidBridge;
@@ -416,10 +416,10 @@ fn app_error_json(e: &AppError) -> String {
 }
 
 /// `String answerApproval(String id, boolean allow, String scope)`: the user's answer from an
-/// approval notification's action ([`App::answer_approval`]); `scope` is `once`, `1h` or
-/// `always`. `{"ok":true}`, or `{"error","code"}` with the UI's error code
-/// (`already_answered` when the approval was answered already, which the caller treats as
-/// done). Blocks.
+/// approval notification's action ([`App::answer_approval`]); `scope` is `once`, `1h`,
+/// `always` or `site-once` (allow only; [`crate::ui::notification_answer`]). `{"ok":true}`,
+/// or `{"error","code"}` with the UI's error code (`already_answered` when the approval was
+/// answered already, which the caller treats as done). Blocks.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_answerApproval<'caller>(
     unowned_env: EnvUnowned<'caller>,
@@ -436,19 +436,9 @@ pub extern "system" fn Java_app_pidroid_core_Native_answerApproval<'caller>(
 }
 
 fn answer_approval(core: &Core, id: &str, allow: bool, scope: &str) -> String {
-    let scope = match scope {
-        "once" => GrantScope::Once,
-        "1h" => GrantScope::OneHour,
-        "always" => GrantScope::Always,
-        other => {
-            return json!({ "error": format!("bad scope {other:?}"), "code": "invalid" })
-                .to_string()
-        }
-    };
-    let answer = if allow {
-        ApprovalAnswer::Allow(scope)
-    } else {
-        ApprovalAnswer::Deny(scope)
+    let answer = match crate::ui::notification_answer(allow, scope) {
+        Ok(answer) => answer,
+        Err(e) => return json!({ "error": e, "code": "invalid" }).to_string(),
     };
     match core.rt.block_on(core.app.answer_approval(id, answer)) {
         Ok(()) => json!({ "ok": true }).to_string(),

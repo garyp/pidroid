@@ -90,6 +90,7 @@ void main() {
       description: 'Newer request.',
       createdMs: older.createdMs + 1000,
       onceAllowed: true,
+      siteAllowed: false,
     );
     await pumpInbox(
       tester,

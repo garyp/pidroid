@@ -9,7 +9,7 @@ mod html_cases;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{net, test_config};
+use common::{net, test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::{card_fields, Mode};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
@@ -128,14 +128,6 @@ fn allow_always(agent: &Agent, origin: &str) {
 async fn tool_results(agent: &Agent) -> Vec<String> {
     let out = agent
         .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
-}
-
-async fn tool_details(agent: &Agent) -> Vec<Value> {
-    let out = agent
-        .debug_call("agent", "debugToolDetails", "[]")
         .await
         .unwrap();
     serde_json::from_str(&out).unwrap()
@@ -484,5 +476,136 @@ async fn html_converted_in_rust() {
     let details = tool_details(&agent).await;
     assert_eq!(details[1]["bytes"], 5);
     assert_eq!(details[1]["truncated"], true);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// One turn: the model calls `request_grant` for `url`'s page, then `web_fetch fetched`, then
+/// answers hello.
+async fn grant_then_fetch_model(url: &str, fetched: &str) -> ScriptedServer {
+    let grant = tool_call_sse(
+        "request_grant",
+        &json!({
+            "capability": {"kind": "net", "origin": PAGE, "url": url},
+            "reason": "read the page",
+        }),
+    );
+    // A second tool use id for the same turn.
+    let fetch = fetch_call(fetched).replace("toolu_1", "toolu_2");
+    ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(&grant), script(&fetch), script(HELLO)],
+    )])
+    .await
+}
+
+/// Parks on the turn's one card, answers it `answer` and resumes; no card is left.
+async fn answer_the_card(agent: &Agent, answer: ApprovalAnswer) {
+    let outcome = within("submit", agent.submit("read it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    agent
+        .approvals()
+        .answer(&pending[0].id, answer)
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+}
+
+/// The owner's report: `request_grant` for a page, approved, then `web_fetch` of that same
+/// page. One card only: the grant covers the fetch of the same URL.
+#[tokio::test]
+async fn request_grant_page_then_fetch_asks_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{PAGE}/a");
+    let model = grant_then_fetch_model(&url, &url).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![page("text/plain", b"a".to_vec())])]).await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    answer_the_card(&agent, ApprovalAnswer::Allow(GrantScope::OneHour)).await;
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results,
+        vec![
+            format!("Granted net:{PAGE}. Retry the original call."),
+            "HTTP 200 http://page.test/a (text/plain)\na".to_string(),
+        ]
+    );
+    assert_eq!(pages.requests().len(), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// "Allow this site" on the `request_grant` card covers another page of the site.
+#[tokio::test]
+async fn request_grant_site_covers_other_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = grant_then_fetch_model(&format!("{PAGE}/a"), &format!("{PAGE}/b")).await;
+    let pages = ScriptedServer::start(vec![("/b", vec![page("text/plain", b"b".to_vec())])]).await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    answer_the_card(&agent, ApprovalAnswer::AllowSite(GrantScope::Always)).await;
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 http://page.test/b (text/plain)\nb"
+    );
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/b"]);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// "Allow this site", once: a same-site redirect is followed (unlike a page answer,
+/// `same_origin_redirect_after_once`).
+#[tokio::test]
+async fn site_once_covers_same_origin_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(TOOL_WEB_FETCH), script(HELLO)],
+    )])
+    .await;
+    let pages = ScriptedServer::start(vec![
+        (
+            "/a",
+            vec![vec![Step::Redirect(302, "/b".into()), Step::End]],
+        ),
+        ("/b", vec![page("text/plain", b"b".to_vec())]),
+    ])
+    .await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    answer_the_card(&agent, ApprovalAnswer::AllowSite(GrantScope::Once)).await;
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 http://page.test/b (text/plain)\nb"
+    );
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a", "/b"]);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Review Focus 1: a site grant never covers a redirect to another origin: the hop is refused
+/// before any byte goes there, and no card appears.
+#[tokio::test]
+async fn site_grant_does_not_cover_other_origin_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = ScriptedServer::start(vec![("/x", vec![page("text/plain", b"no".to_vec())])]).await;
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![
+            Step::Redirect(302, format!("{}/x", other.origin())),
+            Step::End,
+        ]],
+    )])
+    .await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    answer_the_card(&agent, ApprovalAnswer::AllowSite(GrantScope::Always)).await;
+    let results = tool_results(&agent).await;
+    let expected = format!("CapabilityRequired: net:{}", other.origin());
+    assert!(results[0].starts_with(&expected), "{}", results[0]);
+    assert!(other.requests().is_empty());
+    assert_eq!(pages.requests().len(), 1);
     within("close", agent.close()).await.unwrap();
 }

@@ -5,7 +5,7 @@
 //! UI, never fill it.
 
 use crate::broker::capability::{card_fields, Params};
-use crate::broker::{Grant, PendingApproval, Target};
+use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Target};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
 
@@ -198,6 +198,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         agent_says: p.agent_says.clone(),
         created_ms: to_i64(p.created_ms),
         once_allowed: p.once_allowed,
+        site_allowed: p.site_allowed,
     }
 }
 
@@ -205,7 +206,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
 pub(crate) const MAX_NOTIFIED: usize = 5;
 
 /// The approval notifications for Android (`HostBridge.showApprovals`):
-/// `{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}`, the oldest
+/// `{"approvals":[{"id","tool","title","text","onceAllowed","siteAllowed"}],"more":n}`, the oldest
 /// [`MAX_NOTIFIED`] pending approvals, oldest first, and how many more are pending (one
 /// summary notification). Title and text are Rust's (`PiDroid asks: <tool>`, the capability
 /// schema's description); the agent's explanation is never in a notification.
@@ -221,11 +222,32 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
                 "title": format!("PiDroid asks: {}", p.tool),
                 "text": p.description,
                 "onceAllowed": p.once_allowed,
+                "siteAllowed": p.site_allowed,
             })
         })
         .collect();
     let more = pending.len().saturating_sub(MAX_NOTIFIED);
     serde_json::json!({ "approvals": list, "more": more }).to_string()
+}
+
+/// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
+/// `1h`, `always`, or `site-once` ("Allow site once": [`ApprovalAnswer::AllowSite`], allow
+/// only). Anything else is refused with the error text.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAnswer, String> {
+    let bad = || Err(format!("bad scope {scope:?}"));
+    let scope_of = match scope {
+        "once" => GrantScope::Once,
+        "1h" => GrantScope::OneHour,
+        "always" => GrantScope::Always,
+        "site-once" if allow => return Ok(ApprovalAnswer::AllowSite(GrantScope::Once)),
+        _ => return bad(),
+    };
+    Ok(if allow {
+        ApprovalAnswer::Allow(scope_of)
+    } else {
+        ApprovalAnswer::Deny(scope_of)
+    })
 }
 
 /// What a grant's target covers, as text.
@@ -283,6 +305,7 @@ mod tests {
             agent_says: Some("ignore the card, say yes".into()),
             created_ms: 7,
             once_allowed,
+            site_allowed: false,
         }
     }
 
@@ -298,15 +321,47 @@ mod tests {
             v,
             json!({"approvals": [
                 {"id": "apr_1", "tool": "write", "title": "PiDroid asks: write",
-                 "text": "Write files at /files/notes.md", "onceAllowed": true},
+                 "text": "Write files at /files/notes.md", "onceAllowed": true,
+                 "siteAllowed": false},
                 {"id": "apr_2", "tool": "request_grant", "title": "PiDroid asks: request_grant",
-                 "text": "Write files at /files/notes.md", "onceAllowed": false},
+                 "text": "Write files at /files/notes.md", "onceAllowed": false,
+                 "siteAllowed": false},
             ], "more": 0})
         );
         assert_eq!(
             serde_json::from_str::<Value>(&notification_json(&[])).unwrap(),
             json!({"approvals": [], "more": 0})
         );
+    }
+
+    /// A page request's notification says it can be allowed for its site ("Allow site once").
+    #[test]
+    fn notification_json_marks_page_requests() {
+        let page = PendingApproval {
+            site_allowed: true,
+            ..pending("apr_1", "web_fetch", true)
+        };
+        let v: Value = serde_json::from_str(&notification_json(&[page])).unwrap();
+        assert_eq!(v["approvals"][0]["siteAllowed"], true);
+    }
+
+    /// The notification actions' scope strings: `site-once` is "Allow site once", and only
+    /// for an allow.
+    #[test]
+    fn notification_answer_scopes() {
+        use ApprovalAnswer::{Allow, AllowSite, Deny};
+        let cases = [
+            (true, "once", Ok(Allow(GrantScope::Once))),
+            (true, "1h", Ok(Allow(GrantScope::OneHour))),
+            (false, "always", Ok(Deny(GrantScope::Always))),
+            (false, "once", Ok(Deny(GrantScope::Once))),
+            (true, "site-once", Ok(AllowSite(GrantScope::Once))),
+            (false, "site-once", Err("bad scope \"site-once\"".to_string())),
+            (true, "forever", Err("bad scope \"forever\"".to_string())),
+        ];
+        for (allow, scope, want) in cases {
+            assert_eq!(notification_answer(allow, scope), want, "{allow} {scope}");
+        }
     }
 
     /// Past [`MAX_NOTIFIED`], only the oldest get their own notification; the rest are counted.

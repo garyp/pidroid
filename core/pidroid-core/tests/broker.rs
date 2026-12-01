@@ -1324,3 +1324,158 @@ fn card_only_never_allowed_capability_wide() {
         .set(spec(DeviceOp::NotifyPost, Target::Any, Mode::Allow))
         .unwrap();
 }
+
+/// "Allow this site": a page request's answer grants `net:<origin>` for the whole origin, so
+/// another task's request for another page of it is allowed with no card.
+#[test]
+fn allow_site_mints_origin_grant() {
+    let f = fixture();
+    let b = &f.broker;
+    let o = "https://a.example";
+    approve(
+        b,
+        "t1",
+        &net_url(o, "https://a.example/a"),
+        ApprovalAnswer::AllowSite(GrantScope::OneHour),
+    );
+    assert!(matches!(
+        b.gate(
+            "t2",
+            "write",
+            &[net_url(o, "https://a.example/b")],
+            None,
+            false
+        )
+        .unwrap(),
+        GateVerdict::Allow { .. }
+    ));
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].capability.to_string(), format!("net:{o}"));
+    assert_eq!(grants[0].target, Target::Any);
+    assert_eq!(grants[0].mode, Mode::Allow);
+    assert_eq!(grants[0].scope, GrantScope::OneHour);
+}
+
+/// `AllowSite(Once)` is a lease on the call for the whole origin; other tasks still ask.
+#[test]
+fn allow_site_once_lease_covers_origin() {
+    let f = fixture();
+    let b = &f.broker;
+    let o = "https://a.example";
+    let a = net_url(o, "https://a.example/a");
+    approve(b, "t1", &a, ApprovalAnswer::AllowSite(GrantScope::Once));
+    let k = allowed(
+        b.gate("t1", "write", std::slice::from_ref(&a), None, false)
+            .unwrap(),
+    );
+    let other_page = net_url(o, "https://a.example/b");
+    assert!(b.authorize(&other_page, None, Some(&k)).is_ok());
+    assert!(required(b.authorize(&other_page, None, None)));
+    // No wider than the origin.
+    assert!(required(b.authorize(
+        &net_url("https://b.example", "https://b.example/a"),
+        None,
+        Some(&k)
+    )));
+}
+
+/// Only a page request (`net` with a URL, GET) can be allowed for its site; anything else is
+/// refused before anything is written, and the card stays pending.
+#[test]
+fn allow_site_refused_for_non_page_request() {
+    let f = fixture();
+    let b = &f.broker;
+    let post = CapabilityRequest::new(
+        Capability::Net {
+            origin: "https://a.example".into(),
+        },
+        Params::Net {
+            method: "POST".into(),
+            url: "https://a.example/a".into(),
+        },
+    )
+    .unwrap();
+    let reqs = [
+        files_write("/files/a.md"),
+        net_origin("https://a.example"),
+        post,
+    ];
+    for (i, req) in reqs.iter().enumerate() {
+        let task = format!("t{i}");
+        let GateVerdict::Ask { approval_id } = b
+            .gate(&task, "write", std::slice::from_ref(req), None, false)
+            .unwrap()
+        else {
+            panic!("expected Ask");
+        };
+        let err = b
+            .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Always))
+            .unwrap_err();
+        let want = format!(
+            "approval {} is not for a web page: it cannot be allowed for its site",
+            approval_id.0
+        );
+        assert!(
+            matches!(&err, BrokerError::InvalidGrant(m) if *m == want),
+            "{err}"
+        );
+    }
+    assert_eq!(b.pending().unwrap().len(), 3);
+    assert!(b.admin().list().unwrap().is_empty());
+}
+
+/// As for `Allow`, a `request_grant` card takes no `Once`.
+#[test]
+fn allow_site_once_refused_on_request_grant() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = net_url("https://a.example", "https://a.example/a");
+    let GateVerdict::Ask { approval_id } = b
+        .gate(
+            "t1",
+            "request_grant",
+            std::slice::from_ref(&req),
+            None,
+            false,
+        )
+        .unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    let err = b
+        .answer(&approval_id, ApprovalAnswer::AllowSite(GrantScope::Once))
+        .unwrap_err();
+    assert!(matches!(err, BrokerError::OnceNotAllowed(_)), "{err}");
+    assert_eq!(b.pending().unwrap().len(), 1);
+}
+
+/// `site_allowed` marks the cards that can offer "Allow this site".
+#[test]
+fn pending_marks_page_requests() {
+    let f = fixture();
+    let b = &f.broker;
+    let o = "https://a.example";
+    let reqs = [
+        net_url(o, "https://a.example/a"),
+        net_origin(o),
+        files_write("/files/a.md"),
+    ];
+    for (i, req) in reqs.iter().enumerate() {
+        b.gate(
+            &format!("t{i}"),
+            "write",
+            std::slice::from_ref(req),
+            None,
+            false,
+        )
+        .unwrap();
+    }
+    let marks: Vec<bool> = b
+        .pending()
+        .unwrap()
+        .iter()
+        .map(|p| p.site_allowed)
+        .collect();
+    assert_eq!(marks, [true, false, false]);
+}

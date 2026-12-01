@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::test_config;
+use common::{test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
@@ -94,14 +94,6 @@ async fn start_with(cfg: AgentConfig) -> Agent {
 async fn tool_results(agent: &Agent) -> Vec<String> {
     let out = agent
         .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
-}
-
-async fn tool_details(agent: &Agent) -> Vec<Value> {
-    let out = agent
-        .debug_call("agent", "debugToolDetails", "[]")
         .await
         .unwrap();
     serde_json::from_str(&out).unwrap()

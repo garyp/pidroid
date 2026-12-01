@@ -79,6 +79,7 @@ void main() {
               description: 'd',
               createdMs: 0,
               onceAllowed: true,
+              siteAllowed: false,
             ),
         ],
         notices: const [],

@@ -43,6 +43,7 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   description: 'Use the device action intents.open',
   createdMs: 0,
   onceAllowed: true,
+  siteAllowed: false,
 );
 
 Future<void> _pumpLink(
