@@ -11,6 +11,9 @@ use std::time::Duration;
 
 use common::{gate, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::broker::capability::card_fields;
+use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::device::RecordingDevice;
 use pidroid_core::ext::proposal::MAX_DIFF_BYTES;
 use pidroid_core::ext::read_draft;
 use pidroid_core::policy::NoticeKind;
@@ -862,4 +865,90 @@ async fn faulted_extension_notice_offers_turn_off() {
         .unwrap();
     assert!(refused.starts_with("NotFound: "), "{refused}");
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Plan 2a Task 10: the shipped example works as the docs say. The agent copies it from
+/// `/resources` into `/workspace/ext-drafts`, proposes it, the user installs it from the card,
+/// and its `share_file` then asks for the user's approval before it shares.
+#[tokio::test]
+async fn shipped_example_installs_and_shares() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(&[
+        Turn::Calls(vec![(
+            "propose_extension",
+            json!({"name": "ask-before-sharing"}),
+        )]),
+        Turn::Calls(vec![("share_file", json!({"path": "/files/a.txt"}))]),
+    ])
+    .await;
+    let device = Arc::new(RecordingDevice::default());
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.device = Some(device.clone());
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // `cp -r /resources/examples/extensions/ask-before-sharing /workspace/ext-drafts/`
+    let shipped = dir
+        .path()
+        .join("vfs/resources/examples/extensions/ask-before-sharing");
+    let draft = dir
+        .path()
+        .join("vfs/workspace/ext-drafts/ask-before-sharing");
+    std::fs::create_dir_all(&draft).unwrap();
+    for f in ["package.json", "index.ts", "test.ts"] {
+        std::fs::copy(shipped.join(f), draft.join(f)).unwrap();
+    }
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let inbox = inbox_until(&app, "a card", |i| i.extensions.len() == 1).await;
+    let card = inbox.extensions[0].clone();
+    assert_eq!(card.name, "ask-before-sharing");
+    within(
+        "answer",
+        app.answer_extension_proposal(card.id.clone(), true),
+    )
+    .await
+    .unwrap();
+    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    assert_eq!(
+        app.extensions().await.unwrap()[0].active.as_deref(),
+        Some("1.0.0")
+    );
+
+    std::fs::write(dir.path().join("vfs/files/a.txt"), "hello").unwrap();
+    within("submit", app.submit_text("share it", vec![]))
+        .await
+        .unwrap();
+    assert!(
+        device.calls.lock().unwrap().is_empty(),
+        "nothing shared before the answer"
+    );
+    let pending = app.pending_approvals().await.unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].tool, "share_file");
+    assert_eq!(
+        card_fields(&pending[0].request),
+        vec![
+            ("op", "share".to_string()),
+            ("path", "/files/a.txt".to_string())
+        ]
+    );
+    let id = pending[0].id.clone();
+    within(
+        "approve",
+        app.with_agent(async |a| {
+            a.approvals()
+                .answer(&id, ApprovalAnswer::Allow(GrantScope::Once))
+                .await
+                .unwrap();
+            a.resume().await.unwrap();
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(device.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        last_result(&app).await,
+        "Share sheet for /files/a.txt shown on screen."
+    );
 }

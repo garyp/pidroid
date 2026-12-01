@@ -1,6 +1,6 @@
 > Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
-> PiDroid can write extensions. Installing them arrives in Phase 2: until then, write an extension as files the user can review, and say that it cannot be enabled yet.
+> PiDroid can install the extensions you write, with the user's approval. Draft the extension as files under `/workspace/ext-drafts/<name>` (a `package.json` and its TypeScript files), then call the `propose_extension` tool with its name. PiDroid takes a snapshot of the draft and shows the user an install card in the Inbox: the description, the capabilities it declares, and its files or changes. Nothing is installed until the user approves; then PiDroid installs the snapshot, not the draft as it is by then, and loads it without a restart. Say plainly that the user has to approve it. Running the extension's tests in a sandbox comes later (its card says "not run" for now); `pidroid.test` is still required. The model may make several tool calls in one answer and they run in parallel, so do not rely on the order of your own calls.
 
 # Extensions
 
@@ -79,7 +79,9 @@ The extension's `package.json` names it and its entry:
 
 ## Extension Locations
 
-An extension is a directory with a `package.json` and its TypeScript files. Installed extensions will live under `/extensions/<name>/`, which only PiDroid's trusted settings can change; the runtime cannot read or write it. Installing, enabling, versions and rollback arrive in Phase 2, through Settings.
+An extension is a directory with a `package.json` and its TypeScript files. Drafts live in `/workspace/ext-drafts/<name>/`, where you can write and test them. Installed extensions live in `/extensions/<name>/<version>/`, which only PiDroid's trusted code can change; you cannot read or write it. Every installed version is kept, and only the one the user has active is loaded. To change an extension, edit the draft, raise `version` and propose it again: the card then shows what changed, including new capabilities. The user can turn an extension off, switch to an earlier version (roll back) in Settings → Extensions. A version whose files no longer match what the user installed is turned off.
+
+A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in directories at most 6 deep; its files are `.ts`, `.js`, `.mjs`, `.json`, `.md` or `.txt`. The diff on the install card is capped at 256 KiB, so a very large change shows only its start: keep drafts small and propose changes in steps.
 
 `package.json` is standard, with a `"pidroid"` key:
 
@@ -101,12 +103,15 @@ An extension is a directory with a `package.json` and its TypeScript files. Inst
 | `@earendil-works/pi-durable` | `defineExtension`, `defineTool`, `section`, `hook`, `defineDoc`, `defineSignal`, `defineTask`, and the task tokens `ToolTask`, `GenerationTask` |
 | `@earendil-works/pi-durable/tools` | The upstream `read`, `write` and `edit` tools (and their factories) |
 | `@earendil-works/pi-schema` | JSON Schema builders for tool parameters (`obj`, `str`, `num`, `bool`, `arr`, `opt`, `oneOf`, ...) |
-| `@earendil-works/pi-ai` | Model and message types, used through `api.models` |
-| `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes |
+| `@earendil-works/pi-ai` | Type-only: `import type { Model } from "@earendil-works/pi-ai"`. It is erased when the extension is compiled and there is no runtime import; use the models through `api.models` |
+| `@earendil-works/chord/context` | `Context`, the cancellation handle every call takes, and its helpers |
+| `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
+
+These are the only module specifiers an extension can import, from `dist/import-map.json` of the runtime: the packages above resolve to the harness's own instances (an extension's `ToolTask` is the Harness's `ToolTask`), and each extension gets its own `pidroid:*` instances. Relative imports (`./lib/x.ts`) of the extension's own files work; `import type` of any other package is erased and so allowed. Anything else is refused, naming the import: a path outside the extension's directory, another extension, a Node built-in or an unlisted package (`dependencies` are ignored, never installed).
 
 There are no Node built-ins (`fs`, `path`, `child_process`, `process`, ...), no shell and no WebAssembly. Files go through the call's environment (`api.env`, or the upstream file tools), the network through the global `fetch`, and the device through the `pidroid:*` modules. Each extension gets its own instance of every `pidroid:*` module, tagged with its name for the audit log.
 
@@ -129,7 +134,7 @@ await share({ path: "/files/report.pdf" }, context);        // or { text, title?
 await notify({ title: "Backup done", text: "12 files copied." }, context);
 ```
 
-Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool, and to `fetch` as `pidroidContext` in its options (`fetch(url, { pidroidContext: context })`): the core then counts the approval the user gave that call.
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool, and to `fetch` as `pidroidContext` in its options (`fetch(url, { signal: context.abortSignal, pidroidContext: context })`): the core then counts the approval the user gave that call.
 
 ### Tool parameter schemas
 
@@ -385,5 +390,5 @@ Approval cards are drawn by the app from the core's data, with a frame no extens
 
 ## Examples Reference
 
-- `/resources/examples/extensions/ask-before-sharing.ts`: a PiDroid tool that shares a file through `pidroid:device`, with its capability declared so the user approves each share, and a tool view.
+- `/resources/examples/extensions/ask-before-sharing/`: an installable draft (`package.json`, `index.ts`, `test.ts`): a PiDroid tool that shares a file through `pidroid:device`, with its capability declared so the user approves each share, and a tool view. To try the flow, copy the directory to `/workspace/ext-drafts/ask-before-sharing` and propose it.
 - `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its `defineExtension`. Some examples use Node APIs; replace them with the APIs available here as needed.

@@ -297,17 +297,13 @@ fn write_to_round_trips() {
     assert!(!other.exists() && !root.path().join("greeter/escape.ts").exists());
 }
 
-/// The manifest in the shipped example's header comment is valid.
+/// The shipped example's `package.json` is a valid manifest (the example itself is installed
+/// end to end by `ext_loader` and `ext_propose`).
 #[test]
 fn example_manifest_parses() {
-    let src =
-        include_str!("../../../runtime-js/agent-docs/examples/extensions/ask-before-sharing.ts");
-    let json: String = src
-        .lines()
-        .skip_while(|l| *l != "//   {")
-        .take_while(|l| *l != "//")
-        .map(|l| format!("{}\n", l.trim_start_matches("//")))
-        .collect();
+    let json = include_str!(
+        "../../../runtime-js/agent-docs/examples/extensions/ask-before-sharing/package.json"
+    );
     let m = parse_manifest(json.as_bytes()).unwrap_or_else(|e| panic!("{e}: {json}"));
     assert_eq!(m.name, "ask-before-sharing");
     assert_eq!(m.capabilities.len(), 1);

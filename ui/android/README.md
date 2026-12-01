@@ -385,6 +385,11 @@ build unless it says otherwise:
       `MAX_UI_INPUT`, about 1,400 `Text` components) and of 16 KiB. **Pass:** the 32 KiB case
       has no `error` and its `js=` time is under 1,000 ms (half the runtime's 2 s CPU slice;
       the emulator's 32 KiB figure is in plan 1d-R9); over it, the owner decides.
+35. **Extensions (plan 2a):** draft, propose, install and run an extension, then roll it back.
+    Ask the agent to copy `/resources/examples/extensions/ask-before-sharing` to
+    `/workspace/ext-drafts/ask-before-sharing` and propose it; the install card appears in Inbox
+    with its capabilities; **Install**, then ask it to share a file (the approval card and the
+    system chooser); in Settings → Extensions, turn it off and on, and roll back.
 
 ## Attachments
 

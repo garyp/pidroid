@@ -737,17 +737,18 @@ impl Agent {
 
 Task 10 fills this table in.
 
+
 | Condition (source) | Task | Test | Commit |
 |---|---|---|---|
-| Leases bound in Rust (1a, 1b) | 1 | `lease_token_is_unguessable_and_task_ids_match_nothing` | |
-| Strip the fetch `pidroidCall` key (1d) | 1 | `pidroid_call_key_is_ignored` | |
-| Extension identity bound in Rust (1d T1; db part void since Task R) | 1, 7 | `raw_host_is_gone_after_boot`, `pidroid_instance_carries_the_rust_name` | |
-| `grant_from_notice` mints `Target::Any` (1d, 1c-R13) | 2 | `fs_notice_grant_covers_only_the_refused_path` | |
-| fs notice grants mount-wide (1d Task 15) | 2 | same | |
-| Media downloads on the runtime's body table (1d-R34) | 2 | `media_bodies_are_not_runtime_bodies` | |
-| Concurrent `/shared` reads (1b) | 2 | `concurrent_shared_reads_reserve_first` | |
-| Awake-time cap (1b) | 3 | `background_work_pauses_after_an_hour` | |
-| `BadResult` keeps renewing the wakelock (1b) | 3 | `failed_resumes_stop_renewing_the_wakelock` | |
+| Leases bound in Rust (1a, 1b) | 1 | `lease_token_is_unguessable_and_task_ids_match_nothing` | 5283204 |
+| Strip the fetch `pidroidCall` key (1d) | 1 | `pidroid_call_key_is_ignored` | 5283204 |
+| Extension identity bound in Rust (1d T1; db part void since Task R) | 1, 7 | `raw_host_is_gone_after_boot`, `pidroid_instance_carries_the_rust_name` | 5283204, 63355f1 |
+| `grant_from_notice` mints `Target::Any` (1d, 1c-R13) | 2 | `fs_notice_grant_covers_only_the_refused_path` | 53f19f9 |
+| fs notice grants mount-wide (1d Task 15) | 2 | same | 53f19f9 |
+| Media downloads on the runtime's body table (1d-R34) | 2 | `media_bodies_are_not_runtime_bodies` | 53f19f9 |
+| Concurrent `/shared` reads (1b) | 2 | `concurrent_shared_reads_reserve_first` | 53f19f9 |
+| Awake-time cap (1b) | 3 | `background_work_pauses_after_an_hour` | 1540d8b |
+| `BadResult` keeps renewing the wakelock (1b) | 3 | `failed_resumes_stop_renewing_the_wakelock` | 1540d8b |
 
 ## Owner questions
 

@@ -40,7 +40,7 @@ Notifications reach the user when the app is in the background; an approval can 
 
 ## Extensions and resources
 
-Extensions are TypeScript modules that run inside the harness. Each one may bring tools, prompt sections, hooks, wraps and tasks, as `defineExtension` describes. PiDroid's own features are built-in extensions. Installing other extensions arrives in Phase 2.
+Extensions are TypeScript modules that run inside the harness. Each one may bring tools, prompt sections, hooks, wraps and tasks, as `defineExtension` describes. PiDroid's own features are built-in extensions. An extension you write is installed in four steps: you draft it under `/workspace/ext-drafts/<name>`, call `propose_extension`, PiDroid snapshots the draft and shows the user an install card in the Inbox, and only the user's approval installs that snapshot (loaded without a restart, under `/extensions/<name>/<version>`, with every version kept). The user can turn it off or roll back in Settings → Extensions. 
 
 Skills provide on-demand instructions and supporting files. The bundled resources (this documentation, examples, generated skills and the sources of the packages extensions import) are mounted read-only at `/resources`.
 

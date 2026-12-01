@@ -31,7 +31,7 @@ The user sets the model and its API key in Settings. The key never reaches the J
 
 PiDroid's extensions are TypeScript modules that call `defineExtension` from `@earendil-works/pi-durable`. Read [docs/extensions.md](docs/extensions.md) before writing one, and the package sources under `/resources/src/<package>/` for the exact API: each has its `README.md`, its `.d.ts` types and its compiled `.js`.
 
-Installing an extension the user or the agent wrote arrives in Phase 2; until then, write extensions as files the user can review.
+To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card (see [docs/extensions.md](docs/extensions.md)).
 
 ## License
 

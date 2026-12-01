@@ -36,7 +36,7 @@ const read = rel => fs.readFileSync(path.join(out, rel), "utf8");
 test("buildResources reports what it wrote", () => {
   assert.equal(stats.files, files.length);
   assert.equal(stats.bytes, files.reduce((n, f) => n + fs.statSync(path.join(out, f)).size, 0));
-  for (const f of ["README.md", "LICENSE-pi-coding-agent.md", ...ADAPTED, "examples/extensions/ask-before-sharing.ts"]) {
+  for (const f of ["README.md", "LICENSE-pi-coding-agent.md", ...ADAPTED, "examples/extensions/ask-before-sharing/package.json", "examples/extensions/ask-before-sharing/index.ts", "examples/extensions/ask-before-sharing/test.ts"]) {
     assert.ok(files.includes(f), f);
   }
   assert.equal(read("skills/demo/references/x.md"), "x");
@@ -67,7 +67,7 @@ test("buildResources refuses a skill path outside the output", async () => {
 });
 
 test("examples_typecheck", () => {
-  const examples = walk("agent-docs/examples/extensions").map(f => path.resolve("agent-docs/examples/extensions", f));
+  const examples = walk("agent-docs/examples/extensions").filter(f => f.endsWith(".ts")).map(f => path.resolve("agent-docs/examples/extensions", f));
   assert.ok(examples.length > 0);
   const config = path.join(tmp, "tsconfig.examples.json");
   const tsconfig = JSON.parse(fs.readFileSync("tsconfig.json", "utf8"));

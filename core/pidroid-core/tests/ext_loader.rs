@@ -34,6 +34,16 @@ fn fixture(name: &str) -> Snapshot {
     .unwrap()
 }
 
+/// An example PiDroid ships under `/resources/examples/extensions` (plan 2a P19: one copy of its files).
+fn shipped_example(name: &str) -> Snapshot {
+    read_draft(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../runtime-js/agent-docs/examples/extensions")
+            .join(name),
+    )
+    .unwrap()
+}
+
 /// An extension `name` 1.0.0 whose one entry is `index_ts`.
 fn inline(name: &str, index_ts: &str) -> Snapshot {
     let pkg = json!({
@@ -621,7 +631,7 @@ async fn heap_bomb_load_is_turned_off() {
 #[tokio::test]
 async fn declared_capability_parks_then_runs() {
     let dir = tempfile::tempdir().unwrap();
-    install(dir.path(), &[fixture("ask-before-sharing")]);
+    install(dir.path(), &[shipped_example("ask-before-sharing")]);
     let model = model(&[Some(("share_file", json!({"path": "/files/a.txt"})))]).await;
     let device = Arc::new(RecordingDevice::default());
     let mut cfg = test_config(dir.path(), &model.origin());

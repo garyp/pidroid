@@ -135,6 +135,29 @@ async fn resources_installed_and_readable() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Plan 2a Task 10: the example extension ships as an installable draft: its `package.json` is a valid manifest.
+#[tokio::test]
+async fn example_draft_shipped() {
+    let server = server(None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = start(dir.path(), &server).await;
+    let base = "/resources/examples/extensions/ask-before-sharing";
+    for f in ["package.json", "index.ts", "test.ts"] {
+        let info = host(&agent, "vfs_info", json!({ "path": format!("{base}/{f}") }))
+            .await
+            .unwrap_or_else(|e| panic!("{f}: {e:?}"));
+        assert_eq!(info["kind"], "file", "{f}");
+    }
+    let json = std::fs::read(
+        dir.path()
+            .join("vfs/resources/examples/extensions/ask-before-sharing/package.json"),
+    )
+    .unwrap();
+    let m = pidroid_core::ext::parse_manifest(&json).unwrap();
+    assert_eq!(m.name, "ask-before-sharing");
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn resources_are_read_only() {
     let server = server(Some(TOOL_WRITE)).await;
