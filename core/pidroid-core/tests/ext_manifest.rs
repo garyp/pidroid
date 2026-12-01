@@ -285,6 +285,12 @@ fn write_to_round_trips() {
     assert!(!root.path().join("greeter/1.0.0.tmp").exists());
     // An existing version is never overwritten.
     assert!(snapshot.write_to(&dest).is_err());
+    // A path outside the rules is refused before anything is written.
+    let mut bad = snapshot.clone();
+    bad.files.insert("../escape.ts".into(), b"x".to_vec());
+    let other = root.path().join("greeter/2.0.0");
+    assert!(bad.write_to(&other).is_err());
+    assert!(!other.exists() && !root.path().join("greeter/escape.ts").exists());
 }
 
 /// The manifest in the shipped example's header comment is valid.

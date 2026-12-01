@@ -1078,7 +1078,7 @@ impl Drop for PrivateFetch {
 }
 
 /// The `ext` of every [`PrivateFetch`] audit row.
-const PRIVATE_EXT: &str = "media";
+pub(crate) const PRIVATE_EXT: &str = "media";
 
 impl PrivateFetch {
     /// Sends `method url` (no headers, no body) and waits for the response's head.

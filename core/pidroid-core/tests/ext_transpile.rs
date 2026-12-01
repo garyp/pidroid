@@ -111,3 +111,54 @@ fn oxc_version_matches_the_lock_file() {
     let want = format!("name = \"oxc\"\nversion = \"{OXC_VERSION}\"\n");
     assert!(lock.contains(&want), "Cargo.lock has no oxc {OXC_VERSION}");
 }
+
+/// Review I1: oxc recurses without a depth limit. Deep input is refused or transpiled, on the
+/// transpile thread's large stack, and never overflows it (which would abort the process).
+#[test]
+fn deep_input_never_aborts() {
+    let returns = |what: &str, src: String| {
+        let r = transpile("deep.ts", &src);
+        eprintln!(
+            "{what}: {:?}",
+            r.as_ref()
+                .map(String::len)
+                .map_err(|e| e.chars().take(80).collect::<String>())
+        );
+        r
+    };
+    // Plain bracket nesting is refused before oxc runs.
+    let e = returns(
+        "10k parens",
+        format!(
+            "export const a = {}1{};",
+            "(".repeat(10_000),
+            ")".repeat(10_000)
+        ),
+    )
+    .unwrap_err();
+    assert!(e.contains("nested 10000 deep"), "{e}");
+    // A 200k-term chain is transpiled.
+    returns(
+        "200k terms",
+        format!("export const a = 1{};", "+1".repeat(200_000)),
+    )
+    .unwrap();
+    // The deepest a 512 KiB file can get: brackets hidden from the nesting count by strings
+    // with closing brackets, unary and assignment chains.
+    let _ = returns("hidden nesting", "(\")\"".repeat(131_072));
+    let _ = returns(
+        "unary chain",
+        format!("export const a = {}x;", "!".repeat(524_000)),
+    );
+    let _ = returns(
+        "assignment chain",
+        format!("let x; export const a = {}0;", "x=".repeat(262_000)),
+    );
+}
+
+#[test]
+fn error_messages_are_capped() {
+    // An unterminated string whose text oxc may quote in its message.
+    let e = transpile("index.ts", &format!("let x = 1 {}", "x".repeat(5_000))).unwrap_err();
+    assert!(e.chars().count() < 400, "{} chars", e.chars().count());
+}

@@ -32,16 +32,22 @@ struct ToolViewDecl {
     components: Option<Value>,
 }
 
+/// The longest tool view `displayName`, in characters.
+pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
+
 /// Checks one tool view (spec §7.6; a `pidroid.toolViews` value): only the keys `displayName`
-/// (a non-empty string), `icon` (one of [`TOOL_VIEW_ICONS`]), `summary` (a string whose `{…}`
+/// (1 to [`MAX_DISPLAY_NAME_CHARS`] characters), `icon` (one of [`TOOL_VIEW_ICONS`]), `summary` (a string whose `{…}`
 /// placeholders are each `args.<key>` or `details.<key>`) and `components` (at most
 /// [`MAX_SURFACE_BYTES`](crate::surfaces::MAX_SURFACE_BYTES) as JSON, and
 /// [`validate_components`]). The error starts with the field it is about. The catalog check of
 /// `components` is JS's (`build.mjs` for the built-ins).
 pub fn check_tool_view(view: &Value) -> Result<(), String> {
     let v = ToolViewDecl::deserialize(view).map_err(|e| e.to_string())?;
-    if v.display_name.is_empty() {
-        return Err("displayName: empty".into());
+    if v.display_name.is_empty() || v.display_name.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(format!(
+            "displayName: {} characters; 1 to {MAX_DISPLAY_NAME_CHARS}",
+            v.display_name.chars().count()
+        ));
     }
     if !TOOL_VIEW_ICONS.contains(&v.icon.as_str()) {
         return Err(format!(

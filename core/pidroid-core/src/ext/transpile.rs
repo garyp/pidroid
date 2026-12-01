@@ -5,6 +5,17 @@
 //! `Parser` → `SemanticBuilder::build` → `Transformer::build_with_scoping` → `Codegen`, with
 //! `TransformOptions::from_target("esnext")`, which lowers no syntax: only the TypeScript is
 //! stripped. QuickJS then runs the output as an ES module.
+//!
+//! oxc's parser, visitors, semantic analysis, transformer and printer all recurse over the
+//! syntax tree, with no depth limit; a stack overflow aborts the process. So every transpile
+//! runs on its own thread with a large, lazily committed stack ([`STACK_BYTES`]), sized from
+//! measurements of the deepest input a snapshot file can hold (512 KiB, [`MAX_FILE_BYTES`]):
+//! release builds needed at most 512 MiB (524,288 unclosed `(`, `[` or `{`); chains such as
+//! `!!!…x`, `1+1+…`, `x=x=…`, `a.b.b…`, `` `${`${… ``, `A<A<…>>` and `x?1:x?1:…` at most
+//! 256 MiB; unoptimized builds (tests) up to four times as much. [`MAX_NESTING`] refuses
+//! plainly deep bracket nesting before oxc sees it.
+//!
+//! [`MAX_FILE_BYTES`]: super::snapshot::MAX_FILE_BYTES
 
 use std::path::PathBuf;
 
@@ -19,6 +30,25 @@ use oxc::span::{SourceType, Span};
 use oxc::transformer::{TransformOptions, Transformer};
 use sha2::{Digest, Sha256};
 
+/// The transpile thread's stack: twice the deepest measured need (module doc).
+#[cfg(not(debug_assertions))]
+pub const STACK_BYTES: usize = 1 << 30;
+/// The transpile thread's stack: unoptimized frames are larger (module doc).
+#[cfg(debug_assertions)]
+pub const STACK_BYTES: usize = 4 << 30;
+
+/// The deepest bracket nesting (`(`, `[`, `{`, counted over the raw text) a file may have.
+/// Real code stays far below it; a file above it is refused before oxc runs. Brackets inside
+/// strings and comments count too, so this is a fast refusal, not the bound: the stack is.
+pub const MAX_NESTING: usize = 1000;
+
+/// The longest message of a transpile error, in characters.
+pub const MAX_ERROR_CHARS: usize = 300;
+
+/// What the cache key's output depends on besides oxc: this file's options and checks. Change
+/// it whenever [`transpile`]'s output or checks change.
+const TRANSPILE_SCHEME: &str = "pidroid-ext-js/1 esnext no-decorators";
+
 /// The oxc release in `core/Cargo.toml` (`tests/ext_transpile.rs` checks it against
 /// `Cargo.lock`). Part of the cache key, so an upgrade never serves an older oxc's output.
 pub const OXC_VERSION: &str = "0.158.0";
@@ -27,8 +57,48 @@ pub const OXC_VERSION: &str = "0.158.0";
 /// its types stripped (`import type` and type-only specifiers removed; `enum` and `namespace`
 /// compiled); a `.js` or `.mjs` file parsed and returned unchanged. Every file is an ES module.
 /// The first parser, semantic or transformer error is the error, as `<path>:<line>:<column>:
-/// <message>`; decorators are refused (QuickJS has none, and oxc leaves them at `esnext`).
+/// <message>` (the message cut to [`MAX_ERROR_CHARS`]); decorators are refused (QuickJS has
+/// none, and oxc leaves them at `esnext`), and so is nesting deeper than [`MAX_NESTING`].
+///
+/// Runs on a new thread with a [`STACK_BYTES`] stack and waits for it; a thread that cannot
+/// start or that panics is an error.
 pub fn transpile(path: &str, source: &str) -> Result<String, String> {
+    let nesting = max_nesting(source);
+    if nesting > MAX_NESTING {
+        return Err(format!(
+            "{path}: brackets nested {nesting} deep; at most {MAX_NESTING}"
+        ));
+    }
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .name("pidroid-transpile".into())
+            .stack_size(STACK_BYTES)
+            .spawn_scoped(scope, || transpile_here(path, source))
+            .map_err(|e| format!("{path}: the transpiler could not start: {e}"))?;
+        worker
+            .join()
+            .unwrap_or_else(|_| Err(format!("{path}: the transpiler failed")))
+    })
+}
+
+/// The deepest nesting of `(`, `[` and `{` in `source`, read as raw bytes.
+fn max_nesting(source: &str) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    for b in source.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// [`transpile`], on the calling thread's stack.
+fn transpile_here(path: &str, source: &str) -> Result<String, String> {
     let ts = if path.ends_with(".ts") {
         true
     } else if path.ends_with(".js") || path.ends_with(".mjs") {
@@ -79,8 +149,13 @@ impl<'a> Visit<'a> for FirstDecorator {
     }
 }
 
-/// `<path>:<line>:<column>: <message>`, at the diagnostic's first (primary, if any) label.
+/// `<path>:<line>:<column>: <message>`, at the diagnostic's first (primary, if any) label,
+/// the message cut to [`MAX_ERROR_CHARS`].
 fn render(path: &str, source: &str, d: &OxcDiagnostic) -> String {
+    let mut message: String = d.message.chars().take(MAX_ERROR_CHARS).collect();
+    if message.len() < d.message.len() {
+        message.push('…');
+    }
     let label = d
         .labels
         .iter()
@@ -89,9 +164,9 @@ fn render(path: &str, source: &str, d: &OxcDiagnostic) -> String {
     match label {
         Some(l) => {
             let (line, col) = line_col(source, l.offset());
-            format!("{path}:{line}:{col}: {}", d.message)
+            format!("{path}:{line}:{col}: {message}")
         }
-        None => format!("{path}: {}", d.message),
+        None => format!("{path}: {message}"),
     }
 }
 
@@ -159,10 +234,11 @@ impl TranspileCache {
     }
 }
 
-/// The cache key: SHA-256 over the oxc version, the path and the source, each length-prefixed.
+/// The cache key: SHA-256 over the scheme, the oxc version, the path and the source, each
+/// length-prefixed.
 fn key(path: &str, source: &str) -> String {
     let mut h = Sha256::new();
-    for part in [OXC_VERSION, path, source] {
+    for part in [TRANSPILE_SCHEME, OXC_VERSION, path, source] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }

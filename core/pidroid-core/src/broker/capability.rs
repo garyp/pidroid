@@ -179,7 +179,7 @@ pub(crate) fn card_unsafe(c: char) -> bool {
 
 /// Refuses [card-unsafe](card_unsafe) characters: the URL parser would silently drop some
 /// (tab, newline), and values reach the trusted card text.
-pub(crate) fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
+fn no_card_unsafe_chars<'a>(what: &str, s: &'a str) -> Result<&'a str, CapabilityParseError> {
     if s.chars().any(card_unsafe) {
         Err(err(format!(
             "{what} {s:?} contains a control or format character"

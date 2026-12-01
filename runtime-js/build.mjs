@@ -77,7 +77,7 @@ console.log(`dist/resources: ${resources.files} files, ${resources.bytes} bytes`
 const builtinTools = await checkBuiltins("src/builtins");
 // The names an installed extension may not take, with their tools (plan 2a, P13), which Rust embeds
 // (`ext::BUILTIN_EXTENSIONS`): the built-ins under src/builtins, then the other extensions harness-adapter.ts installs.
-// A Rust test (ext_manifest.rs `registry_names_are_reserved`) checks this list against the booted registry.
+// A Rust test (tool_views.rs `registry_names_are_reserved`) checks this list against the booted registry.
 const OTHER_EXTENSIONS = {
   "fit-images": [],
   "image-budget": [],

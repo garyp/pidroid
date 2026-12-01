@@ -57,6 +57,10 @@ fn tool_view_checks_name_the_field() {
             "displayName",
         ),
         (
+            json!({"displayName": "x".repeat(65), "icon": "tool", "summary": ""}),
+            "displayName",
+        ),
+        (
             json!({"displayName": "G", "icon": "rocket", "summary": ""}),
             "icon",
         ),

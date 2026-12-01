@@ -20,8 +20,8 @@ pub use transpile::{transpile, TranspileCache};
 pub const BUILTIN_EXTENSIONS: &str = include_str!("../../../../runtime-js/dist/builtins.json");
 
 /// Names reserved beyond [`BUILTIN_EXTENSIONS`] (plan 2a P13): the install flow's own name and
-/// `media` (the audit name of media downloads).
-pub const OTHER_RESERVED_NAMES: [&str; 2] = ["extension-install", "media"];
+/// the audit name of media downloads ([`PRIVATE_EXT`](crate::egress::PRIVATE_EXT), `media`).
+pub const OTHER_RESERVED_NAMES: [&str; 2] = ["extension-install", crate::egress::PRIVATE_EXT];
 
 /// [`BUILTIN_EXTENSIONS`], parsed once. Empty (and logged) if the embedded file does not
 /// parse, which `tests/ext_manifest.rs` rules out.
@@ -39,6 +39,5 @@ pub fn builtin_extensions() -> &'static BTreeMap<String, Vec<String>> {
 /// Every name is reserved if [`BUILTIN_EXTENSIONS`] did not parse (fail closed).
 pub fn is_reserved_name(name: &str) -> bool {
     let builtins = builtin_extensions();
-    builtins.is_empty()
-        || builtins.contains_key(name) || OTHER_RESERVED_NAMES.contains(&name)
+    builtins.is_empty() || builtins.contains_key(name) || OTHER_RESERVED_NAMES.contains(&name)
 }

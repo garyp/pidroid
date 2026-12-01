@@ -89,13 +89,11 @@ fn read(dir: &Path) -> Result<Snapshot, String> {
                 "{rel}: {len} bytes; a file may have at most {MAX_FILE_BYTES}"
             ));
         }
+        let file = open_regular(entry.path()).map_err(|e| format!("{rel}: {e}"))?;
         // Read at most one byte past the cap, so a file that grew since the stat is caught.
         let mut bytes = Vec::with_capacity(len as usize);
         std::io::Read::read_to_end(
-            &mut std::io::Read::take(
-                open_no_follow(entry.path()).map_err(|e| format!("{rel}: {e}"))?,
-                MAX_FILE_BYTES + 1,
-            ),
+            &mut std::io::Read::take(file, MAX_FILE_BYTES + 1),
             &mut bytes,
         )
         .map_err(|e| format!("{rel}: {e}"))?;
@@ -119,14 +117,21 @@ fn read(dir: &Path) -> Result<Snapshot, String> {
     Ok(Snapshot { files })
 }
 
-/// Opens a file for reading without following a symlink at its last component, so a file
-/// swapped for a symlink after the walk saw it is refused, not followed.
-fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
+/// Opens a file the walk saw as regular, as `ui/attachments.rs` opens staged files:
+/// `O_NOFOLLOW` (a file swapped for a symlink since fails to open), `O_NONBLOCK` (one swapped
+/// for a FIFO never blocks the open), and the opened file must be regular (fstat).
+fn open_regular(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "only regular files are allowed (no symlinks)",
+        ));
+    }
+    Ok(file)
 }
 
 /// The path rules: `/`-separated segments of `[A-Za-z0-9._-]{1,64}`, none `.` or `..`, at most
@@ -189,8 +194,13 @@ impl Snapshot {
     }
 
     /// Writes the files under `dir`, which must not exist: into `<dir>.tmp` (removed first if a
-    /// crash left one), each file synced, then renamed to `dir`.
+    /// crash left one), each file synced, then renamed to `dir`. Every path is checked against
+    /// the path rules first ([`Snapshot::files`] is public), so none leaves `dir`.
     pub fn write_to(&self, dir: &Path) -> std::io::Result<()> {
+        for rel in self.files.keys() {
+            check_path(rel)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        }
         let mut tmp = dir.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = Path::new(&tmp);
