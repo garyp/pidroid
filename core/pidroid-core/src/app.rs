@@ -206,6 +206,9 @@ impl AppError {
     }
 }
 
+/// [`App::tool_views`]'s cache: the store's address, its generation and the views.
+pub(crate) type ToolViewCache = (usize, u64, Arc<Vec<UiToolView>>);
+
 pub struct App {
     pub(crate) cfg: AppConfig,
     pub(crate) agent: RwLock<Option<Agent>>,
@@ -231,7 +234,7 @@ pub struct App {
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
     /// The tool views ([`App::tool_views`]) and the store change they were read at, as
     /// `proposals`.
-    pub(crate) tool_views: Mutex<Option<(usize, u64, Arc<Vec<UiToolView>>)>>,
+    pub(crate) tool_views: Mutex<Option<ToolViewCache>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
