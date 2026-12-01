@@ -178,8 +178,8 @@ fn split_ext(module: &str) -> Option<(&str, &str)> {
     let rest = module.strip_prefix("ext:")?;
     let (name, rest) = rest.split_once('@')?;
     let (version, path) = rest.split_once('/')?;
-    Some((&module[4..4 + name.len() + 1 + version.len()], path))
-        .filter(|_| super::manifest::is_name(name) && super::manifest::is_version(version))
+    (super::manifest::is_name(name) && super::manifest::is_version(version))
+        .then(|| (&module[4..4 + name.len() + 1 + version.len()], path))
 }
 
 /// `pidroid:<m>@<name>` split into `(<m>, <name>)`.

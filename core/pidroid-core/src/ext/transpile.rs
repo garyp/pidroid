@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use pidroid_convert_wire::{Op, WireError};
 pub use pidroid_convert_wire::{
-    max_nesting, MAX_NESTING, MAX_TRANSPILE_SOURCE, OXC_VERSION, TRANSPILE_SCHEME,
+    max_nesting, MAX_NESTING, MAX_TRANSPILE_PATH, MAX_TRANSPILE_SOURCE, OXC_VERSION,
+    TRANSPILE_SCHEME,
 };
 use sha2::{Digest, Sha256};
 
@@ -45,6 +46,12 @@ const MAX_ERROR_CHARS: usize = 500;
 pub fn transpile(converter: &dyn Converter, path: &str, source: &str) -> Result<String, String> {
     if ![".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e)) {
         return Err(format!("{path}: not a .ts, .js or .mjs file"));
+    }
+    if path.len() > MAX_TRANSPILE_PATH {
+        return Err(format!(
+            "{}…: the path is over {MAX_TRANSPILE_PATH} bytes",
+            path.chars().take(64).collect::<String>()
+        ));
     }
     if source.len() > MAX_TRANSPILE_SOURCE {
         return Err(format!(

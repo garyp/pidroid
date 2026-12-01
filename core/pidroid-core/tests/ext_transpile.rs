@@ -195,3 +195,31 @@ fn error_messages_are_capped() {
     let e = transpile("index.ts", &format!("let x = 1 {}", "x".repeat(5_000))).unwrap_err();
     assert!(e.chars().count() < 400, "{} chars", e.chars().count());
 }
+
+/// Task 7 carry-over: a path over the cap is refused in core, and the desktop child refuses
+/// transpile input over its cap instead of converting a cut source.
+#[test]
+fn oversize_paths_and_inputs_are_refused() {
+    use pidroid_convert_wire::{transpile_input, Op, MAX_TRANSPILE_PATH, MAX_TRANSPILE_SOURCE};
+    use pidroid_core::convert::Converter;
+    let long = format!("{}.ts", "a".repeat(MAX_TRANSPILE_PATH));
+    let e = transpile(&long, "let x = 1;").unwrap_err();
+    assert!(
+        e.contains(&format!("over {MAX_TRANSPILE_PATH} bytes")),
+        "{e}"
+    );
+
+    // Straight to the child, past core's checks: a source one byte over the input cap.
+    let input = transpile_input(
+        "index.ts",
+        &"x".repeat(MAX_TRANSPILE_PATH + MAX_TRANSPILE_SOURCE),
+    );
+    let out = runner().run(
+        Op::Transpile { max_out: 1 << 20 },
+        &input,
+        1 << 21,
+        std::time::Duration::from_secs(10),
+    );
+    let e = out.unwrap_err().to_string();
+    assert!(e.contains("input over"), "{e}");
+}

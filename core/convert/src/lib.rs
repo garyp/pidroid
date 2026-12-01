@@ -55,6 +55,9 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
         }
         Op::Transpile { max_out } => {
             let (path, source) = pidroid_convert_wire::split_transpile_input(input)?;
+            if path.len() > pidroid_convert_wire::MAX_TRANSPILE_PATH {
+                return Err(format!("a path of {} bytes", path.len()));
+            }
             if source.len() > pidroid_convert_wire::MAX_TRANSPILE_SOURCE {
                 return Err(format!("{path}: {} bytes of source", source.len()));
             }
@@ -85,12 +88,22 @@ pub fn child_main() -> ExitCode {
         return ExitCode::from(2);
     };
     let mut input = Vec::new();
+    // One byte past the cap tells a cut input from one that fits.
     if let Err(e) = std::io::stdin()
-        .take(max_input(op) as u64)
+        .take(max_input(op) as u64 + 1)
         .read_to_end(&mut input)
     {
         eprintln!("reading input: {e}");
         return ExitCode::from(3);
+    }
+    if input.len() > max_input(op) {
+        // A transpile of a cut source would be wrong code: refused. The other ops convert
+        // what fits (their outputs say they were cut).
+        if matches!(op, Op::Transpile { .. }) {
+            eprintln!("input over {} bytes", max_input(op));
+            return ExitCode::from(3);
+        }
+        input.truncate(max_input(op));
     }
     let out = match run(op, &input) {
         Ok(out) => out,
