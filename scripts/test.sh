@@ -18,8 +18,11 @@ npm run typecheck
 npm test
 npm run intl-audit
 
-echo "== core: no test hooks =="
+echo "== core: format =="
 cd "$ROOT/core"
+cargo fmt --all --check
+
+echo "== core: no test hooks =="
 cargo test -p pidroid-core
 
 echo "== core: workspace with test hooks =="
