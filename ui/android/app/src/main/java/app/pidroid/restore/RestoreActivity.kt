@@ -140,20 +140,42 @@ class RestoreViewModel : ViewModel() {
             (0 until a.length()).map { a.getJSONObject(it) }
                 .map { "  ${it.getString("mode")} ${it.getString("capability")} on ${it.getString("target")}" }
         }
+        val extensions = o.optJSONArray("extensions").let { a ->
+            (0 until (a?.length() ?: 0)).map { a!!.getJSONObject(it) }.map {
+                RestoredExtension(it.getString("name"), it.getString("version"), it.getBoolean("active"))
+            }
+        }
         return buildString {
             appendLine("Restore replaces all of PiDroid's data with this backup's:")
             appendLine("Databases: ${dbs.joinToString()}")
             appendLine("Files: ${o.getLong("files")}")
             appendLine("Permissions restored (always): ${if (grants.isEmpty()) "none" else ""}")
             grants.forEach { appendLine(it) }
+            extensionLines(extensions).forEach { appendLine(it) }
         }
     }
 }
 
+/** One installed extension version a backup brings back (`inspectArchive`'s `extensions`; Rust checked each). */
+internal data class RestoredExtension(val name: String, val version: String, val active: Boolean)
+
+/**
+ * The confirmation's extension lines (plan 2a ruling M4): every version the restore brings back, with whether it is
+ * on, so the user sees extension code coming back before "Replace all data".
+ */
+internal fun extensionLines(extensions: List<RestoredExtension>): List<String> =
+    if (extensions.isEmpty()) {
+        listOf("Extensions restored: none")
+    } else {
+        listOf("Extensions restored (their code runs again if on):") +
+            extensions.map { "  ${it.name} ${it.version} (${if (it.active) "on" else "off"})" }
+    }
+
 /**
  * Asks for the archive's passphrase, shows what a restore would bring back
- * (`Native.inspectArchive`: the databases, the file count and the `always` grants) in a trusted
- * frame ("PiDroid asks", lock badge, accent border) around the summary and "Replace all data",
+ * (`Native.inspectArchive`: the databases, the file count, the `always` grants and the installed
+ * extension versions) in a trusted frame ("PiDroid asks", lock badge, accent border) around the
+ * summary and "Replace all data",
  * which runs `Native.restore` with the inspected passphrase and digest (a changed archive is
  * refused), deletes the archive copy, relaunches [MainActivity] and exits. "Cancel" (and Back)
  * deletes the copy and goes back too. While a check or a restore runs, every button is
