@@ -390,6 +390,9 @@ build unless it says otherwise:
     `/workspace/ext-drafts/ask-before-sharing` and propose it; the install card appears in Inbox
     with its capabilities; **Install**, then ask it to share a file (the approval card and the
     system chooser); in Settings → Extensions, turn it off and on, and roll back.
+36. **Extension tests (plan 2b):** `selftest/core` on the Pixel; read `ext_tests_ms` (**Pass:**
+    under 10,000 ms). Then propose the example from the agent (item 35) and check that the card
+    says `passed: 2 tests in …`.
 
 ## Attachments
 
@@ -475,7 +478,10 @@ through both.
 Suite `core`: `keystore_roundtrip`, `keystore_alias_missing`, `sqlite_no_load_extension`,
 `storage_conformance` (33 passed), `env_conformance` (Durable's `ExecutionEnv` suite, the exec
 cases the only expected failures), `turn_against_mock` and `resources_unpack` (a first-start unpack of the
-bundled `/resources` archive into a scratch directory; logs `resources_unpack_ms=<n>`).
+bundled `/resources` archive into a scratch directory; logs `resources_unpack_ms=<n>`) and
+`ext_tests_in_sandbox` (the shipped `ask-before-sharing` example's own suite in the
+zero-capability sandbox; logs `ext_tests_ms=<n> passed=<p> failed=<f>`; passes with 2 passed,
+0 failed and under 10,000 ms).
 
 Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,

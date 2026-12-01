@@ -100,6 +100,7 @@ object SelfTest {
             "env_conformance" to ::envConformance,
             "turn_against_mock" to ::turnAgainstMock,
             "resources_unpack" to ::resourcesUnpack,
+            "ext_tests_in_sandbox" to ::extTestsInSandbox,
         ),
         // `all` runs suites in this order. A test that ends its process continues at the
         // next start (resumePending), which then runs the tests after it.
@@ -1443,6 +1444,20 @@ object SelfTest {
             val after = coreHtmlText(article(8 * 1024))
             check(!after.has("failure")) { "after crash $i: $after" }
         }
+    }
+
+    /**
+     * The entry criterion of plan 2b (spec 7.8): the shipped `ask-before-sharing` example's own
+     * suite runs in the zero-capability sandbox within 10 s. Logs `ext_tests_ms=<n> passed=<p>
+     * failed=<f>`.
+     */
+    private fun extTestsInSandbox(ctx: Ctx) {
+        val out = call("extTests", JSONObject())
+        check(!out.has("refused")) { "extTests: $out" }
+        val (passed, failed, ms) = Triple(out.getInt("passed"), out.getInt("failed"), out.getLong("ms"))
+        Log.i(TAG, "ext_tests_ms=$ms passed=$passed failed=$failed")
+        check(failed == 0 && passed == 2 && ms < 10_000) { "extTests: $out" }
+        info("ext_tests_in_sandbox", "ext_tests_ms=$ms passed=$passed failed=$failed")
     }
 
     /**

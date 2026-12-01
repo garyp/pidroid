@@ -147,6 +147,31 @@ fn html_text(core: &Core, a: HtmlTextArgs) -> Result<Value, String> {
     })
 }
 
+/// `extTests {}`: the shipped `ask-before-sharing` example's own suite (`/resources/examples/
+/// extensions/ask-before-sharing`, as unpacked at start) through the agent's `ExtTests`, the
+/// zero-capability sandbox included: `{passed, failed, ms}` (counts and the run's time), or
+/// `{refused}` when the run itself failed.
+fn ext_tests(core: &Core) -> Result<Value, String> {
+    let dir = core
+        .app
+        .cfg
+        .agent
+        .data_dir
+        .join("vfs/resources/examples/extensions/ask-before-sharing");
+    let snap = crate::ext::read_draft(&dir)?;
+    let res = core
+        .rt
+        .block_on(
+            core.app
+                .with_agent(async |agent: &Agent| agent.extension_tests().run(&snap).await),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(match res {
+        Ok(r) => json!({ "passed": r.passed_count, "failed": r.failed_count, "ms": r.ms }),
+        Err(e) => json!({ "refused": e.to_string() }),
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TranspileArgs {
@@ -241,6 +266,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "htmlText" => html_text(core()?, parse(op, args)?),
         "imagePrepare" => image_prepare(core()?, parse(op, args)?),
         "transpile" => transpile(core()?, parse(op, args)?),
+        "extTests" => ext_tests(core()?),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),
