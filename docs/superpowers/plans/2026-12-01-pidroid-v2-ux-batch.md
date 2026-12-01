@@ -112,6 +112,7 @@ Each was checked with widget probes on Flutter 3.50.1 against a scratch copy of 
 | Stats line | `<model name> · thinking <level> · <used> / <window>`; unknown used: `–`. Tokens: under 1,000 as is; then one decimal with `k` or `M`, and a `.0` dropped (`999`, `1k`, `12.3k`, `1M`, `1.5M`) |
 | Picker sheet | title `Model`; section `Thinking`; each level shown by its id |
 | Card buttons, page request (`site_allowed`) | `Deny`, `Allow this page`, `Allow this site` |
+| Site card coverage line (Task 4, carry-over: a site grant covers every method) | `"Allow this site" covers any request to <origin>, not just this page.` |
 | Card buttons, other requests | `Deny`, `Allow` (unchanged) |
 | `request_grant` view | displayName `Permission request`, icon `key`, summary `{args.reason}`, components: one `Text` bound to `/details/capability` |
 | `web_fetch` description, replacing its last two sentences | `Each URL needs the user's approval: they may allow that page or the whole site. A redirect within an allowed site is followed; a redirect to a page or site they have not allowed fails with CapabilityRequired: then fetch the new URL, or ask with request_grant.` |
