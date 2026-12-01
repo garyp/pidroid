@@ -25,7 +25,7 @@
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
 import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
-import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
+import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
@@ -111,6 +111,8 @@ export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
 
 let harness: Harness | undefined;
+/** The registry `boot` filled (read by `debugExtensions`). */
+let bootRegistry: Registry | undefined;
 /** What every ownerless conversation is created with: the configured model and working directory. */
 let agentOptions: AgentChange | undefined;
 /** The Harness's models (the attachments' image limits come from the configured model). */
@@ -208,6 +210,7 @@ export async function boot(cfg: BootConfig): Promise<string> {
   });
   models.setProvider(anthropicProvider());
   const registry = createRegistry();
+  bootRegistry = registry;
   // First, so no other extension's hook sees a call before the gate does.
   installBuiltin(registry, "approvals", approvalsPkg.version, Approvals);
   // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
@@ -627,6 +630,12 @@ export async function resume(): Promise<Wake> {
 export function setPaused(paused: boolean): void {
   schedulingPaused = paused;
   armWakeTimer(harness?.wake().at);
+}
+
+/** Test-only: each installed extension's tool names, `{ "<name>": ["<tool>", …] }`, in install order. */
+export function debugExtensions(): Record<string, string[]> {
+  if (!bootRegistry) throw new Error("not booted");
+  return Object.fromEntries(bootRegistry.snapshot().installed().map(e => [e.name, (e.tools ?? []).map(t => t.name)]));
 }
 
 /** Test-only: the awake cap's pause flag as this runtime holds it. */

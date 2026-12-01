@@ -14,6 +14,7 @@ export {
   resume,
   setPaused,
   debugSchedulingPaused,
+  debugExtensions,
   transcript,
   restartCount,
   usage,

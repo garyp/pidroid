@@ -179,3 +179,22 @@ async fn blocked_row_carries_stamp() {
         "{row:?}"
     );
 }
+
+/// Plan 2a P13: every extension the runtime installs (debug tools included) is in
+/// `dist/builtins.json`, with the same tools, so an installed extension can take neither its
+/// name nor its tools.
+#[tokio::test]
+async fn registry_names_are_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = ScriptedServer::start(vec![]).await;
+    let mut agent = test_config(dir.path(), &server.origin());
+    agent.debug_tools = true;
+    let app = App::new(AppConfig::new(agent, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let installed = app
+        .with_agent(async |a| a.debug_extensions().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(&installed, pidroid_core::ext::builtin_extensions());
+    within("shutdown", app.shutdown()).await.unwrap();
+}

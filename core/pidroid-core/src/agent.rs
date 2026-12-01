@@ -893,6 +893,17 @@ impl Agent {
         self.call("setPaused", json!([paused])).await.map(|_| ())
     }
 
+    /// Test-only: each extension the runtime installed, with its tool names
+    /// (`debugExtensions`).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_extensions(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, Vec<String>>, AgentError> {
+        let v = self.call("debugExtensions", json!([])).await?;
+        serde_json::from_value(v.clone())
+            .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
+    }
+
     /// Test-only: the runtime's own pause flag (`debugSchedulingPaused`).
     #[cfg(feature = "test-hooks")]
     pub async fn debug_runtime_paused(&self) -> Result<bool, AgentError> {
