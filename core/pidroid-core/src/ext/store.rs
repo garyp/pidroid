@@ -118,8 +118,8 @@ impl ExtensionStore {
         }
     }
 
-    /// A counter bumped whenever the installed versions (their active flag, load error) or the
-    /// pending proposals change. The value means nothing; read the store on a change.
+    /// A counter bumped whenever the installed versions (their active flag, load error, tests
+    /// stamp) or the pending proposals change. The value means nothing; read the store on a change.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -421,6 +421,7 @@ impl ExtensionStore {
         if n == 0 {
             return Err(ExtError::NotFound(format!("version {version} of {name}")));
         }
+        self.changed();
         Ok(())
     }
 

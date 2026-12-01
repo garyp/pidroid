@@ -57,9 +57,8 @@ use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
-    ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
-    TranspileCache,
-    TranspileError,
+    api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
+    TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
@@ -127,6 +126,9 @@ const MAX_UNATTRIBUTED_TRIPS: u32 = 2;
 const TOO_MUCH_LOADING: &str = "it used too much time or memory while loading";
 /// The `ExtensionFailed` reason of a version that tripped a limit after loading.
 const TOO_MUCH_RUNNING: &str = "it used too much time or memory";
+/// Reason of a version turned off by a failed re-test (spec §7.7), followed by `: <case>:
+/// <error>` or `: <error>`.
+const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
 /// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
 const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -598,6 +600,11 @@ pub struct Agent {
     parts: Arc<RwLock<Parts>>,
     /// The storage recovery task (see [`recover`]), aborted when the agent closes or drops.
     recovery: tokio::task::JoinHandle<()>,
+    /// The re-test pass (see [`retest_pass`]), aborted when the agent closes or drops.
+    retests: tokio::task::JoinHandle<()>,
+    /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
+    #[cfg(feature = "test-hooks")]
+    retests_done: watch::Receiver<()>,
     /// Test-only: [`Agent::debug_hold_resume`]'s gate.
     #[cfg(feature = "test-hooks")]
     hold_resume: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
@@ -606,6 +613,7 @@ pub struct Agent {
 impl Drop for Agent {
     fn drop(&mut self) {
         self.recovery.abort();
+        self.retests.abort();
     }
 }
 
@@ -766,10 +774,21 @@ impl Agent {
             Arc::downgrade(&settings),
             Arc::downgrade(&parts),
         ));
+        // Here, not in `build_parts`: a runtime restart starts no second pass (a version the
+        // pass loaded has its stamp, so the rebuild loads it).
+        let (retests_done, _done) = watch::channel(());
+        let retests = tokio::spawn(retest_pass(
+            Arc::downgrade(&settings),
+            Arc::downgrade(&parts),
+            retests_done,
+        ));
         Ok(Self {
             settings,
             parts,
             recovery,
+            retests,
+            #[cfg(feature = "test-hooks")]
+            retests_done: _done,
             #[cfg(feature = "test-hooks")]
             hold_resume: std::sync::Mutex::new(None),
         })
@@ -1016,6 +1035,13 @@ impl Agent {
             .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
     }
 
+    /// Test-only: resolves once the re-test pass this agent started has finished.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_retests_done(&self) {
+        let mut done = self.retests_done.clone();
+        while done.changed().await.is_ok() {}
+    }
+
     /// Test-only: how many runtimes this agent booted (one at start, one per restart).
     #[cfg(feature = "test-hooks")]
     pub fn debug_boots(&self) -> u32 {
@@ -1087,6 +1113,11 @@ impl Agent {
     /// failure the previous active version stays installed in the registry and active: the
     /// new one gets the load error and an `ExtensionFailed` notice, and a limit trip while it
     /// loads is blamed on it ([`note_trip`]) as the runtime restarts.
+    ///
+    /// A version tested against other bundled packages (an old one, rolled back to) runs its
+    /// tests in the sandbox first ([`retest`], spec §7.7): when they fail it is refused the same
+    /// way (`<name> <version>: its tests failed: …`); when they could not run it is refused
+    /// with no load error; when they pass its stamp is recorded, then it loads.
     pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
@@ -1108,58 +1139,25 @@ impl Agent {
         let failed = |reason: &str| {
             AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
         };
+        // An old version, tested against other bundled packages: its tests run again first.
+        if is_stale(&v) {
+            if let Err(not) = retest(&self.settings, &v, "its tests failed").await {
+                return Err(match not {
+                    NotPassed::Failed(reason) => {
+                        record_failure(&self.settings, &v, &reason);
+                        failed(&reason)
+                    }
+                    NotPassed::Unavailable(reason) => {
+                        failed(&format!("its tests could not run right now ({reason})"))
+                    }
+                });
+            }
+            record_passed(&self.settings, &v)?;
+        }
         // Held until the version is active, so a restart cannot rebuild the runtime in between
         // (it would load the old active version).
         let parts = self.parts.read().await;
-        let generation = parts.generation;
-        // Cleared on every way out (an early `?` included), so no later trip is blamed on it.
-        let _activating = Activating::set(&self.settings.activating, format!("{name}@{version}"));
-        match load_version(&self.settings, &parts, &v).await {
-            Loaded::Ok => {
-                self.settings.known.insert(name);
-                let stored = self
-                    .settings
-                    .extensions
-                    .set_active(name, Some(version))
-                    .and_then(|()| match v.load_error {
-                        Some(_) => self.settings.extensions.set_load_error(name, version, None),
-                        None => Ok(()),
-                    });
-                drop(parts);
-                stored.map_err(AgentError::from)
-            }
-            Loaded::Failed(reason) => {
-                record_failure(&self.settings, &v, &reason);
-                Err(failed(&reason))
-            }
-            // Not the version's fault: no load error, and the active version stays.
-            Loaded::Unavailable(reason) => Err(failed(&reason)),
-            Loaded::Stopped(e) => {
-                log::warn!(target: "pidroid::agent", "the runtime stopped while {name} {version} loaded: {e}");
-                drop(parts);
-                // `note_trip` blames whoever was on the stack: this version, or another
-                // extension's code (a timer).
-                restart(self.parts.clone(), self.settings.clone(), generation).await?;
-                let now = self
-                    .settings
-                    .extensions
-                    .versions()?
-                    .into_iter()
-                    .find(|n| n.name == name && n.version == version)
-                    .and_then(|n| n.load_error);
-                match now {
-                    Some(reason) if now != v.load_error => Err(failed(&reason)),
-                    _ => Err(AgentError::RuntimeRestarted),
-                }
-            }
-            Loaded::TimedOut => {
-                log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
-                record_failure(&self.settings, &v, TOO_MUCH_LOADING);
-                drop(parts);
-                restart(self.parts.clone(), self.settings.clone(), generation).await?;
-                Err(failed(TOO_MUCH_LOADING))
-            }
-        }
+        hot_load(&self.settings, &self.parts, parts, &v, true).await
     }
 
     /// Turns `name` off (trusted UI only): no version is active, and the runtime uninstalls it
@@ -1408,6 +1406,14 @@ impl Agent {
         // data directory) until it is dropped.
         self.recovery.abort();
         let _ = (&mut self.recovery).await;
+        // Likewise the re-test pass, which holds the settings while a version is re-tested; a
+        // version stopped mid-test keeps its old stamp and is re-tested at the next start.
+        // Dropping its sandbox run releases the run's permit at once, while that sandbox's
+        // engine may run on to the end of its current slice (the 2 s CPU slice; the bundle's
+        // own load, which takes milliseconds, is capped at 20 s) before it stops: briefly two
+        // sandbox heaps (each capped at 128 MiB), bounded by that slice.
+        self.retests.abort();
+        let _ = (&mut self.retests).await;
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         let closed = if p.sqlite.is_none() {
@@ -2007,7 +2013,8 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
 /// could not serve this time ([`Loaded::Unavailable`]) is skipped and stays active. Returns `false` when the runtime
 /// stopped (a limit, poisoned, or a load still unfinished after [`EXT_LOAD_TIMEOUT`], which
 /// turns off the version loading): the runtime must be discarded, and [`note_trip`] decides
-/// whom a limit trip turns off. Versions this agent turned off are skipped.
+/// whom a limit trip turns off. Versions this agent turned off are skipped, and so are stale
+/// ones ([`is_stale`]), which wait for the re-test pass ([`retest_pass`]).
 ///
 /// Loads none, with one notice, when the store is unreadable (its sweep or `active` failed;
 /// never a start failure) or after [`MAX_UNATTRIBUTED_TRIPS`].
@@ -2037,6 +2044,12 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
             .unwrap_or_else(|e| e.into_inner())
             .contains(&key)
         {
+            continue;
+        }
+        // Tested against other bundled packages: the re-test pass loads it once its tests
+        // pass again (spec §7.7), never untested.
+        if is_stale(&v) {
+            log::info!(target: "pidroid::agent", "{} {} waits for its re-test", v.name, v.version);
             continue;
         }
         match load_version(settings, parts, &v).await {
@@ -2147,6 +2160,203 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     }
 }
 
+/// Whether `v`'s tests last passed against other bundled packages than these
+/// ([`api_stamp`]): it is not loaded until they pass again (spec §7.7).
+fn is_stale(v: &ExtensionVersion) -> bool {
+    v.tests_stamp.as_deref() != Some(api_stamp())
+}
+
+/// Why a re-test ([`retest`]) did not pass.
+enum NotPassed {
+    /// The version's own fault (a failing case, its files no longer matching their pin): the
+    /// reason for its load error and notice.
+    Failed(String),
+    /// Not its fault this time (the converter was busy, its files could not be read): it stays
+    /// stale and is re-tested later.
+    Unavailable(String),
+}
+
+/// Re-runs stale version `v`'s tests in the sandbox ([`ExtTests::run`]) after checking its pin
+/// (the caller records a pass, [`record_passed`]). A failure's reason is `prefix: <case>:
+/// <error>` (the first failing case) or `prefix: <error>`, cleaned as [`ext_error_text`].
+async fn retest(settings: &Settings, v: &ExtensionVersion, prefix: &str) -> Result<(), NotPassed> {
+    let t0 = Instant::now();
+    let ext = settings.extensions.clone();
+    let checked = v.clone();
+    let snap = tokio::task::spawn_blocking(move || ext.verify(&checked))
+        .await
+        .map_err(|e| NotPassed::Unavailable(format!("checking its files panicked: {e}")))?
+        .map_err(|e| match e {
+            ExtError::PinMismatch { .. } => {
+                log::warn!(target: "pidroid::agent", "{e}");
+                NotPassed::Failed("its files no longer match what you installed".into())
+            }
+            e => NotPassed::Unavailable(format!("its files could not be read ({e})")),
+        })?;
+    let outcome = match settings.tests.run(&snap).await {
+        Ok(report) if report.ok() => Ok(()),
+        Ok(report) => Err(NotPassed::Failed(match report.failed.first() {
+            Some((case, error)) => ext_error_text(&format!("{prefix}: {case}: {error}")),
+            None => ext_error_text(&format!("{prefix}: no test passed")),
+        })),
+        Err(TestError::Failed(e)) => Err(NotPassed::Failed(ext_error_text(&format!("{prefix}: {e}")))),
+        Err(TestError::Unavailable(e)) => Err(NotPassed::Unavailable(e)),
+    };
+    let verdict = match &outcome {
+        Ok(()) => "passed".to_string(),
+        Err(NotPassed::Failed(r)) => format!("failed ({r})"),
+        Err(NotPassed::Unavailable(r)) => format!("could not run ({r})"),
+    };
+    log::info!(target: "pidroid::agent", "re-test of {} {}: {verdict} in {:?}", v.name, v.version, t0.elapsed());
+    outcome
+}
+
+/// Records that `v`'s tests passed against these bundled packages ([`api_stamp`]).
+fn record_passed(settings: &Settings, v: &ExtensionVersion) -> Result<(), ExtError> {
+    settings
+        .extensions
+        .set_tests_stamp(&v.name, &v.version, api_stamp())
+}
+
+/// The hot load of [`Agent::activate`] and of the re-test pass ([`retest_pass`]): loads `v`
+/// into the running runtime of `parts` (held until it is done, so no restart rebuilds the
+/// runtime in between), with [`Settings::activating`] set so a limit trip while it loads is
+/// blamed on it ([`note_trip`]). Once loaded, its name is known and its load error cleared;
+/// with `make_active` it becomes the name's active version.
+///
+/// A version that fails on its own gets its load error and an `ExtensionFailed` notice: one
+/// being made active stays inactive (the active version stays), and an already active one is
+/// turned off ([`turn_off`]). One that could not load this time is left as it is.
+async fn hot_load(
+    settings: &Arc<Settings>,
+    parts_lock: &Arc<RwLock<Parts>>,
+    parts: tokio::sync::RwLockReadGuard<'_, Parts>,
+    v: &ExtensionVersion,
+    make_active: bool,
+) -> Result<(), AgentError> {
+    let (name, version) = (v.name.as_str(), v.version.as_str());
+    let failed =
+        |reason: &str| AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")));
+    let blame = |reason: &str| {
+        if make_active {
+            record_failure(settings, v, reason)
+        } else {
+            turn_off(settings, v, reason)
+        }
+    };
+    let generation = parts.generation;
+    // Cleared on every way out (an early `?` included), so no later trip is blamed on it.
+    let _activating = Activating::set(&settings.activating, format!("{name}@{version}"));
+    match load_version(settings, &parts, v).await {
+        Loaded::Ok => {
+            settings.known.insert(name);
+            let stored = if make_active {
+                settings.extensions.set_active(name, Some(version))
+            } else {
+                Ok(())
+            }
+            .and_then(|()| match v.load_error {
+                Some(_) => settings.extensions.set_load_error(name, version, None),
+                None => Ok(()),
+            });
+            drop(parts);
+            stored.map_err(AgentError::from)
+        }
+        Loaded::Failed(reason) => {
+            blame(&reason);
+            Err(failed(&reason))
+        }
+        // Not the version's fault: no load error, and the active version stays.
+        Loaded::Unavailable(reason) => Err(failed(&reason)),
+        Loaded::Stopped(e) => {
+            log::warn!(target: "pidroid::agent", "the runtime stopped while {name} {version} loaded: {e}");
+            drop(parts);
+            // `note_trip` blames whoever was on the stack: this version, or another
+            // extension's code (a timer).
+            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            let now = settings
+                .extensions
+                .versions()?
+                .into_iter()
+                .find(|n| n.name == name && n.version == version)
+                .and_then(|n| n.load_error);
+            match now {
+                Some(reason) if now != v.load_error => Err(failed(&reason)),
+                _ => Err(AgentError::RuntimeRestarted),
+            }
+        }
+        Loaded::TimedOut => {
+            log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
+            blame(TOO_MUCH_LOADING);
+            drop(parts);
+            restart(parts_lock.clone(), settings.clone(), generation).await?;
+            Err(failed(TOO_MUCH_LOADING))
+        }
+    }
+}
+
+/// The re-test pass [`Agent::start`] spawns once its first runtime is up (spec §7.7): each
+/// active version that is stale ([`is_stale`]; [`load_extensions`] skipped it), in install
+/// order, under [`Settings::activation`], is re-tested ([`retest`]). One that passes is loaded
+/// hot ([`hot_load`]); one that fails is turned off with an `ExtensionFailed` notice; one that
+/// could not be tested stays active, stale and unloaded until the next start's pass. Holds the
+/// agent only weakly between versions; [`Agent::close`] and its drop abort it, and a version
+/// interrupted mid-test keeps its old stamp, so it is never loaded untested.
+async fn retest_pass(settings: Weak<Settings>, parts: Weak<RwLock<Parts>>, _done: watch::Sender<()>) {
+    let Some(stale) = settings.upgrade().and_then(|s| {
+        if s.extensions_unreadable.is_some() {
+            return None;
+        }
+        let active = s.extensions.active().ok()?;
+        Some(active.into_iter().filter(is_stale).collect::<Vec<_>>())
+    }) else {
+        return;
+    };
+    for v in stale {
+        let Some(settings) = settings.upgrade() else {
+            return;
+        };
+        let _one = settings.activation.lock().await;
+        // Re-read under the lock: the user may have turned it off or on another version.
+        let current = settings.extensions.active().ok().and_then(|a| {
+            a.into_iter()
+                .find(|a| a.name == v.name && a.version == v.version)
+        });
+        let Some(v) = current.filter(is_stale) else {
+            continue;
+        };
+        let off = settings
+            .turned_off
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(v.name.clone(), v.version.clone()));
+        if off || settings.skip_extensions.load(std::sync::atomic::Ordering::SeqCst) {
+            continue;
+        }
+        match retest(&settings, &v, RETEST_FAILED).await {
+            Ok(()) => {
+                let Some(parts) = parts.upgrade() else {
+                    return;
+                };
+                // The stamp is written under the parts, so a restart either loads the version
+                // (stamped) or runs before it is stamped, never both this and `hot_load`.
+                let held = parts.read().await;
+                if let Err(e) = record_passed(&settings, &v) {
+                    log::error!(target: "pidroid::agent", "recording the re-test of {} {}: {e}", v.name, v.version);
+                    continue;
+                }
+                if let Err(e) = hot_load(&settings, &parts, held, &v, false).await {
+                    log::warn!(target: "pidroid::agent", "loading {} {} after its re-test: {e}", v.name, v.version);
+                }
+            }
+            Err(NotPassed::Failed(reason)) => turn_off(&settings, &v, &reason),
+            Err(NotPassed::Unavailable(reason)) => {
+                log::warn!(target: "pidroid::agent", "{} {} stays unloaded until its tests can run: {reason}", v.name, v.version);
+            }
+        }
+    }
+}
+
 /// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code
 /// on the stack ([`AgentRuntime::limit_culprit`]), turns that version off (if it is active);
 /// otherwise, when the runtime had extensions loaded, counts an unattributed trip, and after
@@ -2163,7 +2373,7 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
     };
     if let Some(key) = culprit {
         // A version `Agent::activate` was loading is not active yet: only it is blamed, and
-        // the active version stays.
+        // the active version stays. One the re-test pass was loading is active: it goes off.
         let activating = settings
             .activating
             .lock()
@@ -2173,7 +2383,12 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
             let versions = settings.extensions.versions().unwrap_or_default();
             if let Some(v) = versions.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
                 log::warn!(target: "pidroid::agent", "{key} was loading when the runtime hit a limit");
-                record_failure(settings, v, TOO_MUCH_LOADING);
+                // An active one (loaded by the re-test pass) would load again in the rebuild.
+                if v.active {
+                    turn_off(settings, v, TOO_MUCH_LOADING);
+                } else {
+                    record_failure(settings, v, TOO_MUCH_LOADING);
+                }
                 return;
             }
         }
