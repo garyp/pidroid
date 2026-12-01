@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -211,6 +211,50 @@ class UiCapabilityChange {
           tool == other.tool &&
           request == other.request &&
           change == other.change;
+}
+
+/// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
+/// draws it as agent content. The id is valid ([`crate::models::valid_model_id`]) and the level
+/// is one of [`crate::models::THINKING_LEVELS`]; the UI compares the id with `models()` to show
+/// "model unavailable" (the name falls back to the id when pi-ai no longer lists the model, and
+/// `context_window` is then `None`).
+class UiChatAgent {
+  final String modelId;
+
+  /// At most 128 characters on one line.
+  final String modelName;
+  final String thinkingLevel;
+
+  /// Tokens the newest answer's request used; `None` after a compaction until the next answer.
+  final PlatformInt64? contextTokens;
+  final PlatformInt64? contextWindow;
+
+  const UiChatAgent({
+    required this.modelId,
+    required this.modelName,
+    required this.thinkingLevel,
+    this.contextTokens,
+    this.contextWindow,
+  });
+
+  @override
+  int get hashCode =>
+      modelId.hashCode ^
+      modelName.hashCode ^
+      thinkingLevel.hashCode ^
+      contextTokens.hashCode ^
+      contextWindow.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiChatAgent &&
+          runtimeType == other.runtimeType &&
+          modelId == other.modelId &&
+          modelName == other.modelName &&
+          thinkingLevel == other.thinkingLevel &&
+          contextTokens == other.contextTokens &&
+          contextWindow == other.contextWindow;
 }
 
 /// The conversation as the UI shows it: the newest held entries (at most
@@ -641,12 +685,16 @@ class UiLive {
   final String? failure;
   final List<UiSlot> slots;
 
+  /// The shown conversation's model and context use; `None` before it is known.
+  final UiChatAgent? agent;
+
   const UiLive({
     required this.busy,
     this.streaming,
     this.retryAtMs,
     this.failure,
     required this.slots,
+    this.agent,
   });
 
   static Future<UiLive> default_() =>
@@ -658,7 +706,8 @@ class UiLive {
       streaming.hashCode ^
       retryAtMs.hashCode ^
       failure.hashCode ^
-      slots.hashCode;
+      slots.hashCode ^
+      agent.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -669,7 +718,8 @@ class UiLive {
           streaming == other.streaming &&
           retryAtMs == other.retryAtMs &&
           failure == other.failure &&
-          slots == other.slots;
+          slots == other.slots &&
+          agent == other.agent;
 }
 
 /// A staged media file in the app cache: Flutter shows the file at `path` (an image already

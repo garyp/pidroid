@@ -276,3 +276,47 @@ async fn live_only_push_keeps_window() {
     assert_eq!(c.items.last().unwrap().text, "injected 2");
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+#[tokio::test]
+async fn push_carries_agent_stats() {
+    let server = server(HELLO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server, None).await;
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let mut live = app.watch_live();
+    let first = until("stats", &mut live, |l: &UiLive| {
+        l.agent.as_ref().is_some_and(|a| a.context_tokens.is_some())
+    })
+    .await;
+    let a = first.agent.clone().unwrap();
+    assert_eq!(
+        (
+            a.model_id.as_str(),
+            a.model_name.as_str(),
+            a.thinking_level.as_str()
+        ),
+        ("claude-haiku-5-5", "Claude Haiku 5.5", "off")
+    );
+    assert_eq!(
+        (a.context_tokens, a.context_window),
+        (Some(13), Some(1_000_000))
+    );
+    let id = app.selected_conversation().unwrap();
+    within(
+        "configure",
+        app.configure_conversation(&id, "claude-sonnet-5-5", "high"),
+    )
+    .await
+    .unwrap();
+    let after = until("sonnet", &mut live, |l: &UiLive| {
+        l.agent
+            .as_ref()
+            .is_some_and(|a| a.model_id == "claude-sonnet-5-5")
+    })
+    .await;
+    let a = after.agent.clone().unwrap();
+    assert_eq!(a.thinking_level, "high");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

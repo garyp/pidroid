@@ -75,12 +75,14 @@ UiLive live({
   String? streaming,
   int? retryAtMs,
   String? failure,
+  UiChatAgent? agent,
 }) => UiLive(
   busy: slots.isNotEmpty || streaming != null,
   streaming: streaming,
   retryAtMs: retryAtMs,
   failure: failure,
   slots: slots,
+  agent: agent,
 );
 
 UiApproval fsApproval({

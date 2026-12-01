@@ -40,6 +40,14 @@ pub struct ModelInfo {
     pub thinking_levels: Vec<String>,
 }
 
+/// A runtime-reported model name: at most [`MAX_MODEL_NAME_CHARS`] characters, card-unsafe ones U+FFFD.
+pub(crate) fn clean_model_name(name: &str) -> String {
+    name.chars()
+        .take(MAX_MODEL_NAME_CHARS)
+        .map(|c| if card_unsafe(c) { '\u{FFFD}' } else { c })
+        .collect()
+}
+
 /// Whether `id` is 1 to [`MAX_MODEL_ID`] characters of `[A-Za-z0-9._:-]`.
 pub fn valid_model_id(id: &str) -> bool {
     !id.is_empty()
@@ -85,11 +93,7 @@ pub(crate) fn parse_models(v: &Value) -> Option<Vec<ModelInfo>> {
                 let levels = m.get("thinkingLevels")?.as_array()?;
                 Some(ModelInfo {
                     id: id.to_owned(),
-                    name: name
-                        .chars()
-                        .take(MAX_MODEL_NAME_CHARS)
-                        .map(|c| if card_unsafe(c) { '\u{FFFD}' } else { c })
-                        .collect(),
+                    name: clean_model_name(name),
                     context_window: m.get("contextWindow")?.as_u64()?,
                     thinking_levels: THINKING_LEVELS
                         .iter()

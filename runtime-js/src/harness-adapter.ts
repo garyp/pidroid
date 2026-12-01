@@ -80,7 +80,7 @@ import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { bindHarness } from "./approvals.ts";
 import { bindRegistry, isInstalledExtension } from "./extensions.ts";
-import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
+import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
 /**
@@ -282,6 +282,10 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   telemetry = { store: tel, db: telDb };
   settings = s;
   bootModels = models;
+  setModelDescriber((provider, modelId) => {
+    const m = models.getModel(provider, modelId);
+    return m ? { name: m.name, contextWindow: m.contextWindow } : undefined;
+  });
   // Open recovers each task left `running` as `pending` with `restarts + 1`; read them before anything (a created
   // conversation included) can enable scheduling, which clears the count once a task progresses.
   bootRestarts = await liveRestarts(h);
@@ -1007,6 +1011,7 @@ export async function close(): Promise<void> {
   harness = undefined;
   agentOptions = undefined;
   bootModels = undefined;
+  setModelDescriber(undefined);
   feedWindow = undefined;
   bindHarness(undefined);
   armWakeTimer(undefined);

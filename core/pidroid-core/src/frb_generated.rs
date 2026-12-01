@@ -2131,6 +2131,19 @@ impl SseDecode for Option<i64> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiChatAgent> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiChatAgent>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::ui::api::types::UiToolCall> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2239,6 +2252,24 @@ impl SseDecode for crate::ui::api::types::UiCapabilityChange {
             tool: var_tool,
             request: var_request,
             change: var_change,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiChatAgent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_modelId = <String>::sse_decode(deserializer);
+        let mut var_modelName = <String>::sse_decode(deserializer);
+        let mut var_thinkingLevel = <String>::sse_decode(deserializer);
+        let mut var_contextTokens = <Option<i64>>::sse_decode(deserializer);
+        let mut var_contextWindow = <Option<i64>>::sse_decode(deserializer);
+        return crate::ui::api::types::UiChatAgent {
+            model_id: var_modelId,
+            model_name: var_modelName,
+            thinking_level: var_thinkingLevel,
+            context_tokens: var_contextTokens,
+            context_window: var_contextWindow,
         };
     }
 }
@@ -2455,12 +2486,14 @@ impl SseDecode for crate::ui::api::types::UiLive {
         let mut var_retryAtMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_failure = <Option<String>>::sse_decode(deserializer);
         let mut var_slots = <Vec<crate::ui::api::types::UiSlot>>::sse_decode(deserializer);
+        let mut var_agent = <Option<crate::ui::api::types::UiChatAgent>>::sse_decode(deserializer);
         return crate::ui::api::types::UiLive {
             busy: var_busy,
             streaming: var_streaming,
             retry_at_ms: var_retryAtMs,
             failure: var_failure,
             slots: var_slots,
+            agent: var_agent,
         };
     }
 }
@@ -2952,6 +2985,30 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiCapabilityChange
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiChatAgent {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.model_id.into_into_dart().into_dart(),
+            self.model_name.into_into_dart().into_dart(),
+            self.thinking_level.into_into_dart().into_dart(),
+            self.context_tokens.into_into_dart().into_dart(),
+            self.context_window.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiChatAgent
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiChatAgent>
+    for crate::ui::api::types::UiChatAgent
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiChatAgent {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiConversation {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -3233,6 +3290,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiLive {
             self.retry_at_ms.into_into_dart().into_dart(),
             self.failure.into_into_dart().into_dart(),
             self.slots.into_into_dart().into_dart(),
+            self.agent.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3966,6 +4024,16 @@ impl SseEncode for Option<i64> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiChatAgent> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiChatAgent>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiToolCall> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4036,6 +4104,17 @@ impl SseEncode for crate::ui::api::types::UiCapabilityChange {
         <String>::sse_encode(self.tool, serializer);
         <String>::sse_encode(self.request, serializer);
         <String>::sse_encode(self.change, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiChatAgent {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.model_id, serializer);
+        <String>::sse_encode(self.model_name, serializer);
+        <String>::sse_encode(self.thinking_level, serializer);
+        <Option<i64>>::sse_encode(self.context_tokens, serializer);
+        <Option<i64>>::sse_encode(self.context_window, serializer);
     }
 }
 
@@ -4180,6 +4259,7 @@ impl SseEncode for crate::ui::api::types::UiLive {
         <Option<i64>>::sse_encode(self.retry_at_ms, serializer);
         <Option<String>>::sse_encode(self.failure, serializer);
         <Vec<crate::ui::api::types::UiSlot>>::sse_encode(self.slots, serializer);
+        <Option<crate::ui::api::types::UiChatAgent>>::sse_encode(self.agent, serializer);
     }
 }
 

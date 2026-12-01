@@ -1695,6 +1695,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ui_chat_agent(raw);
+  }
+
+  @protected
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_ui_renderer_message(raw);
@@ -1871,6 +1877,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiChatAgent? dco_decode_opt_box_autoadd_ui_chat_agent(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_ui_chat_agent(raw);
+  }
+
+  @protected
   UiToolCall? dco_decode_opt_box_autoadd_ui_tool_call(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_ui_tool_call(raw);
@@ -1955,6 +1967,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tool: dco_decode_String(arr[0]),
       request: dco_decode_String(arr[1]),
       change: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  UiChatAgent dco_decode_ui_chat_agent(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return UiChatAgent(
+      modelId: dco_decode_String(arr[0]),
+      modelName: dco_decode_String(arr[1]),
+      thinkingLevel: dco_decode_String(arr[2]),
+      contextTokens: dco_decode_opt_box_autoadd_i_64(arr[3]),
+      contextWindow: dco_decode_opt_box_autoadd_i_64(arr[4]),
     );
   }
 
@@ -2128,14 +2155,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiLive dco_decode_ui_live(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return UiLive(
       busy: dco_decode_bool(arr[0]),
       streaming: dco_decode_opt_String(arr[1]),
       retryAtMs: dco_decode_opt_box_autoadd_i_64(arr[2]),
       failure: dco_decode_opt_String(arr[3]),
       slots: dco_decode_list_ui_slot(arr[4]),
+      agent: dco_decode_opt_box_autoadd_ui_chat_agent(arr[5]),
     );
   }
 
@@ -2456,6 +2484,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiChatAgent sse_decode_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ui_chat_agent(deserializer));
+  }
+
+  @protected
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
     SseDeserializer deserializer,
   ) {
@@ -2773,6 +2809,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiChatAgent? sse_decode_opt_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_ui_chat_agent(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   UiToolCall? sse_decode_opt_box_autoadd_ui_tool_call(
     SseDeserializer deserializer,
   ) {
@@ -2877,6 +2926,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       tool: var_tool,
       request: var_request,
       change: var_change,
+    );
+  }
+
+  @protected
+  UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_modelId = sse_decode_String(deserializer);
+    var var_modelName = sse_decode_String(deserializer);
+    var var_thinkingLevel = sse_decode_String(deserializer);
+    var var_contextTokens = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_contextWindow = sse_decode_opt_box_autoadd_i_64(deserializer);
+    return UiChatAgent(
+      modelId: var_modelId,
+      modelName: var_modelName,
+      thinkingLevel: var_thinkingLevel,
+      contextTokens: var_contextTokens,
+      contextWindow: var_contextWindow,
     );
   }
 
@@ -3069,12 +3135,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_retryAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_failure = sse_decode_opt_String(deserializer);
     var var_slots = sse_decode_list_ui_slot(deserializer);
+    var var_agent = sse_decode_opt_box_autoadd_ui_chat_agent(deserializer);
     return UiLive(
       busy: var_busy,
       streaming: var_streaming,
       retryAtMs: var_retryAtMs,
       failure: var_failure,
       slots: var_slots,
+      agent: var_agent,
     );
   }
 
@@ -3484,6 +3552,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ui_chat_agent(
+    UiChatAgent self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ui_chat_agent(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
     SseSerializer serializer,
@@ -3777,6 +3854,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_chat_agent(
+    UiChatAgent? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_ui_chat_agent(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_tool_call(
     UiToolCall? self,
     SseSerializer serializer,
@@ -3850,6 +3940,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.tool, serializer);
     sse_encode_String(self.request, serializer);
     sse_encode_String(self.change, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.modelId, serializer);
+    sse_encode_String(self.modelName, serializer);
+    sse_encode_String(self.thinkingLevel, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.contextTokens, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.contextWindow, serializer);
   }
 
   @protected
@@ -3986,6 +4086,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_i_64(self.retryAtMs, serializer);
     sse_encode_opt_String(self.failure, serializer);
     sse_encode_list_ui_slot(self.slots, serializer);
+    sse_encode_opt_box_autoadd_ui_chat_agent(self.agent, serializer);
   }
 
   @protected

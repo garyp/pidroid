@@ -15,12 +15,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::host_args::{self, lenient};
+use crate::models::{clean_model_name, valid_model_id, THINKING_LEVELS};
 
 /// `Number.MAX_SAFE_INTEGER`: the most a runtime-reported `truncatedBytes` counts for.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 use crate::broker::capability::card_unsafe;
 use crate::ui::api::types::{
-    UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall,
+    UiChatAgent, UiConversation, UiConversationMeta, UiItem, UiItemKind, UiLive, UiSlot, UiToolCall,
 };
 
 /// Longest text field, in UTF-8 bytes; longer text is cut at a character boundary.
@@ -151,6 +152,22 @@ pub struct FeedLive {
     #[serde(default)]
     pub failure: Option<String>,
     pub slots: Vec<FeedSlot>,
+    #[serde(default)]
+    pub agent: Option<FeedAgent>,
+}
+
+/// The shown conversation's model and context use as the runtime shapes it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FeedAgent {
+    pub model_id: String,
+    pub model_name: String,
+    pub thinking_level: String,
+    /// A wrong-typed or negative value counts as absent.
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub context_window: Option<u64>,
 }
 
 /// One parsed, capped `ui_conversation` call.
@@ -603,6 +620,21 @@ fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// The agent stats as the UI shows them; `None` for an invalid model id or level.
+fn agent_from(a: FeedAgent) -> Option<UiChatAgent> {
+    if !valid_model_id(&a.model_id) || !THINKING_LEVELS.contains(&a.thinking_level.as_str()) {
+        return None;
+    }
+    let count = |n: u64| to_i64(n.min(MAX_SAFE_INTEGER));
+    Some(UiChatAgent {
+        model_id: a.model_id,
+        model_name: clean_model_name(&a.model_name),
+        thinking_level: a.thinking_level,
+        context_tokens: a.context_tokens.map(count),
+        context_window: a.context_window.map(count),
+    })
+}
+
 /// The live state as the UI shows it; caps applied.
 pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
     feed.cap();
@@ -629,6 +661,7 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
                 truncated_bytes: to_i64(s.truncated_bytes),
             })
             .collect(),
+        agent: feed.agent.and_then(agent_from),
     }
 }
 
@@ -1385,6 +1418,26 @@ mod tests {
         assert!(!h.merge_window(None, vec![]));
         assert!(h.merge_window(Some("3".into()), vec![]));
         assert!(h.snapshot().has_earlier);
+    }
+
+    #[test]
+    fn agent_stats_capped() {
+        let push = json!({
+            "conversationId": "1", "before": null,
+            "live": {"busy": false, "slots": [], "agent": {
+                "modelId": "claude-haiku-5-5", "modelName": format!("\u{202E}{}", "x".repeat(10 * KIB)),
+                "thinkingLevel": "off", "contextTokens": -5, "contextWindow": 1e300}},
+        });
+        let live = live_from(UiPush::parse(&push.to_string()).unwrap().live);
+        let a = live.agent.unwrap();
+        assert!(a.model_name.chars().count() <= 256);
+        assert!(!a.model_name.contains('\u{202E}'));
+        assert_eq!(a.context_tokens, None);
+        assert_eq!(a.context_window, None);
+        let bad = json!({"busy": false, "slots": [], "agent": {
+            "modelId": "a b", "modelName": "n", "thinkingLevel": "off"}});
+        let feed: FeedLive = serde_json::from_value(bad).unwrap();
+        assert_eq!(live_from(feed).agent, None);
     }
 
     #[test]

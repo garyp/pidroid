@@ -56,7 +56,16 @@ export type FeedSlot = {
   ver?: string;
   truncatedBytes?: number;
 };
-export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[] };
+/** The shown conversation's model and context use (Task 6); `contextWindow` is pi-ai's `Model.contextWindow`. */
+export type FeedAgent = { modelId: string; modelName: string; thinkingLevel: string; contextTokens?: number; contextWindow?: number };
+export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number } | undefined;
+export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
+
+let describer: ModelDescriber | undefined;
+/** Sets how a model is named and sized (`boot` passes pi-ai's catalog); undefined: stats carry the id as the name. */
+export function setModelDescriber(describe: ModelDescriber | undefined): void {
+  describer = describe;
+}
 
 const USER = "pi.user";
 /**
@@ -242,6 +251,37 @@ export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
   return out;
 }
 
+/**
+ * `pi.agent`'s model (absent: undefined) and level (absent: "off"); `contextTokens`: pi-ai `Usage.totalTokens` of the
+ * newest `pi.assistant` entry after the newest entry with a `head` marker (a compaction or reset; none after it: absent).
+ */
+export function shapeAgent(
+  view: { docs: Readonly<Record<string, unknown>>; entries: readonly EntryRecord[] },
+  describe: ModelDescriber | undefined,
+): FeedAgent | undefined {
+  const agent = view.docs["pi.agent"] as { model?: { provider?: unknown; modelId?: unknown }; thinkingLevel?: unknown } | undefined;
+  const provider = agent?.model?.provider;
+  const modelId = agent?.model?.modelId;
+  if (typeof provider !== "string" || typeof modelId !== "string") return undefined;
+  const info = describe?.(provider, modelId);
+  const out: FeedAgent = {
+    modelId,
+    modelName: info?.name ?? modelId,
+    thinkingLevel: typeof agent?.thinkingLevel === "string" ? agent.thinkingLevel : "off",
+  };
+  for (let i = view.entries.length - 1; i >= 0; i--) {
+    const e = view.entries[i]!;
+    if (e.head !== undefined) break;
+    const total = e.kind === ASSISTANT ? (e.model?.[0] as { usage?: { totalTokens?: unknown } } | undefined)?.usage?.totalTokens : undefined;
+    if (e.kind === ASSISTANT) {
+      if (typeof total === "number" && Number.isFinite(total)) out.contextTokens = total;
+      break;
+    }
+  }
+  if (info && Number.isFinite(info.contextWindow)) out.contextWindow = info.contextWindow;
+  return out;
+}
+
 /** The live state the feed shows: busy, the streaming partial, a retry, the last failure and the tool round. */
 export function shapeLive(live: LiveState | undefined): FeedLive {
   const top = new Cut();
@@ -398,6 +438,8 @@ async function runFeed(conversation: Conversation, window?: ConversationWindow):
       const changed = ids !== lastIds;
       if (changed) before = view.before === undefined ? null : await messageAtOrBefore(conversation, view.before);
       const live = shapeLive(view.docs["pi.live"] as LiveState | undefined);
+      const agent = shapeAgent(view, describer);
+      if (agent) live.agent = agent;
       await hostCall("ui_conversation", { conversationId, before, ...(changed ? { entries } : {}), live });
       if (changed) lastIds = ids;
     } catch {

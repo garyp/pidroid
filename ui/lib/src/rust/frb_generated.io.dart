@@ -70,6 +70,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw);
+
+  @protected
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
 
   @protected
@@ -157,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  UiChatAgent? dco_decode_opt_box_autoadd_ui_chat_agent(dynamic raw);
+
+  @protected
   UiToolCall? dco_decode_opt_box_autoadd_ui_tool_call(dynamic raw);
 
   @protected
@@ -176,6 +182,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiCapabilityChange dco_decode_ui_capability_change(dynamic raw);
+
+  @protected
+  UiChatAgent dco_decode_ui_chat_agent(dynamic raw);
 
   @protected
   UiConversation dco_decode_ui_conversation(dynamic raw);
@@ -322,6 +331,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  UiChatAgent sse_decode_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiRendererMessage sse_decode_box_autoadd_ui_renderer_message(
     SseDeserializer deserializer,
   );
@@ -423,6 +437,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  UiChatAgent? sse_decode_opt_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiToolCall? sse_decode_opt_box_autoadd_ui_tool_call(
     SseDeserializer deserializer,
   );
@@ -446,6 +465,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiCapabilityChange sse_decode_ui_capability_change(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer);
 
   @protected
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
@@ -612,6 +634,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_ui_chat_agent(
+    UiChatAgent self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_ui_renderer_message(
     UiRendererMessage self,
     SseSerializer serializer,
@@ -741,6 +769,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_chat_agent(
+    UiChatAgent? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_tool_call(
     UiToolCall? self,
     SseSerializer serializer,
@@ -766,6 +800,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiCapabilityChange self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_conversation(

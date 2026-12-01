@@ -221,6 +221,24 @@ pub struct UiLive {
     /// Why the newest run ended without an answer (`"<reason>: <detail>"`).
     pub failure: Option<String>,
     pub slots: Vec<UiSlot>,
+    /// The shown conversation's model and context use; `None` before it is known.
+    pub agent: Option<UiChatAgent>,
+}
+
+/// The shown conversation's model, thinking level and context use. Runtime-reported, so the UI
+/// draws it as agent content. The id is valid ([`crate::models::valid_model_id`]) and the level
+/// is one of [`crate::models::THINKING_LEVELS`]; the UI compares the id with `models()` to show
+/// "model unavailable" (the name falls back to the id when pi-ai no longer lists the model, and
+/// `context_window` is then `None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiChatAgent {
+    pub model_id: String,
+    /// At most 128 characters on one line.
+    pub model_name: String,
+    pub thinking_level: String,
+    /// Tokens the newest answer's request used; `None` after a compaction until the next answer.
+    pub context_tokens: Option<i64>,
+    pub context_window: Option<i64>,
 }
 
 /// One named field of an approval card, in card order.

@@ -18,7 +18,7 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
 });
-const { shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
+const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
 
 const KIB = 1024;
 
@@ -251,4 +251,32 @@ test("is_parked_cases", () => {
   // A run with nothing parked (between rounds) is not parked.
   assert.equal(isParked({ run, tools: [] }), false);
   assert.equal(isParked({ run, tools: [slot("done")] }), false);
+});
+
+const describe = (provider, modelId) =>
+  provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000 } : undefined;
+const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } };
+
+test("agent_stats_from_docs_and_usage", () => {
+  const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: { totalTokens: 1234 } })];
+  assert.deepEqual(shapeAgent({ docs, entries }, describe), {
+    modelId: "claude-haiku-5-5",
+    modelName: "Claude Haiku 5.5",
+    thinkingLevel: "off",
+    contextTokens: 1234,
+    contextWindow: 1000000,
+  });
+});
+
+test("agent_stats_after_compaction_unknown", () => {
+  const entries = [
+    user("e1", "hi"),
+    assistant("e2", [{ type: "text", text: "yo" }], { usage: { totalTokens: 1234 } }),
+    { id: "e3", conversationId: "c", kind: "pi.compaction", head: "e2" },
+  ];
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, undefined);
+});
+
+test("agent_stats_absent_without_model", () => {
+  assert.equal(shapeAgent({ docs: {}, entries: [] }, describe), undefined);
 });
