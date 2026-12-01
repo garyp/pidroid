@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/settings/extensions_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/extension_card.dart';
 import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
@@ -37,6 +39,25 @@ const _runFailed = UiNotice(
   kind: 'RunFailed',
   title: 'A reply was cut off',
   body: 'The reply stopped because of an error. Retry it, or dismiss.',
+);
+
+const _faulted = UiNotice(
+  id: 10,
+  atMs: 1764200000000,
+  kind: 'ExtensionFaulted',
+  title: 'An extension keeps failing',
+  body:
+      'greeter 1.0.0: one of its tasks kept failing and was stopped. Turn it '
+      'off, or dismiss.',
+  extension_: 'greeter',
+);
+
+const _turnedOff = UiNotice(
+  id: 11,
+  atMs: 1764200000000,
+  kind: 'ExtensionFailed',
+  title: 'An extension was turned off',
+  body: 'greeter 1.0.0: it used too much time or memory while loading',
 );
 
 Future<void> pumpInbox(
@@ -236,6 +257,83 @@ void main() {
         findsNothing,
       );
     }
+  });
+
+  testWidgets('lists_extension_cards', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      UiInbox(
+        approvals: const [],
+        notices: const [_cap],
+        extensions: [updateProposal()],
+      ),
+    );
+    final card = find.byType(ExtensionCard);
+    expect(card, findsOneWidget);
+    expect(
+      find.ancestor(of: card, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    // Before the notices.
+    expect(
+      tester.getTopLeft(card).dy,
+      lessThan(tester.getTopLeft(find.byType(NoticeCard)).dy),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Install'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['answerExtensionProposal(prop_1, true)']);
+  });
+
+  testWidgets('faulted_notice_turns_off_its_extension', (tester) async {
+    final gateway = FakeGateway()..hold = Completer<void>();
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(approvals: [], notices: [_faulted, _cap], extensions: []),
+    );
+    final faulted = find.widgetWithText(NoticeCard, _faulted.title);
+    expect(
+      find.descendant(of: faulted, matching: find.byType(TrustedFrame)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.widgetWithText(NoticeCard, _cap.title),
+        matching: find.textContaining('Turn off'),
+      ),
+      findsNothing,
+    );
+    await tester.tap(find.text('Turn off greeter'));
+    await tester.tap(find.text('Turn off greeter'));
+    await tester.pump();
+    gateway.hold!.complete();
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'setExtensionActive(greeter, null)',
+      'dismissNotice(10)',
+    ]);
+  });
+
+  testWidgets('extension_notices_open_extensions', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      const UiInbox(approvals: [], notices: [_turnedOff, _cap], extensions: []),
+    );
+    final off = find.widgetWithText(NoticeCard, _turnedOff.title);
+    // Navigation only: no trusted frame, nothing to turn off.
+    expect(
+      find.descendant(of: off, matching: find.byType(TrustedFrame)),
+      findsNothing,
+    );
+    expect(find.textContaining('Turn off'), findsNothing);
+    expect(find.text('Open Extensions'), findsOneWidget);
+    await tester.tap(find.text('Open Extensions'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ExtensionsPage), findsOneWidget);
   });
 
   testWidgets('empty_inbox_text', (tester) async {

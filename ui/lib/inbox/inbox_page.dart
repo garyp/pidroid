@@ -8,9 +8,11 @@ import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
+import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart';
 
-/// The Inbox: every pending approval as its trusted card, newest first, then the notices.
+/// The Inbox: every pending approval as its trusted card, newest first, then each extension
+/// proposal's install card (oldest first), then the notices.
 class InboxPage extends StatefulWidget {
   const InboxPage({super.key, required this.gateway});
 
@@ -49,7 +51,9 @@ class _InboxPageState extends State<InboxPage> {
     final inbox = _inbox;
     if (_error case final error?) return _Centered(error);
     if (inbox == null) return const SizedBox.shrink();
-    if (inbox.approvals.isEmpty && inbox.notices.isEmpty) {
+    if (inbox.approvals.isEmpty &&
+        inbox.extensions.isEmpty &&
+        inbox.notices.isEmpty) {
       return const _Centered('Nothing needs you.');
     }
     // Rust lists approvals oldest first; the Inbox shows the newest first.
@@ -68,6 +72,16 @@ class _InboxPageState extends State<InboxPage> {
               approval: a,
               onAnswer: (allow, scope) =>
                   gateway.answerApproval(a.id, allow: allow, scope: scope),
+            ),
+          ),
+        for (final p in inbox.extensions)
+          Padding(
+            key: ValueKey('extension:${p.id}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: ExtensionCard(
+              key: ValueKey(p.id),
+              proposal: p,
+              gateway: gateway,
             ),
           ),
         for (final n in inbox.notices)

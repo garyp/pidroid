@@ -31,7 +31,7 @@ import 'tool_row.dart';
 ///
 /// A done `render_ui` call shows each surface it created as an [InlineSurface], unless a
 /// later call created that surface again (each call is self-contained, 1d-R2): then it shows
-/// `Replaced below`. Other tool rows use the built-ins' tool views ([ToolRow]).
+/// `Replaced below`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// With [onBack] (Chat), an app bar above it has a back arrow to the conversation list and
 /// the conversation's title, which is runtime-reported: a [ConversationTitle] (F14).
@@ -58,8 +58,12 @@ class _ConversationPageState extends State<ConversationPage> {
   /// A Retry is in flight.
   bool _retrying = false;
 
-  /// The built-ins' tool views, loaded once.
+  /// The tool views (the built-ins' and the installed versions'), read again on each
+  /// [Gateway.watchExtensions] event.
   List<UiToolView> _views = const [];
+
+  /// The installed extensions' active versions (`<ext>@<ver>`), for [ToolRow.active].
+  Set<String> _active = const {};
   final _subs = <StreamSubscription<Object>>[];
 
   Gateway get _gateway => widget.gateway;
@@ -97,6 +101,23 @@ class _ConversationPageState extends State<ConversationPage> {
           onError: (Object _) {},
         ),
       );
+    _loadViews();
+    // An install, rollback or removal can change the installed versions' views, and which
+    // of them may send actions.
+    _subs.add(
+      _gateway.watchExtensions().listen((l) {
+        setState(
+          () => _active = {
+            for (final e in l)
+              if (e.active case final v?) '${e.name}@$v',
+          },
+        );
+        _loadViews();
+      }, onError: (Object _) {}),
+    );
+  }
+
+  void _loadViews() {
     _gateway.toolViews().then(
       (v) {
         if (mounted) setState(() => _views = v);
@@ -186,6 +207,7 @@ class _ConversationPageState extends State<ConversationPage> {
         ToolRow(
           row: row,
           views: _views,
+          active: _active,
           conversationId: conv.conversationId.isEmpty
               ? null
               : conv.conversationId,

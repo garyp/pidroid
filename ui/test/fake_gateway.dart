@@ -21,6 +21,9 @@ class FakeGateway implements Gateway {
   final homeController = StreamController<List<UiSurface>>.broadcast(
     sync: true,
   );
+  final extensionsController = StreamController<List<UiExtension>>.broadcast(
+    sync: true,
+  );
 
   /// Every call as `name` or `name(args)`, in order.
   final calls = <String>[];
@@ -40,6 +43,7 @@ class FakeGateway implements Gateway {
   List<UiSecret> nextSecrets = [];
   String nextInstructions = '';
   List<UiToolView> nextToolViews = const [];
+  List<UiExtension> nextExtensions = const [];
   String nextConversationId = '2';
 
   /// When set, every Future method throws it.
@@ -219,6 +223,20 @@ class FakeGateway implements Gateway {
 
   @override
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);
+
+  @override
+  Future<void> answerExtensionProposal(String id, bool install) =>
+      _call('answerExtensionProposal($id, $install)', null);
+
+  @override
+  Future<void> setExtensionActive(String name, String? version) =>
+      _call('setExtensionActive($name, $version)', null);
+
+  @override
+  Future<List<UiExtension>> extensions() => _call('extensions', nextExtensions);
+
+  @override
+  Stream<List<UiExtension>> watchExtensions() => extensionsController.stream;
 
   @override
   Future<String> instructions() => _call('instructions', nextInstructions);

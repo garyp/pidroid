@@ -91,6 +91,26 @@ void main() {
     expect(find.text('{"bytes":5}'), findsOneWidget);
   });
 
+  testWidgets('extension_changes_reload_tool_views', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        toolItem('c1', argsJson: '{}', text: 'ok', detailsJson: '{}'),
+      ]),
+    );
+    expect(gateway.calls.where((c) => c == 'toolViews'), isEmpty);
+    gateway.extensionsController.add([
+      const UiExtension(name: 'greeter', active: '1.0.1', versions: []),
+    ]);
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c == 'toolViews'), hasLength(1));
+    expect(tester.widget<ToolRow>(find.byType(ToolRow)).active, {
+      'greeter@1.0.1',
+    });
+  });
+
   testWidgets('inline_card_under_waiting_tool', (tester) async {
     final gateway = FakeGateway();
     final approval = fsApproval(id: 'apr_9', taskId: 'task_9');

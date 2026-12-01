@@ -19,7 +19,13 @@ class ToolRow extends StatefulWidget {
     required this.row,
     this.views = const [],
     this.conversationId,
+    this.active,
   });
+
+  /// The installed extensions' active versions, as `<ext>@<ver>`: an installed version's view
+  /// sends its actions only while that version is active (spec §7.6); a built-in's always
+  /// does. Null: every view's actions are sent.
+  final Set<String>? active;
 
   /// The conversation the row is in (its view's actions go there).
   final String? conversationId;
@@ -27,7 +33,7 @@ class ToolRow extends StatefulWidget {
   /// A row with a tool item, a slot, or both.
   final ChatRow row;
 
-  /// The built-ins' tool views (`Gateway.toolViews`).
+  /// The tool views (`Gateway.toolViews`): the built-ins' and the installed versions'.
   final List<UiToolView> views;
 
   @override
@@ -165,7 +171,13 @@ class _ToolRowState extends State<ToolRow> {
                             status: _status,
                             output: output,
                             surfaceKey:
-                                item?.key ?? 'tool:${slot?.callId ?? ''}',
+                                view.builtin ||
+                                    (widget.active?.contains(
+                                          '${view.ext}@${view.ver}',
+                                        ) ??
+                                        true)
+                                ? item?.key ?? 'tool:${slot?.callId ?? ''}'
+                                : null,
                             conversationId: widget.conversationId,
                           ),
                         ),

@@ -95,9 +95,26 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
-  /// The built-ins' tool views (`pidroid.toolViews`, embedded in the core at build time). A
-  /// tool row picks its view by its stamp (`ext`, `ver`) and tool name.
+  /// The tool views (`pidroid.toolViews`): the built-ins' (embedded in the core at build
+  /// time, `builtin`), then every installed extension version's. A tool row picks its view by
+  /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.
   Future<List<UiToolView>> toolViews();
+
+  /// Answers extension proposal [id] from its install card (trusted UI only): [install]
+  /// installs exactly the snapshot on the card and turns it on; otherwise it is rejected.
+  /// Throws [UiError] (`invalid`: unknown or answered; `failed`: the new version did not load,
+  /// so it is installed but off and the previous version stays).
+  Future<void> answerExtensionProposal(String id, bool install);
+
+  /// Makes [version] the active version of extension [name] (a rollback or an enable), or with
+  /// null turns it off. Throws [UiError] (`failed`: that version did not load).
+  Future<void> setExtensionActive(String name, String? version);
+
+  /// The installed extensions, each with its versions.
+  Future<List<UiExtension>> extensions();
+
+  /// The installed extensions, then each change.
+  Stream<List<UiExtension>> watchExtensions();
 
   /// The user's standing instructions (`""` when none are set).
   Future<String> instructions();

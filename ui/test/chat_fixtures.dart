@@ -121,3 +121,48 @@ UiApproval netApproval() => UiApproval(
   createdMs: 1764200000000,
   onceAllowed: true,
 );
+
+/// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
+UiExtensionProposal updateProposal({
+  String? description =
+      'Greets someone by name and saves the greeting to a file.',
+  String? diff,
+}) => UiExtensionProposal(
+  id: 'prop_1',
+  name: 'greeter',
+  version: '1.0.1',
+  previous: '1.0.0',
+  description: description,
+  digest12: '0123456789ab',
+  capabilities: const [
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Write files at {args.path}',
+      change: 'same',
+    ),
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Connect to https://api.example.com',
+      change: 'added',
+    ),
+    UiCapabilityChange(
+      tool: 'greet',
+      request: 'Read files at {args.path}',
+      change: 'removed',
+    ),
+  ],
+  files: const [
+    UiExtensionFile(path: 'index.ts', bytes: 420),
+    UiExtensionFile(path: 'package.json', bytes: 380),
+    UiExtensionFile(path: 'test.ts', bytes: 40),
+  ],
+  diff:
+      diff ??
+      '--- a/index.ts\n+++ b/index.ts\n@@ -1,3 +1,3 @@\n'
+          ' import { defineExtension } from "@earendil-works/pi-durable";\n'
+          '-const GREETING = "Hello";\n'
+          '+const GREETING = "Hi";\n'
+          ' export const E = defineExtension({ name: "greeter" });',
+  diffTruncated: 0,
+  tests: 'not run',
+);

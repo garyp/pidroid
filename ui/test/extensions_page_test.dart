@@ -1,0 +1,130 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/settings/extensions_page.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
+
+const _loadError = 'it failed to load: **boom** [x](http://e)';
+
+/// greeter with 1.0.0 and 1.0.1 installed, 1.0.1 active; 1.0.2 failed to load.
+UiExtension greeter({String? active = '1.0.1'}) => UiExtension(
+  name: 'greeter',
+  active: active,
+  versions: const [
+    UiExtensionVersion(
+      version: '1.0.0',
+      digest12: 'aaaaaaaaaaaa',
+      installedMs: 1764200000000,
+    ),
+    UiExtensionVersion(
+      version: '1.0.1',
+      digest12: 'bbbbbbbbbbbb',
+      installedMs: 1764200001000,
+    ),
+    UiExtensionVersion(
+      version: '1.0.2',
+      digest12: 'cccccccccccc',
+      installedMs: 1764200002000,
+      loadError: _loadError,
+    ),
+  ],
+);
+
+Future<FakeGateway> pumpPage(
+  WidgetTester tester,
+  List<UiExtension> extensions,
+) async {
+  tester.view.physicalSize = const Size(600, 1600);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final gateway = FakeGateway()..nextExtensions = extensions;
+  await tester.pumpWidget(MaterialApp(home: ExtensionsPage(gateway: gateway)));
+  await tester.pumpAndSettle();
+  return gateway;
+}
+
+Future<void> expand(WidgetTester tester, String name) async {
+  await tester.tap(find.text(name));
+  await tester.pumpAndSettle();
+}
+
+/// The button [label] in version [version]'s block.
+Finder button(String version, String label) => find.descendant(
+  of: find.byKey(ValueKey('ext:greeter@$version')),
+  matching: find.widgetWithText(TextButton, label),
+);
+
+void main() {
+  testWidgets('rows_show_active_or_off', (tester) async {
+    final gateway = await pumpPage(tester, [
+      greeter(),
+      UiExtension(
+        name: 'notifier',
+        versions: greeter().versions.take(1).toList(),
+      ),
+    ]);
+    expect(find.text('greeter'), findsOneWidget);
+    expect(find.text('1.0.1'), findsOneWidget);
+    expect(find.text('notifier'), findsOneWidget);
+    expect(find.text('Off'), findsOneWidget);
+    // A watch event replaces the list.
+    gateway.extensionsController.add([greeter(active: null)]);
+    await tester.pumpAndSettle();
+    expect(find.text('notifier'), findsNothing);
+    expect(find.text('Off'), findsOneWidget);
+  });
+
+  testWidgets('rollback_calls_set_active', (tester) async {
+    final gateway = await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    expect(button('1.0.1', 'Use this version'), findsNothing);
+    await tester.tap(button('1.0.0', 'Use this version'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('setExtensionActive')), [
+      'setExtensionActive(greeter, 1.0.0)',
+    ]);
+  });
+
+  testWidgets('turn_off_calls_set_active_none', (tester) async {
+    final gateway = await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    expect(button('1.0.0', 'Turn off'), findsNothing);
+    await tester.tap(button('1.0.1', 'Turn off'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('setExtensionActive')), [
+      'setExtensionActive(greeter, null)',
+    ]);
+  });
+
+  testWidgets('load_error_shown_plain', (tester) async {
+    await pumpPage(tester, [greeter()]);
+    await expand(tester, 'greeter');
+    final error = find.descendant(
+      of: find.byKey(const ValueKey('ext:greeter@1.0.2')),
+      matching: find.text(_loadError),
+    );
+    expect(error, findsOneWidget);
+    expect(tester.widget<Text>(error).data, _loadError);
+    expect(find.text('boom'), findsNothing);
+  });
+
+  testWidgets('failure_shows_the_error', (tester) async {
+    final gateway = await pumpPage(tester, [greeter()]);
+    gateway.failOn['setExtensionActive'] = const UiError(
+      code: 'failed',
+      message: 'greeter 1.0.0: it failed to load: x',
+    );
+    await expand(tester, 'greeter');
+    await tester.tap(button('1.0.0', 'Use this version'));
+    await tester.pumpAndSettle();
+    expect(find.text('greeter 1.0.0: it failed to load: x'), findsOneWidget);
+  });
+
+  testWidgets('empty_text', (tester) async {
+    await pumpPage(tester, []);
+    expect(find.text('No extensions installed.'), findsOneWidget);
+  });
+}

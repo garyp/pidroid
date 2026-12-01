@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
+import '../settings/extensions_page.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'trusted_frame.dart';
@@ -18,8 +19,11 @@ String retryFailure(UiError e) => switch (e.code) {
 /// An Inbox notice (its text is Rust's) with **Dismiss**. A `CapabilityRequired` notice can
 /// grant its capability, so it is trusted UI: drawn in a [TrustedFrame] with
 /// **Allow for 1 hour** and **Always allow**. A `RunFailed` notice can retry its
-/// conversation's failed run (**Retry**), in a [TrustedFrame] too. One action runs at a time:
-/// a double tap sends one call.
+/// conversation's failed run (**Retry**), in a [TrustedFrame] too, and so can an
+/// `ExtensionFaulted` one turn its extension off (**Turn off `<ext>`**, the name Rust checked
+/// and put in [UiNotice.extension_]), which dismisses it. An extension notice
+/// (`ExtensionFailed`, `ExtensionFaulted`) also has **Open Extensions** (Settings →
+/// Extensions). One action runs at a time: a double tap sends one call.
 class NoticeCard extends StatefulWidget {
   const NoticeCard({super.key, required this.notice, required this.gateway});
 
@@ -40,6 +44,13 @@ class _NoticeCardState extends State<NoticeCard> {
       _notice.kind == 'CapabilityRequired' && _notice.capability != null;
 
   bool get _retries => _notice.kind == 'RunFailed';
+
+  /// The extension this notice can turn off.
+  String? get _turnsOff =>
+      _notice.kind == 'ExtensionFaulted' ? _notice.extension_ : null;
+
+  bool get _aboutExtensions =>
+      _notice.kind == 'ExtensionFailed' || _notice.kind == 'ExtensionFaulted';
 
   @override
   void didUpdateWidget(NoticeCard old) {
@@ -106,6 +117,25 @@ class _NoticeCardState extends State<NoticeCard> {
                   : () => _run(() => gateway.dismissNotice(id)),
               child: const Text('Dismiss'),
             ),
+            if (_aboutExtensions)
+              TextButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ExtensionsPage(gateway: gateway),
+                  ),
+                ),
+                child: const Text('Open Extensions'),
+              ),
+            if (_turnsOff case final ext?)
+              FilledButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                        await gateway.setExtensionActive(ext, null);
+                        await gateway.dismissNotice(id);
+                      }),
+                child: Text('Turn off $ext'),
+              ),
             if (_retries)
               FilledButton(
                 onPressed: _busy
@@ -138,7 +168,9 @@ class _NoticeCardState extends State<NoticeCard> {
         ),
       ],
     );
-    if (_grants || _retries) return TrustedFrame(child: content);
+    if (_grants || _retries || _turnsOff != null) {
+      return TrustedFrame(child: content);
+    }
     return Card(
       margin: EdgeInsets.zero,
       child: Padding(padding: const EdgeInsets.all(16), child: content),

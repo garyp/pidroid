@@ -31,6 +31,7 @@ List<UiToolView> declaredViews(String ext) {
         componentsJson: v['components'] == null
             ? null
             : jsonEncode(v['components']),
+        builtin: true,
       ),
   ];
 }
@@ -173,6 +174,7 @@ void main() {
               icon: v['icon'] as String,
               summary: v['summary'] as String,
               componentsJson: jsonEncode(v['components']),
+              builtin: true,
             ),
     ];
     expect(views, isNotEmpty);
@@ -215,6 +217,7 @@ void main() {
       displayName: 'My fetch',
       icon: 'rocket',
       summary: 'to {args.url}',
+      builtin: false,
     );
     await pumpRow(tester, fetchItem(ext: 'mine', ver: '1.0.0'), [
       ...declaredViews('web-fetch'),
@@ -225,6 +228,86 @@ void main() {
     expect(find.text('to https://x'), findsOneWidget);
     // An unknown icon is the `tool` icon.
     expect(find.byIcon(toolViewIcon('tool')), findsOneWidget);
+  });
+
+  testWidgets('installed_version_view_used', (tester) async {
+    UiToolView greet(String ver) => UiToolView(
+      ext: 'greeter',
+      ver: ver,
+      tool: 'greet',
+      displayName: 'Greet $ver',
+      icon: 'tool',
+      summary: '$ver {args.url}',
+      builtin: false,
+    );
+    final views = [
+      ...declaredViews('web-fetch'),
+      greet('1.0.0'),
+      greet('1.0.1'),
+    ];
+    for (final ver in ['1.0.1', '1.0.0']) {
+      await pumpRow(
+        tester,
+        fetchItem(ext: 'greeter', ver: ver, name: 'greet'),
+        views,
+      );
+      expect(find.text('Greet $ver'), findsOneWidget);
+      expect(find.text('$ver https://x'), findsOneWidget);
+    }
+    // An installed version's view never stands in for another row: not an unstamped one,
+    // not one stamped with a version that has views but none for this tool.
+    expect(viewFor(views, 'greet'), isNull);
+    expect(
+      viewFor(views, 'web_fetch', ext: 'greeter', ver: '1.0.0')?.ext,
+      'web-fetch',
+    );
+    expect(viewFor(views, 'greet', ext: 'greeter', ver: '2.0.0'), isNull);
+  });
+
+  testWidgets('inactive_version_view_sends_no_actions', (tester) async {
+    final view = UiToolView(
+      ext: 'greeter',
+      ver: '1.0.0',
+      tool: 'greet',
+      displayName: 'Greet',
+      icon: 'tool',
+      summary: '',
+      componentsJson: jsonEncode([
+        {'id': 'root', 'component': 'Text', 'text': 'hi'},
+      ]),
+      builtin: false,
+    );
+    Future<String?> keyWith(Set<String> active) async {
+      await tester.pumpWidget(
+        withSurfaceServices(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ToolRow(
+                  row: ChatRow(
+                    item: fetchItem(
+                      ext: 'greeter',
+                      ver: '1.0.0',
+                      name: 'greet',
+                    ),
+                  ),
+                  views: [view],
+                  active: active,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester
+          .widget<ToolViewSurface>(find.byType(ToolViewSurface))
+          .surfaceKey;
+    }
+
+    expect(await keyWith({'greeter@1.0.0'}), 'tool:c1');
+    expect(await keyWith({'greeter@1.0.1'}), isNull);
+    expect(await keyWith({}), isNull);
   });
 
   testWidgets('no_view_falls_back', (tester) async {

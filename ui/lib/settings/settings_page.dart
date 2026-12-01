@@ -10,6 +10,7 @@ import 'activity_page.dart';
 import 'backup_page.dart';
 import 'budget_page.dart';
 import 'diagnostics_page.dart';
+import 'extensions_page.dart';
 import 'folders_page.dart';
 import 'grants_page.dart';
 import 'instructions_page.dart';
@@ -58,6 +59,12 @@ class SettingsPage extends StatelessWidget {
         'Secrets',
         'Keys that tools may use',
         (_) => SecretsPage(gateway: gateway),
+      ),
+      (
+        Icons.extension_outlined,
+        'Extensions',
+        'Installed extensions and their versions',
+        (_) => ExtensionsPage(gateway: gateway),
       ),
       (
         Icons.edit_note,

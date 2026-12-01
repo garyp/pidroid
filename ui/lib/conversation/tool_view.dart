@@ -8,11 +8,13 @@ import 'package:flutter/material.dart';
 import '../home/surface_view.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// The view for a tool row (Global Constraints "Tool views", lookup): a row stamped with a
-/// built-in's `ext`/`ver` takes that extension's view for [tool], else the view any
-/// built-in declares for [tool]. A stamp naming no built-in (`ext`@`ver` unknown) gets no
-/// view: any tool can forge a stamp. An unstamped row (no result yet) takes the view a
-/// built-in declares for [tool]. Null means the 1c fallback row.
+/// The view for a tool row (Global Constraints "Tool views", lookup): a row stamped with an
+/// `ext`/`ver` that has views (a built-in, or an installed extension's version: plan 2a
+/// Task 9) takes that version's view for [tool], else the view a built-in declares for
+/// [tool]. A stamp naming no known `ext`@`ver` gets no view: any tool can forge a stamp. An
+/// unstamped row (no result yet) takes the view a built-in declares for [tool]. Only a
+/// built-in's view ever stands in for another's tool: an installed extension's views draw
+/// only rows stamped with its own version. Null means the 1c fallback row.
 UiToolView? viewFor(
   List<UiToolView> views,
   String tool, {
@@ -26,7 +28,7 @@ UiToolView? viewFor(
     }
   }
   for (final v in views) {
-    if (v.tool == tool) return v;
+    if (v.builtin && v.tool == tool) return v;
   }
   return null;
 }
@@ -86,9 +88,10 @@ Object? decodeOrNull(String? text) {
 /// Constraints "Tool views"), rendered like any agent surface. It has no frame of its own:
 /// the caller (`ToolRow`) puts it inside the row's `AgentContentFrame`. Its actions go to the
 /// agent under the row's item key (`tool:<entry id>:<callId>`); its renderer errors are only
-/// logged in debug builds (the view is PiDroid's, not the model's to fix). Spec §7.6 enables
-/// view actions only while the stamped extension is loaded; in 1d every view is a built-in's,
-/// always loaded.
+/// logged in debug builds (the view is PiDroid's or an installed extension's, not the model's
+/// to fix). Spec §7.6 enables view actions only while the stamped extension is loaded: with
+/// a null [surfaceKey] (`ToolRow` passes one for a version that is not active) they send
+/// nothing.
 class ToolViewSurface extends StatelessWidget {
   const ToolViewSurface({
     super.key,
@@ -103,8 +106,9 @@ class ToolViewSurface extends StatelessWidget {
   /// The conversation the row is in: its actions go there, under [surfaceKey].
   final String? conversationId;
 
-  /// The row's item key, or `tool:<callId>` for a live call not held yet.
-  final String surfaceKey;
+  /// The row's item key, or `tool:<callId>` for a live call not held yet; null: its actions
+  /// send nothing.
+  final String? surfaceKey;
 
   final UiToolView view;
 

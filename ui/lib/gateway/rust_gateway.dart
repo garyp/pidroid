@@ -121,6 +121,20 @@ class RustGateway implements Gateway {
   Future<List<UiToolView>> toolViews() => api.toolViews();
 
   @override
+  Future<void> answerExtensionProposal(String id, bool install) =>
+      api.answerExtensionProposal(id: id, install: install);
+
+  @override
+  Future<void> setExtensionActive(String name, String? version) =>
+      api.setExtensionActive(name: name, version: version);
+
+  @override
+  Future<List<UiExtension>> extensions() => api.extensions();
+
+  @override
+  Stream<List<UiExtension>> watchExtensions() => api.watchExtensions();
+
+  @override
   Future<String> instructions() => api.instructions();
 
   @override

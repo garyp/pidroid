@@ -286,6 +286,7 @@ void main() {
         },
         {'id': 'label', 'component': 'Text', 'text': 'Again'},
       ]),
+      builtin: true,
     );
     await tester.pumpWidget(
       withSurfaceServices(
