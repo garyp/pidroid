@@ -131,13 +131,31 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
       exit 1
     fi
   done
-  # The positive check: the converter's own library has them.
+  # The positive check: the converter's own library has them (the release one by the crates'
+  # strings, the debug one, symbols kept, with llvm-nm as well).
   unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_convert.so >"$conv"
   "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only "$conv" |
     grep Java_app_pidroid_convert_ConvertNative_run >/dev/null
   grep -a -q -E 'zune-jpeg-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv"
+  grep -a -q -E 'oxc_parser-[0-9]+\.[0-9]+\.[0-9]+/src' "$conv"
+  dbgconv="$(mktemp)"
+  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv"' EXIT
+  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_convert.so >"$dbgconv"
   # Not `grep -q` (SIGPIPE, as above).
-  "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$conv" | grep oxc_parser >/dev/null
+  "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$dbgconv" | grep oxc_parser >/dev/null
+  echo "== android: the release build's libraries are stripped, the debug build's are not =="
+  # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
+  has_symtab() {
+    "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -S "$1" | grep -E '[.]symtab' >/dev/null
+  }
+  for lib in "$so" "$conv"; do
+    if has_symtab "$lib"; then
+      echo "FAIL: a release library keeps its symbol table ($lib)" >&2
+      exit 1
+    fi
+  done
+  has_symtab "$dbg"
+  has_symtab "$dbgconv"
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

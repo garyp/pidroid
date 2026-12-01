@@ -106,9 +106,7 @@ android {
             // Test hooks, the self-tests and the in-app mock; installs next to the device build.
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "PiDroid debug"
-            // Keep symbols so native crashes in logcat are readable.
-            packaging.jniLibs.keepDebugSymbols += "**/libpidroid_core.so"
-            packaging.jniLibs.keepDebugSymbols += "**/libpidroid_convert.so"
+            // Native symbols are kept in this build only: see `androidComponents` below.
         }
         release {
             // The device build: production code only. `.dev` installs it next to the current
@@ -192,6 +190,14 @@ androidComponents {
         )
         if (debug) {
             variant.sources.assets?.addGeneratedSourceDirectory(copyDebugAssets, CopyDebugAssets::outputDir)
+            // Keep symbols so native crashes in logcat are readable. Per variant (AGP's variant
+            // `JniLibsPackaging.keepDebugSymbols`): `packaging` inside a `buildTypes` block is the
+            // module-wide DSL, which kept them in the release build too. The release build's
+            // libraries are stripped by AGP (`strip<Variant>DebugSymbols`).
+            variant.packaging.jniLibs.keepDebugSymbols.addAll(
+                "**/libpidroid_core.so",
+                "**/libpidroid_convert.so",
+            )
         }
     }
 }
