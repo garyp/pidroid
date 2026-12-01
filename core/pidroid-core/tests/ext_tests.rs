@@ -296,11 +296,12 @@ impl Converter for Slow {
     }
 }
 
-/// Fix wave M1: the transpile counts toward the run's wall cap, so a slow one does not hold
-/// the one permit for longer than the cap: a transpile past it fails the run, and the sandbox
-/// gets what is left.
+/// The transpile counts toward the run's wall cap (fix wave M1), so a slow one does not hold
+/// the one permit for longer than the cap, and the sandbox gets what is left. A transpile
+/// past the cap is the converter's slowness, not the tests' fault
+/// ([`TestError::ConverterFailed`]); a sandbox job past it is still `Failed`.
 #[tokio::test]
-async fn slow_transpile_counts_toward_the_cap() {
+async fn slow_transpile_is_converter_failed() {
     let slow = |dir: &Path, delay_ms: u64, wall_s: u64| {
         let cache = Arc::new(TranspileCache::new(
             dir.join("ext-js"),
@@ -327,10 +328,13 @@ async fn slow_transpile_counts_toward_the_cap() {
     // A transpile longer than the whole cap.
     let dir = tempfile::tempdir().unwrap();
     let t0 = Instant::now();
-    assert_eq!(
-        failed(run(&slow(dir.path(), 3_000, 1), &hangs).await),
-        "its tests did not finish within 1 s"
-    );
+    match run(&slow(dir.path(), 3_000, 1), &hangs).await {
+        Err(TestError::ConverterFailed(e)) => assert_eq!(
+            e,
+            "its tests failed to load: preparing its files took longer than 30 s"
+        ),
+        other => panic!("expected ConverterFailed, got {other:?}"),
+    }
     assert!(
         t0.elapsed() < Duration::from_millis(2_500),
         "{:?}",

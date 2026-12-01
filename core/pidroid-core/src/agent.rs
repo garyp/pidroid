@@ -311,6 +311,9 @@ pub struct AgentConfig {
     /// permit ([`ExtTests::debug_hold`]), from the start on.
     #[cfg(feature = "test-hooks")]
     pub debug_ext_tests_hold: Option<BootGate>,
+    /// Test-only: the wall cap of the agent's [`ExtTests`] runs, instead of 30 s.
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_tests_wall: Option<Duration>,
 }
 
 impl AgentConfig {
@@ -351,6 +354,8 @@ impl AgentConfig {
             debug_ext_load_timeout: None,
             #[cfg(feature = "test-hooks")]
             debug_ext_tests_hold: None,
+            #[cfg(feature = "test-hooks")]
+            debug_ext_tests_wall: None,
         }
     }
 }
@@ -673,6 +678,14 @@ impl Agent {
         let tests = ExtTests::new(Arc::new(QuickJsSandbox), transpile.clone());
         #[cfg(feature = "test-hooks")]
         tests.debug_hold(cfg.debug_ext_tests_hold);
+        #[cfg(feature = "test-hooks")]
+        let tests = match cfg.debug_ext_tests_wall {
+            Some(wall) => tests.with_limits(crate::runtime::SandboxLimits {
+                wall,
+                ..crate::runtime::SandboxLimits::default()
+            }),
+            None => tests,
+        };
         let tests = Arc::new(tests);
         let defaults = Defaults {
             model_providers: vec![name.clone()],
@@ -2219,8 +2232,9 @@ enum Loaded {
 /// transpiles its files outside the runtime (P12), then loads its generated
 /// `install:<name>@<version>` module and calls its `install` with the manifest's capability
 /// declarations. [`EXT_LOAD_TIMEOUT`] covers it all (fix wave M1): a pin check and transpile
-/// still running at it fail the version ([`TOO_MUCH_LOADING`]; the runtime is untouched), and
-/// the load gets what is left.
+/// still running at it leave the version active but unloaded ([`Loaded::Unavailable`]; the
+/// runtime is untouched), and the load gets what is left; only a cap hit while loading turns
+/// the version off ([`TOO_MUCH_LOADING`]).
 async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) -> Loaded {
     let start = Instant::now();
     let ext = settings.extensions.clone();
@@ -2247,7 +2261,13 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
         Ok(Ok(Ok(p))) => p,
         Ok(Ok(Err(not))) => return not,
         Ok(Err(e)) => return Loaded::Failed(failed_to_load(&format!("preparing panicked: {e}"))),
-        Err(_) => return Loaded::Failed(TOO_MUCH_LOADING.into()),
+        // A slow converter (a cold cache after an update) is transient, not the version's
+        // fault: it stays active, unloaded, and the next start loads it.
+        Err(_) => {
+            return Loaded::Unavailable(
+                "its files are still being prepared; it will load on the next start".into(),
+            )
+        }
     };
     let install = parts.modules.add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));

@@ -864,10 +864,11 @@ async fn converter_failing_twice_turns_off() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Fix wave M1: the pin check and transpile count toward the load timeout. A transpile still
-/// running at it turns the version off (no runtime restart), and the others load.
+/// The pin check and transpile count toward the load timeout (fix wave M1), but a slow one
+/// is transient (UX batch Task 0): the version stays active and unloaded, with no notice and
+/// no runtime restart, and the next start (a fast converter) loads it.
 #[tokio::test]
-async fn slow_transpile_counts_toward_the_load_timeout() {
+async fn slow_transpile_at_load_keeps_the_version() {
     let dir = tempfile::tempdir().unwrap();
     install(dir.path(), &[fixture("greeter")]);
     let model = ScriptedServer::start(vec![]).await;
@@ -879,7 +880,22 @@ async fn slow_transpile_counts_toward_the_load_timeout() {
     // Without the cap on the transpile, the start would wait at least 8 s.
     assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
     assert_eq!(agent.debug_boots(), 1, "no runtime restart");
-    assert_turned_off(&agent, "greeter", TOO_MUCH);
+    assert!(!agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    assert!(version(&agent, "greeter").active);
+    assert!(failed_notices(&agent).is_empty());
+    within("close", agent.close()).await.unwrap();
+
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert!(agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    assert!(version(&agent, "greeter").active);
     within("close", agent.close()).await.unwrap();
 }
 

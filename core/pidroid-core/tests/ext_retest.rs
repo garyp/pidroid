@@ -343,6 +343,46 @@ async fn unavailable_retest_stays_stale() {
     }
 }
 
+/// A re-test whose transpile hits the wall cap is the converter's slowness: the version stays
+/// active and stale, with the "could not run yet" load error and no notice.
+#[tokio::test]
+async fn slow_transpile_retest_stays_active() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[(fixture("greeter"), true)]);
+    let model = ScriptedServer::start(vec![]).await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.converter = Arc::new(Slow(Duration::from_secs(4)));
+    cfg.debug_ext_tests_wall = Some(Duration::from_secs(1));
+    let agent = start(cfg).await;
+    within("re-tests", agent.debug_retests_done()).await;
+    let v = version(&agent, "greeter", "1.0.0");
+    assert!(v.active);
+    assert_eq!(v.tests_stamp.as_deref(), Some("old"));
+    let err = v.load_error.unwrap_or_default();
+    assert!(err.starts_with(COULD_NOT_RUN), "{err}");
+    assert!(!loaded(&agent, "greeter").await);
+    assert!(agent.notices().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A converter that waits `delay` before each transpile, then runs in the desktop child.
+struct Slow(Duration);
+
+impl Converter for Slow {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        limit: usize,
+        t: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        if matches!(op, Op::Transpile { .. }) {
+            std::thread::sleep(self.0);
+        }
+        ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")).run(op, input, limit, t)
+    }
+}
+
 /// Turning a version on again after its re-test could not run re-tests it; once they pass,
 /// its load error is cleared (fix wave M2).
 #[tokio::test]

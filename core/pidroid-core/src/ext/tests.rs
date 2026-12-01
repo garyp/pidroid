@@ -152,8 +152,9 @@ impl ExtTests {
     /// Transpiles `snap` (on a blocking thread), then runs its `pidroid.test` entry in a fresh
     /// sandbox (empty host table, bundle loaded), one run at a time. Ok even when cases failed
     /// (see [`TestReport::ok`]). The wall cap covers both (fix wave M1): a transpile still
-    /// running at the cap fails the run (and gives up the permit; the converter's own timeout
-    /// ends its call), and the sandbox gets what is left.
+    /// running at the cap is [`TestError::ConverterFailed`] (and gives up the permit; the
+    /// converter's own timeout ends its call), and the sandbox gets what is left; a sandbox
+    /// that runs past it is [`TestError::Failed`].
     pub async fn run(&self, snap: &Snapshot) -> Result<TestReport, TestError> {
         let _permit = self.one.acquire().await.expect("the semaphore is never closed");
         #[cfg(feature = "test-hooks")]
@@ -177,9 +178,12 @@ impl ExtTests {
             })?;
             Ok((p, m.test))
         });
+        // A slow converter is transient, not the version's fault (not `too_long`).
         let (prepared, test) = tokio::time::timeout(wall, preparing)
             .await
-            .map_err(|_| too_long())?
+            .map_err(|_| {
+                TestError::ConverterFailed(load_error_text("preparing its files took longer than 30 s"))
+            })?
             .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
         let modules = ExtModules::sandbox();
         let module = modules
