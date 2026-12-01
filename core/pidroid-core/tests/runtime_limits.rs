@@ -166,6 +166,29 @@ async fn caught_refusal_then_unrelated_throw_stays_js() {
     );
 }
 
+/// A call cut off by `shutdown` while its JS runs synchronously is `Poisoned`, not a CPU
+/// limit: the runtime hit none.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn shutdown_during_sync_js_is_poisoned() {
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 3000), HashMap::new()).unwrap();
+    rt.load_module(
+        "m",
+        "export function busy(){ const t = Date.now(); while (Date.now() - t < 800) {} return 1; }"
+            .into(),
+    )
+    .await
+    .unwrap();
+    let call = rt.call("m", "busy", "[]".into());
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rt.shutdown().await;
+    };
+    let (res, ()) = within(async { tokio::join!(call, stop) }).await;
+    assert_eq!(res, Err(RuntimeError::Poisoned));
+    assert_eq!(AgentRuntime::limit_culprit(&rt), None);
+}
+
 #[tokio::test]
 async fn heap_growth_capped() {
     let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();

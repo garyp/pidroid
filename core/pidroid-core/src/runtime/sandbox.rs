@@ -9,7 +9,8 @@
 //! `remote.execute(request, exchange)` runs the VM and calls back `exchange(messages)` once per
 //! tool call and once with the terminal message. That maps onto one [`SandboxJob`] per
 //! execution, `execute` as its `export`, and `exchange` as a job host function. Upstream's
-//! remote side (`serveCodemodeRemote`) needs a quickjs-wasi wasm module (`WorkerData.wasm`,
+//! remote side (`serveCodemodeRemote`) needs a quickjs-wasi wasm module
+//! (`CodemodeServeOptions.wasm`, `remote.d.ts` L79-80; `WorkerData.wasm`,
 //! `dist/runtime/protocol.d.ts`), so 2c writes its own remote side speaking that file's
 //! `VmStartData`, `WorkerToHostMessage` and `HostToWorkerMessage`.
 

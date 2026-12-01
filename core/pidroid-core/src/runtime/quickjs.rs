@@ -1035,7 +1035,8 @@ const OUT_OF_MEMORY: &str = "out of memory";
 /// Converts an rquickjs error into a [`RuntimeError`], taking the pending exception if any.
 ///
 /// Limits are classified by state, never by text JS controls: an uncatchable exception (only
-/// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`. An
+/// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`, except
+/// that an interrupt of a runtime poisoned otherwise (shut down) is `Poisoned`. An
 /// out-of-memory `InternalError` object is `HeapExhausted`; JS could construct a lookalike,
 /// but that only poisons its own runtime, as exhausting the heap itself would. So is a `null`
 /// exception once the heap cap has refused an allocation: QuickJS throws `null` when it cannot
@@ -1051,6 +1052,11 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
     let exc = ctx.catch();
     // SAFETY: `exc` is a live value of this context; this only reads a flag on the object.
     let uncatchable = unsafe { qjs::JS_IsUncatchableError(exc.as_raw()) };
+    // Poisoned by something else than the watchdog (`RuntimeHandle::shutdown`, a heap trip):
+    // the interrupt that stopped this JS is no CPU limit.
+    if uncatchable && trip.is_set() && !trip.cpu_cause() {
+        return RuntimeError::Poisoned;
+    }
     if uncatchable || trip.cpu_cause() {
         return RuntimeError::CpuBudgetExceeded;
     }
