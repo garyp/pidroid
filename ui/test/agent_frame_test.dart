@@ -50,4 +50,30 @@ void main() {
     expect(find.text('bottom').hitTestable(), findsOneWidget);
     expect(tester.getRect(frame), rect);
   });
+
+  testWidgets('uncapped_frame_sizes_to_content', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: AgentContentFrame(
+              capped: false,
+              child: Column(
+                children: [Text('top'), SizedBox(height: 3000), Text('bottom')],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final frame = find.byType(AgentContentFrame);
+    expect(tester.getRect(frame).height, greaterThan(3000));
+    expect(
+      find.descendant(of: frame, matching: find.byType(SingleChildScrollView)),
+      findsNothing,
+    );
+  });
 }

@@ -199,4 +199,98 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('inline_surface_state_survives_rows_below', (tester) async {
+    final gateway = FakeGateway();
+    final item = toolItem(
+      'c1',
+      name: 'render_ui',
+      argsJson: '{"ui":"<a2ui>…</a2ui>"}',
+      text: 'Shown: main.',
+      detailsJson: jsonEncode({
+        'messages': [
+          {
+            'version': '1.0',
+            'createSurface': {
+              'surfaceId': 'main',
+              'catalogId': basicId,
+              'components': [
+                {
+                  'id': 'root',
+                  'component': 'CheckBox',
+                  'label': 'Milk',
+                  'value': {'@path': '/milk'},
+                },
+              ],
+              'dataModel': {'milk': false},
+            },
+          },
+        ],
+        'surfaceIds': ['main'],
+        '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
+      }),
+    );
+    await pumpChat(tester, gateway, conv: conversation([item]));
+    bool ticked() => tester.widget<Checkbox>(find.byType(Checkbox)).value!;
+    expect(ticked(), isFalse);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    expect(ticked(), isTrue);
+    gateway.liveController.add(live(streaming: 'typing'));
+    await tester.pumpAndSettle();
+    expect(ticked(), isTrue);
+    gateway.conversationController.add(
+      conversation([item, userItem('u2', 'more')]),
+    );
+    await tester.pumpAndSettle();
+    expect(ticked(), isTrue);
+  });
+
+  testWidgets('surfaces_stay_capped', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        toolItem(
+          'c1',
+          name: 'render_ui',
+          argsJson: '{"ui":"<a2ui>…</a2ui>"}',
+          text: 'Shown: main.',
+          detailsJson: jsonEncode({
+            'messages': [
+              {
+                'version': '1.0',
+                'createSurface': {
+                  'surfaceId': 'main',
+                  'catalogId': basicId,
+                  'components': [
+                    {
+                      'id': 'root',
+                      'component': 'Column',
+                      'children': [for (var i = 0; i < 300; i++) 't$i'],
+                    },
+                    for (var i = 0; i < 300; i++)
+                      {'id': 't$i', 'component': 'Text', 'text': 'row $i'},
+                  ],
+                  'dataModel': {},
+                },
+              },
+            ],
+            'surfaceIds': ['main'],
+            '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
+          }),
+        ),
+      ]),
+    );
+    final frame = find.descendant(
+      of: find.byType(InlineSurface),
+      matching: find.byType(AgentContentFrame),
+    );
+    expect(frame, findsWidgets);
+    expect(tester.getRect(frame.first).height, lessThanOrEqualTo(480));
+  });
 }

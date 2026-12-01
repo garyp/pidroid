@@ -91,6 +91,33 @@ void main() {
     expect(find.text('{"bytes":5}'), findsOneWidget);
   });
 
+  testWidgets('long_assistant_text_scrolls_the_feed', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        assistantItem('a1', [for (var i = 0; i < 300; i++) 'line $i\n'].join()),
+      ]),
+    );
+    final feed = find.byType(Scrollable).first;
+    double offset() => tester.state<ScrollableState>(feed).position.pixels;
+    expect(offset(), 0);
+    await tester.dragFrom(const Offset(200, 400), const Offset(0, 300));
+    await tester.pumpAndSettle();
+    expect(offset(), isNot(0));
+    expect(
+      find.descendant(
+        of: find.byType(AgentContentFrame),
+        matching: find.byType(SingleChildScrollView),
+      ),
+      findsNothing,
+    );
+  });
+
   testWidgets('extension_changes_reload_tool_views', (tester) async {
     final gateway = FakeGateway();
     await pumpChat(

@@ -290,6 +290,7 @@ class _ConversationPageState extends State<ConversationPage> {
       if (_live.failure case final failure?)
         AgentContentFrame(
           key: const ValueKey('failure'),
+          capped: false,
           child: SelectableText(
             'Last run failed: $failure',
             style: status?.copyWith(color: theme.colorScheme.error),
@@ -313,6 +314,12 @@ class _ConversationPageState extends State<ConversationPage> {
       itemCount: entries.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, i) => entries[entries.length - 1 - i],
+      // Keep each row's State when rows are added: a row's index shifts, its key does not
+      // (api.flutter.dev `ListView.builder` `findItemIndexCallback`).
+      findItemIndexCallback: (key) {
+        final i = entries.indexWhere((e) => e.key == key);
+        return i < 0 ? null : entries.length - 1 - i;
+      },
     );
   }
 }
@@ -417,6 +424,7 @@ class _UserBubble extends StatelessWidget {
               ),
             // Runtime-reported like every row: the bubble sits in the agent box too.
             AgentContentFrame(
+              capped: false,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: scheme.primaryContainer,
@@ -449,6 +457,7 @@ class _Assistant extends StatelessWidget {
     final theme = Theme.of(context);
     // The agent's words sit in the agent box, like Home's surfaces and every other feed row.
     return AgentContentFrame(
+      capped: false,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

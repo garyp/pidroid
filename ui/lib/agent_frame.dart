@@ -6,14 +6,18 @@ import 'package:flutter/material.dart';
 /// 8 dp, with an `outlineVariant` border. Agent content cannot paint outside it, so it can
 /// never draw over a trusted frame's edge or badge.
 ///
-/// Its height is capped at [agentFrameMaxHeight] (Global Constraints: `min(560 dp, 60 % of
-/// the screen height)`); taller content scrolls inside the box, so the box's border and the
-/// trusted chrome around it stay on screen (the Flutter pattern for content that may not
-/// fit: a bounded [SingleChildScrollView], api.flutter.dev `SingleChildScrollView`).
+/// The cap applies to boxes that forward actions (an A2UI surface; 1d-R8): their height is
+/// at most [agentFrameMaxHeight] (`min(560 dp, 60 % of the screen height)`); taller content
+/// scrolls inside the box, so the box's border and the trusted chrome around it stay on
+/// screen (a bounded [SingleChildScrollView], api.flutter.dev `SingleChildScrollView`).
+/// Text rows pass `capped: false`: the box sizes to its content and the feed scrolls.
 class AgentContentFrame extends StatefulWidget {
-  const AgentContentFrame({super.key, required this.child});
+  const AgentContentFrame({super.key, required this.child, this.capped = true});
 
   final Widget child;
+
+  /// Whether the height is capped and the content scrolls inside the box.
+  final bool capped;
 
   @override
   State<AgentContentFrame> createState() => _AgentContentFrameState();
@@ -42,20 +46,30 @@ class _AgentContentFrameState extends State<AgentContentFrame> {
         border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
         borderRadius: radius,
       ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: agentFrameMaxHeight(context)),
-        child: ClipRRect(
-          borderRadius: radius,
-          child: Scrollbar(
-            controller: _scroll,
-            child: SingleChildScrollView(
-              controller: _scroll,
-              padding: const EdgeInsets.all(8),
-              child: widget.child,
+      child: widget.capped
+          ? ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: agentFrameMaxHeight(context),
+              ),
+              child: ClipRRect(
+                borderRadius: radius,
+                child: Scrollbar(
+                  controller: _scroll,
+                  child: SingleChildScrollView(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(8),
+                    child: widget.child,
+                  ),
+                ),
+              ),
+            )
+          : ClipRRect(
+              borderRadius: radius,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: widget.child,
+              ),
             ),
-          ),
-        ),
-      ),
     );
   }
 }
