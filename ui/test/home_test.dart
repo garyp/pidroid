@@ -9,6 +9,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 import 'surfaces.dart';
 
@@ -207,7 +208,11 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('submit(hello)'));
-    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.selectedIndex, 2);
+    expect(appBarText('Home'), findsNothing);
+    await openDrawer(tester);
+    final drawer = tester.widget<NavigationDrawer>(
+      find.byType(NavigationDrawer),
+    );
+    expect(drawer.selectedIndex, 2);
   });
 }

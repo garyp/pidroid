@@ -38,6 +38,7 @@ import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/shell.dart';
+import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
@@ -654,7 +655,7 @@ void main() {
     );
     await tap(tester, find.byType(BackButton));
     final rows = find.descendant(
-      of: find.byType(ConversationListPage),
+      of: find.byType(ShellDrawer),
       matching: find.byType(ListTile),
     );
     await waitFor(
@@ -908,7 +909,7 @@ void journeys() {
       timeout: const Duration(seconds: 5),
     );
     final rows = find.descendant(
-      of: find.byType(ConversationListPage),
+      of: find.byType(ShellDrawer),
       matching: find.byType(ListTile),
     );
     if (find
@@ -1383,7 +1384,7 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
     throw StateError('the restored list has no "Garden plans": $titles');
   }
   final list = find.descendant(
-    of: find.byType(ConversationListPage),
+    of: find.byType(ShellDrawer),
     matching: find.byType(ListView),
   );
   for (var i = 0; listRow('Garden plans').evaluate().isEmpty; i++) {

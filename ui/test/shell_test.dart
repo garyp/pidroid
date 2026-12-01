@@ -7,12 +7,46 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 
-Future<void> openChat(WidgetTester tester) async {
-  await tester.tap(find.text('Chat'));
-  await tester.pump();
-}
+Future<void> openChat(WidgetTester tester) => goTo(tester, 'Chat');
+
+const tripAndGroceries = [
+  UiConversationMeta(
+    id: '1',
+    title: 'Trip **plans**',
+    createdMs: 0,
+    updatedMs: 0,
+    pinned: false,
+  ),
+  UiConversationMeta(
+    id: '2',
+    title: 'Groceries',
+    createdMs: 0,
+    updatedMs: 0,
+    pinned: false,
+  ),
+];
+
+UiInbox twoApprovals() => UiInbox(
+  approvals: [
+    for (final id in ['a1', 'a2'])
+      UiApproval(
+        id: id,
+        taskId: 't',
+        tool: 'write',
+        capability: 'fs:/files:write',
+        fields: const [],
+        description: 'd',
+        createdMs: 0,
+        onceAllowed: true,
+        siteAllowed: false,
+      ),
+  ],
+  notices: const [],
+  extensions: const [],
+);
 
 void main() {
   testWidgets('shows_status_and_error', (tester) async {
@@ -63,31 +97,63 @@ void main() {
     expect(find.text('PiDroid: missing_key'), findsOneWidget);
   });
 
-  testWidgets('inbox_badge_counts_approvals', (tester) async {
+  testWidgets('drawer_has_destinations_and_conversations', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    expect(find.byType(NavigationBar), findsNothing);
+    await openDrawer(tester);
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    final drawer = find.byType(NavigationDrawer);
+    for (final label in [
+      'Home',
+      'Inbox',
+      'Chat',
+      'Settings',
+      'New conversation',
+    ]) {
+      expect(
+        find.descendant(of: drawer, matching: find.text(label)),
+        findsOneWidget,
+      );
+    }
+    expect(
+      find.descendant(of: drawer, matching: find.byType(SearchBar)),
+      findsOneWidget,
+    );
+    // The titles are the runtime's text: plain, in the agent box.
+    for (final title in ['Trip **plans**', 'Groceries']) {
+      final row = find.descendant(of: drawer, matching: find.text(title));
+      expect(row, findsOneWidget);
+      expect(
+        find.ancestor(of: row, matching: find.byType(AgentContentFrame)),
+        findsOneWidget,
+      );
+    }
+  });
+
+  testWidgets('hamburger_badge_counts_approvals', (tester) async {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    gateway.inboxController.add(
-      UiInbox(
-        approvals: [
-          for (final id in ['a1', 'a2'])
-            UiApproval(
-              id: id,
-              taskId: 't',
-              tool: 'write',
-              capability: 'fs:/files:write',
-              fields: const [],
-              description: 'd',
-              createdMs: 0,
-              onceAllowed: true,
-              siteAllowed: false,
-            ),
-        ],
-        notices: const [],
-        extensions: const [],
-      ),
-    );
+    gateway.inboxController.add(twoApprovals());
     await tester.pump();
-    expect(find.text('2'), findsOneWidget);
+    final hamburger = find.ancestor(
+      of: find.byType(DrawerButton),
+      matching: find.byType(Badge),
+    );
+    expect(
+      find.descendant(of: hamburger, matching: find.text('2')),
+      findsOneWidget,
+    );
+    await openDrawer(tester);
+    expect(
+      find.descendant(
+        of: find.byType(NavigationDrawer),
+        matching: find.text('2'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('settings_has_no_composer', (tester) async {
@@ -95,8 +161,8 @@ void main() {
       PidroidApp(gateway: FakeGateway(), host: FakeHost()),
     );
     expect(find.byTooltip('Send'), findsOneWidget);
-    await tester.tap(find.text('Settings'));
-    await tester.pump();
+    await goTo(tester, 'Settings');
+    expect(appBarText('Settings'), findsOneWidget);
     expect(find.byTooltip('Send'), findsNothing);
   });
 
@@ -104,9 +170,25 @@ void main() {
     final host = FakeHost()..pendingRoute = 'inbox';
     await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
     await tester.pump();
-    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.selectedIndex, 1);
+    expect(appBarText('Inbox'), findsOneWidget);
     expect(host.pendingRoute, isNull);
+    await openDrawer(tester);
+    final drawer = tester.widget<NavigationDrawer>(
+      find.byType(NavigationDrawer),
+    );
+    expect(drawer.selectedIndex, 1);
+  });
+
+  // Review Focus 4: a route (a notification) arrives while the drawer is open.
+  testWidgets('inbox_route_closes_drawer', (tester) async {
+    final host = FakeHost();
+    await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
+    await openDrawer(tester);
+    expect(find.byType(NavigationDrawer), findsOneWidget);
+    host.routeController.add('inbox');
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Inbox'), findsOneWidget);
   });
 
   testWidgets('chat_route_opens_conversation', (tester) async {
@@ -114,20 +196,23 @@ void main() {
     final gateway = FakeGateway();
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
     await tester.pump();
-    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.selectedIndex, 2);
     expect(host.pendingRoute, isNull);
     expect(gateway.calls, contains('openConversation(c1)'));
-    // Chat shows the conversation, not the list, even when the list was open.
-    gateway.pushStatus(const UiStatus(status: 'running', service: true));
-    await tester.pump();
-    expect(find.byType(BackButton), findsOneWidget);
-    await tester.tap(find.byType(BackButton));
-    await tester.pump();
-    expect(find.text('New conversation'), findsOneWidget);
+    await openDrawer(tester);
+    expect(
+      tester
+          .widget<NavigationDrawer>(find.byType(NavigationDrawer))
+          .selectedIndex,
+      2,
+    );
+    // From Home with the drawer open, the route shows the conversation and closes it.
+    await tester.tap(inDrawer('Home'));
+    await tester.pumpAndSettle();
+    await openDrawer(tester);
     host.routeController.add('chat:c1');
-    await tester.pump();
-    expect(find.byType(BackButton), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Home'), findsNothing);
     // A refused id (not listed) changes nothing else.
     gateway.failOn['openConversation'] = const UiError(
       code: 'invalid',
@@ -136,19 +221,19 @@ void main() {
     host.routeController.add('chat:999');
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('openConversation(999)'));
+    await openDrawer(tester);
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      tester
+          .widget<NavigationDrawer>(find.byType(NavigationDrawer))
+          .selectedIndex,
       2,
     );
     // A route that is not a conversation id changes nothing.
-    await tester.tap(find.text('Settings'));
-    await tester.pump();
+    await tester.tap(inDrawer('Settings'));
+    await tester.pumpAndSettle();
     host.routeController.add('chat:../x');
     await tester.pumpAndSettle();
-    expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
-      3,
-    );
+    expect(appBarText('Settings'), findsOneWidget);
     expect(gateway.calls.where((c) => c.startsWith('openConversation')), [
       'openConversation(c1)',
       'openConversation(c1)',
@@ -160,15 +245,13 @@ void main() {
     final host = FakeHost();
     await tester.pumpWidget(PidroidApp(gateway: FakeGateway(), host: host));
     await tester.pump();
-    await tester.tap(find.text('Settings'));
-    await tester.pump();
+    await goTo(tester, 'Settings');
     await tester.tap(find.text('Provider key'));
     await tester.pumpAndSettle();
-    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('Provider API key'), findsWidgets);
     host.routeController.add('inbox');
     await tester.pumpAndSettle();
-    final bar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    expect(bar.selectedIndex, 1);
+    expect(appBarText('Inbox'), findsOneWidget);
     expect(find.text('Provider API key'), findsNothing);
   });
 
@@ -200,69 +283,57 @@ void main() {
     expect(field.controller!.text, isEmpty);
   });
 
-  testWidgets('chat_list_and_back', (tester) async {
+  testWidgets('drawer_row_opens_conversation', (tester) async {
     final gateway = FakeGateway()
       ..current = const UiStatus(status: 'running', service: true);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    await openChat(tester);
     gateway.conversationController.add(conversation([], conversationId: '1'));
-    gateway.conversationsController.add([
-      const UiConversationMeta(
-        id: '1',
-        title: 'Trip **plans**',
-        createdMs: 0,
-        updatedMs: 0,
-        pinned: false,
-      ),
-      const UiConversationMeta(
-        id: '2',
-        title: 'Groceries',
-        createdMs: 0,
-        updatedMs: 0,
-        pinned: false,
-      ),
-    ]);
+    await openDrawer(tester);
+    gateway.conversationsController.add(tripAndGroceries);
+    await tester.pump();
+    await tester.tap(find.text('Groceries'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('openConversation(2)'));
+    expect(find.byType(NavigationDrawer), findsNothing);
+    gateway.conversationController.add(conversation([], conversationId: '2'));
     await tester.pump();
     // The app bar's title is the runtime's text: plain, in the agent box.
-    final title = find.text('Trip **plans**');
+    final title = appBarText('Groceries');
     expect(title, findsOneWidget);
     expect(
       find.ancestor(of: title, matching: find.byType(AgentContentFrame)),
       findsOneWidget,
     );
-    await tester.tap(find.byType(BackButton));
-    await tester.pump();
-    gateway.conversationsController.add([
-      const UiConversationMeta(
-        id: '2',
-        title: 'Groceries',
-        createdMs: 0,
-        updatedMs: 0,
-        pinned: false,
-      ),
-    ]);
-    await tester.pump();
-    await tester.tap(find.text('Groceries'));
-    await tester.pump();
-    expect(gateway.calls, contains('openConversation(2)'));
-    expect(find.byType(BackButton), findsOneWidget);
   });
 
-  testWidgets('back_in_conversation_returns_to_list', (tester) async {
+  testWidgets('back_returns_home_then_leaves', (tester) async {
     final gateway = FakeGateway()
       ..current = const UiStatus(status: 'running', service: true);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
     await openChat(tester);
-    expect(find.byType(BackButton), findsOneWidget);
+    expect(appBarText('Home'), findsNothing);
     expect(find.byTooltip('Send'), findsOneWidget);
-    // System (or predictive) Back: the list, not out of the app.
+    // System (or predictive) Back: Home, not out of the app.
     expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pump();
-    expect(find.text('New conversation'), findsOneWidget);
-    // No composer on the list: sending is from an open conversation.
-    expect(find.byTooltip('Send'), findsNothing);
+    expect(appBarText('Home'), findsOneWidget);
     final hadExit = await tester.binding.handlePopRoute();
     await tester.pump();
-    expect(hadExit, isFalse, reason: 'Back on the list leaves the app');
+    expect(hadExit, isFalse, reason: 'Back on Home leaves the app');
+  });
+
+  testWidgets('back_closes_drawer_first', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true);
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    gateway.conversationsController.add(tripAndGroceries);
+    await openChat(tester);
+    expect(appBarText('Trip **plans**'), findsOneWidget);
+    await openDrawer(tester);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(appBarText('Trip **plans**'), findsOneWidget);
   });
 }

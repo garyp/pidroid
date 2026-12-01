@@ -70,14 +70,15 @@ void main() {
     final gateway = _ListGateway()
       ..current = const UiStatus(status: 'running', service: true);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    await tester.tap(find.text('Chat'));
-    await tester.pump();
     gateway.conversationController.add(conversation([], conversationId: 'a'));
-    await tester.tap(find.byType(BackButton));
-    await tester.pump();
+    await tester.tap(find.byTooltip('Open navigation menu'));
+    await _settle(tester);
     gateway.emit();
     await _settle(tester);
 
+    // The drawer's list runs below the 600 px test screen.
+    await tester.ensureVisible(find.text('Gamma'));
+    await _settle(tester);
     await tester.longPress(find.text('Gamma'));
     await _settle(tester);
     await tester.tap(find.text('Pin'));

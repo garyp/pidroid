@@ -8,6 +8,7 @@ import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 
 import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 
 /// The composer's text field (the only one on Home).
@@ -83,11 +84,9 @@ void main() {
       PidroidApp(gateway: FakeGateway(), host: FakeHost()),
     );
     await tester.enterText(find.byType(TextField), 'half a thought');
-    await tester.tap(find.text('Settings'));
-    await tester.pump();
+    await goTo(tester, 'Settings');
     expect(find.byTooltip('Send'), findsNothing);
-    await tester.tap(find.text('Home'));
-    await tester.pump();
+    await goTo(tester, 'Home');
     expect(composerText(tester).text, 'half a thought');
   });
 
@@ -335,9 +334,8 @@ void main() {
     await tester.pumpAndSettle();
     await pickFiles(tester);
     expect(find.byType(InputChip), findsOneWidget);
-    await tester.tap(find.byType(BackButton));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('New conversation'));
+    await openDrawer(tester);
+    await tester.tap(inDrawer('New conversation'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('newConversation'));
     expect(find.text('no new conversation'), findsOneWidget);

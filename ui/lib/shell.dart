@@ -9,7 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'composer.dart';
-import 'conversation/conversation_list_page.dart';
+import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
@@ -17,6 +17,7 @@ import 'host.dart';
 import 'inbox/inbox_page.dart';
 import 'settings/backup_page.dart';
 import 'settings/settings_page.dart';
+import 'shell_drawer.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
 import 'trusted/approval_card.dart';
@@ -62,13 +63,11 @@ String sendFailure(Object e) => switch (e) {
   _ => "Couldn't send that; try again.",
 };
 
-/// The tabs, in [NavigationBar] order.
-enum _Tab { home, inbox, chat, settings }
-
 /// A conversation id in a `chat:<id>` route (as Kotlin's `Routes` accepts it).
 final _conversationId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
-/// The shell: Home, Inbox, Chat and Settings, with the composer under every tab but
+/// The shell: Home, Inbox, Chat and Settings, full screen under an app bar whose hamburger
+/// (with the approvals badge) opens the [ShellDrawer]; the composer under every tab but
 /// Settings.
 class PidroidShell extends StatefulWidget {
   const PidroidShell({super.key, required this.gateway, required this.host});
@@ -81,10 +80,17 @@ class PidroidShell extends StatefulWidget {
 }
 
 class _PidroidShellState extends State<PidroidShell> {
-  _Tab _tab = _Tab.home;
+  ShellTab _tab = ShellTab.home;
 
-  /// Chat shows the conversation list (else the conversation Rust shows).
-  bool _chatList = false;
+  /// Its state closes the drawer when a route arrives ([_route]).
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// The drawer is open (`Scaffold.onDrawerChanged`).
+  bool _drawerOpen = false;
+
+  /// The conversations (for Chat's title) and the one Rust shows last (`null`: none yet).
+  List<UiConversationMeta> _conversations = const [];
+  String? _current;
 
   /// The composer's text and staged files: here, so they survive Settings and tab switches.
   final _composer = ComposerState();
@@ -100,6 +106,7 @@ class _PidroidShellState extends State<PidroidShell> {
   StreamSubscription<UiInbox>? _inboxSub;
   StreamSubscription<String>? _routeSub;
   StreamSubscription<UiConversation>? _conversationSub;
+  StreamSubscription<List<UiConversationMeta>>? _conversationsSub;
 
   /// The conversation Rust shows (`null` before its first value): attachments are imported
   /// for it, and staged ones are dropped when it changes (they belong to their conversation).
@@ -124,6 +131,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _inboxSub?.cancel();
     _routeSub?.cancel();
     _conversationSub?.cancel();
+    _conversationsSub?.cancel();
     _composer.dispose();
     super.dispose();
   }
@@ -138,6 +146,7 @@ class _PidroidShellState extends State<PidroidShell> {
     _statusSub?.cancel();
     _inboxSub?.cancel();
     _conversationSub?.cancel();
+    _conversationsSub?.cancel();
     try {
       _status = _gateway.statusNow();
       _attached = true;
@@ -165,8 +174,14 @@ class _PidroidShellState extends State<PidroidShell> {
       (inbox) => setState(() => _approvals = inbox.approvals.length),
       onError: (Object _) {},
     );
-    _conversationSub = _gateway.conversation().listen(
-      (c) => _showing(c.conversationId),
+    _conversationSub = _gateway.conversation().listen((c) {
+      if (c.conversationId.isNotEmpty && c.conversationId != _current) {
+        setState(() => _current = c.conversationId);
+      }
+      _showing(c.conversationId);
+    }, onError: (Object _) {});
+    _conversationsSub = _gateway.conversations().listen(
+      (rows) => setState(() => _conversations = rows),
       onError: (Object _) {},
     );
   }
@@ -223,7 +238,8 @@ class _PidroidShellState extends State<PidroidShell> {
     });
   }
 
-  /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell);
+  /// `inbox` opens the Inbox (closing any Settings page or dialog over the shell, and the
+  /// drawer: a local-history entry of the first route, which `popUntil` leaves open);
   /// `chat:<id>` (an agent notification, F9: `<id>` matches [_conversationId]) opens Chat on
   /// conversation `<id>` (only a selection; an unknown one is ignored);
   /// `export:<uri>` (a save target picked before the process died, J3) opens Backup on the
@@ -231,16 +247,13 @@ class _PidroidShellState extends State<PidroidShell> {
   void _route(String? route) {
     if (route == null || !mounted) return;
     if (route == 'inbox') {
-      Navigator.of(context).popUntil((r) => r.isFirst);
-      setState(() => _tab = _Tab.inbox);
+      _closeAll();
+      setState(() => _tab = ShellTab.inbox);
     } else if (route.startsWith('chat:')) {
       final id = route.substring('chat:'.length);
       if (!_conversationId.hasMatch(id)) return;
-      Navigator.of(context).popUntil((r) => r.isFirst);
-      setState(() {
-        _tab = _Tab.chat;
-        _chatList = false;
-      });
+      _closeAll();
+      setState(() => _tab = ShellTab.chat);
       // Rust refuses an unlisted id (`invalid`); Chat then stays on the conversation shown.
       _requesting(id);
       _gateway
@@ -249,13 +262,19 @@ class _PidroidShellState extends State<PidroidShell> {
     } else if (route.startsWith('export:')) {
       final target = route.substring('export:'.length);
       if (target.isEmpty) return;
-      setState(() => _tab = _Tab.settings);
+      setState(() => _tab = ShellTab.settings);
       Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => BackupPage(host: widget.host, resumeTarget: target),
         ),
       );
     }
+  }
+
+  /// Closes every page, sheet and dialog over the shell, and its drawer.
+  void _closeAll() {
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _scaffoldKey.currentState?.closeDrawer();
   }
 
   void _tell(String text) {
@@ -270,10 +289,7 @@ class _PidroidShellState extends State<PidroidShell> {
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
   /// `AgentContentFrame` (Task 12's rule, as for Retry).
   Future<void> _send(String text, List<StagedAttachment> files) async {
-    setState(() {
-      _tab = _Tab.chat;
-      _chatList = false;
-    });
+    setState(() => _tab = ShellTab.chat);
     final UiSubmitResult result;
     try {
       result = await _gateway.submit(
@@ -333,48 +349,70 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
-  Widget _page(_Tab tab) => switch (tab) {
-    _Tab.home => HomePage(gateway: _gateway, host: widget.host),
-    _Tab.inbox => InboxPage(gateway: _gateway),
-    _Tab.chat =>
+  Widget _page(ShellTab tab) => switch (tab) {
+    ShellTab.home => HomePage(gateway: _gateway, host: widget.host),
+    ShellTab.inbox => InboxPage(gateway: _gateway),
+    ShellTab.chat =>
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
-          : _chatList
-          ? ConversationListPage(
-              gateway: _gateway,
-              onOpen: (_) => setState(() => _chatList = false),
-              onRequest: _requesting,
-              onRequestFailed: _requestFailed,
-            )
-          : ConversationPage(
-              gateway: _gateway,
-              onBack: () => setState(() => _chatList = true),
-            ),
-    _Tab.settings => SettingsPage(gateway: _gateway, host: widget.host),
+          : ConversationPage(gateway: _gateway),
+    ShellTab.settings => SettingsPage(gateway: _gateway, host: widget.host),
   };
 
-  /// Chat shows an open conversation (not the list or the status placeholder).
-  bool get _inConversation =>
-      _tab == _Tab.chat && !_chatList && _status.status == 'running';
+  /// The app bar's title: the tab's name; on Chat, the conversation's title, which is
+  /// runtime-reported: a [ConversationTitle] (F14), `Untitled` when empty.
+  Widget _title() {
+    final current = _current;
+    if (_tab != ShellTab.chat || current == null) {
+      return Text(switch (_tab) {
+        ShellTab.home => 'Home',
+        ShellTab.inbox => 'Inbox',
+        ShellTab.chat => 'Chat',
+        ShellTab.settings => 'Settings',
+      });
+    }
+    final title =
+        _conversations.where((m) => m.id == current).firstOrNull?.title ?? '';
+    return title.isEmpty ? const Text('Untitled') : ConversationTitle(title);
+  }
 
   @override
   Widget build(BuildContext context) {
-    // System and predictive Back inside a conversation returns to the list (PopScope).
+    // System and predictive Back: an open drawer closes first, then another tab returns to
+    // Home, and Home leaves the app. A PopScope that cannot pop vetoes the route's pop before
+    // its local history (the drawer's entry) is asked (`ModalRoute.popDisposition`), so it
+    // can pop while the drawer is open.
     return PopScope(
-      canPop: !_inConversation,
+      canPop: _tab == ShellTab.home || _drawerOpen,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _inConversation) setState(() => _chatList = true);
+        if (!didPop) setState(() => _tab = ShellTab.home);
       },
       child: _scaffold(context),
     );
   }
 
   Widget _scaffold(BuildContext context) {
-    // The composer sends to the conversation Rust shows: not from Settings or the list.
-    final composer =
-        _tab != _Tab.settings &&
-        !(_tab == _Tab.chat && _chatList && _status.status == 'running');
     return Scaffold(
+      key: _scaffoldKey,
+      onDrawerChanged: (open) => setState(() => _drawerOpen = open),
+      appBar: AppBar(
+        leading: Badge(
+          isLabelVisible: _approvals > 0,
+          label: Text('$_approvals'),
+          child: const DrawerButton(),
+        ),
+        title: _title(),
+      ),
+      drawer: ShellDrawer(
+        gateway: _gateway,
+        selected: _tab,
+        approvals: _approvals,
+        shownId: _current,
+        onDestination: (tab) => setState(() => _tab = tab),
+        onOpen: (_) => setState(() => _tab = ShellTab.chat),
+        onRequest: _requesting,
+        onRequestFailed: _requestFailed,
+      ),
       body: SafeArea(
         child: Column(
           children: [
@@ -383,48 +421,15 @@ class _PidroidShellState extends State<PidroidShell> {
                 key: ValueKey(_generation),
                 child: IndexedStack(
                   index: _tab.index,
-                  children: [for (final t in _Tab.values) _page(t)],
+                  children: [for (final t in ShellTab.values) _page(t)],
                 ),
               ),
             ),
-            if (composer)
+            // The composer sends to the conversation Rust shows: not from Settings.
+            if (_tab != ShellTab.settings)
               Composer(state: _composer, onSend: _send, onAttach: _attach),
           ],
         ),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tab.index,
-        onDestinationSelected: (i) => setState(() => _tab = _Tab.values[i]),
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: _approvals > 0,
-              label: Text('$_approvals'),
-              child: const Icon(Icons.inbox_outlined),
-            ),
-            selectedIcon: Badge(
-              isLabelVisible: _approvals > 0,
-              label: Text('$_approvals'),
-              child: const Icon(Icons.inbox),
-            ),
-            label: 'Inbox',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
-            label: 'Chat',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
-        ],
       ),
     );
   }

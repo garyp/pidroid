@@ -4,10 +4,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
-import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/host.dart' show StagedFile;
+import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
+import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 
 UiConversationMeta meta(
@@ -23,27 +26,26 @@ UiConversationMeta meta(
   pinned: pinned,
 );
 
-/// Pumps the list over [gateway], pushes [rows], and records each `onOpen` id in [opened].
+/// Pumps the app over [gateway], opens the drawer and pushes [rows] (the drawer's list).
 Future<void> pumpList(
   WidgetTester tester,
   FakeGateway gateway,
   List<UiConversationMeta> rows, {
-  List<String>? opened,
-  List<String?>? requested,
+  FakeHost? host,
 }) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ConversationListPage(
-          gateway: gateway,
-          onOpen: (id) => opened?.add(id),
-          onRequest: (id) => requested?.add(id),
-        ),
-      ),
-    ),
+    PidroidApp(gateway: gateway, host: host ?? FakeHost()),
   );
+  await openDrawer(tester);
   gateway.conversationsController.add(rows);
   await tester.pump();
+  gateway.calls.clear();
+}
+
+/// The drawer closed and Chat is shown (the conversation opened).
+void expectOnChat() {
+  expect(find.byType(NavigationDrawer), findsNothing);
+  expect(appBarText('Home'), findsNothing);
 }
 
 void main() {
@@ -78,22 +80,43 @@ void main() {
 
   testWidgets('tap_opens_conversation', (tester) async {
     final gateway = FakeGateway();
-    final opened = <String>[];
-    await pumpList(tester, gateway, [meta('7', 'Trip')], opened: opened);
+    await pumpList(tester, gateway, [meta('7', 'Trip')]);
     await tester.tap(find.text('Trip'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(gateway.calls, ['openConversation(7)']);
-    expect(opened, ['7']);
+    expectOnChat();
   });
 
   testWidgets('new_conversation_opens_it', (tester) async {
     final gateway = FakeGateway()..nextConversationId = '9';
-    final opened = <String>[];
-    await pumpList(tester, gateway, [meta('1', 'Trip')], opened: opened);
-    await tester.tap(find.text('New conversation'));
-    await tester.pump();
+    await pumpList(tester, gateway, [meta('1', 'Trip')]);
+    await tester.tap(inDrawer('New conversation'));
+    await tester.pumpAndSettle();
     expect(gateway.calls, ['newConversation']);
-    expect(opened, ['9']);
+    expectOnChat();
+  });
+
+  // Task 5 carry-over: the stored default model is gone (an update dropped it). The button
+  // says why, never silently; Settings stays reachable from the drawer.
+  testWidgets('new_conversation_model_unavailable_shows_reason', (
+    tester,
+  ) async {
+    const reason =
+        'The default model claude-gone is no longer available; choose another';
+    final gateway = FakeGateway()
+      ..failOn['newConversation'] = const UiError(
+        code: 'model_unavailable',
+        message: reason,
+      );
+    await pumpList(tester, gateway, const []);
+    await tester.tap(inDrawer('New conversation'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['newConversation']);
+    expect(find.byType(NavigationDrawer), findsNothing);
+    expect(find.text(reason), findsOneWidget);
+    expect(appBarText('Home'), findsOneWidget);
+    await goTo(tester, 'Settings');
+    expect(appBarText('Settings'), findsOneWidget);
   });
 
   testWidgets('rename_calls_meta', (tester) async {
@@ -115,6 +138,8 @@ void main() {
     expect(gateway.calls, [
       'setConversationMeta(1, title: Rome in May, pinned: null)',
     ]);
+    // The drawer stays open on its list.
+    expect(find.byType(NavigationDrawer), findsOneWidget);
   });
 
   testWidgets('rename_refusal_shows_message', (tester) async {
@@ -168,27 +193,39 @@ void main() {
     expect(find.text('now'), findsOneWidget);
   });
 
-  // Task 0 review: the shell hears of a request before Rust is asked (its staged files go).
+  // Task 0 review: the shell hears of a request before Rust is asked: the files staged for
+  // the conversation shown go at once.
   testWidgets('request_before_open', (tester) async {
-    final gateway = FakeGateway()..hold = Completer<void>();
-    final requested = <String?>[];
-    final opened = <String>[];
-    await pumpList(
-      tester,
-      gateway,
-      [meta('3', 'Trip')],
-      opened: opened,
-      requested: requested,
-    );
+    final gateway = FakeGateway();
+    final host = FakeHost()
+      ..nextAttachments = [
+        StagedFile(name: 'a.txt', path: '/stage/att1', mime: 'text/plain'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: host));
+    gateway.conversationController.add(conversation([], conversationId: '7'));
+    await tester.tap(find.byTooltip('Attach'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    expect(find.byType(InputChip), findsOneWidget);
+    await openDrawer(tester);
+    gateway.conversationsController.add([meta('3', 'Trip')]);
+    await tester.pump();
+    gateway.hold = Completer<void>();
     await tester.tap(find.text('Trip'));
     await tester.pump();
-    expect(requested, ['3']);
-    expect(opened, isEmpty, reason: 'Rust has not answered yet');
-    await tester.tap(find.text('New conversation'));
+    expect(gateway.calls.last, 'openConversation(3)');
+    expect(find.byType(InputChip), findsNothing);
+    expect(
+      find.byType(NavigationDrawer),
+      findsOneWidget,
+      reason: 'Rust has not answered yet',
+    );
+    await tester.tap(inDrawer('New conversation'));
     await tester.pump();
-    expect(requested, ['3', null]);
+    expect(gateway.calls.last, 'newConversation');
     gateway.hold!.complete();
     await tester.pumpAndSettle();
-    expect(opened, ['3', '2']);
+    expectOnChat();
   });
 }

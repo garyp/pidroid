@@ -14,7 +14,6 @@ import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
-import 'conversation_list_page.dart' show ConversationTitle;
 import 'inline_surface.dart';
 import 'overlay.dart';
 import 'tool_row.dart';
@@ -33,15 +32,11 @@ import 'tool_row.dart';
 /// later call created that surface again (each call is self-contained, 1d-R2): then it shows
 /// `Replaced below`. Other tool rows use the tool views ([ToolRow]).
 ///
-/// With [onBack] (Chat), an app bar above it has a back arrow to the conversation list and
-/// the conversation's title, which is runtime-reported: a [ConversationTitle] (F14).
+/// The shell's app bar shows the conversation's title; its drawer lists the conversations.
 class ConversationPage extends StatefulWidget {
-  const ConversationPage({super.key, required this.gateway, this.onBack});
+  const ConversationPage({super.key, required this.gateway});
 
   final Gateway gateway;
-
-  /// Back to the conversation list; null: no app bar.
-  final VoidCallback? onBack;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
@@ -51,7 +46,6 @@ class _ConversationPageState extends State<ConversationPage> {
   UiConversation? _conv;
   UiLive _live = const UiLive(busy: false, slots: []);
   List<UiApproval> _approvals = const [];
-  List<UiConversationMeta> _list = const [];
   String? _error;
   bool _loading = false;
 
@@ -86,12 +80,6 @@ class _ConversationPageState extends State<ConversationPage> {
       ..add(
         _gateway.live().listen(
           (l) => setState(() => _live = l),
-          onError: (Object _) {},
-        ),
-      )
-      ..add(
-        _gateway.conversations().listen(
-          (l) => setState(() => _list = l),
           onError: (Object _) {},
         ),
       )
@@ -233,27 +221,10 @@ class _ConversationPageState extends State<ConversationPage> {
 
   @override
   Widget build(BuildContext context) {
-    final page = SurfaceServices(
+    return SurfaceServices(
       gateway: widget.gateway,
       openUrl: _openLink,
       child: _page(context),
-    );
-    final onBack = widget.onBack;
-    if (onBack == null) return page;
-    final id = _conv?.conversationId;
-    final title = _list.where((m) => m.id == id).firstOrNull?.title ?? '';
-    return Column(
-      children: [
-        AppBar(
-          primary: false,
-          leading: BackButton(onPressed: onBack),
-          titleSpacing: 0,
-          title: title.isEmpty
-              ? const Text('Untitled')
-              : ConversationTitle(title),
-        ),
-        Expanded(child: page),
-      ],
     );
   }
 

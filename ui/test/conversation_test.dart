@@ -11,6 +11,7 @@ import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 
 import 'chat_fixtures.dart';
+import 'drawer_helpers.dart';
 import 'fake_gateway.dart';
 
 Future<void> pumpChat(
@@ -370,8 +371,7 @@ void main() {
     final gateway = FakeGateway()
       ..current = const UiStatus(status: 'starting', service: false);
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    await tester.tap(find.text('Chat'));
-    await tester.pump();
+    await goTo(tester, 'Chat');
     expect(find.text('Starting…'), findsOneWidget);
     expect(find.byType(ConversationPage), findsNothing);
     gateway.pushStatus(const UiStatus(status: 'running', service: true));
