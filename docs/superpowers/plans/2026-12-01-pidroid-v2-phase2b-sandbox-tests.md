@@ -607,7 +607,7 @@ async fn refresh_blocked_notice(settings: &Settings, parts: &Parts);
 |---|---|---|---|---|
 | Reference suite in the sandbox within 10 s | `selftest/core` `ext_tests_in_sandbox` | _(Task 10)_ | _(Task 10)_ | _(Task 10)_ |
 | Same, on the Pixel 10 Pro | Pixel checklist item 36 | owner | owner | — |
-| `Harness.deleteConversations` in pi-durable 1.7.0 | Task 9 | absent; Delete conversation stays deferred | _(Task 9)_ | _(Task 9)_ |
+| `Harness.deleteConversations` in pi-durable 1.7.0 | Task 9 | absent (`Harness.prototype.deleteConversations` undefined; Delete conversation stays deferred) | 2026-12-01, npm 1.7.0 | _(Task 9 commit)_ |
 
 ## Owner questions
 
