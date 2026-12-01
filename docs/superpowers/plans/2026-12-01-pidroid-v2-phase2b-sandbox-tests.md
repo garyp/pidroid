@@ -611,6 +611,8 @@ async fn refresh_blocked_notice(settings: &Settings, parts: &Parts);
 
 ## Owner questions
 
+Answered by the owner on 2026-12-01: all four as recommended (refuse failing proposals; vitest-style subset; no files in 2b tests; one TasksBlocked notice).
+
 1. **A failing test suite: refuse the proposal, or show it on the card?** Recommended: refuse. The agent gets the failures as its tool error, and the user never sees a card for an extension whose own tests fail. The card then always says `passed: …`. Cost: a wrong or flaky test blocks a proposal until the agent fixes it. The alternative shows `Tests: failed …` and still offers Install, at the cost of a card the user must judge.
 2. **The test API: a vitest-shaped module, implemented in PiDroid?** Recommended: yes. Serve `vitest` (`describe`/`it`/`expect`/`vi.fn`, Test API table) with the Jest equality `conformance.ts` already has, about 200 lines in `src/ext-test.ts`. Agents know vitest, upstream's suites are vitest-shaped, and a test without `pidroid:*` also runs under real vitest. Cost: matchers we do not offer fail with `toX is not a function`. Alternatives:
    - 2a's placeholder, a plain `export function run()`: smaller, but every test is hand-written assertions;
