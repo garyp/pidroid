@@ -265,5 +265,56 @@ fn converter_errors_are_typed() {
         Arc::new(Failing(ConvertError::Timeout)),
     );
     assert!(cache.get("a.ts", "1").is_err());
-    assert_eq!(cache.debug_transpiled(), 1, "no retry");
+    assert_eq!(
+        cache.debug_transpiled(),
+        2,
+        "a timeout is asked again at once"
+    );
+}
+
+/// A converter whose calls fail with `error` the first `fails` times, then transpile.
+struct FailsThenWorks {
+    error: ConvertError,
+    fails: usize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl Converter for FailsThenWorks {
+    fn run(&self, op: Op, input: &[u8], l: usize, t: Duration) -> Result<Vec<u8>, ConvertError> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n < self.fails {
+            return Err(self.error.clone());
+        }
+        runner().run(op, input, l, t)
+    }
+}
+
+#[test]
+fn timeout_twice_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let conv = Arc::new(Failing(ConvertError::Timeout));
+    let cache = TranspileCache::new(dir.path().to_path_buf(), conv);
+    match cache.get("a.ts", "1") {
+        Err(TranspileError::Refused(m)) => {
+            assert!(
+                m.ends_with("transpiling took too long (twice in a row)"),
+                "{m}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(cache.debug_transpiled(), 2);
+}
+
+#[test]
+fn crash_once_is_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let conv = Arc::new(FailsThenWorks {
+        error: ConvertError::Crashed("x".into()),
+        fails: 1,
+        calls: Default::default(),
+    });
+    let cache = TranspileCache::new(dir.path().to_path_buf(), conv);
+    assert!(cache.get("a.ts", "1").is_ok());
+    assert_eq!(cache.debug_transpiled(), 2);
 }

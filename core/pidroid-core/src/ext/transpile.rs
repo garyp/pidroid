@@ -151,7 +151,9 @@ impl TranspileCache {
     }
 
     /// [`transpile`]`(path, source)`, from the cache when it holds it; a busy converter is
-    /// asked once more after [`BUSY_RETRY_PAUSE`]. A cache that cannot be read or written only
+    /// asked once more after [`BUSY_RETRY_PAUSE`], one that timed out or crashed at once; a
+    /// second timeout or crash in a row is `Refused` (a busy answer then a timeout is one
+    /// timeout: no third call). A cache that cannot be read or written only
     /// costs the work again. Blocking: call it on a blocking thread.
     pub fn get(&self, path: &str, source: &str) -> Result<String, TranspileError> {
         let file = self.dir.join(format!("{}.js", key(path, source)));
@@ -169,6 +171,15 @@ impl TranspileCache {
                 std::thread::sleep(BUSY_RETRY_PAUSE);
                 run()
             }
+            Err(TranspileError::Unavailable { busy: false, .. }) => match run() {
+                Err(TranspileError::Unavailable {
+                    message,
+                    busy: false,
+                }) => Err(TranspileError::Refused(format!(
+                    "{message} (twice in a row)"
+                ))),
+                res => res,
+            },
             res => res,
         }?;
         if let Err(e) = self.store(&file, &js) {

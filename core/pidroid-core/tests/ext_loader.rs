@@ -757,11 +757,10 @@ impl Converter for Flaky {
     }
 }
 
-/// A converter that is busy, times out or crashes (fix wave item 1) does not turn a working
-/// version off: it is not loaded in that runtime, stays active with no notice, and loads in
-/// the next one.
+/// A converter that fails once (busy, timed out or crashed) does not turn a working version
+/// off: the retry works, the version loads, and there is no notice.
 #[tokio::test]
-async fn transient_converter_failure_keeps_the_version_active() {
+async fn converter_failing_once_keeps_the_version() {
     for error in [
         ConvertError::Busy,
         ConvertError::Timeout,
@@ -771,34 +770,51 @@ async fn transient_converter_failure_keeps_the_version_active() {
         install(dir.path(), &[fixture("greeter")]);
         let model = ScriptedServer::start(vec![]).await;
         let mut cfg = test_config(dir.path(), &model.origin());
-        cfg.converter = Flaky::new(error.clone(), usize::MAX);
+        cfg.converter = Flaky::new(error.clone(), 1);
         let agent = start(cfg).await;
         let v = version(&agent, "greeter");
         assert!(v.active, "{error}: turned off");
         assert_eq!(v.load_error, None, "{error}");
         assert!(failed_notices(&agent).is_empty(), "{error}");
         assert!(
-            !agent
-                .debug_extensions()
-                .await
-                .unwrap()
-                .contains_key("greeter"),
-            "{error}: loaded"
-        );
-        within("close", agent.close()).await.unwrap();
-
-        let agent = start(test_config(dir.path(), &model.origin())).await;
-        assert!(
             agent
                 .debug_extensions()
                 .await
                 .unwrap()
                 .contains_key("greeter"),
-            "{error}: not loaded on the next build"
+            "{error}: not loaded"
         );
-        assert!(failed_notices(&agent).is_empty(), "{error}");
         within("close", agent.close()).await.unwrap();
     }
+}
+
+/// A file that crashes the converter twice in a row is refused: the version is turned off
+/// with one notice, and a later start with a working converter leaves it off.
+#[tokio::test]
+async fn converter_failing_twice_turns_off() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let model = ScriptedServer::start(vec![]).await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.converter = Flaky::new(ConvertError::Crashed("gone".into()), usize::MAX);
+    let agent = start(cfg).await;
+    assert_turned_off(
+        &agent,
+        "greeter",
+        "it failed to load: index.ts: the transpiler stopped",
+    );
+    let err = version(&agent, "greeter").load_error.unwrap_or_default();
+    assert!(err.ends_with("(twice in a row)"), "{err}");
+    assert_eq!(failed_notices(&agent).len(), 1);
+    within("close", agent.close()).await.unwrap();
+
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert!(!agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    within("close", agent.close()).await.unwrap();
 }
 
 /// A busy converter is asked once more after a short wait.

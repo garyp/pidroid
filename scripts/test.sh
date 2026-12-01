@@ -126,7 +126,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   decoders='html2text|html5ever|image::codecs|zune_jpeg|zune_core|png::decoder|image_webp|gif::reader|fdeflate|oxc_'
   for lib in "$so" "$dbg"; do
     if "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$lib" 2>/dev/null | grep -E "$decoders" >/dev/null ||
-       grep -a -q -E '(html2text|image|zune-jpeg|zune-core|png|image-webp|gif|fdeflate)-[0-9]+\.[0-9]+\.[0-9]+/src' "$lib"; then
+       grep -a -q -E '(html2text|image|zune-jpeg|zune-core|png|image-webp|gif|fdeflate)-[0-9]+\.[0-9]+\.[0-9]+/src|oxc_[a-z_]+-[0-9.]+/src' "$lib"; then
       echo "FAIL: libpidroid_core.so contains html2text, an image decoder or oxc ($lib)" >&2
       exit 1
     fi
