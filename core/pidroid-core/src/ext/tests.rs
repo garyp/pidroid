@@ -18,14 +18,24 @@ use super::loader::{prepare, ExtModules};
 use super::{Snapshot, TranspileCache, TranspileError};
 use crate::runtime::{HostTable, Message, SandboxError, SandboxJob, SandboxLimits, SandboxRuntime};
 
+/// Most bytes of `runTests()`'s JSON report Rust parses; a larger one is refused.
+pub const MAX_REPORT_BYTES: usize = 1 << 20;
+/// Most names kept in each of [`TestReport::passed`] and [`TestReport::failed`]; the counts
+/// cover all cases.
+pub const MAX_REPORT_ENTRIES: usize = 50;
+
 /// The outcome of a run that happened. Names and errors are the extension's text, cleaned
 /// ([`crate::agent::ext_error_text`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestReport {
-    /// Full names of the cases that passed (`describe > it`), in run order.
+    /// Full names of the cases that passed (`describe > it`), in run order: the first
+    /// [`MAX_REPORT_ENTRIES`].
     pub passed: Vec<String>,
-    /// `(name, error)` of each case that failed, in run order.
+    /// `(name, error)` of the cases that failed, in run order: the first [`MAX_REPORT_ENTRIES`].
     pub failed: Vec<(String, String)>,
+    /// How many cases passed and failed, all of them.
+    pub passed_count: usize,
+    pub failed_count: usize,
     /// How long the run took (transpile and sandbox), in ms.
     pub ms: u64,
 }
@@ -33,19 +43,14 @@ pub struct TestReport {
 impl TestReport {
     /// Whether no case failed and at least one passed.
     pub fn ok(&self) -> bool {
-        self.failed.is_empty() && !self.passed.is_empty()
+        self.failed_count == 0 && self.passed_count > 0
     }
 
-    /// The card's `tests` line: `passed: 3 tests in 1.2 s` (or `failed: 1 of 3 tests in 1.2 s`).
+    /// The card's `tests` line for a passing report: `passed: 3 tests in 1.2 s`.
     pub fn card_text(&self) -> String {
-        let n = self.passed.len() + self.failed.len();
+        let n = self.passed_count;
         let tests = if n == 1 { "test" } else { "tests" };
-        let secs = self.ms as f64 / 1000.0;
-        if self.failed.is_empty() {
-            format!("passed: {n} {tests} in {secs:.1} s")
-        } else {
-            format!("failed: {} of {n} {tests} in {secs:.1} s", self.failed.len())
-        }
+        format!("passed: {n} {tests} in {:.1} s", self.ms as f64 / 1000.0)
     }
 }
 
@@ -184,6 +189,11 @@ impl ExtTests {
             SandboxError::Js(e) => failed_to_load(&e),
             e @ SandboxError::Start(_) => TestError::Unavailable(e.to_string()),
         })?;
+        if out.json.len() > MAX_REPORT_BYTES {
+            return Err(TestError::Failed(
+                "its tests reported too much output".into(),
+            ));
+        }
         let raw: RawReport = serde_json::from_str(&out.json)
             .map_err(|e| failed_to_load(&format!("the test run returned no report ({e})")))?;
         if raw.passed.is_empty() && raw.failed.is_empty() {
@@ -191,19 +201,27 @@ impl ExtTests {
         }
         let clean = crate::agent::ext_error_text;
         let report = TestReport {
-            passed: raw.passed.iter().map(|n| clean(n)).collect(),
+            passed: raw
+                .passed
+                .iter()
+                .take(MAX_REPORT_ENTRIES)
+                .map(|n| clean(n))
+                .collect(),
             failed: raw
                 .failed
                 .iter()
+                .take(MAX_REPORT_ENTRIES)
                 .map(|f| (clean(&f.name), clean(&f.error)))
                 .collect(),
+            passed_count: raw.passed.len(),
+            failed_count: raw.failed.len(),
             ms: start.elapsed().as_millis() as u64,
         };
         log::info!(
             target: "pidroid::ext",
             "tests: {} passed, {} failed in {} ms",
-            report.passed.len(),
-            report.failed.len(),
+            report.passed_count,
+            report.failed_count,
             report.ms
         );
         Ok(report)

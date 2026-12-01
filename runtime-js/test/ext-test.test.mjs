@@ -69,6 +69,17 @@ test("failures_carry_the_message", async () => {
   assert.match(failed[2].error, /^TypeError: /);
 });
 
+test("report_texts_are_cut", async () => {
+  const { it, runTests } = await fresh();
+  it("p".repeat(1000), () => {});
+  it("f".repeat(1000), () => {
+    throw new Error("e".repeat(1000));
+  });
+  const { passed, failed } = await runTests();
+  assert.deepEqual(passed, ["p".repeat(300)]);
+  assert.deepEqual(failed, [{ name: "f".repeat(300), error: "e".repeat(300) }]);
+});
+
 test("timeout_fails_the_case", async () => {
   const { it, runTests } = await fresh();
   it("slow", () => new Promise(() => {}), 50);

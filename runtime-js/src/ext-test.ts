@@ -16,6 +16,8 @@ import { expect, vi } from "./expect.ts";
 
 /** A case's timeout when `it` is given none (vitest's `testTimeout`). */
 const CASE_TIMEOUT_MS = 5_000;
+/** Most characters of a name or error in the report (Rust shows at most 300 and refuses a report over 1 MiB). */
+const TEXT_CHARS = 300;
 
 type Fn = () => unknown;
 type Suite = { names: string[]; parent?: Suite; before: Fn[]; after: Fn[] };
@@ -117,7 +119,7 @@ function errorText(error: unknown): string {
 /**
  * Runs the registered cases in registration order. Each case runs its enclosing describes' `beforeEach` (outermost
  * first), then itself, raced against its timeout; then their `afterEach` (innermost first), raced again, even when it
- * failed. A throwing hook fails the case.
+ * failed. A throwing hook fails the case. Names and errors are cut to 300 characters.
  */
 export async function runTests(): Promise<{ passed: string[]; failed: { name: string; error: string }[] }> {
   const passed: string[] = [];
@@ -141,8 +143,9 @@ export async function runTests(): Promise<{ passed: string[]; failed: { name: st
     } catch (e) {
       error ??= { e };
     }
-    if (error === undefined) passed.push(c.name);
-    else failed.push({ name: c.name, error: errorText(error.e) });
+    const name = c.name.slice(0, TEXT_CHARS);
+    if (error === undefined) passed.push(name);
+    else failed.push({ name, error: errorText(error.e).slice(0, TEXT_CHARS) });
   }
   return { passed, failed };
 }

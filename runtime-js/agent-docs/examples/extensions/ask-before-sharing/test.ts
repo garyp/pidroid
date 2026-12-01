@@ -1,6 +1,7 @@
 // The tests of ask-before-sharing (its `pidroid.test`). PiDroid runs them before it shows the install card, in a
 // sandbox with no files, network or device: the extension runs on a real Pi Durable Harness over `MemoryStorage`, and
-// pi-ai's faux provider plays the model, as in pi-durable's own examples (test/examples/16-coding-tools.ts).
+// pi-ai's faux provider plays the model, as in pi-durable's own examples
+// (/resources/examples/durable/16-coding-tools.ts).
 //
 // There, `pidroid:device` is a mock shared with the extension's code: each function is a `vi.fn` resolving
 // `{ shown: "sheet" }`, so a test can check what the extension asked for.

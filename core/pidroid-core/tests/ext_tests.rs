@@ -118,34 +118,69 @@ async fn reference_suite_passes_within_ten_seconds() {
     );
 }
 
+/// A report of `n` passing cases.
+fn passing(n: usize, ms: u64) -> TestReport {
+    TestReport {
+        passed: (0..n).map(|i| format!("case {i}")).collect(),
+        failed: vec![],
+        passed_count: n,
+        failed_count: 0,
+        ms,
+    }
+}
+
 #[test]
 fn card_text() {
-    let one = TestReport {
-        passed: vec!["a".into()],
-        failed: vec![],
-        ms: 1_234,
-    };
+    let one = passing(1, 1_234);
     assert!(one.ok());
     assert_eq!(one.card_text(), "passed: 1 test in 1.2 s");
-    let three = TestReport {
-        passed: vec!["a".into(), "b".into(), "c".into()],
-        failed: vec![],
-        ms: 40,
-    };
-    assert_eq!(three.card_text(), "passed: 3 tests in 0.0 s");
+    assert_eq!(passing(3, 40).card_text(), "passed: 3 tests in 0.0 s");
     let failing = TestReport {
-        passed: vec!["a".into()],
         failed: vec![("b".into(), "no".into())],
-        ms: 1_000,
+        failed_count: 1,
+        ..passing(1, 1_000)
     };
     assert!(!failing.ok());
-    assert_eq!(failing.card_text(), "failed: 1 of 2 tests in 1.0 s");
-    assert!(!TestReport {
-        passed: vec![],
-        failed: vec![],
-        ms: 0
-    }
-    .ok());
+    assert!(!passing(0, 0).ok());
+}
+
+#[tokio::test]
+async fn reports_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let tests = ext_tests(dir.path());
+    // 60 failing cases with long names: 50 kept, all counted, each name cut.
+    let many_failing = inline(
+        "many-failing",
+        INDEX_TS,
+        r#"import { it } from "vitest";
+for (let i = 0; i < 60; i++) it(`case ${i} `.padEnd(10_000, "x"), () => { throw new Error("no ".repeat(10_000)); });
+"#,
+    );
+    let report = run(&tests, &many_failing).await.unwrap();
+    assert_eq!((report.passed_count, report.failed_count), (0, 60));
+    assert_eq!(report.failed.len(), 50);
+    assert!(report
+        .failed
+        .iter()
+        .all(|(n, e)| n.chars().count() <= 300 && e.chars().count() <= 300));
+    assert!(
+        report.failed[49].0.starts_with("case 49 "),
+        "{}",
+        report.failed[49].0
+    );
+
+    // 5,000 cases of 300-character names: over 1 MiB of report.
+    let too_many = inline(
+        "too-many",
+        INDEX_TS,
+        r#"import { it } from "vitest";
+for (let i = 0; i < 5_000; i++) it(`case ${i} `.padEnd(300, "x"), () => {});
+"#,
+    );
+    assert_eq!(
+        failed(run(&tests, &too_many).await),
+        "its tests reported too much output"
+    );
 }
 
 #[tokio::test]
