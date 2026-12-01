@@ -152,6 +152,21 @@ Each was checked with widget probes on Flutter 3.50.1 against a scratch copy of 
 
 ---
 
+### Task 0: A transpile-phase time cap is transient (carried from the plan 2b final review)
+
+**Files:** Modify `core/pidroid-core/src/agent.rs` (`load_version`, ~2250), `core/pidroid-core/src/ext/tests.rs` (~182), `docs/superpowers/plans/2026-12-01-pidroid-v2-phase2b-rulings.md` (M1 ruling text). Test: `tests/ext_loader.rs`, `tests/ext_tests.rs`, `tests/ext_retest.rs`.
+
+**Interfaces:** Consumes `Loaded::Unavailable`, `TestError::ConverterFailed`, `EXT_LOAD_TIMEOUT`, `SandboxLimits::wall`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `ext_loader.rs` `slow_transpile_at_load_keeps_the_version`: a converter that stalls past the load cap during transpile → the version stays active and unloaded, no notice, no turn-off; the next start (fast converter) loads it.
+  - `ext_tests.rs` `slow_transpile_is_converter_failed`: a transpile past the wall → `TestError::ConverterFailed`; a sandbox job past the wall still → `Failed("its tests did not finish within 30 s")`.
+  - `ext_retest.rs` `slow_transpile_retest_stays_active`: re-test whose transpile hits the wall → version stays active, records the M2 load error, no `ExtensionFailed` notice.
+- [ ] **Step 2: Run them; confirm they fail.**
+- [ ] **Step 3: Implement.** In `load_version`, a cap hit while preparing → `Loaded::Unavailable("its files are still being prepared; …")`; only a cap hit during `load_module`/`install` turns the version off. In `ExtTests::run`, a cap hit while preparing → `TestError::ConverterFailed(…)`. Update the M1 ruling text.
+- [ ] **Step 4: Verify.** `scripts/test.sh`.
+- [ ] **Step 5: Commit.**
+
 ### Task 1: The feed sizes text to content and keeps row state
 
 Bugs 4a and 4b (the PiDroid part).
