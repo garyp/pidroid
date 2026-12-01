@@ -779,7 +779,14 @@ fn replace<'js>(
     // SAFETY (both arms): the slice is copied before any JS runs again.
     let index = if let Ok(arr) = TypedArray::<u8>::from_object(obj.clone()) {
         attach(unsafe { arr.as_bytes() }.unwrap_or_default())?
-    } else if let Some(buf) = rquickjs::ArrayBuffer::from_object(obj.clone()) {
+    // `ArrayBuffer::from_object` on anything else leaves QuickJS's "ArrayBuffer object expected"
+    // TypeError pending (it calls `JS_GetArrayBuffer`), which the next caught error would then
+    // report instead of its own: check the class first.
+    // SAFETY: `obj` is a live value of this context; this only reads its class.
+    } else if let Some(buf) = unsafe { qjs::JS_IsArrayBuffer(obj.as_raw()) }
+        .then(|| rquickjs::ArrayBuffer::from_object(obj.clone()))
+        .flatten()
+    {
         attach(unsafe { buf.as_bytes() }.unwrap_or_default())?
     } else {
         return Ok(v);

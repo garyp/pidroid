@@ -1884,6 +1884,7 @@ async fn load_extensions(
 /// `it failed to load: <e>`, `e` cut to [`EXT_ERROR_CHARS`] characters with card-unsafe ones
 /// replaced (it may quote the extension's own text).
 fn failed_to_load(e: &str) -> String {
+    let e = e.strip_prefix("Error: ").unwrap_or(e);
     let e: String = e
         .chars()
         .take(EXT_ERROR_CHARS)

@@ -1,0 +1,16 @@
+{
+  "name": "ask-before-sharing",
+  "version": "1.0.0",
+  "description": "A tool that hands a file to another app through Android's share sheet, with the user's approval.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./ask-before-sharing.ts"],
+    "test": "./test.ts",
+    "capabilities": {
+      "share_file": [{ "kind": "device", "op": "share", "args": { "path": "{args.path}" } }]
+    },
+    "toolViews": {
+      "share_file": { "displayName": "Share file", "icon": "share", "summary": "{args.path}" }
+    }
+  }
+}

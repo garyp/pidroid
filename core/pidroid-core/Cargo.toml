@@ -248,3 +248,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ext_store"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_loader"
+required-features = ["test-hooks"]

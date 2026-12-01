@@ -559,6 +559,35 @@ async fn refusal_text_reaches_js() {
         .unwrap();
 }
 
+/// Returning an object encodes it with a replacer that asks whether each value is a buffer;
+/// asking must not leave an error pending that the next caught error would report instead
+/// (plan 2a Task 7: the second extension's load showed `ArrayBuffer object expected`).
+#[tokio::test]
+async fn returned_object_leaves_no_pending_error() {
+    let modules = MapModules::new(&[(("a", "./b"), "b")], &[("b", "export const x = 1;")]);
+    let rt = RuntimeHandle::spawn_with_modules(RuntimeLimits::default(), HashMap::new(), modules)
+        .unwrap();
+    rt.load_module(
+        "m",
+        "export function f() { return { tools: [\"a\"] }; }".into(),
+    )
+    .await
+    .unwrap();
+    let out = rt.call("m", "f", "[]".into()).await.unwrap();
+    assert_eq!(out.json, r#"{"tools":["a"]}"#);
+    rt.load_module(
+        "a",
+        r#"import { x } from "./b"; export const y = x;"#.into(),
+    )
+    .await
+    .unwrap();
+    let err = rt
+        .load_module("bad", "throw new Error(\"its own error\");".into())
+        .await
+        .unwrap_err();
+    assert_eq!(err, RuntimeError::Js("Error: its own error".into()));
+}
+
 #[tokio::test]
 async fn loaded_module_is_reused() {
     let modules = MapModules::new(&[(("c", "agent"), "agent")], &[]);
