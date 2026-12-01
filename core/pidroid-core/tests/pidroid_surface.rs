@@ -98,7 +98,7 @@ async fn update_refreshes_pinned_data() {
         .unwrap();
     let mut rx = app.watch_home();
     rx.borrow_and_update();
-    // Through the runtime: `bind("surface-probe").update(...)`.
+    // Through the runtime: `bind("a2ui").update(...)`.
     let out = app
         .with_agent(async |a| {
             a.debug_call(
@@ -133,7 +133,7 @@ async fn update_refreshes_pinned_data() {
     // A raw host call, with a nested path.
     let out = update(
         &app,
-        json!({"ext": "t", "surfaceId": "weather", "path": "/w/speed", "value": 7}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "path": "/w/speed", "value": 7}),
     )
     .await
     .unwrap();
@@ -164,7 +164,7 @@ async fn update_scoped_to_conversation() {
         .unwrap();
     let out = update(
         &app,
-        json!({"ext": "t", "conversationId": "11", "surfaceId": "main", "path": "/t", "value": 1}),
+        json!({"ext": "a2ui", "conversationId": "11", "surfaceId": "main", "path": "/t", "value": 1}),
     )
     .await
     .unwrap();
@@ -182,14 +182,14 @@ async fn update_scoped_to_conversation() {
     // Another conversation matches nothing; no conversation matches every pin with the key.
     let out = update(
         &app,
-        json!({"ext": "t", "conversationId": "13", "surfaceId": "main", "path": "/t", "value": 9}),
+        json!({"ext": "a2ui", "conversationId": "13", "surfaceId": "main", "path": "/t", "value": 9}),
     )
     .await
     .unwrap();
     assert_eq!(out, json!({"updated": 0}));
     let out = update(
         &app,
-        json!({"ext": "t", "surfaceId": "main", "path": "/t", "value": 5}),
+        json!({"ext": "a2ui", "surfaceId": "main", "path": "/t", "value": 5}),
     )
     .await
     .unwrap();
@@ -206,7 +206,7 @@ async fn unknown_key_updates_nothing() {
     let before = home(&app);
     let out = update(
         &app,
-        json!({"ext": "t", "surfaceId": "nope", "path": "/t", "value": 2}),
+        json!({"ext": "a2ui", "surfaceId": "nope", "path": "/t", "value": 2}),
     )
     .await
     .unwrap();
@@ -229,7 +229,7 @@ async fn surface_update_over_cap_refused() {
     // A 200 KiB value: over the 64 KiB value cap, and the surface would pass its pin cap.
     let res = update(
         &app,
-        json!({"ext": "t", "surfaceId": "weather", "path": "/more", "value": "y".repeat(200 * 1024)}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "path": "/more", "value": "y".repeat(200 * 1024)}),
     )
     .await;
     assert_code(res, "LimitExceeded");
@@ -238,7 +238,7 @@ async fn surface_update_over_cap_refused() {
     for i in 0..3 {
         let res = update(
             &app,
-            json!({"ext": "t", "surfaceId": "weather", "path": format!("/f{i}"), "value": "z".repeat(fill / 3 + 1)}),
+            json!({"ext": "a2ui", "surfaceId": "weather", "path": format!("/f{i}"), "value": "z".repeat(fill / 3 + 1)}),
         )
         .await;
         if i < 2 {
@@ -255,7 +255,7 @@ async fn surface_update_over_cap_refused() {
     // The refused updates left the data byte-identical to the last accepted one.
     let res = update(
         &app,
-        json!({"ext": "t", "surfaceId": "weather", "path": "/more", "value": "y".repeat(200 * 1024)}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "path": "/more", "value": "y".repeat(200 * 1024)}),
     )
     .await;
     assert_code(res, "LimitExceeded");
@@ -279,7 +279,7 @@ async fn surface_update_bad_pointer_refused() {
     ] {
         let res = update(
             &app,
-            json!({"ext": "t", "surfaceId": "weather", "path": path, "value": value}),
+            json!({"ext": "a2ui", "surfaceId": "weather", "path": path, "value": value}),
         )
         .await;
         assert_code(res, "invalid");
@@ -298,7 +298,7 @@ async fn surface_update_bad_pointer_refused() {
     ] {
         let res = update(
             &app,
-            json!({"ext": "t", "surfaceId": "weather", "path": path, "value": value}),
+            json!({"ext": "a2ui", "surfaceId": "weather", "path": path, "value": value}),
         )
         .await;
         assert_code(res, "invalid");
@@ -306,10 +306,10 @@ async fn surface_update_bad_pointer_refused() {
     assert!(started.elapsed() < Duration::from_secs(5));
     // A bad surface id or conversation id, or no value, is refused too.
     for args in [
-        json!({"ext": "t", "surfaceId": "no spaces", "path": "/t", "value": 2}),
-        json!({"ext": "t", "surfaceId": "", "path": "/t", "value": 2}),
-        json!({"ext": "t", "surfaceId": "weather", "conversationId": "../x", "path": "/t", "value": 2}),
-        json!({"ext": "t", "surfaceId": "weather", "path": "/t"}),
+        json!({"ext": "a2ui", "surfaceId": "no spaces", "path": "/t", "value": 2}),
+        json!({"ext": "a2ui", "surfaceId": "", "path": "/t", "value": 2}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "conversationId": "../x", "path": "/t", "value": 2}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "path": "/t"}),
     ] {
         let res = update(&app, args.clone()).await;
         assert!(
@@ -344,7 +344,7 @@ async fn surface_write_denied() {
     .unwrap();
     let res = update(
         &app,
-        json!({"ext": "t", "surfaceId": "weather", "path": "/t", "value": 2}),
+        json!({"ext": "a2ui", "surfaceId": "weather", "path": "/t", "value": 2}),
     )
     .await;
     assert_code(res, "CapabilityDenied");

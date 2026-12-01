@@ -71,10 +71,13 @@ pub enum NoticeKind {
     /// Background work stayed awake [`crate::waker::AWAKE_CAP_MS`] with no UI attached and was
     /// paused; dismissed when the pause clears.
     AwakePaused,
+    /// An installed extension was turned off at load (it failed, used too much time or memory,
+    /// or its files no longer match the pin); `{name, version, reason}`.
+    ExtensionFailed,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 7] = [
+    const ALL: [NoticeKind; 8] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -82,6 +85,7 @@ impl NoticeKind {
         Self::StorageTerminal,
         Self::RunFailed,
         Self::AwakePaused,
+        Self::ExtensionFailed,
     ];
 
     /// The stored name.
@@ -94,6 +98,7 @@ impl NoticeKind {
             Self::StorageTerminal => "StorageTerminal",
             Self::RunFailed => "RunFailed",
             Self::AwakePaused => "AwakePaused",
+            Self::ExtensionFailed => "ExtensionFailed",
         }
     }
 

@@ -325,6 +325,8 @@ pub(crate) struct DeviceHost {
     pub vfs: Arc<Vfs>,
     pub clock: Arc<dyn Clock>,
     pub notify: Arc<NotifyWindow>,
+    /// The extension names `ext` may be (plan 2a Task 7).
+    pub known: crate::ext::KnownExtensions,
 }
 
 /// Host function `device_call` `{ext, call?, op, args}` -> the [`Device`]'s result, on a
@@ -346,6 +348,8 @@ impl DeviceHost {
             .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
         let a: CallArgs = crate::host_args::parse(&v)
             .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
+        // A built-in or a loaded extension: Rust wrote the name into its `pidroid:device`.
+        let ext = self.known.check(a.ext.as_deref())?;
         let device = self
             .device
             .clone()
@@ -363,10 +367,9 @@ impl DeviceHost {
             Params::Device { args: args.clone() },
         )
         .map_err(|e| format!("invalid: {}", e.0))?;
-        let ext = a.ext.as_deref().filter(|e| crate::agent::valid_ext_name(e));
         let call = a.call.as_deref();
         self.broker
-            .authorize(&req, ext, call)
+            .authorize(&req, Some(ext), call)
             .map_err(|e| e.to_string())?;
         let platform_args = match (op, args.get("path").and_then(Value::as_str)) {
             (DeviceOp::Share, Some(path)) => self.shared_file(path, call)?,

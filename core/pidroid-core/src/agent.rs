@@ -56,13 +56,14 @@ pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use crate::export::{self, ExportError, ExportSummary};
+use crate::ext::{ExtError, ExtModules, ExtensionStore, ExtensionVersion, KnownExtensions, TranspileCache};
 use crate::gateway::ModelBudget;
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentRuntime, HostFn, HostTable, Message, NoModules, QuickJsFactory, RuntimeError,
+    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
@@ -110,6 +111,12 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longest wait for one installed extension's load (its modules and `install` call). Its CPU is
+/// capped by the normal slice; this catches a load that waits forever (a top-level `await` that
+/// never settles), which is treated like a trip.
+const EXT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
+const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
 const STORAGE_BACKOFF: [Duration; 3] = [
     Duration::from_secs(1),
@@ -404,6 +411,9 @@ pub enum AgentError {
     /// `surfaces.db` could not be opened (another version, say).
     #[error(transparent)]
     Surface(#[from] SurfaceError),
+    /// The extension store could not be opened.
+    #[error(transparent)]
+    Extension(#[from] ExtError),
 }
 
 impl From<DataDirError> for AgentError {
@@ -493,6 +503,19 @@ struct Settings {
     notify_window: Arc<NotifyWindow>,
     /// Surface media staging ([`crate::media`]): its cache, cap and slots.
     media: crate::media::MediaCache,
+    /// The installed extensions: the data directory's one store (its start-up sweep ran when
+    /// the agent opened it).
+    extensions: Arc<ExtensionStore>,
+    /// Installed extensions' files as JS (`cache/ext-js`), transpiled by `converter`.
+    transpile: Arc<TranspileCache>,
+    /// The extension names `pidroid:*` host functions accept: the built-ins and those the
+    /// current runtime loaded.
+    known: KnownExtensions,
+    /// Whether this process already added the notice for an unreadable extensions table.
+    extensions_unreadable_noticed: std::sync::atomic::AtomicBool,
+    /// Test-only: how many runtimes this agent booted ([`Agent::debug_boots`]).
+    #[cfg(feature = "test-hooks")]
+    boots: std::sync::atomic::AtomicU32,
 }
 
 /// One runtime and the host services it uses.
@@ -506,6 +529,8 @@ struct Parts {
     egress: Option<Arc<Egress>>,
     /// The VFS whose readers [`close_parts`] closes.
     vfs: Arc<Vfs>,
+    /// The runtime's module source: the installed extensions it loaded.
+    modules: Arc<ExtModules>,
     /// Bumped by every restart, so concurrent failures restart only once.
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
@@ -570,6 +595,11 @@ impl Agent {
             return Err(AgentError::MissingSecret(name.clone()));
         }
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
+        let extensions = Arc::new(ExtensionStore::new(data_dir.clone(), policy.clone())?);
+        let transpile = Arc::new(TranspileCache::new(
+            data_dir.ext_js_cache_dir(),
+            cfg.converter.clone(),
+        ));
         let defaults = Defaults {
             model_providers: vec![name.clone()],
             ..Defaults::default()
@@ -640,6 +670,12 @@ impl Agent {
             boot_from_source: cfg.debug_boot_from_source,
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
+            extensions,
+            transpile,
+            known: KnownExtensions::default(),
+            extensions_unreadable_noticed: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            boots: std::sync::atomic::AtomicU32::new(0),
         };
         boot_phase("stores");
         let parts = build_parts(&settings, 0).await?;
@@ -904,6 +940,12 @@ impl Agent {
             .map_err(|e| AgentError::BadResult(format!("debugExtensions: {e}: {v}")))
     }
 
+    /// Test-only: how many runtimes this agent booted (one at start, one per restart).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_boots(&self) -> u32 {
+        self.settings.boots.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Test-only: the runtime's own pause flag (`debugSchedulingPaused`).
     #[cfg(feature = "test-hooks")]
     pub async fn debug_runtime_paused(&self) -> Result<bool, AgentError> {
@@ -945,6 +987,11 @@ impl Agent {
             store: &self.settings.secrets,
             live: &self.settings.egress_secrets,
         }
+    }
+
+    /// The installed extensions (the data directory's one [`ExtensionStore`]).
+    pub fn extensions(&self) -> &Arc<ExtensionStore> {
+        &self.settings.extensions
     }
 
     /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
@@ -1491,9 +1538,32 @@ async fn install_bundled_resources(data_dir: &DataDir) {
     }
 }
 
-/// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle and boots
-/// the harness (which recovers any work interrupted earlier).
+/// Builds egress, storage and a runtime over `settings.data_dir`, loads the bundle, boots the
+/// harness (which recovers any work interrupted earlier) and loads the active extensions
+/// ([`load_extensions`]) before anything resumes (spec §7.2), so a start, a runtime restart and
+/// a storage recovery all load them (P11).
+///
+/// A runtime that trips (CPU, heap, or a load that never ends) while loading an extension is
+/// discarded and the boot starts over without that version, which is turned off first: each
+/// pass loads fewer versions, so this ends.
 async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
+    let mut tripped = std::collections::BTreeSet::new();
+    loop {
+        let (mut parts, paused) = boot_parts(settings, generation).await?;
+        if load_extensions(settings, &parts, &mut tripped).await {
+            finish_parts(settings, &parts, paused).await;
+            return Ok(parts);
+        }
+        close_parts(&mut parts).await?;
+    }
+}
+
+/// [`build_parts`] up to the booted harness; also returns the pause flag it booted with.
+async fn boot_parts(settings: &Settings, generation: u64) -> Result<(Parts, bool), AgentError> {
+    #[cfg(feature = "test-hooks")]
+    settings
+        .boots
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: settings.egress_secrets.clone(),
         model_origin: Some(settings.provider.origin.clone()),
@@ -1548,12 +1618,14 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             vfs: vfs.clone(),
             clock: settings.clock.clone(),
             notify: settings.notify_window.clone(),
+            known: settings.known.clone(),
         }),
     );
     host.insert(
         "surface_update".into(),
         surface_update_fn(
             settings.broker.clone(),
+            settings.known.clone(),
             settings.surfaces.clone(),
             settings.clock.clone(),
         ),
@@ -1588,7 +1660,9 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, Arc::new(NoModules)))
+    let modules = Arc::new(ExtModules::new());
+    let module_source = modules.clone();
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, module_source))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
     boot_phase("runtime_spawn");
@@ -1598,6 +1672,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         sqlite: Some(sqlite),
         egress: Some(egress),
         vfs,
+        modules,
         generation,
         restart_took: None,
     };
@@ -1677,6 +1752,12 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
             }
         }
     }
+    Ok((parts, paused))
+}
+
+/// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,
+/// and answers recorded while no runtime ran delivered.
+async fn finish_parts(settings: &Settings, parts: &Parts, paused: bool) {
     // The awake cap's pause may have changed while this runtime booted with the value read
     // above, and a write whose call was lost to this restart left only the flag: push the
     // current flag, so the last write wins.
@@ -1698,7 +1779,138 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         }
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
-    Ok(parts)
+}
+
+/// Loads each active extension version into `parts`' runtime, in install order (plan 2a Task 7):
+/// checks its pin ([`ExtensionStore::verify`]), transpiles its files outside the runtime (P12),
+/// then loads its generated `install:<name>@<version>` module and calls its `install` with the
+/// manifest's capability declarations. A version that fails is turned off with an
+/// `ExtensionFailed` notice ([`turn_off`]) and the others load. Returns `false` when the runtime
+/// tripped (CPU, heap or [`EXT_LOAD_TIMEOUT`]) on a version, now turned off and added to
+/// `tripped`: the runtime must be discarded. Versions in `tripped` are skipped even if turning
+/// them off failed.
+///
+/// An unreadable `extensions` table loads none, with one notice per process; it never fails
+/// the start.
+async fn load_extensions(
+    settings: &Settings,
+    parts: &Parts,
+    tripped: &mut std::collections::BTreeSet<(String, String)>,
+) -> bool {
+    settings.known.set(Default::default());
+    let active = match settings.extensions.active() {
+        Ok(active) => active,
+        Err(e) => {
+            log::error!(target: "pidroid::agent", "extensions unreadable: {e}");
+            if !settings
+                .extensions_unreadable_noticed
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let detail = json!({
+                    "reason": "the list of installed extensions could not be read, so none were loaded",
+                });
+                if let Err(e) = settings.policy.add_notice(NoticeKind::ExtensionFailed, detail) {
+                    log::error!(target: "pidroid::agent", "extension notice: {e}");
+                }
+            }
+            return true;
+        }
+    };
+    for v in active {
+        if tripped.contains(&(v.name.clone(), v.version.clone())) {
+            continue;
+        }
+        let ext = settings.extensions.clone();
+        let cache = settings.transpile.clone();
+        let checked = v.clone();
+        // The pin check and the transpile read files and may call the converter: off the
+        // runtime's threads and outside its CPU slice.
+        let prepared = tokio::task::spawn_blocking(move || {
+            let snap = ext.verify(&checked).map_err(|e| (true, e.to_string()))?;
+            crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| (false, e))
+        })
+        .await
+        .unwrap_or_else(|e| Err((false, format!("preparing panicked: {e}"))));
+        let prepared = match prepared {
+            Ok(p) => p,
+            Err((true, e)) => {
+                log::warn!(target: "pidroid::agent", "{e}");
+                turn_off(settings, &v, "its files no longer match what you installed");
+                continue;
+            }
+            Err((false, e)) => {
+                turn_off(settings, &v, &failed_to_load(&e));
+                continue;
+            }
+        };
+        let install = parts.modules.add(prepared);
+        let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
+        let rt = parts.rt.clone();
+        let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
+        let loaded = tokio::time::timeout(EXT_LOAD_TIMEOUT, async move {
+            rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
+                .await?;
+            rt.call(&install, "install", Message::json(json!([caps]).to_string()))
+                .await
+        })
+        .await;
+        match loaded {
+            Ok(Ok(_)) => {
+                settings.known.insert(&v.name);
+                if v.load_error.is_some() {
+                    if let Err(e) = settings.extensions.set_load_error(&v.name, &v.version, None) {
+                        log::error!(target: "pidroid::agent", "clearing a load error: {e}");
+                    }
+                }
+            }
+            Ok(Err(RuntimeError::Js(e))) => turn_off(settings, &v, &failed_to_load(&e)),
+            Ok(Err(e)) => {
+                log::warn!(target: "pidroid::agent", "{} {} tripped the runtime while loading: {e}", v.name, v.version);
+                turn_off(settings, &v, "it used too much time or memory while loading");
+                tripped.insert((v.name.clone(), v.version.clone()));
+                return false;
+            }
+            Err(_) => {
+                log::warn!(target: "pidroid::agent", "{} {} did not finish loading", v.name, v.version);
+                turn_off(settings, &v, "it used too much time or memory while loading");
+                tripped.insert((v.name.clone(), v.version.clone()));
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `it failed to load: <e>`, `e` cut to [`EXT_ERROR_CHARS`] characters with card-unsafe ones
+/// replaced (it may quote the extension's own text).
+fn failed_to_load(e: &str) -> String {
+    let e: String = e
+        .chars()
+        .take(EXT_ERROR_CHARS)
+        .map(|c| match c {
+            '\n' | '\t' => ' ',
+            c if crate::broker::capability::card_unsafe(c) => '\u{FFFD}',
+            c => c,
+        })
+        .collect();
+    format!("it failed to load: {e}")
+}
+
+/// Turns version `v` off after a failed load: its load error (shown in Settings) is `reason`,
+/// its name has no active version, and the Inbox gets `ExtensionFailed`.
+fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
+    log::warn!(target: "pidroid::agent", "turning off {} {}: {reason}", v.name, v.version);
+    let stored = settings
+        .extensions
+        .set_load_error(&v.name, &v.version, Some(reason))
+        .and_then(|()| settings.extensions.set_active(&v.name, None));
+    if let Err(e) = stored {
+        log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
+    }
+    let detail = json!({"name": v.name, "version": v.version, "reason": reason});
+    if let Err(e) = settings.policy.add_notice(NoticeKind::ExtensionFailed, detail) {
+        log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
 }
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
@@ -1870,8 +2082,9 @@ struct SurfaceUpdateArgs {
 }
 
 /// Host function `surface_update` `{ext, call?, conversationId?, surfaceId, path, value}` ->
-/// `{updated}`, called by `pidroid:surface`: authorizes `surface:write` for extension `ext`
-/// (audit only) and tool call `call`, then sets `value` at JSON Pointer `path` in the data of
+/// `{updated}`, called by `pidroid:surface`: refuses an `ext` that is neither a built-in nor a
+/// loaded extension (`BadHandle: unknown extension <ext>`), authorizes `surface:write` for
+/// extension `ext` (audit) and tool call `call`, then sets `value` at JSON Pointer `path` in the data of
 /// every surface pinned from A2UI surface `surfaceId` (and from conversation `conversationId`,
 /// when given; F12), all or nothing ([`SurfaceStore::update_data`]). `updated` counts them; 0
 /// when none matches. A bad id or pointer is `invalid`; a value over 64 KiB, or a surface that
@@ -1883,15 +2096,17 @@ struct SurfaceUpdateArgs {
 /// which frames actions per conversation).
 fn surface_update_fn(
     broker: Arc<Broker>,
+    known: KnownExtensions,
     surfaces: Arc<SurfaceStore>,
     clock: Arc<dyn Clock>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
         let (broker, surfaces, now_ms) = (broker.clone(), surfaces.clone(), clock.now_ms());
+        let known = known.clone();
         async move {
             // SQLite work off the runtime's async threads, like the other storage calls.
             tokio::task::spawn_blocking(move || {
-                surface_update(&broker, &surfaces, now_ms, &json).map(|v| v.to_string())
+                surface_update(&broker, &known, &surfaces, now_ms, &json).map(|v| v.to_string())
             })
             .await
             .map_err(|e| format!("SqlError: surface_update panicked: {e}"))?
@@ -1901,6 +2116,7 @@ fn surface_update_fn(
 
 fn surface_update(
     broker: &Broker,
+    known: &KnownExtensions,
     surfaces: &SurfaceStore,
     now_ms: u64,
     json: &str,
@@ -1913,9 +2129,9 @@ fn surface_update(
     let value = args.value.ok_or("invalid: surface_update needs a value")?;
     let req = CapabilityRequest::new(Capability::Surface, Params::None)
         .map_err(|e| format!("invalid: {e}"))?;
-    let ext = args.ext.as_deref().filter(|e| valid_ext_name(e));
+    let ext = known.check(args.ext.as_deref())?;
     broker
-        .authorize(&req, ext, args.call.as_deref())
+        .authorize(&req, Some(ext), args.call.as_deref())
         .map_err(|e| e.to_string())?;
     let updated = surfaces
         .update_data(
@@ -1933,13 +2149,6 @@ fn surface_update(
     Ok(json!({ "updated": updated }))
 }
 
-/// `^[a-z0-9-]{1,64}$`: an extension name, as recorded in the audit.
-pub(crate) fn valid_ext_name(ext: &str) -> bool {
-    (1..=64).contains(&ext.len())
-        && ext
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
 
 /// The JSON of a call result the agent expects no bytes in.
 fn json_result(m: Message) -> Result<String, RuntimeError> {

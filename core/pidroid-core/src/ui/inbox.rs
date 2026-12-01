@@ -78,6 +78,19 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 format!("{why} Retry it, or dismiss."),
             )
         }
+        // Rust wrote every field (`Agent`'s extension load): a checked name and version, and a
+        // reason cut and cleaned of card-unsafe characters.
+        NoticeKind::ExtensionFailed => {
+            let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
+            let body = match (n.detail["name"].as_str(), n.detail["version"].as_str()) {
+                (Some(name), Some(version)) => format!("{name} {version}: {reason}"),
+                // The extensions table could not be read (no single extension to name).
+                _ => "PiDroid could not read its list of installed extensions, so none were \
+                      loaded."
+                    .into(),
+            };
+            ("An extension was turned off".into(), body)
+        }
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
