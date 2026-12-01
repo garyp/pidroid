@@ -28,14 +28,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Rust hands every new pending list to [show] (`HostBridge.showApprovals`) while it holds the
  * Inbox lock, so [show] only stores it and schedules the work on the main thread; nothing here
  * calls back into the core synchronously. Posting is throttled to once per [THROTTLE_MS], so
- * approval churn cannot flood the shade. The actions, "Allow once" (only when the card takes it)
- * and "Deny", need the device unlocked and go to the non-exported [ApprovalReceiver] through
- * explicit, immutable `PendingIntent`s; every other scope is chosen in the app.
+ * approval churn cannot flood the shade. The actions, "Allow once" (only when the card takes it),
+ * "Allow site once" (also only for a web page request, Rust's `siteAllowed`: the request's whole
+ * origin, any request to it, for this call) and "Deny", need the device unlocked and go to the
+ * non-exported [ApprovalReceiver] through explicit, immutable `PendingIntent`s; every other scope
+ * is chosen in the app.
  */
 object ApprovalNotifier {
     const val CHANNEL = "approvals"
     const val EXTRA_ID = "app.pidroid.approval.id"
     const val EXTRA_ALLOW = "app.pidroid.approval.allow"
+    /** True for "Allow site once" (with [EXTRA_ALLOW] true). */
+    const val EXTRA_SITE = "app.pidroid.approval.site"
     private const val TAG = "Pidroid"
     /** The notification id under each approval's tag. */
     private const val NOTIFICATION_ID = 1
@@ -98,7 +102,7 @@ object ApprovalNotifier {
 
     /**
      * The pending approvals changed to [json]
-     * (`{"approvals":[{"id","tool","title","text","onceAllowed"}],"more":n}`: the oldest five
+     * (`{"approvals":[{"id","tool","title","text","onceAllowed","siteAllowed"}],"more":n}`: the oldest five
      * and how many more; an empty list cancels them all). Keeps it and posts it within [THROTTLE_MS] on the main
      * thread, unless the app is in the foreground then. Returns at once; any thread.
      */
@@ -198,7 +202,7 @@ object ApprovalNotifier {
     const val PUBLIC_TITLE = "PiDroid needs your approval"
 
     /**
-     * The notification for approval [a] (`{"id","tool","title","text","onceAllowed"}`);
+     * The notification for approval [a] (`{"id","tool","title","text","onceAllowed","siteAllowed"}`);
      * [silent] for a re-post of one that already alerted.
      */
     fun build(ctx: Context, a: JSONObject, silent: Boolean = false): Notification {
@@ -223,25 +227,44 @@ object ApprovalNotifier {
             .setPublicVersion(public)
             // A re-post neither sounds nor peeks, whatever the channel's importance.
             .setSilent(silent)
-        if (a.optBoolean("onceAllowed")) b.addAction(answerAction(ctx, id, allow = true))
+        val once = a.optBoolean("onceAllowed")
+        if (once) b.addAction(answerAction(ctx, id, allow = true))
+        if (once && a.optBoolean("siteAllowed")) b.addAction(answerAction(ctx, id, allow = true, site = true))
         b.addAction(answerAction(ctx, id, allow = false))
         return b.build()
     }
 
-    private fun answerAction(ctx: Context, id: String, allow: Boolean): NotificationCompat.Action {
-        val pi = PendingIntent.getBroadcast(ctx, requestCode(id, allow), answerIntent(ctx, id, allow), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Action.Builder(null, if (allow) "Allow once" else "Deny", pi)
+    private fun answerAction(ctx: Context, id: String, allow: Boolean, site: Boolean = false): NotificationCompat.Action {
+        val pi = PendingIntent.getBroadcast(
+            ctx,
+            requestCode(id, allow, site),
+            answerIntent(ctx, id, allow, site),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = when {
+            site -> "Allow site once"
+            allow -> "Allow once"
+            else -> "Deny"
+        }
+        return NotificationCompat.Action.Builder(null, title, pi)
             .setAuthenticationRequired(true)
             .build()
     }
 
     /** The explicit broadcast to [ApprovalReceiver] answering [id]; its identifier keeps each (id, action) apart. */
-    fun answerIntent(ctx: Context, id: String, allow: Boolean): Intent =
+    fun answerIntent(ctx: Context, id: String, allow: Boolean, site: Boolean = false): Intent =
         Intent(ctx, ApprovalReceiver::class.java)
-            .setIdentifier("$id/${if (allow) "allow" else "deny"}")
+            .setIdentifier("$id/${action(allow, site)}")
             .putExtra(EXTRA_ID, id)
             .putExtra(EXTRA_ALLOW, allow)
+            .putExtra(EXTRA_SITE, site)
 
-    /** The request code of [id]'s action: distinct for its two actions. */
-    fun requestCode(id: String, allow: Boolean): Int = 2 * id.hashCode() + if (allow) 1 else 0
+    private fun action(allow: Boolean, site: Boolean): Int = when {
+        !allow -> 0
+        site -> 2
+        else -> 1
+    }
+
+    /** The request code of [id]'s action: distinct for its three actions. */
+    fun requestCode(id: String, allow: Boolean, site: Boolean = false): Int = 3 * id.hashCode() + action(allow, site)
 }

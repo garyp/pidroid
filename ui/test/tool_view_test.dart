@@ -36,6 +36,33 @@ List<UiToolView> declaredViews(String ext) {
   ];
 }
 
+/// Every built-in's views, as `npm run build` collects them (`dist/tool-views.json`).
+List<UiToolView> builtViews() {
+  final file = File('../runtime-js/dist/tool-views.json');
+  expect(
+    file.existsSync(),
+    isTrue,
+    reason: 'run `npm run build` in runtime-js',
+  );
+  final built = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+  return [
+    for (final MapEntry(key: id, value: tools as Map) in built.entries)
+      for (final MapEntry(key: tool, value: v as Map) in tools.entries)
+        UiToolView(
+          ext: id.split('@').first,
+          ver: id.split('@').last,
+          tool: tool as String,
+          displayName: v['displayName'] as String,
+          icon: v['icon'] as String,
+          summary: v['summary'] as String,
+          componentsJson: v['components'] == null
+              ? null
+              : jsonEncode(v['components']),
+          builtin: true,
+        ),
+  ];
+}
+
 UiItem fetchItem({String? ext, String? ver, String name = 'web_fetch'}) =>
     UiItem(
       key: 'tool:c1',
@@ -155,28 +182,7 @@ void main() {
   // Every built view with components renders (the Dart renderer is stricter than the
   // build's `validatePayload` on v1.0 bindings, upstream-a2ui.md P3 "Tool views").
   testWidgets('all_built_views_render', (tester) async {
-    final file = File('../runtime-js/dist/tool-views.json');
-    expect(
-      file.existsSync(),
-      isTrue,
-      reason: 'run `npm run build` in runtime-js',
-    );
-    final built = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    final views = [
-      for (final MapEntry(key: id, value: tools as Map) in built.entries)
-        for (final MapEntry(key: tool, value: v as Map) in tools.entries)
-          if (v['components'] != null)
-            UiToolView(
-              ext: id.split('@').first,
-              ver: id.split('@').last,
-              tool: tool as String,
-              displayName: v['displayName'] as String,
-              icon: v['icon'] as String,
-              summary: v['summary'] as String,
-              componentsJson: jsonEncode(v['components']),
-              builtin: true,
-            ),
-    ];
+    final views = builtViews().where((v) => v.componentsJson != null);
     expect(views, isNotEmpty);
     for (final view in views) {
       await tester.pumpWidget(
@@ -207,6 +213,48 @@ void main() {
         reason: '${view.ext}@${view.ver} ${view.tool}',
       );
     }
+  });
+
+  testWidgets('request_grant_row_uses_view', (tester) async {
+    const item = UiItem(
+      key: 'tool:g1',
+      kind: UiItemKind.tool,
+      text: 'Granted net:https://a.example. Retry the original call.',
+      tool: UiToolCall(
+        callId: 'g1',
+        name: 'request_grant',
+        argsJson:
+            '{"capability":{"kind":"net","origin":"https://a.example",'
+            '"url":"https://a.example/x"},"reason":"read the docs"}',
+        done: true,
+        isError: false,
+        detailsJson:
+            '{"capability":"net:https://a.example",'
+            '"_pidroid":{"ext":"request-grant","ver":"1.0.0"}}',
+        ext: 'request-grant',
+        ver: '1.0.0',
+      ),
+      truncatedBytes: 0,
+    );
+    await pumpRow(tester, item, builtViews());
+    expect(find.text('Permission request'), findsOneWidget);
+    expect(find.text('read the docs'), findsOneWidget);
+    expect(find.byIcon(Icons.vpn_key_outlined), findsOneWidget);
+    final cap = find.text('net:https://a.example');
+    expect(cap, findsOneWidget);
+    // Agent-chosen text, shown as plain text inside the row's agent-content frame.
+    expect(
+      find.ancestor(of: cap, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('read the docs'),
+        matching: find.byType(AgentContentFrame),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('{"kind"'), findsNothing);
   });
 
   testWidgets('own_extension_view_wins', (tester) async {

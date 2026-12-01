@@ -10,7 +10,7 @@ import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
 
-typedef Answer = Future<void> Function(bool allow, UiScope scope);
+typedef Answer = Future<void> Function(bool allow, UiScope scope, bool site);
 
 Future<void> pumpCard(
   WidgetTester tester,
@@ -29,7 +29,7 @@ Future<void> pumpCard(
           padding: const EdgeInsets.all(12),
           child: ApprovalCard(
             approval: approval,
-            onAnswer: onAnswer ?? (_, _) async {},
+            onAnswer: onAnswer ?? (_, _, _) async {},
           ),
         ),
       ),
@@ -90,7 +90,7 @@ void main() {
 
   testWidgets('card_shows_full_origin_and_path', (tester) async {
     final approval = netApproval();
-    await pumpCard(tester, approval, size: const Size(400, 2400));
+    await pumpCard(tester, approval, size: const Size(400, 2700));
     final selectable = inCard(find.byType(SelectableText));
     expect(selectable, findsNWidgets(approval.fields.length));
     final widgets = tester.widgetList<SelectableText>(selectable).toList();
@@ -126,7 +126,7 @@ void main() {
             body: SingleChildScrollView(
               child: ApprovalCard(
                 approval: netApproval(),
-                onAnswer: (_, _) async {},
+                onAnswer: (_, _, _) async {},
               ),
             ),
           ),
@@ -144,7 +144,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(onceAllowed: false),
-      onAnswer: (allow, scope) async => answered = scope,
+      onAnswer: (allow, scope, site) async => answered = scope,
     );
     expect(inCard(find.text('Once')), findsNothing);
     expect(inCard(find.text('1 hour')), findsOneWidget);
@@ -163,7 +163,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(),
-      onAnswer: (allow, scope) async => answers.add((allow, scope)),
+      onAnswer: (allow, scope, site) async => answers.add((allow, scope)),
     );
     expect(inCard(find.text('Once')), findsOneWidget);
     await tester.tap(find.text('Always'));
@@ -179,7 +179,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(),
-      onAnswer: (allow, scope) {
+      onAnswer: (allow, scope, site) {
         answers.add((allow, scope));
         return pending.future;
       },
@@ -204,7 +204,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(id: 'apr_2'),
-      onAnswer: (allow, scope) {
+      onAnswer: (allow, scope, site) {
         answers.add((allow, scope));
         return pending.future;
       },
@@ -219,5 +219,68 @@ void main() {
     expect(allowButton(tester).onPressed, isNotNull);
     expect(denyButton(tester).onPressed, isNotNull);
     expect(answers, hasLength(1));
+  });
+
+  testWidgets('page_request_offers_page_and_site', (tester) async {
+    final answers = <(bool, UiScope, bool)>[];
+    await pumpCard(
+      tester,
+      netApproval(),
+      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
+      size: const Size(320, 3000),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      find.widgetWithText(FilledButton, 'Allow this page'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(FilledButton, 'Allow this site'),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('Allow')), findsNothing);
+    expect(
+      find.ancestor(
+        of: find.text('Allow this site'),
+        matching: find.byType(Wrap),
+      ),
+      findsOneWidget,
+    );
+    // Says what a site grant covers: every request to the origin, not only reads.
+    expect(
+      inCard(find.textContaining('any request to $evilOrigin')),
+      findsOneWidget,
+    );
+    Future<void> tapAndReset(String label) async {
+      await tester.ensureVisible(find.text(label));
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      // The answer leaves the card disabled: a fresh card for the next tap.
+      await pumpCard(tester, fsApproval(), size: const Size(320, 3000));
+      await pumpCard(
+        tester,
+        netApproval(),
+        onAnswer: (allow, scope, site) async =>
+            answers.add((allow, scope, site)),
+        size: const Size(320, 3000),
+      );
+    }
+
+    await tapAndReset('Allow this site');
+    await tapAndReset('Allow this page');
+    await tapAndReset('Deny');
+    expect(answers, [
+      (true, UiScope.once, true),
+      (true, UiScope.once, false),
+      (false, UiScope.once, false),
+    ]);
+  });
+
+  testWidgets('other_requests_offer_allow', (tester) async {
+    await pumpCard(tester, fsApproval());
+    expect(find.widgetWithText(FilledButton, 'Allow'), findsOneWidget);
+    expect(inCard(find.text('Allow this page')), findsNothing);
+    expect(inCard(find.text('Allow this site')), findsNothing);
+    expect(inCard(find.textContaining('any request to')), findsNothing);
   });
 }

@@ -11,10 +11,12 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /**
- * An approval notification's "Allow once" or "Deny" (extras [ApprovalNotifier.EXTRA_ID] and
- * [ApprovalNotifier.EXTRA_ALLOW]), reached only through the notification's explicit, immutable
- * `PendingIntent` (not exported). Answers for scope `once` on a background thread ([goAsync]);
- * a stale or already answered id is harmless.
+ * An approval notification's "Allow once", "Allow site once" or "Deny" (extras
+ * [ApprovalNotifier.EXTRA_ID], [ApprovalNotifier.EXTRA_ALLOW] and [ApprovalNotifier.EXTRA_SITE]),
+ * reached only through the notification's explicit, immutable `PendingIntent` (not exported).
+ * Answers for scope `once` (`site-once` for the site) on a background thread ([goAsync]); a stale
+ * or already answered id is harmless. Rust decides: it refuses `site-once` for an approval that
+ * is not a web page request.
  *
  * The actions require authentication (`setAuthenticationRequired`), so System UI asks for the
  * unlock first. A notification listener or companion app can fire the same PendingIntent
@@ -31,13 +33,14 @@ class ApprovalReceiver : BroadcastReceiver() {
             return
         }
         val allow = intent.getBooleanExtra(ApprovalNotifier.EXTRA_ALLOW, false)
+        val site = intent.getBooleanExtra(ApprovalNotifier.EXTRA_SITE, false)
         val app = context.applicationContext
         val locked = app.getSystemService(KeyguardManager::class.java).isDeviceLocked
         // Null when called directly (the self-test), not from a broadcast.
         val pending = goAsync()
         thread(name = "approval-answer") {
             try {
-                answer(app, id, allow, locked, received)
+                answer(app, id, allow, locked, received, site)
             } finally {
                 pending?.finish()
             }
@@ -55,10 +58,14 @@ class ApprovalReceiver : BroadcastReceiver() {
          */
         private const val START_WAIT_MS = 8_000L
 
+        /** The JNI scope string for a notification answer: `site-once` for "Allow site once". */
+        fun scope(allow: Boolean, site: Boolean): String = if (allow && site) "site-once" else "once"
+
         /**
-         * Answers approval [id] once ([allow] or deny), unless the device was [locked] when the
-         * broadcast arrived ([received], `elapsedRealtime`). Cancels the notification on `ok`
-         * or `already_answered`; otherwise logs and leaves it. Returns whether it answered.
+         * Answers approval [id] once ([allow] or deny; with [site], its whole site), unless the
+         * device was [locked] when the broadcast arrived ([received], `elapsedRealtime`). Cancels
+         * the notification on `ok` or `already_answered`; otherwise logs and leaves it. Returns
+         * whether it answered.
          */
         fun answer(
             ctx: Context,
@@ -66,6 +73,7 @@ class ApprovalReceiver : BroadcastReceiver() {
             allow: Boolean,
             locked: Boolean,
             received: Long = SystemClock.elapsedRealtime(),
+            site: Boolean = false,
         ): Boolean {
             if (locked) {
                 Log.w(TAG, "approval $id: an answer arrived while the device is locked; refused")
@@ -77,11 +85,12 @@ class ApprovalReceiver : BroadcastReceiver() {
                 while (JSONObject(Native.status()).optString("status") == "starting" && SystemClock.elapsedRealtime() < end) {
                     Thread.sleep(100)
                 }
-                val out = JSONObject(Native.answerApproval(id, allow, "once"))
+                val scope = scope(allow, site)
+                val out = JSONObject(Native.answerApproval(id, allow, scope))
                 val code = out.optString("code")
                 if (out.optBoolean("ok") || code == "already_answered") {
                     ApprovalNotifier.cancel(ctx, id)
-                    Log.i(TAG, "approval $id answered from its notification (${if (allow) "allow" else "deny"} once${if (code.isEmpty()) "" else ", $code"})")
+                    Log.i(TAG, "approval $id answered from its notification (${if (allow) "allow" else "deny"} $scope${if (code.isEmpty()) "" else ", $code"})")
                     true
                 } else {
                     Log.w(TAG, "approval $id: the answer from its notification failed: $out")

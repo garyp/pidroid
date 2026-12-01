@@ -25,7 +25,9 @@ use crate::ui::api::types::UiToolView;
 pub const TOOL_VIEWS: &str = include_str!("../../../runtime-js/dist/tool-views.json");
 
 /// The icons a tool view may name.
-pub const TOOL_VIEW_ICONS: [&str; 8] = ["file", "search", "web", "share", "open", "bell", "ui", "tool"];
+pub const TOOL_VIEW_ICONS: [&str; 9] = [
+    "file", "search", "web", "share", "open", "bell", "ui", "tool", "key",
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

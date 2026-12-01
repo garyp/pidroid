@@ -1048,7 +1048,7 @@ class UiToolView {
   final String tool;
   final String displayName;
 
-  /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`.
+  /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`.
   final String icon;
   final String summary;
 

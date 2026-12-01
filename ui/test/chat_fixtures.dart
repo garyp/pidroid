@@ -121,7 +121,7 @@ UiApproval netApproval() => UiApproval(
   description: 'Connect to $evilOrigin.',
   createdMs: 1764200000000,
   onceAllowed: true,
-  siteAllowed: false,
+  siteAllowed: true,
 );
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.

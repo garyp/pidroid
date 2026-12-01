@@ -197,9 +197,9 @@ const webFetch = defineTool({
     "Fetch a web page or other URL with HTTP GET and return its status line and body as text. " +
     "HTML is converted to plain text; text, JSON and XML are returned as-is; " +
     `other types are not shown. Output is truncated to ${MAX_OUTPUT_BYTES / 1024}KB. ` +
-    "Each URL needs the user's approval for its origin. \"Allow once\" covers only that exact URL, so a redirect " +
-    "(even to another path on the same origin) fails with CapabilityRequired: then fetch the new URL, " +
-    "or ask for the origin with request_grant.",
+    "Each URL needs the user's approval: they may allow that page or the whole site. A redirect within an allowed " +
+    "site is followed; a redirect to a page or site they have not allowed fails with CapabilityRequired: then " +
+    "fetch the new URL, or ask with request_grant.",
   parameters,
   replay: "safe",
   outputLimits: { maxBytes: MAX_OUTPUT_BYTES },

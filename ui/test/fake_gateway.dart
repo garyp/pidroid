@@ -173,7 +173,12 @@ class FakeGateway implements Gateway {
     String id, {
     required bool allow,
     required UiScope scope,
-  }) => _call('answerApproval($id, allow: $allow, scope: ${scope.name})', null);
+    bool site = false,
+  }) => _call(
+    'answerApproval($id, allow: $allow, scope: ${scope.name}'
+    '${site ? ', site: true' : ''})',
+    null,
+  );
 
   @override
   Future<void> dismissNotice(int id) => _call('dismissNotice($id)', null);

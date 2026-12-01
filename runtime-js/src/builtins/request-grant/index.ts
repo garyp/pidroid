@@ -62,12 +62,14 @@ export const RequestGrant = defineExtension({
       description:
         "Ask the user to grant a capability, such as a network origin, that a call was refused for " +
         "(CapabilityRequired or CapabilityDenied). The user sees an approval card with your reason. " +
-        "Once granted, retry the original call.",
+        "Once granted, retry the original call. For a web page, the user may allow just that page or the whole site.",
       parameters,
       replay: "safe",
-      execute: async args => ({
-        output: [{ type: "text", text: `Granted ${capabilityName(args.capability)}. Retry the original call.` }],
-      }),
+      execute: async args => {
+        const capability = capabilityName(args.capability);
+        // `details.capability`: the row's tool view (package.json) shows it.
+        return { output: [{ type: "text", text: `Granted ${capability}. Retry the original call.` }], details: { capability } };
+      },
     }),
   ],
 });

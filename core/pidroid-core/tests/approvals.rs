@@ -759,6 +759,14 @@ async fn request_grant_flow() {
         tool_results(&agent).await,
         vec![format!("Granted net:{origin}. Retry the original call.")]
     );
+    // The row's tool view shows the capability's name (`details.capability`).
+    assert_eq!(
+        common::tool_details(&agent).await.last(),
+        Some(&json!({
+            "capability": format!("net:{origin}"),
+            "_pidroid": {"ext": "request-grant", "ver": "1.0.0"},
+        }))
+    );
     assert_eq!(
         assistant_last(&agent.transcript().await.unwrap()),
         "Hello there."

@@ -899,38 +899,41 @@ object SelfTest {
 
     // --- suite notify (approval notifications, spec §7.3, §7.9) ---
 
-    private fun approvalJson(id: String, onceAllowed: Boolean = true): JSONObject = JSONObject()
+    private fun approvalJson(id: String, onceAllowed: Boolean = true, siteAllowed: Boolean = false): JSONObject = JSONObject()
         .put("id", id)
         .put("tool", "write")
         .put("title", "PiDroid asks: write")
         .put("text", "Write files at /files/notes.md")
         .put("onceAllowed", onceAllowed)
+        .put("siteAllowed", siteAllowed)
 
     /**
-     * Checks [action] answers approval [id] with [allow]: unlock required, and an immutable
-     * broadcast `PendingIntent` that is the one for the explicit [ApprovalReceiver] intent.
+     * Checks [action] answers approval [id] with [allow] (and [site]): unlock required, and an
+     * immutable broadcast `PendingIntent` that is the one for the explicit [ApprovalReceiver] intent.
      */
-    private fun checkAnswerAction(ctx: Ctx, action: Notification.Action, id: String, allow: Boolean) {
+    private fun checkAnswerAction(ctx: Ctx, action: Notification.Action, id: String, allow: Boolean, site: Boolean = false) {
         val title = action.title.toString()
         check(action.isAuthenticationRequired) { "$title does not require unlock" }
         val pi = action.actionIntent
         check(pi.isImmutable) { "$title: the PendingIntent is mutable" }
         check(pi.isBroadcast) { "$title: the PendingIntent is not a broadcast" }
-        val intent = ApprovalNotifier.answerIntent(ctx.context, id, allow)
+        val intent = ApprovalNotifier.answerIntent(ctx.context, id, allow, site)
         check(intent.component?.className == ApprovalReceiver::class.java.name) { "$title: intent for ${intent.component}" }
         val same = PendingIntent.getBroadcast(
             ctx.context,
-            ApprovalNotifier.requestCode(id, allow),
+            ApprovalNotifier.requestCode(id, allow, site),
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE,
         )
-        check(same != null && same == pi) { "$title: its PendingIntent does not target ApprovalReceiver for ($id, $allow)" }
+        check(same != null && same == pi) { "$title: its PendingIntent does not target ApprovalReceiver for ($id, $allow, $site)" }
     }
 
     /**
      * "Allow once" and "Deny", each needing unlock, each an immutable PendingIntent to
      * [ApprovalReceiver] with its own request code; a `request_grant` card (`onceAllowed`
-     * false) gets only "Deny". Tapping opens the Inbox (an immutable activity intent).
+     * false) gets only "Deny". A web page request (`siteAllowed`) also gets "Allow site once",
+     * unlock required too, answering with scope `site-once`. Tapping opens the Inbox (an
+     * immutable activity intent).
      */
     private fun approvalActionsRequireUnlock(ctx: Ctx) {
         val n = ApprovalNotifier.build(ctx.context, approvalJson("apr_test"))
@@ -958,6 +961,29 @@ object SelfTest {
         val only = grant.actions.orEmpty().toList()
         check(only.map { it.title.toString() } == listOf("Deny")) { "request_grant actions ${only.map { it.title }}" }
         checkAnswerAction(ctx, only[0], "apr_grant", allow = false)
+
+        // A web page request: "Allow site once" between the two, with its own request code.
+        val page = ApprovalNotifier.build(ctx.context, approvalJson("apr_page", siteAllowed = true))
+        val three = page.actions.orEmpty().toList()
+        check(three.map { it.title.toString() } == listOf("Allow once", "Allow site once", "Deny")) {
+            "page actions ${three.map { it.title }}"
+        }
+        checkAnswerAction(ctx, three[0], "apr_page", allow = true)
+        checkAnswerAction(ctx, three[1], "apr_page", allow = true, site = true)
+        checkAnswerAction(ctx, three[2], "apr_page", allow = false)
+        val codes = listOf(
+            ApprovalNotifier.requestCode("apr_page", true),
+            ApprovalNotifier.requestCode("apr_page", true, site = true),
+            ApprovalNotifier.requestCode("apr_page", false),
+        )
+        check(codes.toSet().size == 3) { "request codes $codes" }
+        check(ApprovalReceiver.scope(allow = true, site = true) == "site-once") { "site scope" }
+        check(ApprovalReceiver.scope(allow = true, site = false) == "once") { "page scope" }
+        check(ApprovalReceiver.scope(allow = false, site = false) == "once") { "deny scope" }
+        // A `request_grant` card for a page takes no once at all, so no site once either.
+        val grantPage = ApprovalNotifier.build(ctx.context, approvalJson("apr_grant_page", onceAllowed = false, siteAllowed = true))
+        val deny = grantPage.actions.orEmpty().map { it.title.toString() }
+        check(deny == listOf("Deny")) { "request_grant page actions $deny" }
     }
 
     /** Whether the awake cap's notification is showing. */
@@ -1032,6 +1058,9 @@ object SelfTest {
         check(!ApprovalReceiver.answer(ctx.context, id, allow = true, locked = true)) { "answered while locked" }
         Thread.sleep(500)
         check(pendingIds() == listOf(id)) { "after the locked answer: ${pendingIds()}" }
+        // Rust decides: `site-once` on a request that is not a web page is refused.
+        check(!ApprovalReceiver.answer(ctx.context, id, allow = true, locked = false, site = true)) { "a site answer for a file write" }
+        check(pendingIds() == listOf(id)) { "after the site answer: ${pendingIds()}" }
         ApprovalReceiver().onReceive(ctx.context, ApprovalNotifier.answerIntent(ctx.context, id, allow = true))
         waitFor(10_000, "no pending approval after Allow once") { pendingIds().isEmpty() }
         var text: String? = null

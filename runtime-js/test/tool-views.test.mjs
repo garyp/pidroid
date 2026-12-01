@@ -45,6 +45,12 @@ test("builtin_views_collected", () => {
   assert.deepEqual(Object.keys(views["fs-tools@1.0.0"]).sort(), ["edit", "read", "write"]);
   assert.deepEqual(views["fs-tools@1.0.0"].write, { displayName: "Write file", icon: "file", summary: "{args.path}" });
   assert.ok(views["web-fetch@1.0.0"].web_fetch.components);
+  assert.deepEqual(views["request-grant@1.0.0"].request_grant, {
+    displayName: "Permission request",
+    icon: "key",
+    summary: "{args.reason}",
+    components: [{ id: "root", component: "Text", text: { "@path": "/details/capability" } }],
+  });
   assert.equal(views["approvals@1.0.0"], undefined, "an extension without views has no key");
 });
 

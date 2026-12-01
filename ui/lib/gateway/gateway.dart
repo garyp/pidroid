@@ -72,10 +72,14 @@ abstract interface class Gateway {
   /// catalog, a component its schema refuses, a bad key; `limit`; `not_running`).
   Future<String> pinSurface(UiSurfaceInput input);
   Future<void> unpinSurface(String id);
+
+  /// Answers approval [id]. [site] (only with [allow], on a card whose `siteAllowed` is true)
+  /// allows the request's whole origin, every request to it, instead of just this page.
   Future<void> answerApproval(
     String id, {
     required bool allow,
     required UiScope scope,
+    bool site = false,
   });
   Future<void> dismissNotice(int id);
 

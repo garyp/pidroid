@@ -19,8 +19,9 @@ class ApprovalCard extends StatefulWidget {
 
   final UiApproval approval;
 
-  /// Answers the approval. A `UiError` with code `already_answered` counts as success.
-  final Future<void> Function(bool allow, UiScope scope) onAnswer;
+  /// Answers the approval; [site] is "Allow this site" (only offered when
+  /// `approval.siteAllowed`). A `UiError` with code `already_answered` counts as success.
+  final Future<void> Function(bool allow, UiScope scope, bool site) onAnswer;
 
   @override
   State<ApprovalCard> createState() => _ApprovalCardState();
@@ -32,6 +33,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
   /// An answer is in flight or has been given; both buttons stay disabled.
   bool _busy = false;
   String? _error;
+
+  /// The request's origin (Rust's `origin` field), or its capability when there is none.
+  static String _origin(UiApproval a) =>
+      a.fields.where((f) => f.name == 'origin').firstOrNull?.value ??
+      a.capability;
 
   static UiScope _defaultScope(UiApproval a) =>
       a.onceAllowed ? UiScope.once : UiScope.oneHour;
@@ -54,14 +60,14 @@ class _ApprovalCardState extends State<ApprovalCard> {
     }
   }
 
-  Future<void> _answer(bool allow) async {
+  Future<void> _answer(bool allow, {bool site = false}) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      await widget.onAnswer(allow, _scope);
+      await widget.onAnswer(allow, _scope, site);
       // Answered: the card leaves when the approval leaves the pending list.
     } on UiError catch (e) {
       if (e.code == 'already_answered' || !mounted) return;
@@ -167,19 +173,40 @@ class _ApprovalCardState extends State<ApprovalCard> {
             const SizedBox(height: 8),
             Text(error, style: body?.copyWith(color: scheme.error)),
           ],
+          if (a.siteAllowed) ...[
+            const SizedBox(height: 12),
+            // A site grant is `net:<origin>` for any target: every page and every method.
+            Text(
+              '"Allow this site" covers any request to ${_origin(a)}, '
+              'not just this page.',
+              style: label,
+            ),
+          ],
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          // Wraps on a narrow screen: three buttons do not fit 320 dp in a row.
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               OutlinedButton(
                 onPressed: _busy ? null : () => _answer(false),
                 child: const Text('Deny'),
               ),
-              const SizedBox(width: 8),
-              FilledButton(
-                onPressed: _busy ? null : () => _answer(true),
-                child: const Text('Allow'),
-              ),
+              if (a.siteAllowed) ...[
+                FilledButton(
+                  onPressed: _busy ? null : () => _answer(true),
+                  child: const Text('Allow this page'),
+                ),
+                FilledButton.tonal(
+                  onPressed: _busy ? null : () => _answer(true, site: true),
+                  child: const Text('Allow this site'),
+                ),
+              ] else
+                FilledButton(
+                  onPressed: _busy ? null : () => _answer(true),
+                  child: const Text('Allow'),
+                ),
             ],
           ),
         ],

@@ -550,12 +550,13 @@ class _LinkApprovalState extends State<_LinkApproval> {
     Navigator.of(context).pop();
   }
 
-  Future<void> _answer(bool allow, UiScope scope) async {
+  Future<void> _answer(bool allow, UiScope scope, bool site) async {
     try {
       await widget.gateway.answerApproval(
         widget.id,
         allow: allow,
         scope: scope,
+        site: site,
       );
     } on UiError catch (e) {
       // The answer is recorded; opening failed (no app for the link).

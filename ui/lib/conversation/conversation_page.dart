@@ -164,8 +164,8 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  Future<void> _answer(String id, bool allow, UiScope scope) =>
-      _gateway.answerApproval(id, allow: allow, scope: scope);
+  Future<void> _answer(String id, bool allow, UiScope scope, bool site) =>
+      _gateway.answerApproval(id, allow: allow, scope: scope, site: site);
 
   Widget _row(ChatRow row, UiConversation conv, Map<String, String> latest) {
     if (row.streaming case final text?) {
@@ -218,7 +218,8 @@ class _ConversationPageState extends State<ConversationPage> {
             child: ApprovalCard(
               key: ValueKey(approval.id),
               approval: approval,
-              onAnswer: (allow, scope) => _answer(approval.id, allow, scope),
+              onAnswer: (allow, scope, site) =>
+                  _answer(approval.id, allow, scope, site),
             ),
           ),
       ],

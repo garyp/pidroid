@@ -115,7 +115,7 @@ pub struct UiToolView {
     pub ver: String,
     pub tool: String,
     pub display_name: String,
-    /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`.
+    /// One of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`.
     pub icon: String,
     pub summary: String,
     /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.

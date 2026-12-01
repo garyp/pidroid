@@ -98,5 +98,5 @@ test("tool_view", () => {
   assert.equal(tool.name, "web_fetch");
   assert.equal(tool.replay, "safe");
   assert.deepEqual(tool.outputLimits, { maxBytes: 64 * 1024 });
-  assert.match(tool.description, /"Allow once" covers only that exact URL/);
+  assert.match(tool.description, /they may allow that page or the whole site/);
 });

@@ -125,6 +125,24 @@ void main() {
     );
   });
 
+  testWidgets('site_answer_from_inbox', (tester) async {
+    final gateway = FakeGateway();
+    await pumpInbox(
+      tester,
+      gateway,
+      UiInbox(
+        approvals: [netApproval()],
+        notices: const [],
+        extensions: const [],
+      ),
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow this site'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'answerApproval(apr_net, allow: true, scope: once, site: true)',
+    ]);
+  });
+
   testWidgets('notice_grant_buttons', (tester) async {
     final gateway = FakeGateway();
     await pumpInbox(
