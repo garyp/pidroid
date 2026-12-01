@@ -1903,6 +1903,7 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
                     }
                 }
             }
+            // Code that ran before the error (timers it set) stays until the runtime restarts.
             Ok(Err(RuntimeError::Js(e))) => turn_off(settings, &v, &failed_to_load(&e)),
             // Not blamed on the version loading: whoever was on the stack is (`note_trip`).
             Ok(Err(e)) => {
