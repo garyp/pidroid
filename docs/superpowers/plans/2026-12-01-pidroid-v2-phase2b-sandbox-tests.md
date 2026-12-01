@@ -111,7 +111,7 @@ The test entry is evaluated once. `describe`/`it` calls register cases, which th
 | Kind | Title | Body |
 |---|---|---|
 | `ExtensionFailed` (new reason) | `An extension was turned off` | `<name> <version>: its tests failed after PiDroid was updated: <test name>: <error>` (whole reason ≤ 300 chars, card-unsafe characters replaced, as `failed_to_load`) |
-| `TasksBlocked` (new) | `Tasks are waiting for an extension` | `<n> task(s) cannot run because the extension that runs them is turned off. Stop them so their conversations can continue, or turn the extension on again in Settings → Extensions.` Action: **Stop them** |
+| `TasksBlocked` (new) | `Tasks are waiting for an extension` | `<n> task(s) cannot run because the extension that runs them is off or no longer defines them. Stop them so their conversations can continue, or check the extension in Settings → Extensions.` Action: **Stop them**. Comes back after a dismissal only when more tasks are blocked than when it was dismissed (final fix wave M3) |
 
 ### Card and tool copy (exact)
 

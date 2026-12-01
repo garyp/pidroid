@@ -2074,8 +2074,9 @@ fn all_active_loaded(settings: &Settings) -> bool {
 
 /// Keeps the one `TasksBlocked` notice (plan 2a P21) in step with the runtime: counts the
 /// tasks that cannot run because no definition takes their kind (runtime `blockedTasks`,
-/// upstream `Harness.inspect`'s `missing_task`); with none dismisses any; with some, no open
-/// notice and every extension that is on loaded ([`all_active_loaded`]) adds one `{count}`.
+/// upstream `Harness.inspect`'s `missing_task`); with none dismisses any; with some and every
+/// extension that is on loaded ([`all_active_loaded`]) updates or adds the one `{count}`, which
+/// comes back after a dismissal only for more tasks ([`PolicyStore::sync_blocked_notice`]).
 /// Called at the end of each boot, at the end of the re-test pass, and after
 /// [`Agent::activate`] and [`Agent::deactivate`]. A boot owns `parts` (at start) or holds them for writing (a
 /// restart); every other caller holds them for reading and holds [`Settings::activation`], so
@@ -2099,29 +2100,11 @@ async fn refresh_blocked_notice(settings: &Settings, parts: &Parts) {
             return;
         }
     };
-    let open: Vec<i64> = match settings.policy.notices() {
-        Ok(list) => list
-            .into_iter()
-            .filter(|x| x.kind == NoticeKind::TasksBlocked)
-            .map(|x| x.id)
-            .collect(),
-        Err(e) => {
-            log::error!(target: "pidroid::agent", "reading notices: {e}");
-            return;
-        }
-    };
-    let res = if n == 0 {
-        open.into_iter()
-            .try_for_each(|id| settings.policy.dismiss_notice(id))
-    } else if open.is_empty() && all_active_loaded(settings) {
-        settings
-            .policy
-            .add_notice(NoticeKind::TasksBlocked, json!({ "count": n }))
-            .map(|_| ())
-    } else {
-        Ok(())
-    };
-    if let Err(e) = res {
+    // While an extension that is on is not loaded, its tasks are counted too: leave the notice.
+    if n > 0 && !all_active_loaded(settings) {
+        return;
+    }
+    if let Err(e) = settings.policy.sync_blocked_notice(n.into()) {
         log::error!(target: "pidroid::agent", "blocked-tasks notice: {e}");
     }
 }

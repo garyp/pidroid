@@ -176,9 +176,10 @@ async fn nap_then_turn_off(dir: &Path, server: &ScriptedServer) -> (Arc<App>, St
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert_eq!(shown[0].title, TITLE);
     assert!(
-        shown[0]
-            .body
-            .starts_with("1 task cannot run because the extension that runs them is turned off."),
+        shown[0].body.starts_with(
+            "1 task cannot run because the extension that runs them is off or no longer \
+                 defines them."
+        ),
         "{}",
         shown[0].body
     );
@@ -255,6 +256,25 @@ async fn turning_on_again_clears_the_notice() {
     within("re-tests", agent.debug_retests_done()).await;
     // Its definition is back: the nap sleeps on, no longer blocked.
     assert_eq!(call(&agent, "blockedTasks").await, json!(0));
+    assert_eq!(task_status(&agent, &task).await, "sleeping");
+    assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fix wave M3: a dismissed notice does not come back for the same blocked tasks when they are
+/// counted again (here at the next start); `PolicyStore::sync_blocked_notice` brings it back
+/// only for more.
+#[tokio::test]
+async fn dismissed_notice_stays_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(60_000, 0).await;
+    let (app, task, id) = nap_then_turn_off(dir.path(), &server).await;
+    within("dismiss", app.dismiss_notice(id)).await.unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let agent = start(test_config(dir.path(), &server.origin())).await;
+    within("re-tests", agent.debug_retests_done()).await;
+    assert_eq!(call(&agent, "blockedTasks").await, json!(1));
     assert_eq!(task_status(&agent, &task).await, "sleeping");
     assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
     within("close", agent.close()).await.unwrap();

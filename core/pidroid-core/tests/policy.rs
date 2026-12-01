@@ -257,3 +257,43 @@ fn notices_keep_other_kinds() {
         .iter()
         .all(|n| n.kind == NoticeKind::CapabilityRequired));
 }
+
+/// Fix wave M3: the one `TasksBlocked` notice follows the blocked count. An open one takes the
+/// new count; one the user dismissed comes back only when more tasks are blocked than it
+/// stood for (a drop lowers that), and none blocked dismisses it and starts again from zero.
+#[test]
+fn blocked_notice_comes_back_only_for_more_tasks() {
+    let (_dir, s) = store();
+    let open = |s: &PolicyStore| -> Vec<(i64, serde_json::Value)> {
+        s.notices()
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::TasksBlocked)
+            .map(|n| (n.id, n.detail))
+            .collect()
+    };
+    assert_eq!(s.sync_blocked_notice(0).unwrap(), None);
+    assert!(open(&s).is_empty());
+    let id = s.sync_blocked_notice(2).unwrap().expect("added");
+    assert_eq!(open(&s), [(id, json!({"count": 2}))]);
+    // Open: the count follows, no second notice.
+    assert_eq!(s.sync_blocked_notice(3).unwrap(), None);
+    assert_eq!(open(&s), [(id, json!({"count": 3}))]);
+    // Dismissed at 3: not back for 3 or fewer.
+    s.dismiss_notice(id).unwrap();
+    assert_eq!(s.sync_blocked_notice(3).unwrap(), None);
+    assert!(open(&s).is_empty());
+    // A drop to 1, then 2: more than the 1 still blocked, so it comes back.
+    assert_eq!(s.sync_blocked_notice(1).unwrap(), None);
+    assert!(open(&s).is_empty());
+    let id = s
+        .sync_blocked_notice(2)
+        .unwrap()
+        .expect("back for more tasks");
+    assert_eq!(open(&s), [(id, json!({"count": 2}))]);
+    // None blocked: dismissed, and any later block is new.
+    assert_eq!(s.sync_blocked_notice(0).unwrap(), None);
+    assert!(open(&s).is_empty());
+    let id = s.sync_blocked_notice(1).unwrap().expect("a new block");
+    assert_eq!(open(&s), [(id, json!({"count": 1}))]);
+}

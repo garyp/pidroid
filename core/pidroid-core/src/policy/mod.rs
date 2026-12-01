@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -259,6 +259,71 @@ impl PolicyStore {
             self.notices_changed();
         }
         Ok(id)
+    }
+
+    /// Keeps the one `TasksBlocked` notice (`{count}`) in step with `count` blocked tasks (fix
+    /// wave M3): the newest one holds the count it stands for. An open one takes `count`; with
+    /// none, or a dismissed one standing for fewer than `count`, a new one is added; a
+    /// dismissed one standing for more drops to `count`, so it comes back only when more tasks
+    /// are blocked than when the user dismissed it. With `count` 0, every open one is dismissed
+    /// and the newest stands for 0. Returns the new notice's id, if one was added.
+    pub fn sync_blocked_notice(&self, count: u64) -> Result<Option<i64>, PolicyError> {
+        let kind = NoticeKind::TasksBlocked.as_str();
+        let detail = serde_json::json!({ "count": count }).to_string();
+        let (changed, added) = self.with_tx(|tx| {
+            let newest = tx
+                .query_row(
+                    "SELECT id, dismissed, detail_json FROM notices WHERE kind = ?1 \
+                     ORDER BY id DESC LIMIT 1",
+                    [kind],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let newest = match newest {
+                Some((id, dismissed, d)) => {
+                    Some((id, dismissed, parse_json(&d)?["count"].as_u64().unwrap_or(0)))
+                }
+                None => None,
+            };
+            match newest {
+                Some((id, dismissed, shown)) if !dismissed || count <= shown => {
+                    let closed = if count == 0 {
+                        tx.execute(
+                            "UPDATE notices SET dismissed = 1 WHERE kind = ?1 AND dismissed = 0",
+                            [kind],
+                        )?
+                    } else {
+                        0
+                    };
+                    if count != shown {
+                        tx.execute(
+                            "UPDATE notices SET detail_json = ?2 WHERE id = ?1",
+                            params![id, detail],
+                        )?;
+                    }
+                    Ok((closed > 0 || (!dismissed && count != shown), None))
+                }
+                None if count == 0 => Ok((false, None)),
+                _ => {
+                    tx.execute(
+                        "INSERT INTO notices(at_ms, kind, dedupe_key, detail_json) \
+                         VALUES (?1, ?2, NULL, ?3)",
+                        params![now_ms(), kind, detail],
+                    )?;
+                    Ok((true, Some(tx.last_insert_rowid())))
+                }
+            }
+        })?;
+        if changed {
+            self.notices_changed();
+        }
+        Ok(added)
     }
 
     /// Adds the `RunFailed` notice `detail` for task `task` of conversation `conversation`, unless

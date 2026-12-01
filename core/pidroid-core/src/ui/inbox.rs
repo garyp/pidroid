@@ -120,9 +120,9 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             (
                 "Tasks are waiting for an extension".into(),
                 format!(
-                    "{n} {tasks} cannot run because the extension that runs them is turned off. \
-                     Stop them so their conversations can continue, or turn the extension on \
-                     again in Settings → Extensions."
+                    "{n} {tasks} cannot run because the extension that runs them is off or no \
+                     longer defines them. Stop them so their conversations can continue, or check \
+                     the extension in Settings → Extensions."
                 ),
             )
         }
@@ -477,9 +477,9 @@ mod tests {
         assert_eq!(blocked.0, "Tasks are waiting for an extension");
         assert_eq!(
             blocked.1,
-            "2 tasks cannot run because the extension that runs them is turned off. Stop them \
-             so their conversations can continue, or turn the extension on again in Settings → \
-             Extensions."
+            "2 tasks cannot run because the extension that runs them is off or no longer defines \
+             them. Stop them so their conversations can continue, or check the extension in \
+             Settings → Extensions."
         );
         let paused = notice_text(&notice(NoticeKind::AwakePaused, json!({})));
         assert_eq!(paused.0, "Background work paused");

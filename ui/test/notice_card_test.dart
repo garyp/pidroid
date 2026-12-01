@@ -15,9 +15,9 @@ const _blocked = UiNotice(
   kind: 'TasksBlocked',
   title: 'Tasks are waiting for an extension',
   body:
-      '1 task cannot run because the extension that runs them is turned off. '
-      'Stop them so their conversations can continue, or turn the extension '
-      'on again in Settings → Extensions.',
+      '1 task cannot run because the extension that runs them is off or no '
+      'longer defines them. Stop them so their conversations can continue, or '
+      'check the extension in Settings → Extensions.',
 );
 
 void main() {
