@@ -65,6 +65,7 @@ unicode-general-category = { workspace = true }
 rustix = { workspace = true }
 ipnet = { workspace = true }
 walkdir = { workspace = true }
+similar = { workspace = true }
 form_urlencoded = { workspace = true }
 # The type of a shared file, from its name (pidroid:device `share`).
 mime_guess = { workspace = true }
@@ -251,4 +252,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "ext_loader"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_propose"
 required-features = ["test-hooks"]

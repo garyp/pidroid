@@ -2,6 +2,7 @@ broker_check
 broker_task_ended
 device_call
 diag_report
+ext_propose
 fetch_abort
 fetch_open
 fetch_read

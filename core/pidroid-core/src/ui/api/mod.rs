@@ -25,9 +25,9 @@ use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
-    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiMedia,
-    UiMediaKind, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSurface, UiSurfaceInput,
-    UiToolView,
+    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant, UiInbox, UiLive,
+    UiMedia, UiMediaKind, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSurface,
+    UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -342,6 +342,12 @@ pub fn watch_inbox(sink: StreamSink<UiInbox>) -> Result<(), UiError> {
     spawn_pump(rx, move |i| sink.add((*i).clone()).is_ok())
 }
 
+/// The installed extensions, then each change.
+pub fn watch_extensions(sink: StreamSink<Vec<UiExtension>>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_extensions();
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
 /// Home's pinned surfaces, then each change.
 pub fn watch_home(sink: StreamSink<Vec<UiSurface>>) -> Result<(), UiError> {
     let rx = attached()?.app.watch_home();
@@ -470,6 +476,25 @@ pub async fn retry_conversation(conversation_id: String) -> Result<(), UiError> 
 /// below) for `scope` and dismisses it.
 pub async fn grant_from_notice(id: i64, scope: UiScope) -> Result<(), UiError> {
     run(|app| async move { app.grant_from_notice(id, scope.into()).await.map(|_| ()) }).await
+}
+
+/// Answers an extension proposal from its install card: `install` installs exactly the
+/// snapshot on the card and turns it on; otherwise it is rejected. Throws `failed` with the
+/// reason when the new version does not load (it stays installed but off; the previous version
+/// stays on), `invalid` for an unknown or answered proposal.
+pub async fn answer_extension_proposal(id: String, install: bool) -> Result<(), UiError> {
+    run(move |app| async move { app.answer_extension_proposal(id, install).await }).await
+}
+
+/// Makes `version` the active version of extension `name` (a rollback or an enable), or with
+/// `None` turns it off. Throws `failed` with the reason when the version does not load.
+pub async fn set_extension_active(name: String, version: Option<String>) -> Result<(), UiError> {
+    run(move |app| async move { app.set_extension_active(name, version).await }).await
+}
+
+/// The installed extensions, each with its versions.
+pub async fn extensions() -> Result<Vec<UiExtension>, UiError> {
+    run(|app| async move { app.extensions().await }).await
 }
 
 /// The grants in force.

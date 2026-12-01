@@ -18,7 +18,9 @@ use crate::media::{MediaError, MediaKind};
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
+use crate::ext::{ExtError, ExtensionVersion, ProposalCard};
 use crate::ui::api::types::{
+    UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
     UiRendererMessage, UiSurface, UiSurfaceInput, UiToolView,
@@ -749,6 +751,90 @@ fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// An extension store error for the UI: a refusal or an unknown id is `Invalid`.
+fn ext_error(e: ExtError) -> AppError {
+    match e {
+        ExtError::Invalid(why) => AppError::Invalid(why),
+        e @ ExtError::NotFound(_) => AppError::Invalid(e.to_string()),
+        e => AppError::Agent(AgentError::Extension(e)),
+    }
+}
+
+/// [`crate::agent::Agent::activate`]'s error for the UI: a version that failed to load is
+/// `Failed` with the reason (Rust's text, card-safe).
+fn activation_error(e: AgentError) -> AppError {
+    match e {
+        AgentError::Extension(ExtError::Invalid(why)) => AppError::Failed(why),
+        AgentError::Extension(e) => ext_error(e),
+        e => AppError::Agent(e),
+    }
+}
+
+/// The card of proposal `id` from its stored JSON (Rust wrote it, [`crate::ext::propose`]);
+/// `None`, logged, if it does not parse.
+fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
+    let card: ProposalCard = match serde_json::from_str(card_json) {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!(target: LOG, "proposal {id}: card unreadable: {e}");
+            return None;
+        }
+    };
+    Some(UiExtensionProposal {
+        id: id.to_owned(),
+        name: card.name,
+        version: card.version,
+        previous: card.previous,
+        description: card.description,
+        digest12: card.digest12,
+        capabilities: card
+            .capabilities
+            .into_iter()
+            .map(|c| UiCapabilityChange {
+                tool: c.tool,
+                request: c.request,
+                change: c.change.as_str().into(),
+            })
+            .collect(),
+        files: card
+            .files
+            .into_iter()
+            .map(|(path, bytes)| UiExtensionFile {
+                path,
+                bytes: to_i64(bytes),
+            })
+            .collect(),
+        diff: card.diff,
+        diff_truncated: to_i64(card.diff_truncated),
+        tests: card.tests,
+    })
+}
+
+/// `versions` (by name, then install order) grouped by name.
+fn extension_views(versions: &[ExtensionVersion]) -> Vec<UiExtension> {
+    let mut out: Vec<UiExtension> = Vec::new();
+    for v in versions {
+        if out.last().is_none_or(|e| e.name != v.name) {
+            out.push(UiExtension {
+                name: v.name.clone(),
+                active: None,
+                versions: Vec::new(),
+            });
+        }
+        let e = out.last_mut().expect("pushed above");
+        if v.active {
+            e.active = Some(v.version.clone());
+        }
+        e.versions.push(UiExtensionVersion {
+            version: v.version.clone(),
+            digest12: v.digest.chars().take(12).collect(),
+            installed_ms: to_i64(v.installed_ms),
+            load_error: v.load_error.clone(),
+        });
+    }
+    out
+}
+
 impl App {
     /// The Inbox: pending approvals and notices while the agent runs; empty otherwise.
     pub fn watch_inbox(&self) -> watch::Receiver<Arc<UiInbox>> {
@@ -1034,6 +1120,70 @@ impl App {
             .map_err(|e| AppError::Io(format!("saving the instructions: {e}")))
     }
 
+    /// Answers extension proposal `id` (trusted UI only; no host function reaches this): `install`
+    /// installs its staged snapshot (exactly the files on its card, never the newer draft) and
+    /// hot-activates it ([`crate::agent::Agent::activate`]); otherwise it is rejected and its
+    /// staged files removed. Both are audited. When the new version fails to load it stays
+    /// installed but off, with its error in Settings and an `ExtensionFailed` notice, the
+    /// previous version stays active, and this is [`AppError::Failed`] with the reason. An
+    /// unknown or answered proposal is [`AppError::Invalid`].
+    pub async fn answer_extension_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        let store = agent.extensions().clone();
+        let answered = tokio::task::spawn_blocking(move || {
+            if install {
+                store.install(&id).map(Some)
+            } else {
+                store.reject(&id).map(|()| None)
+            }
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("answering the proposal: {e}")))?
+        .map_err(ext_error)?;
+        match answered {
+            Some(v) => agent
+                .activate(&v.name, &v.version)
+                .await
+                .map_err(activation_error),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes `version` the active version of installed extension `name`, hot (a rollback or an
+    /// enable), or with `None` turns `name` off: its tools are gone from the next model request.
+    /// Trusted UI only, and audited. A version that fails to load is [`AppError::Failed`] and
+    /// the active version stays.
+    pub async fn set_extension_active(
+        &self,
+        name: String,
+        version: Option<String>,
+    ) -> Result<(), AppError> {
+        let slot = self.agent.read().await;
+        let agent = self.running(&slot)?;
+        match version {
+            Some(v) => agent.activate(&name, &v).await,
+            None => agent.deactivate(&name).await,
+        }
+        .map_err(activation_error)
+    }
+
+    /// The installed extensions, by name, each with its versions in install order.
+    pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
+        let slot = self.agent.read().await;
+        let store = self.running(&slot)?.extensions().clone();
+        let versions = tokio::task::spawn_blocking(move || store.versions())
+            .await
+            .map_err(|e| AppError::Failed(format!("reading the extensions: {e}")))?
+            .map_err(ext_error)?;
+        Ok(extension_views(&versions))
+    }
+
+    /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
+    pub fn watch_extensions(&self) -> watch::Receiver<Arc<Vec<UiExtension>>> {
+        self.installed.subscribe()
+    }
+
     /// Spawns the task that recomputes the Inbox on every change of the running agent's
     /// approvals or notices, and reloads Home on every change of its pinned surfaces
     /// ([`crate::surfaces::SurfaceStore::changes`]: pins, unpins and `pidroid:surface` data
@@ -1043,6 +1193,7 @@ impl App {
         mut approvals: watch::Receiver<u64>,
         mut notices: watch::Receiver<u64>,
         mut surfaces: watch::Receiver<u64>,
+        mut extensions: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -1053,6 +1204,7 @@ impl App {
                 if inbox {
                     approvals.borrow_and_update();
                     notices.borrow_and_update();
+                    extensions.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -1066,6 +1218,8 @@ impl App {
                     r = approvals.changed() => if r.is_err() { return } else { inbox = true },
                     r = notices.changed() => if r.is_err() { return } else { inbox = true },
                     r = surfaces.changed() => if r.is_err() { return } else { home = true },
+                    // A proposal staged or answered, or a version's state changed.
+                    r = extensions.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -1092,9 +1246,31 @@ impl App {
                 return;
             }
         };
+        let store = agent.extensions();
+        let proposals = match store.proposals() {
+            Ok(p) => p.iter().filter_map(|(id, card)| proposal_view(id, card)).collect(),
+            Err(e) => {
+                log::error!(target: LOG, "reading the extension proposals: {e}");
+                Vec::new()
+            }
+        };
+        match store.versions() {
+            Ok(versions) => {
+                self.installed.send_if_modified(|cur| {
+                    let new = extension_views(&versions);
+                    let changed = **cur != new;
+                    if changed {
+                        *cur = Arc::new(new);
+                    }
+                    changed
+                });
+            }
+            Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
+        }
         let inbox = UiInbox {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(notice_view).collect(),
+            extensions: proposals,
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
@@ -1109,7 +1285,8 @@ impl App {
     pub(crate) fn clear_inbox(&self) {
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.send_if_modified(|cur| {
-            let empty = cur.approvals.is_empty() && cur.notices.is_empty();
+            let empty =
+                cur.approvals.is_empty() && cur.notices.is_empty() && cur.extensions.is_empty();
             if !empty {
                 *cur = Arc::new(UiInbox::default());
             }

@@ -29,6 +29,10 @@ Stream<UiLive> watchLive() => RustLib.instance.api.crateUiApiWatchLive();
 /// The Inbox, then each change.
 Stream<UiInbox> watchInbox() => RustLib.instance.api.crateUiApiWatchInbox();
 
+/// The installed extensions, then each change.
+Stream<List<UiExtension>> watchExtensions() =>
+    RustLib.instance.api.crateUiApiWatchExtensions();
+
 /// Home's pinned surfaces, then each change.
 Stream<List<UiSurface>> watchHome() =>
     RustLib.instance.api.crateUiApiWatchHome();
@@ -142,6 +146,30 @@ Future<void> grantFromNotice({
   required PlatformInt64 id,
   required UiScope scope,
 }) => RustLib.instance.api.crateUiApiGrantFromNotice(id: id, scope: scope);
+
+/// Answers an extension proposal from its install card: `install` installs exactly the
+/// snapshot on the card and turns it on; otherwise it is rejected. Throws `failed` with the
+/// reason when the new version does not load (it stays installed but off; the previous version
+/// stays on), `invalid` for an unknown or answered proposal.
+Future<void> answerExtensionProposal({
+  required String id,
+  required bool install,
+}) => RustLib.instance.api.crateUiApiAnswerExtensionProposal(
+  id: id,
+  install: install,
+);
+
+/// Makes `version` the active version of extension `name` (a rollback or an enable), or with
+/// `None` turns it off. Throws `failed` with the reason when the version does not load.
+Future<void> setExtensionActive({required String name, String? version}) =>
+    RustLib.instance.api.crateUiApiSetExtensionActive(
+      name: name,
+      version: version,
+    );
+
+/// The installed extensions, each with its versions.
+Future<List<UiExtension>> extensions() =>
+    RustLib.instance.api.crateUiApiExtensions();
 
 /// The grants in force.
 Future<List<UiGrant>> grants() => RustLib.instance.api.crateUiApiGrants();

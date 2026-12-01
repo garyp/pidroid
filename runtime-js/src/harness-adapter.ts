@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
 // configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device`,
-// `conversation-meta` and `attachments` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `conversation-meta`, `attachments` and `extension-install` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -75,6 +75,8 @@ import fsSearchPkg from "./builtins/fs-search/package.json";
 import webFetchPkg from "./builtins/web-fetch/package.json";
 import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
+import { ExtensionInstall } from "./builtins/extension-install/index.ts";
+import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { bindHarness } from "./approvals.ts";
 import { bindRegistry } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
@@ -230,6 +232,7 @@ export async function boot(cfg: BootConfig): Promise<string> {
   installBuiltin(registry, "device", devicePkg.version, Device);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg.version, Attachments);
+  installBuiltin(registry, "extension-install", extensionInstallPkg.version, ExtensionInstall);
   if (cfg.debugTools === true) registry.install(DebugTools);
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).

@@ -100,6 +100,7 @@ void main() {
           ]),
         ],
         notices: const [],
+        extensions: const [],
       ),
     );
     await tester.pumpAndSettle();
@@ -123,7 +124,9 @@ void main() {
       'answerApproval(apr_1, allow: true, scope: once)',
     );
     // Answered: it leaves the pending list, and the dialog closes.
-    gateway.inboxController.add(const UiInbox(approvals: [], notices: []));
+    gateway.inboxController.add(
+      const UiInbox(approvals: [], notices: [], extensions: []),
+    );
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
   });
@@ -139,7 +142,11 @@ void main() {
       ('url', 'https://rust.example/stored'),
     ];
     gateway.inboxController.add(
-      UiInbox(approvals: [_approval('apr_2', fields)], notices: const []),
+      UiInbox(
+        approvals: [_approval('apr_2', fields)],
+        notices: const [],
+        extensions: const [],
+      ),
     );
     await tester.pumpAndSettle();
     final card = tester.widget<ApprovalCard>(find.byType(ApprovalCard));

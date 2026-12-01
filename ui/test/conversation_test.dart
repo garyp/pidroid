@@ -27,7 +27,9 @@ Future<void> pumpChat(
   );
   gateway.conversationController.add(conv);
   gateway.liveController.add(state ?? live());
-  gateway.inboxController.add(UiInbox(approvals: approvals, notices: []));
+  gateway.inboxController.add(
+    UiInbox(approvals: approvals, notices: [], extensions: const []),
+  );
   await tester.pumpAndSettle();
   // The page loads the tool views once; the tests look at the calls after it.
   gateway.calls.remove('toolViews');

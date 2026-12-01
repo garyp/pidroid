@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending
 /// approvals (never from what the runtime reports); every text is Rust's.
@@ -148,6 +148,36 @@ class UiBudget {
           usageJson == other.usageJson;
 }
 
+/// One capability declaration on an install card.
+class UiCapabilityChange {
+  final String tool;
+
+  /// The approval card's description of the request, placeholders as written
+  /// (`Write files at {args.path}`).
+  final String request;
+
+  /// `added`, `removed` or `same`.
+  final String change;
+
+  const UiCapabilityChange({
+    required this.tool,
+    required this.request,
+    required this.change,
+  });
+
+  @override
+  int get hashCode => tool.hashCode ^ request.hashCode ^ change.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCapabilityChange &&
+          runtimeType == other.runtimeType &&
+          tool == other.tool &&
+          request == other.request &&
+          change == other.change;
+}
+
 /// The conversation as the UI shows it: the newest held entries (at most
 /// `MAX_SNAPSHOT_ITEMS` items and `MAX_SNAPSHOT_BYTES`, more after "Load earlier") assembled
 /// into items.
@@ -240,6 +270,163 @@ class UiConversationMeta {
           pinned == other.pinned;
 }
 
+/// An installed extension, for Settings → Extensions.
+class UiExtension {
+  final String name;
+
+  /// Its active version; `None` when it is off.
+  final String? active;
+
+  /// Every installed version, in install order.
+  final List<UiExtensionVersion> versions;
+
+  const UiExtension({required this.name, this.active, required this.versions});
+
+  @override
+  int get hashCode => name.hashCode ^ active.hashCode ^ versions.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiExtension &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          active == other.active &&
+          versions == other.versions;
+}
+
+/// One file of a proposed extension.
+class UiExtensionFile {
+  final String path;
+  final PlatformInt64 bytes;
+
+  const UiExtensionFile({required this.path, required this.bytes});
+
+  @override
+  int get hashCode => path.hashCode ^ bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiExtensionFile &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          bytes == other.bytes;
+}
+
+/// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every
+/// string the extension supplied (description, file paths, the diff, capability values) has
+/// card-unsafe characters replaced; show it as untrusted plain text.
+class UiExtensionProposal {
+  /// The proposal's id, for `answer_extension_proposal`.
+  final String id;
+  final String name;
+  final String version;
+
+  /// The active version this one would replace, if any.
+  final String? previous;
+
+  /// From `package.json`, at most 300 characters.
+  final String? description;
+
+  /// The first 12 hex digits of the snapshot's digest.
+  final String digest12;
+
+  /// Per tool: each capability declaration and how it changed from `previous`.
+  final List<UiCapabilityChange> capabilities;
+
+  /// The snapshot's files, in path order.
+  final List<UiExtensionFile> files;
+
+  /// A unified diff against `previous`'s files (or of the new files, whole), capped.
+  final String diff;
+
+  /// How many diff lines were left out.
+  final PlatformInt64 diffTruncated;
+
+  /// Its tests' outcome: `not run` for now.
+  final String tests;
+
+  const UiExtensionProposal({
+    required this.id,
+    required this.name,
+    required this.version,
+    this.previous,
+    this.description,
+    required this.digest12,
+    required this.capabilities,
+    required this.files,
+    required this.diff,
+    required this.diffTruncated,
+    required this.tests,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      version.hashCode ^
+      previous.hashCode ^
+      description.hashCode ^
+      digest12.hashCode ^
+      capabilities.hashCode ^
+      files.hashCode ^
+      diff.hashCode ^
+      diffTruncated.hashCode ^
+      tests.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiExtensionProposal &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          version == other.version &&
+          previous == other.previous &&
+          description == other.description &&
+          digest12 == other.digest12 &&
+          capabilities == other.capabilities &&
+          files == other.files &&
+          diff == other.diff &&
+          diffTruncated == other.diffTruncated &&
+          tests == other.tests;
+}
+
+/// One installed version of an extension.
+class UiExtensionVersion {
+  final String version;
+  final String digest12;
+  final PlatformInt64 installedMs;
+
+  /// Why its last load failed (Rust's text, cut and card-safe), if it did.
+  final String? loadError;
+
+  const UiExtensionVersion({
+    required this.version,
+    required this.digest12,
+    required this.installedMs,
+    this.loadError,
+  });
+
+  @override
+  int get hashCode =>
+      version.hashCode ^
+      digest12.hashCode ^
+      installedMs.hashCode ^
+      loadError.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiExtensionVersion &&
+          runtimeType == other.runtimeType &&
+          version == other.version &&
+          digest12 == other.digest12 &&
+          installedMs == other.installedMs &&
+          loadError == other.loadError;
+}
+
 /// One named field of an approval card, in card order.
 class UiField {
   final String name;
@@ -305,19 +492,25 @@ class UiGrant {
           expiresMs == other.expiresMs;
 }
 
-/// The Inbox: pending approvals (oldest first) and notices (every kind but
-/// `CapabilityRequired` first, then newest first).
+/// The Inbox: pending approvals (oldest first), notices (every kind but
+/// `CapabilityRequired` first, then newest first) and extension proposals (oldest first).
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
+  final List<UiExtensionProposal> extensions;
 
-  const UiInbox({required this.approvals, required this.notices});
+  const UiInbox({
+    required this.approvals,
+    required this.notices,
+    required this.extensions,
+  });
 
   static Future<UiInbox> default_() =>
       RustLib.instance.api.crateUiApiTypesUiInboxDefault();
 
   @override
-  int get hashCode => approvals.hashCode ^ notices.hashCode;
+  int get hashCode =>
+      approvals.hashCode ^ notices.hashCode ^ extensions.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -325,7 +518,8 @@ class UiInbox {
       other is UiInbox &&
           runtimeType == other.runtimeType &&
           approvals == other.approvals &&
-          notices == other.notices;
+          notices == other.notices &&
+          extensions == other.extensions;
 }
 
 /// One row of the conversation, oldest first.

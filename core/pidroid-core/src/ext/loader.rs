@@ -308,6 +308,11 @@ impl KnownExtensions {
             .insert(name.to_string());
     }
 
+    /// Removes extension `name` (turned off by the user).
+    pub fn remove(&self, name: &str) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).remove(name);
+    }
+
     /// `ext` if it names a built-in or a loaded extension, else
     /// `BadHandle: unknown extension <ext>`.
     pub fn check<'a>(&self, ext: Option<&'a str>) -> Result<&'a str, String> {

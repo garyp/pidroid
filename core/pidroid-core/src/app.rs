@@ -85,7 +85,7 @@ use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target}
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
-use crate::ui::api::types::{UiInbox, UiSurface};
+use crate::ui::api::types::{UiExtension, UiInbox, UiSurface};
 use crate::ui::ConvFeed;
 use crate::policy::NoticeKind;
 use crate::waker::{
@@ -223,6 +223,9 @@ pub struct App {
     /// Held across each Inbox publish; holds the approval ids last given to
     /// [`Platform::approvals`].
     pub(crate) inbox_lock: Mutex<Option<Vec<String>>>,
+    /// The installed extensions ([`App::watch_extensions`]): reread on every change of the
+    /// running agent's extension store; the last list stays while the agent is stopped.
+    pub(crate) installed: watch::Sender<Arc<Vec<UiExtension>>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
@@ -285,6 +288,7 @@ impl App {
             feed: Arc::new(ConvFeed::default()),
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
+            installed: watch::Sender::new(Arc::new(Vec::new())),
             me: me.clone(),
             wake: Mutex::new(None),
             status: watch::Sender::new(AppStatus::Paused),
@@ -717,6 +721,7 @@ impl App {
                     agent.broker_changes(),
                     agent.notice_changes(),
                     agent.surfaces().changes(),
+                    agent.extension_changes(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -741,8 +746,8 @@ impl App {
             }
         };
         self.set_status(status.clone());
-        if let Some((approvals, notices, surfaces)) = inbox_changes {
-            self.spawn_inbox(approvals, notices, surfaces);
+        if let Some((approvals, notices, surfaces, extensions)) = inbox_changes {
+            self.spawn_inbox(approvals, notices, surfaces, extensions);
         }
         self.reapply().await;
         status

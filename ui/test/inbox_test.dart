@@ -73,7 +73,11 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      UiInbox(approvals: [older, newer], notices: [_cap, _required]),
+      UiInbox(
+        approvals: [older, newer],
+        notices: [_cap, _required],
+        extensions: const [],
+      ),
     );
     expect(find.byType(ApprovalCard), findsNWidgets(2));
     expect(
@@ -104,7 +108,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_required, _cap]),
+      const UiInbox(approvals: [], notices: [_required, _cap], extensions: []),
     );
     final required = find.widgetWithText(NoticeCard, _required.title);
     final cap = find.widgetWithText(NoticeCard, _cap.title);
@@ -143,7 +147,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_runFailed, _cap]),
+      const UiInbox(approvals: [], notices: [_runFailed, _cap], extensions: []),
     );
     final failed = find.widgetWithText(NoticeCard, _runFailed.title);
     final cap = find.widgetWithText(NoticeCard, _cap.title);
@@ -197,7 +201,7 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_required]),
+      const UiInbox(approvals: [], notices: [_required], extensions: []),
     );
     await tester.tap(find.text('Always allow'));
     await tester.tap(find.text('Always allow'));
@@ -220,7 +224,11 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      UiInbox(approvals: [fsApproval()], notices: const [_required]),
+      UiInbox(
+        approvals: [fsApproval()],
+        notices: const [_required],
+        extensions: const [],
+      ),
     );
     for (final f in [find.byType(ApprovalCard), find.byType(NoticeCard)]) {
       expect(
@@ -234,7 +242,7 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      const UiInbox(approvals: [], notices: []),
+      const UiInbox(approvals: [], notices: [], extensions: []),
     );
     expect(find.text('Nothing needs you.'), findsOneWidget);
   });

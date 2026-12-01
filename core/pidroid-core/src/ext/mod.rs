@@ -7,12 +7,14 @@ use std::sync::OnceLock;
 
 pub mod loader;
 pub mod manifest;
+pub mod proposal;
 pub mod snapshot;
 pub mod store;
 pub mod transpile;
 
 pub use loader::{prepare, ExtModules, KnownExtensions, IMPORT_MAP};
 pub use manifest::{parse_manifest, Manifest};
+pub use proposal::{propose, CapabilityChange, Change, ProposalCard};
 pub use snapshot::{read_draft, read_installed, Snapshot};
 pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};
 pub use transpile::{transpile, TranspileCache};

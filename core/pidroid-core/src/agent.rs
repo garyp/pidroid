@@ -526,6 +526,11 @@ struct Settings {
     /// The versions this agent turned off, skipped by every later load even if turning them
     /// off in the store failed.
     turned_off: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Serializes [`Agent::activate`] and [`Agent::deactivate`].
+    activation: tokio::sync::Mutex<()>,
+    /// `<name>@<version>` while [`Agent::activate`] loads that (inactive) version: a limit trip
+    /// it causes is blamed on it ([`note_trip`]), and the active version stays.
+    activating: std::sync::Mutex<Option<String>>,
     /// Limit trips in a row that named no extension, in runtimes that had extensions loaded,
     /// with no successful call in between ([`note_trip`]).
     unattributed_trips: std::sync::atomic::AtomicU32,
@@ -708,6 +713,8 @@ impl Agent {
             extensions_unreadable,
             extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
             turned_off: Default::default(),
+            activation: tokio::sync::Mutex::new(()),
+            activating: std::sync::Mutex::new(None),
             unattributed_trips: std::sync::atomic::AtomicU32::new(0),
             skip_extensions: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
@@ -1028,6 +1035,115 @@ impl Agent {
     /// The installed extensions (the data directory's one [`ExtensionStore`]).
     pub fn extensions(&self) -> &Arc<ExtensionStore> {
         &self.settings.extensions
+    }
+
+    /// Bumped by every change of the installed versions or the pending proposals.
+    pub(crate) fn extension_changes(&self) -> watch::Receiver<u64> {
+        self.settings.extensions.subscribe()
+    }
+
+    /// Hot load (trusted UI only: an install answer, a rollback or an enable): verifies
+    /// installed version `version` of `name`, loads its `install:<name>@<version>` module into
+    /// the running runtime and calls its `install` (which replaces the name's installed version
+    /// in place, upstream `Registry.install`); only then makes it the name's active version. On
+    /// failure the previous active version stays installed in the registry and active: the
+    /// new one gets the load error and an `ExtensionFailed` notice, and a limit trip while it
+    /// loads is blamed on it ([`note_trip`]) as the runtime restarts.
+    pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
+            return Err(AgentError::Terminal(reason));
+        }
+        let v = self
+            .settings
+            .extensions
+            .versions()?
+            .into_iter()
+            .find(|v| v.name == name && v.version == version)
+            .ok_or_else(|| ExtError::NotFound(format!("version {version} of {name}")))?;
+        // Turned on again by the user: a version turned off earlier loads again.
+        self.settings
+            .turned_off
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(v.name.clone(), v.version.clone()));
+        let failed = |reason: &str| {
+            AgentError::Extension(ExtError::Invalid(format!("{name} {version}: {reason}")))
+        };
+        // Held until the version is active, so a restart cannot rebuild the runtime in between
+        // (it would load the old active version).
+        let parts = self.parts.read().await;
+        let generation = parts.generation;
+        *self.settings.activating.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(format!("{name}@{version}"));
+        let res = match load_version(&self.settings, &parts, &v).await {
+            Loaded::Ok => {
+                self.settings.known.insert(name);
+                let stored = self
+                    .settings
+                    .extensions
+                    .set_active(name, Some(version))
+                    .and_then(|()| match v.load_error {
+                        Some(_) => self.settings.extensions.set_load_error(name, version, None),
+                        None => Ok(()),
+                    });
+                drop(parts);
+                stored.map_err(AgentError::from)
+            }
+            Loaded::Failed(reason) => {
+                record_failure(&self.settings, &v, &reason);
+                Err(failed(&reason))
+            }
+            Loaded::Stopped(e) => {
+                log::warn!(target: "pidroid::agent", "the runtime stopped while {name} {version} loaded: {e}");
+                drop(parts);
+                // `note_trip` blames whoever was on the stack: this version, or another
+                // extension's code (a timer).
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                let now = self
+                    .settings
+                    .extensions
+                    .versions()?
+                    .into_iter()
+                    .find(|n| n.name == name && n.version == version)
+                    .and_then(|n| n.load_error);
+                match now {
+                    Some(reason) if now != v.load_error => Err(failed(&reason)),
+                    _ => Err(AgentError::RuntimeRestarted),
+                }
+            }
+            Loaded::TimedOut => {
+                log::warn!(target: "pidroid::agent", "{name} {version} did not finish loading");
+                record_failure(&self.settings, &v, TOO_MUCH_LOADING);
+                drop(parts);
+                restart(self.parts.clone(), self.settings.clone(), generation).await?;
+                Err(failed(TOO_MUCH_LOADING))
+            }
+        };
+        *self.settings.activating.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        res
+    }
+
+    /// Turns `name` off (trusted UI only): no version is active, and the runtime uninstalls it
+    /// (upstream `Registry.uninstall`), so its tools are gone from the next request on; a call
+    /// of one in an old conversation gets the Harness's `unavailable` error result. The store
+    /// changes first, so a restart in between does not load it again.
+    pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
+        let _one = self.settings.activation.lock().await;
+        self.settings.extensions.set_active(name, None)?;
+        self.settings.known.remove(name);
+        match self.call("uninstallExtension", json!([name])).await {
+            Ok(_) => Ok(()),
+            // Not loaded in this runtime (turned off, or skipped): nothing to remove.
+            Err(AgentError::Runtime(RuntimeError::Js(e)))
+                if e.contains("is not an installed extension") =>
+            {
+                Ok(())
+            }
+            // The new runtime loaded the active versions only.
+            Err(AgentError::RuntimeRestarted) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
@@ -1669,6 +1785,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         }),
     );
     host.insert(
+        "ext_propose".into(),
+        crate::ext::proposal::host_fn(vfs.clone(), settings.extensions.clone()),
+    );
+    host.insert(
         "surface_update".into(),
         surface_update_fn(
             settings.broker.clone(),
@@ -1860,42 +1980,8 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         {
             continue;
         }
-        let ext = settings.extensions.clone();
-        let cache = settings.transpile.clone();
-        let checked = v.clone();
-        // The pin check and the transpile read files and may call the converter: off the
-        // runtime's threads and outside its CPU slice.
-        let prepared = tokio::task::spawn_blocking(move || {
-            let snap = ext.verify(&checked).map_err(|e| (true, e.to_string()))?;
-            crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| (false, e))
-        })
-        .await
-        .unwrap_or_else(|e| Err((false, format!("preparing panicked: {e}"))));
-        let prepared = match prepared {
-            Ok(p) => p,
-            Err((true, e)) => {
-                log::warn!(target: "pidroid::agent", "{e}");
-                turn_off(settings, &v, "its files no longer match what you installed");
-                continue;
-            }
-            Err((false, e)) => {
-                turn_off(settings, &v, &failed_to_load(&e));
-                continue;
-            }
-        };
-        let install = parts.modules.add(prepared);
-        let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
-        let rt = parts.rt.clone();
-        let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
-        let loaded = tokio::time::timeout(EXT_LOAD_TIMEOUT, async move {
-            rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
-                .await?;
-            rt.call(&install, "install", Message::json(json!([caps]).to_string()))
-                .await
-        })
-        .await;
-        match loaded {
-            Ok(Ok(_)) => {
+        match load_version(settings, parts, &v).await {
+            Loaded::Ok => {
                 settings.known.insert(&v.name);
                 if v.load_error.is_some() {
                     if let Err(e) = settings.extensions.set_load_error(&v.name, &v.version, None) {
@@ -1903,15 +1989,14 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
                     }
                 }
             }
-            // Code that ran before the error (timers it set) stays until the runtime restarts.
-            Ok(Err(RuntimeError::Js(e))) => turn_off(settings, &v, &failed_to_load(&e)),
+            Loaded::Failed(reason) => turn_off(settings, &v, &reason),
             // Not blamed on the version loading: whoever was on the stack is (`note_trip`).
-            Ok(Err(e)) => {
+            Loaded::Stopped(e) => {
                 log::warn!(target: "pidroid::agent", "the runtime stopped while {} {} loaded: {e}", v.name, v.version);
                 return false;
             }
             // A load that waits forever (a top-level await that never settles) is its own.
-            Err(_) => {
+            Loaded::TimedOut => {
                 log::warn!(target: "pidroid::agent", "{} {} did not finish loading", v.name, v.version);
                 turn_off(settings, &v, TOO_MUCH_LOADING);
                 return false;
@@ -1919,6 +2004,61 @@ async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
         }
     }
     true
+}
+
+/// How one version's load ended ([`load_version`]).
+enum Loaded {
+    Ok,
+    /// It failed on its own: the reason for its load error and notice.
+    Failed(String),
+    /// The runtime stopped (a limit, or poisoned): it must be discarded.
+    Stopped(RuntimeError),
+    /// Still loading after [`EXT_LOAD_TIMEOUT`]: the runtime must be discarded.
+    TimedOut,
+}
+
+/// Loads version `v` into `parts`' runtime: checks its pin ([`ExtensionStore::verify`]),
+/// transpiles its files outside the runtime (P12), then loads its generated
+/// `install:<name>@<version>` module and calls its `install` with the manifest's capability
+/// declarations.
+async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) -> Loaded {
+    let ext = settings.extensions.clone();
+    let cache = settings.transpile.clone();
+    let checked = v.clone();
+    // The pin check and the transpile read files and may call the converter: off the
+    // runtime's threads and outside its CPU slice.
+    let prepared = tokio::task::spawn_blocking(move || {
+        let snap = ext.verify(&checked).map_err(|e| (true, e.to_string()))?;
+        crate::ext::prepare(&snap, &checked.manifest, &cache).map_err(|e| (false, e))
+    })
+    .await
+    .unwrap_or_else(|e| Err((false, format!("preparing panicked: {e}"))));
+    let prepared = match prepared {
+        Ok(p) => p,
+        Err((true, e)) => {
+            log::warn!(target: "pidroid::agent", "{e}");
+            return Loaded::Failed("its files no longer match what you installed".into());
+        }
+        Err((false, e)) => return Loaded::Failed(failed_to_load(&e)),
+    };
+    let install = parts.modules.add(prepared);
+    let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
+    let rt = parts.rt.clone();
+    let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
+    let loaded = tokio::time::timeout(EXT_LOAD_TIMEOUT, async move {
+        rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
+            .await?;
+        rt.call(&install, "install", Message::json(json!([caps]).to_string()))
+            .await
+    })
+    .await;
+    match loaded {
+        Ok(Ok(_)) => Loaded::Ok,
+        // Code that ran before the error (timers it set) stays until the runtime restarts.
+        Ok(Err(RuntimeError::Js(e))) => Loaded::Failed(failed_to_load(&e)),
+        Ok(Err(e)) => Loaded::Stopped(e),
+        Err(_) => Loaded::TimedOut,
+    }
 }
 
 /// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code
@@ -1936,6 +2076,21 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
         None => return,
     };
     if let Some(key) = culprit {
+        // A version `Agent::activate` was loading is not active yet: only it is blamed, and
+        // the active version stays.
+        let activating = settings
+            .activating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if activating.as_deref() == Some(key.as_str()) {
+            let versions = settings.extensions.versions().unwrap_or_default();
+            if let Some(v) = versions.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
+                log::warn!(target: "pidroid::agent", "{key} was loading when the runtime hit a limit");
+                record_failure(settings, v, TOO_MUCH_LOADING);
+                return;
+            }
+        }
         let active = settings.extensions.active().unwrap_or_default();
         if let Some(v) = active.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
             log::warn!(target: "pidroid::agent", "{key} was running when the runtime hit a limit");
@@ -2000,12 +2155,21 @@ fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert((v.name.clone(), v.version.clone()));
-    let stored = settings
+    if let Err(e) = settings.extensions.set_active(&v.name, None) {
+        log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
+    }
+    record_failure(settings, v, reason);
+}
+
+/// Records a failed load of `v`: its load error (shown in Settings) is `reason`, and the Inbox
+/// gets `ExtensionFailed`. Whether it is active is left as it is (a hot activation's failure
+/// keeps the previous version active).
+fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
+    if let Err(e) = settings
         .extensions
         .set_load_error(&v.name, &v.version, Some(reason))
-        .and_then(|()| settings.extensions.set_active(&v.name, None));
-    if let Err(e) = stored {
-        log::error!(target: "pidroid::agent", "turning off {} {}: {e}", v.name, v.version);
+    {
+        log::error!(target: "pidroid::agent", "recording the load error of {} {}: {e}", v.name, v.version);
     }
     let detail = json!({"name": v.name, "version": v.version, "reason": reason});
     if let Err(e) = settings.policy.add_notice(NoticeKind::ExtensionFailed, detail) {

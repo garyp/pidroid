@@ -31,6 +31,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_StreamSink_list_ui_conversation_meta_Sse(dynamic raw);
 
   @protected
+  RustStreamSink<List<UiExtension>> dco_decode_StreamSink_list_ui_extension_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<List<UiSurface>> dco_decode_StreamSink_list_ui_surface_Sse(
     dynamic raw,
   );
@@ -95,7 +100,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> dco_decode_list_ui_audit(dynamic raw);
 
   @protected
+  List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw);
+
+  @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
+
+  @protected
+  List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
+
+  @protected
+  List<UiExtensionFile> dco_decode_list_ui_extension_file(dynamic raw);
+
+  @protected
+  List<UiExtensionProposal> dco_decode_list_ui_extension_proposal(dynamic raw);
+
+  @protected
+  List<UiExtensionVersion> dco_decode_list_ui_extension_version(dynamic raw);
 
   @protected
   List<UiField> dco_decode_list_ui_field(dynamic raw);
@@ -149,6 +169,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBudget dco_decode_ui_budget(dynamic raw);
 
   @protected
+  UiCapabilityChange dco_decode_ui_capability_change(dynamic raw);
+
+  @protected
   UiConversation dco_decode_ui_conversation(dynamic raw);
 
   @protected
@@ -156,6 +179,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiError dco_decode_ui_error(dynamic raw);
+
+  @protected
+  UiExtension dco_decode_ui_extension(dynamic raw);
+
+  @protected
+  UiExtensionFile dco_decode_ui_extension_file(dynamic raw);
+
+  @protected
+  UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw);
+
+  @protected
+  UiExtensionVersion dco_decode_ui_extension_version(dynamic raw);
 
   @protected
   UiField dco_decode_ui_field(dynamic raw);
@@ -229,6 +264,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   RustStreamSink<List<UiConversationMeta>>
   sse_decode_StreamSink_list_ui_conversation_meta_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<List<UiExtension>> sse_decode_StreamSink_list_ui_extension_Sse(
     SseDeserializer deserializer,
   );
 
@@ -307,7 +347,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> sse_decode_list_ui_audit(SseDeserializer deserializer);
 
   @protected
+  List<UiCapabilityChange> sse_decode_list_ui_capability_change(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiExtension> sse_decode_list_ui_extension(SseDeserializer deserializer);
+
+  @protected
+  List<UiExtensionFile> sse_decode_list_ui_extension_file(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiExtensionProposal> sse_decode_list_ui_extension_proposal(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiExtensionVersion> sse_decode_list_ui_extension_version(
     SseDeserializer deserializer,
   );
 
@@ -365,6 +428,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiBudget sse_decode_ui_budget(SseDeserializer deserializer);
 
   @protected
+  UiCapabilityChange sse_decode_ui_capability_change(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   UiConversation sse_decode_ui_conversation(SseDeserializer deserializer);
 
   @protected
@@ -374,6 +442,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiError sse_decode_ui_error(SseDeserializer deserializer);
+
+  @protected
+  UiExtension sse_decode_ui_extension(SseDeserializer deserializer);
+
+  @protected
+  UiExtensionFile sse_decode_ui_extension_file(SseDeserializer deserializer);
+
+  @protected
+  UiExtensionProposal sse_decode_ui_extension_proposal(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiExtensionVersion sse_decode_ui_extension_version(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UiField sse_decode_ui_field(SseDeserializer deserializer);
@@ -452,6 +536,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_list_ui_conversation_meta_Sse(
     RustStreamSink<List<UiConversationMeta>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_list_ui_extension_Sse(
+    RustStreamSink<List<UiExtension>> self,
     SseSerializer serializer,
   );
 
@@ -549,8 +639,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_audit(List<UiAudit> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_capability_change(
+    List<UiCapabilityChange> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_conversation_meta(
     List<UiConversationMeta> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_extension(
+    List<UiExtension> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_extension_file(
+    List<UiExtensionFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_extension_proposal(
+    List<UiExtensionProposal> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_extension_version(
+    List<UiExtensionVersion> self,
     SseSerializer serializer,
   );
 
@@ -618,6 +738,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_ui_budget(UiBudget self, SseSerializer serializer);
 
   @protected
+  void sse_encode_ui_capability_change(
+    UiCapabilityChange self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ui_conversation(
     UiConversation self,
     SseSerializer serializer,
@@ -631,6 +757,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_error(UiError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_extension(UiExtension self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_extension_file(
+    UiExtensionFile self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_extension_proposal(
+    UiExtensionProposal self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_extension_version(
+    UiExtensionVersion self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_field(UiField self, SseSerializer serializer);

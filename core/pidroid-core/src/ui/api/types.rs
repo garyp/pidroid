@@ -262,12 +262,78 @@ pub struct UiNotice {
     pub capability: Option<String>,
 }
 
-/// The Inbox: pending approvals (oldest first) and notices (every kind but
-/// `CapabilityRequired` first, then newest first).
+/// The Inbox: pending approvals (oldest first), notices (every kind but
+/// `CapabilityRequired` first, then newest first) and extension proposals (oldest first).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
     pub approvals: Vec<UiApproval>,
     pub notices: Vec<UiNotice>,
+    pub extensions: Vec<UiExtensionProposal>,
+}
+
+/// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every
+/// string the extension supplied (description, file paths, the diff, capability values) has
+/// card-unsafe characters replaced; show it as untrusted plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExtensionProposal {
+    /// The proposal's id, for `answer_extension_proposal`.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The active version this one would replace, if any.
+    pub previous: Option<String>,
+    /// From `package.json`, at most 300 characters.
+    pub description: Option<String>,
+    /// The first 12 hex digits of the snapshot's digest.
+    pub digest12: String,
+    /// Per tool: each capability declaration and how it changed from `previous`.
+    pub capabilities: Vec<UiCapabilityChange>,
+    /// The snapshot's files, in path order.
+    pub files: Vec<UiExtensionFile>,
+    /// A unified diff against `previous`'s files (or of the new files, whole), capped.
+    pub diff: String,
+    /// How many diff lines were left out.
+    pub diff_truncated: i64,
+    /// Its tests' outcome: `not run` for now.
+    pub tests: String,
+}
+
+/// One capability declaration on an install card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCapabilityChange {
+    pub tool: String,
+    /// The approval card's description of the request, placeholders as written
+    /// (`Write files at {args.path}`).
+    pub request: String,
+    /// `added`, `removed` or `same`.
+    pub change: String,
+}
+
+/// One file of a proposed extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExtensionFile {
+    pub path: String,
+    pub bytes: i64,
+}
+
+/// An installed extension, for Settings → Extensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExtension {
+    pub name: String,
+    /// Its active version; `None` when it is off.
+    pub active: Option<String>,
+    /// Every installed version, in install order.
+    pub versions: Vec<UiExtensionVersion>,
+}
+
+/// One installed version of an extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExtensionVersion {
+    pub version: String,
+    pub digest12: String,
+    pub installed_ms: i64,
+    /// Why its last load failed (Rust's text, cut and card-safe), if it did.
+    pub load_error: Option<String>,
 }
 
 /// How long an answer or a grant lasts.

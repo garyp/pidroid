@@ -82,6 +82,7 @@ void main() {
             ),
         ],
         notices: const [],
+        extensions: const [],
       ),
     );
     await tester.pump();

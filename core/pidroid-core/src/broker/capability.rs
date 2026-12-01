@@ -599,14 +599,21 @@ fn kind_of(c: &Capability) -> &'static str {
 /// alternatives, the first whose fields are all given) with each `{field}` of [`card_fields`]
 /// filled in, first letter capitalized.
 pub fn card_description(req: &CapabilityRequest) -> String {
-    let kind = kind_of(&req.capability);
     let owned = card_fields(req);
     let fields: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    fill_card_template(kind_of(&req.capability), &fields)
+        .expect("every kind has a template")
+}
+
+/// The card text of a request of schema `kind` with `fields` (name, value), as
+/// [`card_description`] writes it; `None` for an unknown kind. The extension install card
+/// describes a capability declaration with it, its placeholders (`{args.path}`) shown as
+/// written.
+pub(crate) fn fill_card_template(kind: &str, fields: &[(&str, &str)]) -> Option<String> {
     let templates = templates()
         .iter()
         .find(|(k, _)| k == kind)
-        .map(|(_, t)| t.as_str())
-        .expect("every kind has a template");
+        .map(|(_, t)| t.as_str())?;
     // Alternatives, most specific first: the first whose fields are all given.
     let given = |t: &str| {
         t.split('{').skip(1).all(|p| {
@@ -644,8 +651,8 @@ pub fn card_description(req: &CapabilityRequest) -> String {
     }
     text.push_str(rest);
     let mut chars = text.chars();
-    match chars.next() {
+    Some(match chars.next() {
         Some(c) => c.to_uppercase().chain(chars).collect(),
         None => text,
-    }
+    })
 }

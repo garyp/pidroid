@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, OptionalExtension};
+use tokio::sync::watch;
 
 use super::manifest::{is_name, is_version, parse_manifest, Manifest};
 use super::snapshot::{read_installed, Snapshot, PACKAGE_JSON};
@@ -26,8 +27,9 @@ use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
 
 /// Most pending proposals (plan 2a "Extension rules").
 pub const MAX_PENDING: usize = 8;
-/// Most bytes of a proposal's card JSON.
-pub const MAX_CARD_BYTES: usize = 64 * 1024;
+/// Most bytes of a proposal's card JSON: room for the card's capped source diff (3,000 lines of
+/// at most 300 characters; Task 8).
+pub const MAX_CARD_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExtError {
@@ -73,6 +75,8 @@ pub struct ExtensionStore {
     policy: Arc<PolicyStore>,
     /// Serializes the changes that touch both files and rows.
     write: Mutex<()>,
+    /// Bumped by every change of the versions or proposals ([`ExtensionStore::subscribe`]).
+    changes: watch::Sender<u64>,
 }
 
 const COLUMNS: &str = "name, version, digest, manifest_json, installed_ms, active, load_error";
@@ -86,6 +90,7 @@ impl ExtensionStore {
             dir,
             policy,
             write: Mutex::new(()),
+            changes: watch::Sender::new(0),
         };
         store.sweep()?;
         Ok(store)
@@ -98,7 +103,28 @@ impl ExtensionStore {
             dir,
             policy,
             write: Mutex::new(()),
+            changes: watch::Sender::new(0),
         }
+    }
+
+    /// A counter bumped whenever the installed versions (their active flag, load error) or the
+    /// pending proposals change. The value means nothing; read the store on a change.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// The pending proposals, oldest first: each id with its card JSON.
+    pub fn proposals(&self) -> Result<Vec<(String, String)>, ExtError> {
+        Ok(self.policy.with_tx(|tx| {
+            let mut stmt =
+                tx.prepare("SELECT id, card_json FROM ext_proposals ORDER BY created_ms, id")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?)
     }
 
     /// Every installed version, by name, then install order.
@@ -182,6 +208,7 @@ impl ExtensionStore {
         if let Some(old) = old {
             remove_dir(&self.staging(&old));
         }
+        self.changed();
         self.audit(
             &m.name,
             AuditKind::ExtensionProposed {
@@ -269,6 +296,7 @@ impl ExtensionStore {
         // Cached JS is content-addressed, but a new version is a cheap point to drop entries
         // no version uses any more (progress carry-over from Task 5).
         remove_dir(&self.dir.ext_js_cache_dir());
+        self.changed();
         self.audit(
             &name,
             AuditKind::ExtensionInstalled {
@@ -309,6 +337,7 @@ impl ExtensionStore {
                 None => format!("extension {name}"),
             }));
         }
+        self.changed();
         let kind = match version {
             Some(v) => AuditKind::ExtensionEnabled {
                 name: name.into(),
@@ -336,6 +365,7 @@ impl ExtensionStore {
         if n == 0 {
             return Err(ExtError::NotFound(format!("version {version} of {name}")));
         }
+        self.changed();
         Ok(())
     }
 
@@ -369,6 +399,7 @@ impl ExtensionStore {
             Ok(())
         })?;
         remove_dir(&self.staging(proposal));
+        self.changed();
         self.audit(&name, AuditKind::ExtensionRejected { name: name.clone(), version });
         Ok(())
     }
