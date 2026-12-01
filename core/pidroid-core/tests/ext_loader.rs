@@ -630,6 +630,51 @@ async fn heap_bomb_load_is_turned_off() {
     tripping_load_is_turned_off("const a = []; for (;;) a.push(new Array(1e6));").await;
 }
 
+/// A load that never settles (a top-level await nothing resolves) is cut off after the load
+/// timeout, the runtime restarts, and only that version is turned off.
+async fn pending_load_is_turned_off(snap: Snapshot, name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter"), snap]);
+    let model = model(&[None, None]).await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.debug_ext_load_timeout = Some(Duration::from_secs(2));
+    let agent = start(cfg.clone()).await;
+    assert_eq!(agent.debug_boots(), 2, "one runtime restart");
+    assert_turned_off(&agent, name, TOO_MUCH);
+    assert!(version(&agent, "greeter").active);
+    assert!(agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("greeter"));
+    within("close", agent.close()).await.unwrap();
+
+    let agent = start(cfg).await;
+    assert_eq!(agent.debug_boots(), 1, "no restart on the next start");
+    assert!(!version(&agent, name).active);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn pending_top_level_await_is_turned_off() {
+    pending_load_is_turned_off(
+        with_tool("waiter", "wait", "await new Promise(() => {});"),
+        "waiter",
+    )
+    .await;
+}
+
+/// `b.ts` awaits the import of the file that imports it: the cycle waits on itself.
+#[tokio::test]
+async fn self_importing_top_level_await_is_turned_off() {
+    let mut snap = with_tool("cycle", "spin", r#"import "./b.ts";"#);
+    snap.files.insert(
+        "b.ts".into(),
+        b"await import(\"./index.ts\");\nexport {};\n".to_vec(),
+    );
+    pending_load_is_turned_off(snap, "cycle").await;
+}
+
 #[tokio::test]
 async fn declared_capability_parks_then_runs() {
     let dir = tempfile::tempdir().unwrap();

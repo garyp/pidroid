@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 
 use super::manifest::is_name;
 use super::snapshot::{read_draft, Snapshot};
-use super::store::{hex, ExtensionStore};
+use super::store::{hex, ExtError, ExtensionStore};
 use crate::broker::capability::{card_unsafe, fill_card_template, FsOp};
 use crate::runtime::{json_host_fn, HostFn};
 use crate::vfs::Vfs;
@@ -34,6 +34,13 @@ const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// Longest description on the card, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// The card's `tests` until plan 2b runs them.
+/// The first line of a card's `diff` when the active version's files cannot be read, so every
+/// file shows as new (`<previous>` is replaced by that version).
+pub const PREVIOUS_UNREADABLE: &str =
+    "(The files of <previous> could not be read, so every file shows as new.)";
+/// The same, when they were read and no longer match what was installed.
+pub const PREVIOUS_CHANGED: &str =
+    "(The files of <previous> no longer match what was installed, so every file shows as new.)";
 pub const TESTS_NOT_RUN: &str = "not run";
 
 /// How a capability declaration changed from the active version.
@@ -106,14 +113,21 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|v| v.name == m.name);
-    // A previous version whose files no longer match its pin shows no files to diff against
-    // (its next load turns it off).
+    // The pin check of the previous version fails with a mismatch (its files changed since the
+    // install) or with an I/O error (they could not be read). Either way there is no diff base:
+    // every file shows as new, and the first line of the diff says so.
+    let mut note = None;
     let old_files = previous
         .as_ref()
         .and_then(|v| match store.verify(v) {
             Ok(s) => Some(s.files),
             Err(e) => {
                 log::warn!(target: "pidroid::ext", "card of {}: {e}", m.name);
+                let line = match e {
+                    ExtError::PinMismatch { .. } => PREVIOUS_CHANGED,
+                    _ => PREVIOUS_UNREADABLE,
+                };
+                note = Some(line.replace("<previous>", &v.version));
                 None
             }
         })
@@ -122,7 +136,10 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .as_ref()
         .map(|v| v.manifest.capabilities.clone())
         .unwrap_or_default();
-    let (diff, diff_truncated) = source_diff(&old_files, &snap.files);
+    let (mut diff, diff_truncated) = source_diff(&old_files, &snap.files);
+    if let Some(note) = note {
+        diff = format!("{note}\n{diff}");
+    }
     Ok(ProposalCard {
         name: m.name.clone(),
         version: m.version.clone(),

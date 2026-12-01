@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use common::{gate, test_config};
 use pidroid_core::app::{App, AppConfig, AppStatus};
-use pidroid_core::broker::capability::card_fields;
-use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::broker::capability::{card_fields, Capability, FsOp, Mode, Mount};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
 use pidroid_core::device::RecordingDevice;
-use pidroid_core::ext::proposal::MAX_DIFF_BYTES;
+use pidroid_core::ext::proposal::{MAX_DIFF_BYTES, PREVIOUS_CHANGED};
 use pidroid_core::ext::read_draft;
 use pidroid_core::policy::NoticeKind;
 use pidroid_core::runtime::Message;
@@ -679,6 +679,103 @@ async fn propose_refuses_bad_drafts() {
             .map(|d| d.count())
             .unwrap_or(0),
         0
+    );
+}
+
+/// Reading the draft is a capability use: with `fs:/workspace:read` denied, a proposal is
+/// refused before any card or staging directory exists.
+#[tokio::test]
+async fn revoked_read_blocks_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        a.grants()
+            .set(GrantSpec {
+                capability: Capability::Fs {
+                    mount: Mount::Workspace,
+                    op: FsOp::Read,
+                },
+                target: Target::Any,
+                mode: Mode::Deny,
+                scope: GrantScope::Always,
+            })
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let result = last_result(&app).await;
+    assert!(result.contains("CapabilityDenied"), "{result}");
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+    assert!(
+        !dir.path().join("ext-staging").exists()
+            || std::fs::read_dir(dir.path().join("ext-staging"))
+                .unwrap()
+                .count()
+                == 0
+    );
+}
+
+/// A tool view whose components the catalog does not know is a tool error from the JS
+/// built-in, before Rust stages anything.
+#[tokio::test]
+async fn bad_tool_view_is_a_tool_error() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let d = draft_dir(dir.path());
+    let mut pkg: Value =
+        serde_json::from_str(&std::fs::read_to_string(d.join("package.json")).unwrap()).unwrap();
+    pkg["pidroid"]["toolViews"]["greet"]["components"] =
+        json!([{"id": "root", "component": "Rocket"}]);
+    std::fs::write(d.join("package.json"), pkg.to_string()).unwrap();
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("propose it", vec![]))
+        .await
+        .unwrap();
+    let result = last_result(&app).await;
+    assert!(
+        result.contains("pidroid.toolViews.greet: invalid view components"),
+        "{result}"
+    );
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(inbox.extensions.is_empty(), "{inbox:?}");
+}
+
+/// When the active version's files no longer match what was installed there is no diff base:
+/// every file shows as new, and the card says so.
+#[tokio::test]
+async fn previous_unreadable_shows_every_file_as_new() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("answer", app.answer_extension_proposal(card.id, true))
+        .await
+        .unwrap();
+    inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
+    let installed = dir.path().join("vfs/extensions/greeter/1.0.0/index.ts");
+    let mut src = std::fs::read_to_string(&installed).unwrap();
+    src.push_str("\n// changed after install\n");
+    std::fs::write(&installed, src).unwrap();
+    write_draft(dir.path(), "1.0.1", "Hi", "", &[]);
+    let card = propose(&app).await;
+    assert_eq!(card.previous.as_deref(), Some("1.0.0"));
+    let note = PREVIOUS_CHANGED.replace("<previous>", "1.0.0");
+    assert!(note.contains("no longer match what was installed"));
+    assert!(card.diff.starts_with(&format!("{note}\n")), "{}", card.diff);
+    assert!(card.diff.contains("+++ b/index.ts"), "{}", card.diff);
+    assert!(
+        changed_lines(diff_of(&card.diff, "index.ts"))
+            .iter()
+            .any(|l| l.starts_with("+    const text = `Hi")),
+        "every line of index.ts is added"
     );
 }
 

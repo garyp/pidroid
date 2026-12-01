@@ -295,6 +295,10 @@ pub struct AgentConfig {
     /// address.
     #[cfg(feature = "test-hooks")]
     pub debug_dns_overrides: Vec<(String, std::net::IpAddr)>,
+    /// Test-only: how long a version may load before it is turned off, instead of
+    /// [`EXT_LOAD_TIMEOUT`] (30 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_ext_load_timeout: Option<Duration>,
 }
 
 impl AgentConfig {
@@ -331,6 +335,8 @@ impl AgentConfig {
             debug_tools: false,
             #[cfg(feature = "test-hooks")]
             debug_dns_overrides: Vec::new(),
+            #[cfg(feature = "test-hooks")]
+            debug_ext_load_timeout: None,
         }
     }
 }
@@ -504,6 +510,8 @@ struct Settings {
     /// Test-only: the egress's DNS overrides.
     #[cfg(feature = "test-hooks")]
     dns_overrides: Vec<(String, std::net::IpAddr)>,
+    /// How long a version may load ([`EXT_LOAD_TIMEOUT`]; tests shorten it).
+    ext_load_timeout: Duration,
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
@@ -667,6 +675,13 @@ impl Agent {
             scheduling_paused: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             debug_hold_boot: std::sync::Mutex::new(None),
+            ext_load_timeout: {
+                #[cfg(feature = "test-hooks")]
+                let t = cfg.debug_ext_load_timeout.unwrap_or(EXT_LOAD_TIMEOUT);
+                #[cfg(not(feature = "test-hooks"))]
+                let t = EXT_LOAD_TIMEOUT;
+                t
+            },
             #[cfg(feature = "test-hooks")]
             debug_lose_set_paused: std::sync::atomic::AtomicBool::new(false),
             ui_window: Arc::new(watch::Sender::new(None)),
@@ -2092,7 +2107,7 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
     let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
-    let loaded = tokio::time::timeout(EXT_LOAD_TIMEOUT, async move {
+    let loaded = tokio::time::timeout(settings.ext_load_timeout, async move {
         rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
             .await?;
         rt.call(&install, "install", Message::json(json!([caps]).to_string()))
