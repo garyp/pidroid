@@ -356,9 +356,9 @@ mod tests {
         let body: String = (0..3_100).map(|i| format!("line {i}\u{202E}\n")).collect();
         let new = BTreeMap::from([("a.ts".to_string(), body.into_bytes())]);
         let (diff, more) = source_diff(&old, &new);
-        // 3 header lines and 3,100 added lines.
-        assert_eq!(more, 3);
-        assert!(diff.ends_with("… 3 more lines\n"), "{}", &diff[diff.len() - 40..]);
+        // 3 header lines and 3,100 added lines: 103 past the cap.
+        assert_eq!(more, 103);
+        assert!(diff.ends_with("… 103 more lines\n"), "{}", &diff[diff.len() - 40..]);
         assert!(!diff.contains('\u{202E}'));
         assert_eq!(diff.lines().count(), MAX_DIFF_LINES + 1);
         let long = BTreeMap::from([("b.ts".to_string(), "x".repeat(1_000).into_bytes())]);
