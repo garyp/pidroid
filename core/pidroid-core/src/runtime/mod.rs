@@ -176,6 +176,13 @@ pub trait AgentRuntime: Send + Sync {
     async fn shutdown(&self);
     /// The limits this runtime was spawned with.
     fn limits(&self) -> RuntimeLimits;
+    /// `Some` once the runtime hit a limit (its CPU budget or heap cap), holding the installed
+    /// extension (`<name>@<version>`) whose code was on the JS stack then, if any: the
+    /// function the watchdog stopped, or the one whose allocation was refused. `None` while it
+    /// has hit none (also when it was poisoned otherwise).
+    fn limit_culprit(&self) -> Option<Option<String>> {
+        None
+    }
 }
 
 /// Where a runtime's imports come from: QuickJS asks it to resolve every `import` (static or

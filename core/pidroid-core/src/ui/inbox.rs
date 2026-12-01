@@ -80,17 +80,29 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
         }
         // Rust wrote every field (`Agent`'s extension load): a checked name and version, and a
         // reason cut and cleaned of card-unsafe characters.
-        NoticeKind::ExtensionFailed => {
-            let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
-            let body = match (n.detail["name"].as_str(), n.detail["version"].as_str()) {
-                (Some(name), Some(version)) => format!("{name} {version}: {reason}"),
-                // The extensions table could not be read (no single extension to name).
-                _ => "PiDroid could not read its list of installed extensions, so none were \
-                      loaded."
-                    .into(),
-            };
-            ("An extension was turned off".into(), body)
-        }
+        NoticeKind::ExtensionFailed => match n.detail["skipped"].as_str() {
+            // No single extension: none were loaded (`Agent`'s `extensions_skipped`).
+            Some(cause) => (
+                "Extensions were not loaded".into(),
+                if cause == "restarts" {
+                    "Extensions were not loaded because the agent kept stopping. They load \
+                     again the next time PiDroid starts."
+                } else {
+                    "PiDroid could not read its list of installed extensions, so none were \
+                     loaded."
+                }
+                .into(),
+            ),
+            None => {
+                let reason = n.detail["reason"].as_str().unwrap_or("it failed to load");
+                let body = format!(
+                    "{} {}: {reason}",
+                    n.detail["name"].as_str().unwrap_or("?"),
+                    n.detail["version"].as_str().unwrap_or("?")
+                );
+                ("An extension was turned off".into(), body)
+            }
+        },
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -414,6 +426,18 @@ mod tests {
             "PiDroid stopped after storage failed 3 times. Export a backup in Settings → \
              Backup, then restart the app."
         );
+        let off = notice_text(&notice(
+            NoticeKind::ExtensionFailed,
+            json!({"name": "greeter", "version": "1.0.0", "reason": "it failed to load: x"}),
+        ));
+        assert_eq!(off.0, "An extension was turned off");
+        assert_eq!(off.1, "greeter 1.0.0: it failed to load: x");
+        for (cause, needle) in [("unreadable", "could not read"), ("restarts", "kept stopping")] {
+            let (title, body) =
+                notice_text(&notice(NoticeKind::ExtensionFailed, json!({"skipped": cause})));
+            assert_eq!(title, "Extensions were not loaded");
+            assert!(body.contains(needle), "{body}");
+        }
         let paused = notice_text(&notice(NoticeKind::AwakePaused, json!({})));
         assert_eq!(paused.0, "Background work paused");
         assert!(paused.1.contains("Keep going"), "{}", paused.1);

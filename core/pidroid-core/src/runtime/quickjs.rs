@@ -5,10 +5,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::function::{Opt, Rest, This};
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
@@ -32,9 +33,19 @@ pub(super) struct Tripwire {
     /// Set with `poisoned` by every CPU watchdog trip: the actor reports the trip as
     /// `CpuBudgetExceeded` to the first command that observes it.
     cpu_cause: AtomicBool,
+    /// Set with `poisoned` when the heap reached its cap ([`Tripwire::trip_heap`]).
+    heap_cause: AtomicBool,
     /// Woken whenever `poisoned` is set, so commands whose JS was killed without settling the
     /// promise they await (an uncatchable error in a promise job) still end.
     notify: tokio::sync::Notify,
+    /// The engine's context while it lives (null before and after), for [`ext_on_stack`].
+    /// Read only on the actor thread, inside QuickJS calls.
+    ctx: AtomicPtr<qjs::JSContext>,
+    /// The installed extension (`<name>@<version>`) on the JS stack when the CPU watchdog
+    /// tripped, if any.
+    cpu_culprit: Mutex<Option<String>>,
+    /// The installed extension on the JS stack at the latest refused allocation, if any.
+    heap_culprit: Mutex<Option<String>>,
 }
 
 impl Tripwire {
@@ -52,16 +63,173 @@ impl Tripwire {
         self.notify.notify_waiters();
     }
 
-    /// Poisons the actor with a CPU cause.
+    /// Poisons the actor with a CPU cause, noting the installed extension on the JS stack.
     fn trip_cpu(&self) {
-        self.cpu_cause.store(true, Ordering::Relaxed);
+        if !self.cpu_cause.swap(true, Ordering::Relaxed) {
+            if let Some(ext) = self.ext_on_stack() {
+                *self.cpu_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
+            }
+        }
         self.set();
+    }
+
+    /// Poisons the actor with a heap cause (the heap reached its cap).
+    pub(super) fn trip_heap(&self) {
+        self.heap_cause.store(true, Ordering::Relaxed);
+        self.set();
+    }
+
+    /// Called by [`CappedAllocator`] at each allocation it refuses: notes the installed
+    /// extension on the JS stack, if any (the latest one wins; a refusal with no extension
+    /// code running, such as [`Engine::heap_at_cap`]'s probe, changes nothing).
+    fn heap_refused(&self) {
+        if let Some(ext) = self.ext_on_stack() {
+            *self.heap_culprit.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
+        }
+    }
+
+    /// `Some` once the runtime hit a limit (CPU or heap), with the installed extension
+    /// (`<name>@<version>`) whose code was running then, if one was.
+    pub(super) fn limit_culprit(&self) -> Option<Option<String>> {
+        let take = |m: &Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if self.cpu_cause() {
+            Some(take(&self.cpu_culprit))
+        } else if self.heap_cause.load(Ordering::Relaxed) {
+            Some(take(&self.heap_culprit))
+        } else {
+            None
+        }
+    }
+
+    /// The first frame of the JS stack, from the top, whose function was compiled from an
+    /// installed extension's module (`ext:<name>@<version>/<path>`), as `<name>@<version>`.
+    ///
+    /// Upstream: quickjs-ng's `JS_GetScriptOrModuleName(ctx, n)` (rquickjs-sys 0.14.0
+    /// `quickjs.c` L31710) is the file name of the function `n` frames down, `JS_ATOM_NULL`
+    /// for a native frame or past the stack's end. Module names are the file names of their
+    /// functions, and only the loader (`crate::ext::loader`) names modules `ext:…`; code
+    /// compiled by `eval` or `new Function` is `<input>` and is passed over. Allocation-free
+    /// for ASCII names (`JS_ToCStringLen2` returns the string's own bytes), so it is safe in
+    /// the allocator's refusal path. Must run on the actor thread inside a QuickJS call.
+    fn ext_on_stack(&self) -> Option<String> {
+        let ctx = self.ctx.load(Ordering::Relaxed);
+        if ctx.is_null() {
+            return None;
+        }
+        for level in 0..MAX_STACK_WALK {
+            // SAFETY: `ctx` is the live context (cleared before it is freed), and we are on its
+            // thread inside a QuickJS call; each atom and C string is freed after use.
+            let found = unsafe {
+                let atom = qjs::JS_GetScriptOrModuleName(ctx, level);
+                if atom == qjs::JS_ATOM_NULL {
+                    continue;
+                }
+                let mut len: qjs::size_t = 0;
+                let p = qjs::JS_AtomToCStringLen(ctx, &mut len, atom);
+                let found = if p.is_null() {
+                    None
+                } else {
+                    let bytes = std::slice::from_raw_parts(p.cast::<u8>(), len as usize);
+                    let found = std::str::from_utf8(bytes).ok().and_then(ext_of_module);
+                    qjs::JS_FreeCString(ctx, p);
+                    found
+                };
+                qjs::JS_FreeAtom(ctx, atom);
+                found
+            };
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
     }
 
     /// Completes once the actor is poisoned after this call. Check [`Tripwire::is_set`]
     /// after creating it, not before.
     pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.notify.notified()
+    }
+}
+
+/// How many frames [`Tripwire::ext_on_stack`] looks down the stack.
+const MAX_STACK_WALK: i32 = 256;
+
+/// `<name>@<version>` of module `ext:<name>@<version>/<path>`.
+fn ext_of_module(module: &str) -> Option<String> {
+    let rest = module.strip_prefix("ext:")?;
+    let (key, _) = rest.split_once('/')?;
+    key.contains('@').then(|| key.to_string())
+}
+
+/// The runtime's allocator: Rust's ([`RustAllocator`]) with the heap cap enforced here instead
+/// of by `JS_SetMemoryLimit`, so the point where an allocation is refused is seen and the
+/// extension running then noted ([`Tripwire::heap_refused`]). QuickJS checks its own limit
+/// before calling the allocator, so its limit is left unset.
+struct CappedAllocator {
+    cap: usize,
+    used: Arc<AtomicUsize>,
+    trip: Arc<Tripwire>,
+}
+
+impl CappedAllocator {
+    /// Whether `more` bytes fit under the cap (after `freed` are released); notes a refusal.
+    fn admit(&self, more: usize, freed: usize) -> bool {
+        let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
+        if used.saturating_add(more) > self.cap {
+            self.trip.heap_refused();
+            return false;
+        }
+        true
+    }
+}
+
+// SAFETY: every call is passed on to `RustAllocator`, which upholds the trait's contract; this
+// only refuses (null) and counts.
+unsafe impl Allocator for CappedAllocator {
+    fn alloc(&mut self, size: usize) -> *mut u8 {
+        if !self.admit(size, 0) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.alloc(size);
+        if !p.is_null() {
+            // SAFETY: `p` was just allocated by `RustAllocator`.
+            self.used.fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+        }
+        p
+    }
+
+    fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
+        if !self.admit(count.saturating_mul(size), 0) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.calloc(count, size);
+        if !p.is_null() {
+            // SAFETY: `p` was just allocated by `RustAllocator`.
+            self.used.fetch_add(unsafe { RustAllocator::usable_size(p) }, Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&mut self, ptr: *mut u8) {
+        self.used.fetch_sub(RustAllocator::usable_size(ptr), Ordering::Relaxed);
+        RustAllocator.dealloc(ptr);
+    }
+
+    unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
+        let old = RustAllocator::usable_size(ptr);
+        if !self.admit(new_size, old) {
+            return std::ptr::null_mut();
+        }
+        let p = RustAllocator.realloc(ptr, new_size);
+        if !p.is_null() {
+            self.used.fetch_sub(old, Ordering::Relaxed);
+            self.used.fetch_add(RustAllocator::usable_size(p), Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn usable_size(ptr: *mut u8) -> usize {
+        RustAllocator::usable_size(ptr)
     }
 }
 
@@ -207,6 +375,13 @@ pub(super) struct Engine {
     trip: Arc<Tripwire>,
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // The context goes with the fields below: nothing may walk its stack after this.
+        self.trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
+    }
+}
+
 impl Engine {
     /// Creates the runtime with `limits.heap_bytes` as its heap cap and an interrupt handler
     /// that stops JS once the current slice exceeds its limit (see
@@ -219,8 +394,12 @@ impl Engine {
         modules: Arc<dyn ModuleSource>,
         trip: Arc<Tripwire>,
     ) -> Result<Self, RuntimeError> {
-        let rt = AsyncRuntime::new().map_err(|e| RuntimeError::Js(e.to_string()))?;
-        rt.set_memory_limit(limits.heap_bytes).await;
+        let rt = AsyncRuntime::new_with_alloc(CappedAllocator {
+            cap: limits.heap_bytes,
+            used: Arc::new(AtomicUsize::new(0)),
+            trip: trip.clone(),
+        })
+        .map_err(|e| RuntimeError::Js(e.to_string()))?;
         rt.set_loader(SourceResolver(modules.clone()), SourceLoader(modules))
             .await;
         let slice = SliceClock::new(&limits, trip.clone());
@@ -238,6 +417,13 @@ impl Engine {
         let ctx = AsyncContext::full(&rt)
             .await
             .map_err(|e| RuntimeError::Js(e.to_string()))?;
+        let ctx_slot = trip.clone();
+        ctx.with(move |ctx| {
+            ctx_slot
+                .ctx
+                .store(ctx.as_raw().as_ptr(), Ordering::Relaxed)
+        })
+        .await;
         let host_slice = slice.clone();
         let resume_slice = slice.clone();
         let resume = ResumeHook(Arc::new(move || !resume_slice.start()));
@@ -469,6 +655,7 @@ impl Engine {
 
     /// Drops module namespaces while holding the runtime lock, before the runtime goes away.
     pub(super) async fn shutdown(&self) {
+        self.trip.ctx.store(std::ptr::null_mut(), Ordering::Relaxed);
         let modules = std::mem::take(&mut *self.modules.borrow_mut());
         let modules: Vec<Namespace> = modules.into_values().collect();
         self.ctx.with(move |_ctx| drop(modules)).await;

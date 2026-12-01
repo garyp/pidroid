@@ -139,6 +139,11 @@ impl ExtModules {
         format!("install:{key}")
     }
 
+    /// Whether no version was added (no installed extension loaded or loading).
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Version>>> {
         self.versions.lock().unwrap_or_else(|e| e.into_inner())
     }

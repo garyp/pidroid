@@ -115,6 +115,13 @@ const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 /// capped by the normal slice; this catches a load that waits forever (a top-level `await` that
 /// never settles), which is treated like a trip.
 const EXT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+/// Unattributed limit trips in a row (in runtimes with extensions loaded) after which runtimes
+/// are built without installed extensions (fix round 1, ruling 1).
+const MAX_UNATTRIBUTED_TRIPS: u32 = 2;
+/// The `ExtensionFailed` reason of a version that tripped a limit while loading.
+const TOO_MUCH_LOADING: &str = "it used too much time or memory while loading";
+/// The `ExtensionFailed` reason of a version that tripped a limit after loading.
+const TOO_MUCH_RUNNING: &str = "it used too much time or memory";
 /// Longest error text an `ExtensionFailed` reason quotes (plan 2a "Notices added").
 const EXT_ERROR_CHARS: usize = 300;
 /// Default [`AgentConfig::storage_backoff`] (proposal).
@@ -511,8 +518,20 @@ struct Settings {
     /// The extension names `pidroid:*` host functions accept: the built-ins and those the
     /// current runtime loaded.
     known: KnownExtensions,
-    /// Whether this process already added the notice for an unreadable extensions table.
-    extensions_unreadable_noticed: std::sync::atomic::AtomicBool,
+    /// Why the extension store's start-up sweep failed, if it did: then no extension loads.
+    extensions_unreadable: Option<String>,
+    /// Whether the notice saying extensions were not loaded (unreadable, or skipped after
+    /// unattributed trips) was added already.
+    extensions_skipped_noticed: std::sync::atomic::AtomicBool,
+    /// The versions this agent turned off, skipped by every later load even if turning them
+    /// off in the store failed.
+    turned_off: std::sync::Mutex<std::collections::BTreeSet<(String, String)>>,
+    /// Limit trips in a row that named no extension, in runtimes that had extensions loaded,
+    /// with no successful call in between ([`note_trip`]).
+    unattributed_trips: std::sync::atomic::AtomicU32,
+    /// Set after [`MAX_UNATTRIBUTED_TRIPS`] of them: runtimes are built without installed
+    /// extensions until the agent is started again (the store is unchanged).
+    skip_extensions: std::sync::atomic::AtomicBool,
     /// Test-only: how many runtimes this agent booted ([`Agent::debug_boots`]).
     #[cfg(feature = "test-hooks")]
     boots: std::sync::atomic::AtomicU32,
@@ -595,7 +614,20 @@ impl Agent {
             return Err(AgentError::MissingSecret(name.clone()));
         }
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
-        let extensions = Arc::new(ExtensionStore::new(data_dir.clone(), policy.clone())?);
+        // A store whose sweep failed (a malformed row, an unreadable directory) loads no
+        // extensions, with a notice; it never fails the start.
+        let (extensions, extensions_unreadable) =
+            match ExtensionStore::new(data_dir.clone(), policy.clone()) {
+                Ok(store) => (store, None),
+                Err(e) => {
+                    log::error!(target: "pidroid::agent", "extension store: {e}");
+                    (
+                        ExtensionStore::unswept(data_dir.clone(), policy.clone()),
+                        Some(e.to_string()),
+                    )
+                }
+            };
+        let extensions = Arc::new(extensions);
         let transpile = Arc::new(TranspileCache::new(
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
@@ -673,7 +705,11 @@ impl Agent {
             extensions,
             transpile,
             known: KnownExtensions::default(),
-            extensions_unreadable_noticed: std::sync::atomic::AtomicBool::new(false),
+            extensions_unreadable,
+            extensions_skipped_noticed: std::sync::atomic::AtomicBool::new(false),
+            turned_off: Default::default(),
+            unattributed_trips: std::sync::atomic::AtomicU32::new(0),
+            skip_extensions: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             boots: std::sync::atomic::AtomicU32::new(0),
         };
@@ -1399,7 +1435,13 @@ impl Agent {
                     e => e.into(),
                 })
             }
-            res => Ok(res?),
+            res => {
+                let out = res?;
+                self.settings
+                    .unattributed_trips
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                Ok(out)
+            }
         }
     }
 }
@@ -1460,6 +1502,7 @@ async fn recover(diag: Arc<Diag>, settings: Weak<Settings>, parts: Weak<RwLock<P
 async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<(), AgentError> {
     let t0 = Instant::now();
     log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
+    note_trip(settings, p, false);
     close_parts(p).await?;
     let mut fresh = build_parts(settings, generation + 1)
         .await
@@ -1543,23 +1586,27 @@ async fn install_bundled_resources(data_dir: &DataDir) {
 /// ([`load_extensions`]) before anything resumes (spec §7.2), so a start, a runtime restart and
 /// a storage recovery all load them (P11).
 ///
-/// A runtime that trips (CPU, heap, or a load that never ends) while loading an extension is
-/// discarded and the boot starts over without that version, which is turned off first: each
-/// pass loads fewer versions, so this ends.
+/// The runtime boots paused, so the harness's wake timer cannot resume work before the
+/// extensions are in; [`finish_parts`] then sets the pause flag Rust holds.
+///
+/// A runtime that trips while loading is discarded and the boot starts over: the version whose
+/// code was on the stack is turned off ([`note_trip`]; a load that never ends turns off the
+/// version loading), or, when no extension is named, the unattributed count grows until
+/// extensions are skipped. Each pass therefore loads fewer versions or counts up, so this ends.
 async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
-    let mut tripped = std::collections::BTreeSet::new();
     loop {
-        let (mut parts, paused) = boot_parts(settings, generation).await?;
-        if load_extensions(settings, &parts, &mut tripped).await {
-            finish_parts(settings, &parts, paused).await;
+        let mut parts = boot_parts(settings, generation).await?;
+        if load_extensions(settings, &parts).await {
+            finish_parts(settings, &parts).await;
             return Ok(parts);
         }
+        note_trip(settings, &parts, true);
         close_parts(&mut parts).await?;
     }
 }
 
-/// [`build_parts`] up to the booted harness; also returns the pause flag it booted with.
-async fn boot_parts(settings: &Settings, generation: u64) -> Result<(Parts, bool), AgentError> {
+/// [`build_parts`] up to the booted (paused) harness.
+async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, AgentError> {
     #[cfg(feature = "test-hooks")]
     settings
         .boots
@@ -1638,9 +1685,6 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<(Parts, bool
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let debug_tools = settings.debug_tools;
-    let paused = settings
-        .scheduling_paused
-        .load(std::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "test-hooks")]
     {
         let gate = settings.debug_hold_boot.lock().unwrap().clone();
@@ -1721,9 +1765,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<(Parts, bool
         if debug_tools {
             cfg["debugTools"] = json!(true);
         }
-        if paused {
-            cfg["paused"] = json!(true);
-        }
+        // Always paused at boot: nothing resumes before the extensions load (finish_parts).
+        cfg["paused"] = json!(true);
         if let Some(id) = selected {
             cfg["conversationId"] = json!(id);
         }
@@ -1752,23 +1795,20 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<(Parts, bool
             }
         }
     }
-    Ok((parts, paused))
+    Ok(parts)
 }
 
 /// The rest of [`build_parts`], once the extensions are loaded: the pause flag pushed again,
 /// and answers recorded while no runtime ran delivered.
-async fn finish_parts(settings: &Settings, parts: &Parts, paused: bool) {
-    // The awake cap's pause may have changed while this runtime booted with the value read
-    // above, and a write whose call was lost to this restart left only the flag: push the
-    // current flag, so the last write wins.
+async fn finish_parts(settings: &Settings, parts: &Parts) {
+    // The runtime booted paused; the awake cap's flag as it stands now (a write whose call was
+    // lost to this restart left only the flag, so the last write wins).
     let now_paused = settings
         .scheduling_paused
         .load(std::sync::atomic::Ordering::SeqCst);
-    if now_paused != paused {
-        let args = Message::json(json!([now_paused]).to_string());
-        if let Err(e) = parts.rt.call(MODULE, "setPaused", args).await {
-            log::error!(target: "pidroid::agent", "setPaused after boot: {e}");
-        }
+    let args = Message::json(json!([now_paused]).to_string());
+    if let Err(e) = parts.rt.call(MODULE, "setPaused", args).await {
+        log::error!(target: "pidroid::agent", "setPaused after boot: {e}");
     }
     // Answers recorded while no runtime ran (or whose delivery failed).
     match settings.broker.undelivered() {
@@ -1786,38 +1826,38 @@ async fn finish_parts(settings: &Settings, parts: &Parts, paused: bool) {
 /// then loads its generated `install:<name>@<version>` module and calls its `install` with the
 /// manifest's capability declarations. A version that fails is turned off with an
 /// `ExtensionFailed` notice ([`turn_off`]) and the others load. Returns `false` when the runtime
-/// tripped (CPU, heap or [`EXT_LOAD_TIMEOUT`]) on a version, now turned off and added to
-/// `tripped`: the runtime must be discarded. Versions in `tripped` are skipped even if turning
-/// them off failed.
+/// stopped (a limit, poisoned, or a load still unfinished after [`EXT_LOAD_TIMEOUT`], which
+/// turns off the version loading): the runtime must be discarded, and [`note_trip`] decides
+/// whom a limit trip turns off. Versions this agent turned off are skipped.
 ///
-/// An unreadable `extensions` table loads none, with one notice per process; it never fails
-/// the start.
-async fn load_extensions(
-    settings: &Settings,
-    parts: &Parts,
-    tripped: &mut std::collections::BTreeSet<(String, String)>,
-) -> bool {
+/// Loads none, with one notice, when the store is unreadable (its sweep or `active` failed;
+/// never a start failure) or after [`MAX_UNATTRIBUTED_TRIPS`].
+async fn load_extensions(settings: &Settings, parts: &Parts) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
     settings.known.set(Default::default());
-    let active = match settings.extensions.active() {
+    if settings.skip_extensions.load(SeqCst) {
+        return true;
+    }
+    let active = match &settings.extensions_unreadable {
+        Some(e) => Err(e.clone()),
+        None => settings.extensions.active().map_err(|e| e.to_string()),
+    };
+    let active = match active {
         Ok(active) => active,
         Err(e) => {
             log::error!(target: "pidroid::agent", "extensions unreadable: {e}");
-            if !settings
-                .extensions_unreadable_noticed
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let detail = json!({
-                    "reason": "the list of installed extensions could not be read, so none were loaded",
-                });
-                if let Err(e) = settings.policy.add_notice(NoticeKind::ExtensionFailed, detail) {
-                    log::error!(target: "pidroid::agent", "extension notice: {e}");
-                }
-            }
+            extensions_skipped(settings, "unreadable");
             return true;
         }
     };
     for v in active {
-        if tripped.contains(&(v.name.clone(), v.version.clone())) {
+        let key = (v.name.clone(), v.version.clone());
+        if settings
+            .turned_off
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&key)
+        {
             continue;
         }
         let ext = settings.extensions.clone();
@@ -1864,21 +1904,74 @@ async fn load_extensions(
                 }
             }
             Ok(Err(RuntimeError::Js(e))) => turn_off(settings, &v, &failed_to_load(&e)),
+            // Not blamed on the version loading: whoever was on the stack is (`note_trip`).
             Ok(Err(e)) => {
-                log::warn!(target: "pidroid::agent", "{} {} tripped the runtime while loading: {e}", v.name, v.version);
-                turn_off(settings, &v, "it used too much time or memory while loading");
-                tripped.insert((v.name.clone(), v.version.clone()));
+                log::warn!(target: "pidroid::agent", "the runtime stopped while {} {} loaded: {e}", v.name, v.version);
                 return false;
             }
+            // A load that waits forever (a top-level await that never settles) is its own.
             Err(_) => {
                 log::warn!(target: "pidroid::agent", "{} {} did not finish loading", v.name, v.version);
-                turn_off(settings, &v, "it used too much time or memory while loading");
-                tripped.insert((v.name.clone(), v.version.clone()));
+                turn_off(settings, &v, TOO_MUCH_LOADING);
                 return false;
             }
         }
     }
     true
+}
+
+/// After a runtime of `parts` stopped: when it hit a limit with an installed extension's code
+/// on the stack ([`AgentRuntime::limit_culprit`]), turns that version off (if it is active);
+/// otherwise, when the runtime had extensions loaded, counts an unattributed trip, and after
+/// [`MAX_UNATTRIBUTED_TRIPS`] in a row (no successful call between) builds runtimes without
+/// extensions until the agent starts again, with one notice. A `Poisoned` runtime that hit no
+/// limit is never blamed on anyone; `at_load` counts it as unattributed, so a boot that keeps
+/// failing to load still ends.
+fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let culprit = match parts.rt.limit_culprit() {
+        Some(culprit) => culprit,
+        None if at_load => None,
+        None => return,
+    };
+    if let Some(key) = culprit {
+        let active = settings.extensions.active().unwrap_or_default();
+        if let Some(v) = active.iter().find(|v| format!("{}@{}", v.name, v.version) == key) {
+            log::warn!(target: "pidroid::agent", "{key} was running when the runtime hit a limit");
+            turn_off(
+                settings,
+                v,
+                if at_load { TOO_MUCH_LOADING } else { TOO_MUCH_RUNNING },
+            );
+            return;
+        }
+    }
+    if parts.modules.is_empty() {
+        return;
+    }
+    let n = settings.unattributed_trips.fetch_add(1, SeqCst) + 1;
+    log::warn!(target: "pidroid::agent", "unattributed limit trip {n} with extensions loaded");
+    if n >= MAX_UNATTRIBUTED_TRIPS {
+        settings.skip_extensions.store(true, SeqCst);
+        extensions_skipped(settings, "restarts");
+    }
+}
+
+/// Adds the notice that extensions were not loaded (`cause`: `unreadable` or `restarts`), once
+/// per agent.
+fn extensions_skipped(settings: &Settings, cause: &str) {
+    if settings
+        .extensions_skipped_noticed
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    if let Err(e) = settings
+        .policy
+        .add_notice(NoticeKind::ExtensionFailed, json!({ "skipped": cause }))
+    {
+        log::error!(target: "pidroid::agent", "extension notice: {e}");
+    }
 }
 
 /// `it failed to load: <e>`, `e` cut to [`EXT_ERROR_CHARS`] characters with card-unsafe ones
@@ -1901,6 +1994,11 @@ fn failed_to_load(e: &str) -> String {
 /// its name has no active version, and the Inbox gets `ExtensionFailed`.
 fn turn_off(settings: &Settings, v: &ExtensionVersion, reason: &str) {
     log::warn!(target: "pidroid::agent", "turning off {} {}: {reason}", v.name, v.version);
+    settings
+        .turned_off
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((v.name.clone(), v.version.clone()));
     let stored = settings
         .extensions
         .set_load_error(&v.name, &v.version, Some(reason))

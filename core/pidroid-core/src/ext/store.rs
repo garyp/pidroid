@@ -91,6 +91,16 @@ impl ExtensionStore {
         Ok(store)
     }
 
+    /// The store of `dir` without [`ExtensionStore::new`]'s sweep, for when that sweep failed:
+    /// nothing is removed, and the agent loads no extension from it.
+    pub fn unswept(dir: Arc<DataDir>, policy: Arc<PolicyStore>) -> Self {
+        Self {
+            dir,
+            policy,
+            write: Mutex::new(()),
+        }
+    }
+
     /// Every installed version, by name, then install order.
     pub fn versions(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
         self.query(&format!(

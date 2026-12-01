@@ -50,6 +50,8 @@ pub struct RuntimeHandle {
     limits: RuntimeLimits,
     /// The actor thread, taken by the first [`RuntimeHandle::shutdown`].
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// The actor's poisoned state, read by [`AgentRuntime::limit_culprit`].
+    trip: Arc<Tripwire>,
 }
 
 impl RuntimeHandle {
@@ -68,15 +70,18 @@ impl RuntimeHandle {
     ) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
+        let trip = Arc::new(Tripwire::default());
+        let actor_trip = trip.clone();
         let thread = std::thread::Builder::new()
             .name("pidroid-js".into())
-            .spawn(move || actor_main(limits, host, modules, rx, init_tx))
+            .spawn(move || actor_main(limits, host, modules, actor_trip, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
         init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
         Ok(Self {
             tx,
             limits,
             thread: Arc::new(Mutex::new(Some(thread))),
+            trip,
         })
     }
 
@@ -201,12 +206,17 @@ impl AgentRuntime for RuntimeHandle {
     fn limits(&self) -> RuntimeLimits {
         RuntimeHandle::limits(self)
     }
+
+    fn limit_culprit(&self) -> Option<Option<String>> {
+        self.trip.limit_culprit()
+    }
 }
 
 fn actor_main(
     limits: RuntimeLimits,
     host: HostTable,
     modules: Arc<dyn ModuleSource>,
+    trip: Arc<Tripwire>,
     mut rx: mpsc::UnboundedReceiver<Command>,
     init_tx: std::sync::mpsc::Sender<Result<(), RuntimeError>>,
 ) {
@@ -224,7 +234,6 @@ fn actor_main(
     };
     let local = LocalSet::new();
     local.block_on(&tokio_rt, async move {
-        let trip = Arc::new(Tripwire::default());
         let engine = match Engine::new(limits, host, modules, trip.clone()).await {
             Ok(engine) => Rc::new(engine),
             Err(e) => {
@@ -316,6 +325,9 @@ impl Poison {
     /// Poisons the actor for limit error `e`: the first command to report a limit gets `e`,
     /// any later one `Poisoned`.
     fn report(&self, e: RuntimeError) -> RuntimeError {
+        if e == RuntimeError::HeapExhausted {
+            self.trip.trip_heap();
+        }
         self.set();
         if self.reported.replace(true) {
             RuntimeError::Poisoned
@@ -350,8 +362,11 @@ impl Poison {
     ) -> Result<T, RuntimeError> {
         // Created before the check, so a poisoning after it is never missed.
         let poisoned = self.trip.notified();
-        if self.is_set() || engine.heap_at_cap().await {
-            self.set();
+        if self.is_set() {
+            return Err(self.poisoned_error());
+        }
+        if engine.heap_at_cap().await {
+            self.trip.trip_heap();
             return Err(self.poisoned_error());
         }
         let res = tokio::select! {

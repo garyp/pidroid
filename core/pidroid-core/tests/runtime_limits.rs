@@ -470,3 +470,55 @@ async fn busy_continuation_reports_limit() {
     let err = rt.call("m", "ok", "[]".into()).await.unwrap_err();
     assert_eq!(err, RuntimeError::Poisoned);
 }
+
+/// Plan 2a Task 7 fix round 1: a limit trip names the installed extension (`ext:<name>@<ver>/…`
+/// module) whose code was on the stack, wherever the trip happened; otherwise none.
+#[tokio::test]
+async fn limit_trips_name_the_extension_on_the_stack() {
+    use pidroid_core::runtime::AgentRuntime as _;
+    // Spinning in an extension's own function.
+    let rt = RuntimeHandle::spawn(limits(64 * MIB, 100), HashMap::new()).unwrap();
+    rt.load_module(
+        "ext:spin@1.0.0/index.ts",
+        "export function spin() { for (;;) {} }".into(),
+    )
+    .await
+    .unwrap();
+    let err = within(rt.call("ext:spin@1.0.0/index.ts", "spin", "[]".into())).await;
+    assert_eq!(err.unwrap_err(), RuntimeError::CpuBudgetExceeded);
+    assert_eq!(rt.limit_culprit(), Some(Some("spin@1.0.0".to_string())));
+
+    // A timer set by one extension's load fires while another one loads: the timer's
+    // extension is named, not the one loading. `eval` frames (`<input>`) are passed over.
+    let rt = RuntimeHandle::spawn(limits(64 * MIB, 100), HashMap::new()).unwrap();
+    rt.load_module(
+        "ext:aaa@1.0.0/index.ts",
+        "setTimeout(() => eval('for (;;) {}'), 0); export const a = 1;".into(),
+    )
+    .await
+    .unwrap();
+    let res = within(rt.load_module(
+        "ext:bbb@1.0.0/index.ts",
+        "await new Promise(r => setTimeout(r, 50)); export const b = 1;".into(),
+    ))
+    .await;
+    assert!(res.is_err(), "{res:?}");
+    assert_eq!(rt.limit_culprit(), Some(Some("aaa@1.0.0".to_string())));
+
+    // Allocating past the cap in an extension's code.
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();
+    let res = within(rt.load_module(
+        "ext:bomb@1.0.0/index.ts",
+        "const a = []; for (;;) a.push(new Array(1e5).fill(0));".into(),
+    ))
+    .await;
+    assert_eq!(res.unwrap_err(), RuntimeError::HeapExhausted);
+    assert_eq!(rt.limit_culprit(), Some(Some("bomb@1.0.0".to_string())));
+
+    // No extension code on the stack: a trip, unattributed. No trip: nothing.
+    let rt = RuntimeHandle::spawn(limits(64 * MIB, 100), HashMap::new()).unwrap();
+    assert_eq!(rt.limit_culprit(), None);
+    let res = within(rt.load_module("plain", "for (;;) {}".into())).await;
+    assert_eq!(res.unwrap_err(), RuntimeError::CpuBudgetExceeded);
+    assert_eq!(rt.limit_culprit(), Some(None));
+}

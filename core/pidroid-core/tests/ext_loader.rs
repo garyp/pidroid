@@ -247,6 +247,9 @@ async fn greeter_tool_runs() {
         json!({"ext": "greeter", "ver": "1.0.0"})
     );
 
+    // Booted paused, then unpaused once the extensions were in (fix round 1, ruling 3).
+    assert!(!agent.debug_runtime_paused().await.unwrap());
+
     // A runtime restart loads it again (P11).
     agent.debug_poison_runtime().await.unwrap();
     assert!(agent
@@ -461,6 +464,148 @@ async fn tripping_load_is_turned_off(prelude: &str) {
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     within("close", agent.close()).await.unwrap();
+}
+
+/// Fix round 1, ruling 1: a timer one extension set at load spins while later ones load. The
+/// trip names the timer's extension (from the stack), not the one loading.
+#[tokio::test]
+async fn load_trip_blames_the_extension_on_the_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    install(
+        dir.path(),
+        &[
+            with_tool("aaa-timer", "a", "setTimeout(() => { for (;;) {} }, 0);"),
+            with_tool(
+                "bbb-innocent",
+                "b",
+                "await new Promise(r => setTimeout(r, 20));",
+            ),
+            with_tool("ccc-innocent", "c", ""),
+        ],
+    );
+    let model = model(&[None]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert!(agent.debug_boots() <= 2, "{} boots", agent.debug_boots());
+    assert_turned_off(&agent, "aaa-timer", "it used too much time or memory");
+    for name in ["bbb-innocent", "ccc-innocent"] {
+        assert!(version(&agent, name).active, "{name} was turned off");
+        assert!(agent.debug_extensions().await.unwrap().contains_key(name));
+    }
+    let outcome = within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fix round 1, ruling 2: a tool that spins after load trips the runtime; the trip names its
+/// extension, which is turned off with a notice, and the next call works.
+#[tokio::test]
+async fn spinning_tool_is_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let spinner = inline(
+        "spinner",
+        r#"import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+export const E = defineExtension({
+  name: "spinner",
+  tools: [defineTool({ name: "spin", description: "x", parameters: obj({}), execute: async () => { for (;;) {} } })],
+});
+"#,
+    );
+    install(dir.path(), &[fixture("greeter"), spinner]);
+    let model = model(&[Some(("spin", json!({}))), None]).await;
+    let agent = start(test_config(dir.path(), &model.origin())).await;
+    assert!(version(&agent, "spinner").active);
+    let res = within("submit", agent.submit("spin", "r1", None)).await;
+    assert!(res.is_err(), "{res:?}");
+    assert_turned_off(&agent, "spinner", "it used too much time or memory");
+    assert!(version(&agent, "greeter").active);
+    let installed = agent.debug_extensions().await.unwrap();
+    assert!(installed.contains_key("greeter") && !installed.contains_key("spinner"));
+    let id = agent.create_conversation().await.unwrap();
+    let outcome = within("submit", agent.submit("hello", "r2", Some(&id)))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fix round 1, ruling 1: trips that name no extension, twice in a row in runtimes with
+/// extensions loaded, make the next runtimes load none (memory only), with one notice; a
+/// successful call in between resets the count, and a new start loads them again.
+#[tokio::test]
+async fn unattributed_trips_skip_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let model = ScriptedServer::start(vec![]).await;
+    let cfg = test_config(dir.path(), &model.origin());
+    let agent = start(cfg.clone()).await;
+    let has_greeter = async |agent: &Agent| {
+        agent
+            .debug_extensions()
+            .await
+            .unwrap()
+            .contains_key("greeter")
+    };
+    // `debug_poison_runtime` spins in a module that is no extension's.
+    agent.debug_poison_runtime().await.unwrap();
+    assert!(
+        has_greeter(&agent).await,
+        "a successful call resets the count"
+    );
+    agent.debug_poison_runtime().await.unwrap();
+    agent.debug_poison_runtime().await.unwrap();
+    assert!(!has_greeter(&agent).await, "skipped after two in a row");
+    assert!(version(&agent, "greeter").active, "the store is unchanged");
+    let skipped: Vec<_> = agent
+        .notices()
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::ExtensionFailed)
+        .map(|n| n.detail)
+        .collect();
+    assert_eq!(skipped, vec![json!({"skipped": "restarts"})]);
+    within("close", agent.close()).await.unwrap();
+    let agent = start(cfg).await;
+    assert!(has_greeter(&agent).await, "loaded again on the next start");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fix round 1, ruling 4: an unreadable extensions table (a row that does not parse, or one
+/// the start-up sweep cannot read) loads no extension, with a notice; the start succeeds.
+#[tokio::test]
+async fn corrupt_extensions_table_loads_none() {
+    for corrupt in [
+        "UPDATE extensions SET manifest_json = '{}'",
+        "UPDATE extensions SET version = X'00ff'",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &[fixture("greeter")]);
+        rusqlite::Connection::open(dir.path().join("policy/policy.db"))
+            .unwrap()
+            .execute(corrupt, [])
+            .unwrap();
+        let model = ScriptedServer::start(vec![]).await;
+        let agent = start(test_config(dir.path(), &model.origin())).await;
+        assert!(
+            !agent
+                .debug_extensions()
+                .await
+                .unwrap()
+                .contains_key("greeter"),
+            "{corrupt}"
+        );
+        let notices: Vec<_> = agent
+            .notices()
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::ExtensionFailed)
+            .collect();
+        assert_eq!(notices.len(), 1, "{corrupt}: {notices:?}");
+        assert_eq!(notices[0].detail, json!({"skipped": "unreadable"}));
+        within("close", agent.close()).await.unwrap();
+    }
 }
 
 #[tokio::test]
