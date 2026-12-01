@@ -14,6 +14,8 @@ use super::manifest::{parse_manifest, Manifest};
 pub const MAX_FILES: usize = 128;
 /// Largest file, in bytes.
 pub const MAX_FILE_BYTES: u64 = 512 * 1024;
+// Every file of a snapshot can be transpiled.
+const _: () = assert!(MAX_FILE_BYTES as usize == pidroid_convert_wire::MAX_TRANSPILE_SOURCE);
 /// Largest snapshot, all files together, in bytes.
 pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024;
 /// Most path segments in a file's relative path, its name included (`a/b/c/d/e/f.ts`).

@@ -10,6 +10,9 @@
 //!   `max_out + 1` bytes.
 //! - **Image prepare** ([`encode_image`], [`decode_image`]): a fixed header (outcome, types,
 //!   sizes), the encoded image's bytes, then [`COMPLETE`].
+//! - **TypeScript to JavaScript** ([`transpile_input`], [`encode_transpiled`],
+//!   [`decode_transpiled`]): the input is the file's path, a NUL, then its source; the output is
+//!   [`TRANSPILED`] and the JavaScript, or [`REFUSED`] and the error, then [`COMPLETE`].
 
 /// The last byte of a conversion whose text is all there.
 pub const COMPLETE: u8 = 0xFE;
@@ -91,11 +94,34 @@ pub enum Op {
         timeout_ms: u64,
         reencode: bool,
     },
+    /// An extension's TypeScript or JavaScript file as JavaScript (plan 2a Task 5), at most
+    /// `max_out` bytes of it.
+    Transpile { max_out: usize },
 }
 
 impl Op {
     pub const HTML: i32 = 1;
     pub const IMAGE: i32 = 2;
+    pub const TRANSPILE: i32 = 3;
+
+    /// The op's name as the desktop child's first argument.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Html { .. } => "html",
+            Self::Image { .. } => "image",
+            Self::Transpile { .. } => "transpile",
+        }
+    }
+
+    /// The code of the op named `name` ([`Op::name`]), or 0.
+    pub fn code_of(name: &str) -> i32 {
+        match name {
+            "html" => Self::HTML,
+            "image" => Self::IMAGE,
+            "transpile" => Self::TRANSPILE,
+            _ => 0,
+        }
+    }
 
     /// `(code, params)`.
     pub fn encode(self) -> (i32, Vec<i64>) {
@@ -116,6 +142,7 @@ impl Op {
                     i64::from(reencode),
                 ],
             ),
+            Self::Transpile { max_out } => (Self::TRANSPILE, vec![n(max_out as u64)]),
         }
     }
 
@@ -124,6 +151,9 @@ impl Op {
         let u = |i: usize| params.get(i).and_then(|v| u64::try_from(*v).ok());
         match (code, params.len()) {
             (Self::HTML, 1) => Some(Self::Html {
+                max_out: usize::try_from(u(0)?).ok()?,
+            }),
+            (Self::TRANSPILE, 1) => Some(Self::Transpile {
                 max_out: usize::try_from(u(0)?).ok()?,
             }),
             (Self::IMAGE, 5) => Some(Self::Image {
@@ -313,6 +343,111 @@ pub fn decode_image(mut bytes: Vec<u8>, max_bytes: usize) -> Result<ImageOutcome
     }
 }
 
+/// The oxc release the converter transpiles with (`core/Cargo.toml`; a pidroid-core test checks
+/// it against `Cargo.lock`). Part of pidroid-core's transpile cache key.
+pub const OXC_VERSION: &str = "0.158.0";
+
+/// What a transpile's output depends on besides oxc: the converter's options and checks
+/// (`pidroid-convert` `transpile`). Part of the cache key; change it whenever they change.
+pub const TRANSPILE_SCHEME: &str = "pidroid-ext-js/1 esnext no-decorators";
+
+/// The largest source file transpiled (a snapshot file's cap, 512 KiB).
+pub const MAX_TRANSPILE_SOURCE: usize = 512 * 1024;
+/// The longest path given with a source (a snapshot path: 6 segments of at most 64 bytes).
+pub const MAX_TRANSPILE_PATH: usize = 6 * 65;
+
+/// The deepest bracket nesting (`(`, `[`, `{`, counted over the raw text) a file may have.
+/// Real code stays far below it; a file above it is refused before it is parsed. Brackets in
+/// strings and comments count too, so this is a fast refusal only, not a bound.
+pub const MAX_NESTING: usize = 1000;
+
+/// The deepest nesting of `(`, `[` and `{` in `source`, read as raw bytes.
+pub fn max_nesting(source: &str) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    for b in source.bytes() {
+        match b {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// The first byte of a transpile's output that holds the JavaScript.
+pub const TRANSPILED: u8 = 1;
+/// The first byte of a transpile's output that holds the error.
+pub const REFUSED: u8 = 0;
+
+/// A transpile's input: `path`, a NUL, then `source`.
+pub fn transpile_input(path: &str, source: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len() + 1 + source.len());
+    out.extend_from_slice(path.as_bytes());
+    out.push(0);
+    out.extend_from_slice(source.as_bytes());
+    out
+}
+
+/// Splits [`transpile_input`]'s bytes into the path and the source (both UTF-8).
+pub fn split_transpile_input(input: &[u8]) -> Result<(&str, &str), String> {
+    let i = input
+        .iter()
+        .position(|b| *b == 0)
+        .ok_or("transpile input: no path")?;
+    fn text(b: &[u8]) -> Result<&str, String> {
+        std::str::from_utf8(b).map_err(|e| format!("transpile input: {e}"))
+    }
+    Ok((text(&input[..i])?, text(&input[i + 1..])?))
+}
+
+/// A transpile's outcome on the wire.
+pub fn encode_transpiled(outcome: &Result<String, String>) -> Vec<u8> {
+    let (tag, text) = match outcome {
+        Ok(js) => (TRANSPILED, js),
+        Err(e) => (REFUSED, e),
+    };
+    let mut out = Vec::with_capacity(text.len() + 2);
+    out.push(tag);
+    out.extend_from_slice(text.as_bytes());
+    out.push(COMPLETE);
+    out
+}
+
+/// The most bytes [`decode_transpiled`] reads for at most `max_out` bytes of JavaScript.
+pub fn transpile_read_limit(max_out: usize) -> usize {
+    max_out + 2
+}
+
+/// Reads [`encode_transpiled`]'s output: the JavaScript (at most `max_out` bytes) or the
+/// converter's error.
+pub fn decode_transpiled(
+    mut bytes: Vec<u8>,
+    max_out: usize,
+) -> Result<Result<String, String>, WireError> {
+    if bytes.pop() != Some(COMPLETE) {
+        return Err(WireError::Incomplete);
+    }
+    if bytes.is_empty() {
+        return Err(WireError::Invalid("no transpile outcome".into()));
+    }
+    let tag = bytes.remove(0);
+    if bytes.len() > max_out {
+        return Err(WireError::Invalid(format!(
+            "{} bytes of output, over {max_out}",
+            bytes.len()
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| WireError::Invalid(e.to_string()))?;
+    match tag {
+        TRANSPILED => Ok(Ok(text)),
+        REFUSED => Ok(Err(text)),
+        _ => Err(WireError::Invalid("unknown transpile outcome".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -339,9 +474,11 @@ mod tests {
                 timeout_ms: 10_000,
                 reencode: true,
             },
+            Op::Transpile { max_out: 1 << 21 },
         ] {
             let (code, params) = op.encode();
             assert_eq!(Op::decode(code, &params), Some(op));
+            assert_eq!(Op::code_of(op.name()), code);
         }
         assert_eq!(Op::decode(Op::HTML, &[]), None);
         assert_eq!(Op::decode(Op::IMAGE, &[1, 2, -3, 4, 0]), None);
@@ -387,6 +524,40 @@ mod tests {
             decode_image(encode_image(&big), 3),
             Err(WireError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn transpile_roundtrip() {
+        let input = transpile_input("a/index.ts", "let x = 1;");
+        assert_eq!(
+            split_transpile_input(&input),
+            Ok(("a/index.ts", "let x = 1;"))
+        );
+        assert!(split_transpile_input(b"no-nul").is_err());
+        for o in [
+            Ok("let x = 1;".to_string()),
+            Err("a.ts:1:1: bad".to_string()),
+            Ok(String::new()),
+        ] {
+            assert_eq!(decode_transpiled(encode_transpiled(&o), 20).unwrap(), o);
+        }
+        let mut cut = encode_transpiled(&Ok("x".into()));
+        cut.pop();
+        assert_eq!(decode_transpiled(cut, 10), Err(WireError::Incomplete));
+        assert_eq!(
+            decode_transpiled(Vec::new(), 10),
+            Err(WireError::Incomplete)
+        );
+        assert!(matches!(
+            decode_transpiled(encode_transpiled(&Ok("x".repeat(11))), 10),
+            Err(WireError::Invalid(_))
+        ));
+        assert!(matches!(
+            decode_transpiled(vec![7, COMPLETE], 10),
+            Err(WireError::Invalid(_))
+        ));
+        assert_eq!(max_nesting("f(a[{}])"), 3);
+        assert_eq!(max_nesting(")))(("), 2);
     }
 
     #[test]

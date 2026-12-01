@@ -1,6 +1,7 @@
 //! Where untrusted content is converted (plan 1d Tasks 8b and 11b): HTML to text for
-//! `web_fetch` ([`crate::html_text`]) and image prepare for the model ([`crate::images`]). The
-//! code that parses it (the `pidroid-convert` crate: html2text, the `image` crate's decoders)
+//! `web_fetch` ([`crate::html_text`]), image prepare for the model ([`crate::images`]), and
+//! extensions' TypeScript ([`crate::ext::transpile`], plan 2a Task 5). The code that parses it
+//! (the `pidroid-convert` crate: html2text, the `image` crate's decoders, oxc)
 //! never runs in this process; a [`Converter`] runs it where it can be killed:
 //!
 //! - desktop, the CLI and tests: [`ChildRunner`], a child process (`pidroid-convert`, this
@@ -28,6 +29,10 @@ pub const CHILD_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 /// with room for the allocator. Measured (task-11b-report.md): a 50 MP progressive JPEG peaks
 /// at 322 MB resident and still converts under a 640 MiB cap.
 pub const IMAGE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
+/// The child's address space cap for a transpile (desktop): the transpile thread's 64 MiB
+/// stack and oxc's arenas for a 512 KiB file (a few times its size), with ample room; a file
+/// deep enough to need more crashes the child.
+pub const TRANSPILE_CHILD_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Why a conversion gave no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,12 +139,14 @@ impl Converter for ChildRunner {
         let memory = self.memory.unwrap_or(match op {
             Op::Html { .. } => CHILD_MEMORY_BYTES,
             Op::Image { .. } => IMAGE_CHILD_MEMORY_BYTES,
+            Op::Transpile { .. } => TRANSPILE_CHILD_MEMORY_BYTES,
         });
         // The CPU backstop: the deadline plus a margin, in whole seconds.
         let cpu = timeout.as_secs() + 2;
         let (code, params) = op.encode();
         let mut cmd = Command::new(&self.exe);
-        cmd.arg(if code == Op::HTML { "html" } else { "image" })
+        debug_assert_eq!(Op::code_of(op.name()), code);
+        cmd.arg(op.name())
             .args(params.iter().map(i64::to_string))
             .env_clear()
             .stdin(Stdio::piped())

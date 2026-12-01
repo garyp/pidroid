@@ -3170,6 +3170,8 @@ dependencies = [
  "html2text",
  "image",
  "jni",
+ "oxc",
+ "oxc_codegen",
  "pidroid-convert-wire",
 ]
 
@@ -3201,8 +3203,6 @@ dependencies = [
  "log",
  "mime_guess",
  "notify",
- "oxc",
- "oxc_codegen",
  "pidroid-convert",
  "pidroid-convert-wire",
  "proptest",

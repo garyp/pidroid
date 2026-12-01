@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Untrusted content conversion (plan 1d Tasks 8b, 11b): HTML to text for `web_fetch` and image
-# decoding, scaling and re-encoding for the model, run outside the security boundary: in a
-# child process on desktop (pidroid-core's `pidroid-convert` binary calls [`child_main`]) and in
+# Untrusted content conversion (plan 1d Tasks 8b, 11b): HTML to text for `web_fetch`, image
+# decoding, scaling and re-encoding for the model, and extensions' TypeScript to JavaScript (plan
+# 2a Task 5, oxc), run outside the security boundary: in a child process on desktop (pidroid-core's `pidroid-convert` binary calls [`child_main`]) and in
 # Android's isolated `ConvertService` (this crate's `libpidroid_convert.so`). It must never
 # depend on pidroid-core.
 [lib]
@@ -20,6 +20,8 @@ jni = ["dep:jni"]
 
 [dependencies]
 html2text = { workspace = true }
+oxc = { workspace = true }
+oxc_codegen = { workspace = true }
 image = { workspace = true }
 pidroid-convert-wire = { path = "../convert-wire" }
 

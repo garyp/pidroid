@@ -61,7 +61,8 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 time = { version = "=0.3.55", default-features = false }
 clap = { version = "=4.6.10", features = ["derive"] }
 rpassword = "=7.5.5"
-# Strips TypeScript from installed extensions (plan 2a Task 5, pidroid-core src/ext/transpile.rs).
+# Strips TypeScript from installed extensions (plan 2a Task 5), in the converter only
+# (convert/src/transpile.rs); libpidroid_core.so never links it (scripts/test.sh checks).
 # 0.158.0, as the plan pins: 0.159.0 and later (to 0.161.0, 2026-11-30) need rustc 1.98, and the
 # toolchain here is 1.97.
 oxc = { version = "=0.158.0", default-features = false, features = ["transformer", "semantic", "ast_visit"] }

@@ -1,5 +1,6 @@
 //! Untrusted content conversion (plan 1d Tasks 8b and 11b): HTML to text for `web_fetch`
-//! ([`html`]) and image prepare for the model ([`image`]).
+//! ([`html`]), image prepare for the model ([`image`]), and extensions' TypeScript to
+//! JavaScript ([`transpile`], plan 2a Task 5).
 //!
 //! **Where it runs.** Never inside the security boundary. html5ever and html2text have no
 //! limits, and image decoders parse hostile bytes, so pidroid-core runs this code only in a
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub mod html;
 pub mod image;
+pub mod transpile;
 
 pub use pidroid_convert_wire::{
     decode, encode, encode_image, ImageLimits, Op, Text, WireError, COMPLETE, CUT,
@@ -27,6 +29,11 @@ pub fn max_input(op: Op) -> usize {
     match op {
         Op::Html { .. } => html::MAX_INPUT_BYTES as usize,
         Op::Image { .. } => image::MAX_INPUT_BYTES,
+        Op::Transpile { .. } => {
+            pidroid_convert_wire::MAX_TRANSPILE_PATH
+                + 1
+                + pidroid_convert_wire::MAX_TRANSPILE_SOURCE
+        }
     }
 }
 
@@ -46,24 +53,35 @@ pub fn run(op: Op, input: &[u8]) -> Result<Vec<u8>, String> {
                 input, limits, deadline, reencode,
             )))
         }
+        Op::Transpile { max_out } => {
+            let (path, source) = pidroid_convert_wire::split_transpile_input(input)?;
+            if source.len() > pidroid_convert_wire::MAX_TRANSPILE_SOURCE {
+                return Err(format!("{path}: {} bytes of source", source.len()));
+            }
+            let outcome = transpile::transpile(path, source).and_then(|js| {
+                if js.len() > max_out {
+                    Err(format!("{path}: the JavaScript is over {max_out} bytes"))
+                } else {
+                    Ok(js)
+                }
+            });
+            Ok(pidroid_convert_wire::encode_transpiled(&outcome))
+        }
     }
 }
 
-/// The child process's `main`: `pidroid-convert html <max_out>` or `pidroid-convert image
-/// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` reads its input from stdin (at most
+/// The child process's `main`: `pidroid-convert html <max_out>`, `pidroid-convert image
+/// <max_width> <max_height> <max_bytes> <timeout_ms> <reencode 0|1>` or `pidroid-convert
+/// transpile <max_out>` reads its input from stdin (at most
 /// [`max_input`]) and writes the wire format to stdout. Exits 0 on success, 2 on bad
 /// arguments, 3 on an error (the message on stderr). The parent kills it at its deadline and
 /// caps its memory; nothing here limits either.
 pub fn child_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = match args.first().map(String::as_str) {
-        Some("html") => Op::HTML,
-        Some("image") => Op::IMAGE,
-        _ => 0,
-    };
+    let code = args.first().map_or(0, |a| Op::code_of(a));
     let params: Option<Vec<i64>> = args.iter().skip(1).map(|a| a.parse().ok()).collect();
     let Some(op) = params.and_then(|p| Op::decode(code, &p)) else {
-        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode>");
+        eprintln!("usage: pidroid-convert html <max_out> | image <w> <h> <max_bytes> <timeout_ms> <reencode> | transpile <max_out>");
         return ExitCode::from(2);
     };
     let mut input = Vec::new();
