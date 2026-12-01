@@ -475,9 +475,31 @@ impl Engine {
     }
 }
 
+/// Runs a [`ModuleSource`] call for QuickJS's module hooks: import attributes are refused, a
+/// refusal throws its text as an `Error`, and a panic throws "module source failed" (the hooks
+/// are called from C, so a panic must not unwind out of them).
+fn source_call<'js, T>(
+    ctx: &Ctx<'js>,
+    attributes: Option<ImportAttributes<'js>>,
+    f: impl FnOnce() -> Result<String, String>,
+    then: impl FnOnce(String) -> rquickjs::Result<T>,
+) -> rquickjs::Result<T> {
+    if attributes.is_some() {
+        return Err(Exception::throw_message(
+            ctx,
+            "import attributes are not supported",
+        ));
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(out)) => then(out),
+        Ok(Err(msg)) => Err(Exception::throw_message(ctx, &msg)),
+        Err(_) => Err(Exception::throw_message(ctx, "module source failed")),
+    }
+}
+
 /// QuickJS's module-name hook over a [`ModuleSource`]. QuickJS calls it for every import, before
 /// it looks the resolved name up among the loaded modules (quickjs-ng
-/// `js_host_resolve_imported_module`); a refusal throws its text as an `Error`.
+/// `js_host_resolve_imported_module`).
 struct SourceResolver(Arc<dyn ModuleSource>);
 
 impl Resolver for SourceResolver {
@@ -486,11 +508,9 @@ impl Resolver for SourceResolver {
         ctx: &Ctx<'js>,
         base: &str,
         name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
+        attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        self.0
-            .resolve(base, name)
-            .map_err(|msg| Exception::throw_message(ctx, &msg))
+        source_call(ctx, attributes, || self.0.resolve(base, name), Ok)
     }
 }
 
@@ -503,13 +523,11 @@ impl Loader for SourceLoader {
         &mut self,
         ctx: &Ctx<'js>,
         name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
+        attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        let source = self
-            .0
-            .load(name)
-            .map_err(|msg| Exception::throw_message(ctx, &msg))?;
-        Module::declare(ctx.clone(), name, source)
+        source_call(ctx, attributes, || self.0.load(name), |source| {
+            Module::declare(ctx.clone(), name, source)
+        })
     }
 }
 

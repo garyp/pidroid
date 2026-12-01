@@ -483,7 +483,7 @@ async fn call_result_buffers_capped() {
 }
 
 /// A test [`ModuleSource`]: `resolve` maps `(base, name)` pairs, `load` returns sources by
-/// name; anything else is refused. Loading `agent` panics: QuickJS must reuse the loaded one.
+/// name; anything else is refused. Loading `agent` is refused: QuickJS must reuse the loaded one.
 struct MapModules {
     resolve: HashMap<(String, String), String>,
     sources: HashMap<String, String>,
@@ -513,7 +513,9 @@ impl ModuleSource for MapModules {
     }
 
     fn load(&self, name: &str) -> Result<String, String> {
-        assert_ne!(name, "agent", "the loaded agent module must be reused");
+        if name == "agent" {
+            return Err("the loaded agent module must be reused".into());
+        }
         self.sources
             .get(name)
             .cloned()
@@ -596,19 +598,158 @@ async fn no_modules_refuses_imports() {
     }
 }
 
-/// `NoModules` lets only non-extension modules import the loaded core modules by name.
+/// `NoModules` allows only the test hooks' own probe modules to import core modules by name.
 #[test]
 fn no_modules_core_imports() {
     let m = NoModules;
-    assert_eq!(m.resolve("probe", "agent").as_deref(), Ok("agent"));
-    for base in ["ext:x@1/index.js", "install:x", "pidroid:fs@1"] {
-        assert!(m.resolve(base, "agent").is_err(), "{base}");
-        assert!(m.resolve(base, "pidroid-debug-host").is_err(), "{base}");
-    }
+    let hooks = cfg!(feature = "test-hooks");
+    assert_eq!(m.resolve("pidroid-debug-eval-7", "agent").is_ok(), hooks);
     assert_eq!(
-        m.resolve("probe", "pidroid-debug-host").is_ok(),
-        cfg!(feature = "test-hooks")
+        m.resolve("pidroid-debug-eval-7", "pidroid-debug-host")
+            .is_ok(),
+        hooks
     );
-    assert!(m.resolve("probe", "./b").is_err());
+    assert_eq!(
+        m.resolve("pidroid-debug-shown-probe", "pidroid-debug-host")
+            .is_ok(),
+        hooks
+    );
+    assert!(m.resolve("pidroid-debug-shown-probe", "agent").is_err());
+    for base in [
+        "ext:x@1/index.js",
+        "install:x",
+        "pidroid:fs@1",
+        "<input>",
+        "null",
+        "",
+        "agent",
+        "probe",
+        "pidroid-debug-eval-",
+        "pidroid-debug-eval-1x",
+        "pidroid-debug-shown-",
+        "pidroid-host-check",
+    ] {
+        for name in ["agent", "pidroid-debug-host", "pidroid-host-check"] {
+            assert!(m.resolve(base, name).is_err(), "{base} -> {name}");
+        }
+    }
+    assert!(m.resolve("pidroid-debug-eval-7", "./b").is_err());
     assert!(m.load("agent").is_err());
+}
+
+/// The JS side of the allow-list: code compiled by `eval` or `new Function` (base `<input>`),
+/// an extension module and the bundle itself cannot import `agent`; a `debug_eval` probe can
+/// (test hooks only).
+#[tokio::test]
+async fn no_modules_refuses_agent_to_eval_function_extension_and_bundle() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    let attempts = r#"
+        async function attempt(f) {
+          try { await f(); return "loaded"; } catch (e) { return String(e); }
+        }
+        export async function viaEval() { return attempt(() => (0, eval)('import("agent")')); }
+        export async function viaFunction() {
+          return attempt(() => new Function('return import("agent")')());
+        }
+        export async function direct() { return attempt(() => import("agent")); }
+        export async function nul() { return attempt(() => import("agent\u0000x")); }
+    "#;
+    rt.load_module("agent", format!("export const n = 1;\n{attempts}"))
+        .await
+        .unwrap();
+    rt.load_module("ext:x@1/index.js", attempts.to_string())
+        .await
+        .unwrap();
+    rt.load_module("pidroid-debug-eval-0", attempts.to_string())
+        .await
+        .unwrap();
+    let run = |module: &'static str, export: &'static str| {
+        let rt = rt.clone();
+        async move {
+            let out = rt.call(module, export, "[]".into()).await.unwrap().json;
+            serde_json::from_str::<String>(&out).unwrap()
+        }
+    };
+    for module in ["ext:x@1/index.js", "agent", "pidroid-debug-eval-0"] {
+        for export in ["viaEval", "viaFunction"] {
+            let out = run(module, export).await;
+            assert!(
+                out.contains("imports are not available"),
+                "{module} {export}: {out}"
+            );
+        }
+    }
+    for module in ["ext:x@1/index.js", "agent"] {
+        for export in ["direct", "nul"] {
+            let out = run(module, export).await;
+            assert!(
+                out.contains("imports are not available"),
+                "{module} {export}: {out}"
+            );
+        }
+    }
+    let probe = run("pidroid-debug-eval-0", "direct").await;
+    if cfg!(feature = "test-hooks") {
+        assert_eq!(probe, "loaded");
+    } else {
+        assert!(probe.contains("imports are not available"), "{probe}");
+    }
+}
+
+/// Import attributes are refused before the source is asked.
+#[tokio::test]
+async fn import_attributes_are_refused() {
+    let modules = MapModules::new(&[(("a", "./b"), "b")], &[("b", "export default 1;")]);
+    let rt = RuntimeHandle::spawn_with_modules(RuntimeLimits::default(), HashMap::new(), modules)
+        .unwrap();
+    let err = rt
+        .load_module(
+            "a",
+            r#"import x from "./b" with { type: "json" }; export const y = x;"#.into(),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        RuntimeError::Js(text) => {
+            assert!(
+                text.contains("import attributes are not supported"),
+                "{text}"
+            )
+        }
+        other => panic!("expected a Js error, got {other:?}"),
+    }
+}
+
+/// A panicking source throws "module source failed"; the process and the runtime survive.
+#[tokio::test]
+async fn panicking_source_throws() {
+    struct Panics;
+    impl ModuleSource for Panics {
+        fn resolve(&self, _base: &str, _name: &str) -> Result<String, String> {
+            panic!("resolve panics");
+        }
+        fn load(&self, _name: &str) -> Result<String, String> {
+            panic!("load panics");
+        }
+    }
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HashMap::new(),
+        Arc::new(Panics),
+    )
+    .unwrap();
+    let err = rt
+        .load_module(
+            "a",
+            r#"import { x } from "./b"; export const y = x;"#.into(),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        RuntimeError::Js(text) => assert!(text.contains("module source failed"), "{text}"),
+        other => panic!("expected a Js error, got {other:?}"),
+    }
+    rt.load_module("ok", "export const z = 2;".into())
+        .await
+        .unwrap();
 }

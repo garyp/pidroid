@@ -1181,7 +1181,8 @@ impl Agent {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
-            "pidroid-debug-eval-{}",
+            "{}{}",
+            crate::runtime::DEBUG_EVAL_PREFIX,
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let source = format!(
@@ -1246,7 +1247,8 @@ impl Agent {
                 "import {{ host }} from \"{}\";\nglobalThis.__host = host;\n",
                 DEBUG_HOST.0
             );
-            rt.load_module(&format!("{name}-host-shown"), show, Trust::Untrusted)
+            let shown = format!("{}{name}", crate::runtime::DEBUG_SHOWN_PREFIX);
+            rt.load_module(&shown, show, Trust::Untrusted)
                 .await?;
             let loaded = rt.load_module(name, source, Trust::Untrusted).await;
             let hide = "delete globalThis.__host;\n".to_string();

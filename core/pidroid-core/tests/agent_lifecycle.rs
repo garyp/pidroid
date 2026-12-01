@@ -434,28 +434,18 @@ async fn close_timeout_releases_dir() {
 
 /// `strip_source` (Q13): booted from bytecode, the bundle's functions have no source text, so
 /// `Function.prototype.toString` gives QuickJS's `[native code]` stub; booted from source (the
-/// control) it gives the real text. The probe reaches the loaded `agent` module by name.
+/// control) it gives the real text. The probe (a `debug_eval` module) imports the loaded `agent`.
 #[tokio::test]
 async fn bytecode_has_no_function_source() {
-    let probe = r#"
-        import * as agent from "agent";
-        export function src(name) { return String(agent[name]); }
-    "#;
     for from_source in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = test_config(dir.path(), NO_SERVER);
         cfg.debug_boot_from_source = from_source;
         let agent = within("start", Agent::start(cfg)).await.unwrap();
-        within("probe", agent.debug_load_module("probe", probe))
-            .await
-            .unwrap();
         for export in ["boot", "transcript"] {
-            let text = within(
-                "src",
-                agent.debug_call("probe", "src", &format!("[\"{export}\"]")),
-            )
-            .await
-            .unwrap();
+            let body =
+                format!(r#"const agent = await import("agent"); return String(agent.{export});"#);
+            let text = within("src", agent.debug_eval(&body)).await.unwrap();
             let text: String = serde_json::from_str(&text).unwrap();
             if from_source {
                 assert!(!text.contains("[native code]"), "{export}: {text}");

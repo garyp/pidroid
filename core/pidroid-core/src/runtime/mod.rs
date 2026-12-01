@@ -191,7 +191,7 @@ pub trait ModuleSource: Send + Sync {
 }
 
 /// A [`ModuleSource`] with no modules of its own: it refuses every import ("imports are not
-/// available") except the loaded core modules [`imports_core_module`] allows.
+/// available") except the `(base, name)` pairs [`imports_core_module`] allows (test hooks only).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoModules;
 
@@ -211,18 +211,34 @@ impl ModuleSource for NoModules {
     }
 }
 
-/// Whether module `base` may import the core module `name` by name, which QuickJS then finds
-/// already loaded: the bundle (`agent`), and in test-hooks builds the debug host table and the
-/// host check (`Agent::debug_eval` probes import `pidroid-debug-host`). Never for extension code
-/// (bases `ext:…`, `install:…`, `pidroid:…@…`): debug APKs are built with test-hooks.
+/// Name prefix of the modules `Agent::debug_eval` loads (a counter follows). Test hooks only.
+pub const DEBUG_EVAL_PREFIX: &str = "pidroid-debug-eval-";
+/// Name prefix of the module `Agent::debug_load_module` loads to show the raw host table
+/// (the test's module name follows). Test hooks only.
+pub const DEBUG_SHOWN_PREFIX: &str = "pidroid-debug-shown-";
+
+/// Whether module `base` may import the loaded core module `name` by name: an allow-list of
+/// `(base, name)` pairs. In release builds nothing may. In test-hooks builds (debug APKs
+/// included) only the probe modules the core's own test hooks load: `debug_eval` modules
+/// (`pidroid-debug-eval-<n>`) may import `agent` and `pidroid-debug-host`, and the module
+/// `debug_load_module` loads to show the host table (`pidroid-debug-shown-<name>`) may import
+/// `pidroid-debug-host`. Every other base is refused, among them extension modules, code
+/// compiled by `eval` or `new Function` (base `<input>`) and the bundle itself (`agent`).
 pub fn imports_core_module(base: &str, name: &str) -> bool {
-    let extension = base.starts_with("ext:")
-        || base.starts_with("install:")
-        || (base.starts_with("pidroid:") && base.contains('@'));
-    let core = name == "agent"
-        || (cfg!(feature = "test-hooks")
-            && matches!(name, "pidroid-debug-host" | "pidroid-host-check"));
-    core && !extension
+    if !cfg!(feature = "test-hooks") {
+        return false;
+    }
+    let eval_probe = base
+        .strip_prefix(DEBUG_EVAL_PREFIX)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let shown = base
+        .strip_prefix(DEBUG_SHOWN_PREFIX)
+        .is_some_and(|n| !n.is_empty());
+    match name {
+        "agent" => eval_probe,
+        "pidroid-debug-host" => eval_probe || shown,
+        _ => false,
+    }
 }
 
 /// Makes runtimes; the agent spawns one at start and another after each discard.
