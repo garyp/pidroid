@@ -272,6 +272,45 @@ async fn installed_views_merge() {
     assert_eq!(*app.tool_views().await, *builtins);
 }
 
+/// Fix wave item 3: after an in-process re-boot, `watch_extensions` fires again (its list
+/// unchanged), so a page that read the built-ins' views alone while the agent was down reads
+/// the installed ones again.
+#[tokio::test]
+async fn reboot_republishes_installed() {
+    use pidroid_core::datadir::DataDir;
+    use pidroid_core::ext::ExtensionStore;
+    use pidroid_core::policy::PolicyStore;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+        let store = ExtensionStore::new(data, policy).unwrap();
+        let id = store
+            .stage(&greeter_at("1.0.0", "{args.name}"), "{}")
+            .unwrap();
+        store.install(&id).unwrap();
+        store.set_active("greeter", Some("1.0.0")).unwrap();
+    }
+    let server = ScriptedServer::start(vec![]).await;
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    let mut installed = app.watch_extensions();
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    within("installed", installed.wait_for(|l| !l.is_empty()))
+        .await
+        .unwrap();
+    within("shutdown", app.shutdown()).await.unwrap();
+    // A page reading now gets the built-ins' alone.
+    assert!(app.tool_views().await.iter().all(|v| v.builtin));
+    installed.borrow_and_update();
+    assert_eq!(within("reboot", app.app_opened()).await, AppStatus::Running);
+    within("republished", installed.changed()).await.unwrap();
+    assert!(app.tool_views().await.iter().any(|v| v.ext == "greeter"));
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// P17: an installed version's view goes through `check_tool_view` again when merged; one
 /// that fails is dropped (its rows get the fallback row), the version's others stay.
 #[test]

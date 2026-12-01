@@ -42,22 +42,27 @@ impl App {
     /// or not ([`crate::a2ui::installed_tool_views`]), each keyed by its extension and version,
     /// so a row stamped with a version takes that version's view. Reread only when the
     /// extension store changed. The built-ins' alone when the agent does not run or the store
-    /// cannot be read.
+    /// cannot be read; every boot publishes [`App::watch_extensions`] again, so a page that
+    /// read them while the agent was down reads the full list once it runs.
     pub async fn tool_views(&self) -> Arc<Vec<UiToolView>> {
         let builtins = crate::a2ui::tool_views();
         let slot = self.agent.read().await;
         let Some(agent) = slot.as_ref().filter(|_| self.status() == AppStatus::Running) else {
             return builtins;
         };
-        let store = agent.extensions();
-        let key = (Arc::as_ptr(store) as usize, store.generation());
-        let mut cache = self.tool_views.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((ptr, generation, views)) = cache.as_ref() {
+        let store = agent.extensions().clone();
+        let key = (Arc::as_ptr(&store) as usize, store.generation());
+        if let Some((ptr, generation, views)) =
+            self.tool_views.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        {
             if (*ptr, *generation) == key {
                 return views.clone();
             }
         }
-        let versions = match store.versions() {
+        let read = tokio::task::spawn_blocking(move || store.versions().map_err(|e| e.to_string()))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let versions = match read {
             Ok(v) => v,
             Err(e) => {
                 log::error!(target: LOG, "reading the installed extensions' views: {e}");
@@ -67,7 +72,8 @@ impl App {
         let mut views = (*builtins).clone();
         views.extend(crate::a2ui::installed_tool_views(&versions));
         let views = Arc::new(views);
-        *cache = Some((key.0, key.1, views.clone()));
+        *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((key.0, key.1, views.clone()));
         views
     }
 
@@ -1290,7 +1296,9 @@ impl App {
 
     /// The proposal cards of `store`, and the installed list published: read again only when
     /// the store changed since the last read (an approval or notice change reuses them, since
-    /// cards can be large).
+    /// cards can be large), and after each boot ([`App::clear_inbox`] drops the cache). The
+    /// list is published even when unchanged, so pages read [`App::tool_views`] again after a
+    /// boot (they got the built-ins' alone while the agent was down).
     fn extension_views(&self, store: &Arc<ExtensionStore>) -> Vec<UiExtensionProposal> {
         let key = (Arc::as_ptr(store) as usize, store.generation());
         let mut cache = self.proposals.lock().unwrap_or_else(|e| e.into_inner());
@@ -1308,14 +1316,8 @@ impl App {
         };
         match store.versions() {
             Ok(versions) => {
-                self.installed.send_if_modified(|cur| {
-                    let new = extension_views(&versions);
-                    let changed = **cur != new;
-                    if changed {
-                        *cur = Arc::new(new);
-                    }
-                    changed
-                });
+                self.installed
+                    .send_replace(Arc::new(extension_views(&versions)));
             }
             Err(e) => log::error!(target: LOG, "reading the installed extensions: {e}"),
         }
