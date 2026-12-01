@@ -178,13 +178,62 @@ pub trait AgentRuntime: Send + Sync {
     fn limits(&self) -> RuntimeLimits;
 }
 
+/// Where a runtime's imports come from: QuickJS asks it to resolve every `import` (static or
+/// dynamic) and to load each resolved name it has not loaded yet. A name it resolves to that is
+/// already loaded (the bundle, `agent`, or any module given to [`AgentRuntime::load_module`]) is
+/// reused without calling [`ModuleSource::load`]. Both run on the runtime thread, inside the
+/// importing module's CPU slice. A refusal's text becomes the JS error.
+pub trait ModuleSource: Send + Sync {
+    /// The name of module `name` as imported by the module named `base`.
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String>;
+    /// The ES module source of resolved module `name`.
+    fn load(&self, name: &str) -> Result<String, String>;
+}
+
+/// A [`ModuleSource`] with no modules of its own: it refuses every import ("imports are not
+/// available") except the loaded core modules [`imports_core_module`] allows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoModules;
+
+const NO_IMPORTS: &str = "imports are not available";
+
+impl ModuleSource for NoModules {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        if imports_core_module(base, name) {
+            Ok(name.to_string())
+        } else {
+            Err(NO_IMPORTS.to_string())
+        }
+    }
+
+    fn load(&self, _name: &str) -> Result<String, String> {
+        Err(NO_IMPORTS.to_string())
+    }
+}
+
+/// Whether module `base` may import the core module `name` by name, which QuickJS then finds
+/// already loaded: the bundle (`agent`), and in test-hooks builds the debug host table and the
+/// host check (`Agent::debug_eval` probes import `pidroid-debug-host`). Never for extension code
+/// (bases `ext:…`, `install:…`, `pidroid:…@…`): debug APKs are built with test-hooks.
+pub fn imports_core_module(base: &str, name: &str) -> bool {
+    let extension = base.starts_with("ext:")
+        || base.starts_with("install:")
+        || (base.starts_with("pidroid:") && base.contains('@'));
+    let core = name == "agent"
+        || (cfg!(feature = "test-hooks")
+            && matches!(name, "pidroid-debug-host" | "pidroid-host-check"));
+    core && !extension
+}
+
 /// Makes runtimes; the agent spawns one at start and another after each discard.
 pub trait RuntimeFactory: Send + Sync {
-    /// Starts a runtime with `host` installed, blocking until it is ready.
+    /// Starts a runtime with `host` installed and its imports served by `modules`, blocking
+    /// until it is ready.
     fn spawn(
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError>;
 }
 
@@ -197,7 +246,10 @@ impl RuntimeFactory for QuickJsFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
-        Ok(Arc::new(RuntimeHandle::spawn(limits, host)?))
+        Ok(Arc::new(RuntimeHandle::spawn_with_modules(
+            limits, host, modules,
+        )?))
     }
 }

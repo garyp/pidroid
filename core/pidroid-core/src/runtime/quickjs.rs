@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rquickjs::function::{Opt, Rest, This};
+use rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use rquickjs::module::Declared;
 use rquickjs::promise::MaybePromise;
 use rquickjs::{
     qjs, Array, AsyncContext, AsyncRuntime, Coerced, Ctx, Exception, FromJs, Function, Module,
@@ -18,7 +20,7 @@ use rquickjs::{
 
 use super::cpu::ThreadCpuClock;
 use super::{
-    HostFn, Message, ModuleCode, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES,
+    HostFn, Message, ModuleCode, ModuleSource, RuntimeError, RuntimeLimits, Trust, MAX_CALL_BUFS, MAX_CALL_BYTES,
 };
 use crate::boundary::{BIGINT_TAG, BUF_TAG};
 use crate::shims::{install_shims, ResumeHook};
@@ -214,10 +216,13 @@ impl Engine {
     pub(super) async fn new(
         limits: RuntimeLimits,
         host: HashMap<String, HostFn>,
+        modules: Arc<dyn ModuleSource>,
         trip: Arc<Tripwire>,
     ) -> Result<Self, RuntimeError> {
         let rt = AsyncRuntime::new().map_err(|e| RuntimeError::Js(e.to_string()))?;
         rt.set_memory_limit(limits.heap_bytes).await;
+        rt.set_loader(SourceResolver(modules.clone()), SourceLoader(modules))
+            .await;
         let slice = SliceClock::new(&limits, trip.clone());
         let watchdog = slice.clone();
         let tripwire = trip.clone();
@@ -467,6 +472,44 @@ impl Engine {
         let modules = std::mem::take(&mut *self.modules.borrow_mut());
         let modules: Vec<Namespace> = modules.into_values().collect();
         self.ctx.with(move |_ctx| drop(modules)).await;
+    }
+}
+
+/// QuickJS's module-name hook over a [`ModuleSource`]. QuickJS calls it for every import, before
+/// it looks the resolved name up among the loaded modules (quickjs-ng
+/// `js_host_resolve_imported_module`); a refusal throws its text as an `Error`.
+struct SourceResolver(Arc<dyn ModuleSource>);
+
+impl Resolver for SourceResolver {
+    fn resolve<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<String> {
+        self.0
+            .resolve(base, name)
+            .map_err(|msg| Exception::throw_message(ctx, &msg))
+    }
+}
+
+/// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
+/// yet: it declares the source under that name (QuickJS links and evaluates it).
+struct SourceLoader(Arc<dyn ModuleSource>);
+
+impl Loader for SourceLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> rquickjs::Result<Module<'js, Declared>> {
+        let source = self
+            .0
+            .load(name)
+            .map_err(|msg| Exception::throw_message(ctx, &msg))?;
+        Module::declare(ctx.clone(), name, source)
     }
 }
 

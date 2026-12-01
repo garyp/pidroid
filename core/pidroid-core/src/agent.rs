@@ -62,7 +62,7 @@ use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, RuntimeError,
+    json_host_fn, AgentRuntime, HostFn, HostTable, Message, NoModules, QuickJsFactory, RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
@@ -1575,7 +1575,7 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
     let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table))
+    let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, Arc::new(NoModules)))
         .await
         .map_err(|e| RuntimeError::Js(format!("runtime start panicked: {e}")))??;
     boot_phase("runtime_spawn");

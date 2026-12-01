@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use pidroid_core::boundary::Bufs;
 use pidroid_core::runtime::{
-    json_host_fn, HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits, MAX_CALL_BUFS,
-    MAX_CALL_BYTES,
+    json_host_fn, HostFn, Message, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
+    RuntimeLimits, MAX_CALL_BUFS, MAX_CALL_BYTES,
 };
 use serde_json::json;
 
@@ -480,4 +480,135 @@ async fn call_result_buffers_capped() {
             "{export}: {err:?}"
         );
     }
+}
+
+/// A test [`ModuleSource`]: `resolve` maps `(base, name)` pairs, `load` returns sources by
+/// name; anything else is refused. Loading `agent` panics: QuickJS must reuse the loaded one.
+struct MapModules {
+    resolve: HashMap<(String, String), String>,
+    sources: HashMap<String, String>,
+}
+
+impl MapModules {
+    fn new(resolve: &[((&str, &str), &str)], sources: &[(&str, &str)]) -> Arc<Self> {
+        Arc::new(Self {
+            resolve: resolve
+                .iter()
+                .map(|((b, n), to)| ((b.to_string(), n.to_string()), to.to_string()))
+                .collect(),
+            sources: sources
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.to_string()))
+                .collect(),
+        })
+    }
+}
+
+impl ModuleSource for MapModules {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        self.resolve
+            .get(&(base.to_string(), name.to_string()))
+            .cloned()
+            .ok_or_else(|| format!("map refuses {name} from {base}"))
+    }
+
+    fn load(&self, name: &str) -> Result<String, String> {
+        assert_ne!(name, "agent", "the loaded agent module must be reused");
+        self.sources
+            .get(name)
+            .cloned()
+            .ok_or_else(|| format!("map has no source for {name}"))
+    }
+}
+
+#[tokio::test]
+async fn imports_resolve_through_the_source() {
+    let modules = MapModules::new(&[(("a", "./b"), "b")], &[("b", "export const x = 1;")]);
+    let rt = RuntimeHandle::spawn_with_modules(RuntimeLimits::default(), HashMap::new(), modules)
+        .unwrap();
+    rt.load_module(
+        "a",
+        r#"import { x } from "./b"; export function f() { return x; }"#.into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rt.call("a", "f", "[]".into()).await.unwrap().json, "1");
+}
+
+#[tokio::test]
+async fn refusal_text_reaches_js() {
+    let modules = MapModules::new(&[], &[]);
+    let rt = RuntimeHandle::spawn_with_modules(RuntimeLimits::default(), HashMap::new(), modules)
+        .unwrap();
+    let err = rt
+        .load_module(
+            "a",
+            r#"import { x } from "./b"; export const y = x;"#.into(),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        RuntimeError::Js(text) => assert!(text.contains("map refuses ./b from a"), "{text}"),
+        other => panic!("expected a Js error, got {other:?}"),
+    }
+    // A refused load does not poison the runtime.
+    rt.load_module("ok", "export const z = 2;".into())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn loaded_module_is_reused() {
+    let modules = MapModules::new(&[(("c", "agent"), "agent")], &[]);
+    let rt = RuntimeHandle::spawn_with_modules(RuntimeLimits::default(), HashMap::new(), modules)
+        .unwrap();
+    rt.load_module(
+        "agent",
+        "export const counter = { n: 0 }; export function bump() { counter.n += 1; }".into(),
+    )
+    .await
+    .unwrap();
+    rt.load_module(
+        "c",
+        r#"import { counter } from "agent"; export function read() { return counter.n; }"#.into(),
+    )
+    .await
+    .unwrap();
+    rt.call("agent", "bump", "[]".into()).await.unwrap();
+    assert_eq!(rt.call("c", "read", "[]".into()).await.unwrap().json, "1");
+}
+
+#[tokio::test]
+async fn no_modules_refuses_imports() {
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    let err = rt
+        .load_module(
+            "a",
+            r#"import { x } from "./b"; export const y = x;"#.into(),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        RuntimeError::Js(text) => {
+            assert!(text.contains("imports are not available"), "{text}")
+        }
+        other => panic!("expected a Js error, got {other:?}"),
+    }
+}
+
+/// `NoModules` lets only non-extension modules import the loaded core modules by name.
+#[test]
+fn no_modules_core_imports() {
+    let m = NoModules;
+    assert_eq!(m.resolve("probe", "agent").as_deref(), Ok("agent"));
+    for base in ["ext:x@1/index.js", "install:x", "pidroid:fs@1"] {
+        assert!(m.resolve(base, "agent").is_err(), "{base}");
+        assert!(m.resolve(base, "pidroid-debug-host").is_err(), "{base}");
+    }
+    assert_eq!(
+        m.resolve("probe", "pidroid-debug-host").is_ok(),
+        cfg!(feature = "test-hooks")
+    );
+    assert!(m.resolve("probe", "./b").is_err());
+    assert!(m.load("agent").is_err());
 }

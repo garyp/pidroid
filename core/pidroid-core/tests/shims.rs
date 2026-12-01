@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::FutureExt;
-use pidroid_core::runtime::{HostFn, Message, RuntimeError, RuntimeHandle, RuntimeLimits};
+use pidroid_core::runtime::{
+    HostFn, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits,
+};
 use serde_json::{json, Value};
 
 const BUNDLE: &str = concat!(
@@ -503,7 +505,22 @@ async fn buf_codecs_agree() {
         async move { Ok(m) }.boxed()
     });
     let host = HashMap::from([("echo".to_string(), echo)]);
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), host).unwrap();
+    // The probe imports the loaded `agent` and `raw` modules by name.
+    struct Loaded;
+    impl ModuleSource for Loaded {
+        fn resolve(&self, _base: &str, name: &str) -> Result<String, String> {
+            Ok(name.to_string())
+        }
+        fn load(&self, name: &str) -> Result<String, String> {
+            Err(format!("{name} is not loaded"))
+        }
+    }
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        host,
+        std::sync::Arc::new(Loaded),
+    )
+    .unwrap();
     // The bundle takes `__host` off the global as it loads: keep it for this probe first.
     rt.load_module("raw", "export const host = globalThis.__host;".into())
         .await

@@ -19,7 +19,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::LocalSet;
 
 use super::quickjs::{Engine, Tripwire};
-use super::{AgentRuntime, HostTable, Message, ModuleCode, RuntimeError, RuntimeLimits, Trust};
+use super::{
+    AgentRuntime, HostTable, Message, ModuleCode, ModuleSource, NoModules, RuntimeError,
+    RuntimeLimits, Trust,
+};
 
 type Reply<T> = oneshot::Sender<Result<T, RuntimeError>>;
 
@@ -50,13 +53,24 @@ pub struct RuntimeHandle {
 }
 
 impl RuntimeHandle {
-    /// Starts the actor thread and waits until the runtime and host functions are set up.
+    /// Starts the actor thread with [`NoModules`] and waits until the runtime and host
+    /// functions are set up.
     pub fn spawn(limits: RuntimeLimits, host: HostTable) -> Result<Self, RuntimeError> {
+        Self::spawn_with_modules(limits, host, Arc::new(NoModules))
+    }
+
+    /// Starts the actor thread with its imports served by `modules` and waits until the
+    /// runtime and host functions are set up.
+    pub fn spawn_with_modules(
+        limits: RuntimeLimits,
+        host: HostTable,
+        modules: Arc<dyn ModuleSource>,
+    ) -> Result<Self, RuntimeError> {
         let (tx, rx) = mpsc::unbounded_channel();
         let (init_tx, init_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("pidroid-js".into())
-            .spawn(move || actor_main(limits, host, rx, init_tx))
+            .spawn(move || actor_main(limits, host, modules, rx, init_tx))
             .map_err(|e| RuntimeError::Js(format!("failed to start runtime thread: {e}")))?;
         init_rx.recv().map_err(|_| RuntimeError::Poisoned)??;
         Ok(Self {
@@ -192,6 +206,7 @@ impl AgentRuntime for RuntimeHandle {
 fn actor_main(
     limits: RuntimeLimits,
     host: HostTable,
+    modules: Arc<dyn ModuleSource>,
     mut rx: mpsc::UnboundedReceiver<Command>,
     init_tx: std::sync::mpsc::Sender<Result<(), RuntimeError>>,
 ) {
@@ -210,7 +225,7 @@ fn actor_main(
     let local = LocalSet::new();
     local.block_on(&tokio_rt, async move {
         let trip = Arc::new(Tripwire::default());
-        let engine = match Engine::new(limits, host, trip.clone()).await {
+        let engine = match Engine::new(limits, host, modules, trip.clone()).await {
             Ok(engine) => Rc::new(engine),
             Err(e) => {
                 let _ = init_tx.send(Err(e));

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use common::{config_without_key, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
 use pidroid_core::runtime::{
-    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeLimits,
+    AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
+    RuntimeLimits,
 };
 use pidroid_core::secrets::SecretError;
 use test_support::{ScriptedServer, Step};
@@ -297,12 +298,13 @@ impl RuntimeFactory for GatedFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         if self.spawned.fetch_add(1, Ordering::SeqCst) == 1 {
             self.entered.notify_one();
             let _ = self.release.lock().unwrap().recv();
         }
-        QuickJsFactory.spawn(limits, host)
+        QuickJsFactory.spawn(limits, host, modules)
     }
 }
 

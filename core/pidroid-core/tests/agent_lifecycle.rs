@@ -12,8 +12,8 @@ use common::test_config;
 use pidroid_core::agent::{Agent, AgentError, SubmitOutcome, WakeState};
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::runtime::{
-    AgentRuntime, HostTable, QuickJsFactory, RuntimeError, RuntimeFactory, RuntimeHandle,
-    RuntimeLimits,
+    AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
+    RuntimeHandle, RuntimeLimits,
 };
 use test_support::{ScriptedServer, Step};
 
@@ -65,9 +65,10 @@ impl RuntimeFactory for CountingFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         self.spawns.fetch_add(1, Ordering::SeqCst);
-        self.inner.spawn(limits, host)
+        self.inner.spawn(limits, host, modules)
     }
 }
 
@@ -260,11 +261,12 @@ impl RuntimeFactory for OneRuntimeFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         if self.spawns.fetch_add(1, Ordering::SeqCst) > 0 {
             return Err(RuntimeError::Js("no more runtimes".into()));
         }
-        QuickJsFactory.spawn(limits, host)
+        QuickJsFactory.spawn(limits, host, modules)
     }
 }
 
@@ -598,9 +600,10 @@ impl RuntimeFactory for ReplantFactory {
         &self,
         limits: RuntimeLimits,
         host: HostTable,
+        modules: Arc<dyn ModuleSource>,
     ) -> Result<Arc<dyn AgentRuntime>, RuntimeError> {
         Ok(Arc::new(Replants {
-            inner: QuickJsFactory.spawn(limits, host)?,
+            inner: QuickJsFactory.spawn(limits, host, modules)?,
             name: self.0,
         }))
     }
