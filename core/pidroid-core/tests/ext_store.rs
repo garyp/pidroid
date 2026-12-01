@@ -272,3 +272,27 @@ fn stale_tmp_and_orphans_swept_at_start() {
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// An installed version's files are never replaced, even when a proposal for it reaches
+/// `install` (here, a row added behind the store's back).
+#[test]
+fn install_never_touches_an_installed_version() {
+    let f = fixture();
+    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}").unwrap();
+    let dest = f.root.join("vfs/extensions/greeter/1.0.0");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("marker.txt"), "kept").unwrap();
+    let c = rusqlite::Connection::open(f.root.join("policy/policy.db")).unwrap();
+    c.execute(
+        "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq) \
+         VALUES ('greeter', '1.0.0', 'x', '{}', 0, 1)",
+        [],
+    )
+    .unwrap();
+    let err = f.store.install(&id).unwrap_err();
+    assert!(err.to_string().contains("already installed"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(dest.join("marker.txt")).unwrap(),
+        "kept"
+    );
+}

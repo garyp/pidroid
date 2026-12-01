@@ -206,10 +206,24 @@ impl ExtensionStore {
         if (m.name.as_str(), m.version.as_str()) != (name.as_str(), version.as_str()) {
             return Err(ExtError::PinMismatch { name, version });
         }
+        // Stage refuses an installed version, but the directory below is removed first, so check
+        // again: an installed version's files are never touched.
+        let installed: bool = self.policy.with_tx(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
+                params![name, version],
+                |r| r.get(0),
+            )?)
+        })?;
+        if installed {
+            return Err(ExtError::Invalid(format!(
+                "version {version} of {name} is already installed"
+            )));
+        }
         let dest = self.installed_dir(&name, &version);
         let parent = dest.parent().expect("an installed dir has a parent");
         std::fs::create_dir_all(parent).map_err(io(parent))?;
-        // Stage refuses an installed version, so a directory here has no row: a crash's.
+        // No row names this directory, so anything here is a crash's leftover.
         match std::fs::remove_dir_all(&dest) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dest)(e)),
             _ => {}
