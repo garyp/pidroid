@@ -725,3 +725,55 @@ async fn set_immediate_rejects_a_non_function() {
     let v = run(r#"try { setImmediate("x"); return "no" } catch (e) { return e.name }"#).await;
     assert_eq!(v, "TypeError");
 }
+
+// ---- ReadableStream cancellation ----
+
+const SRC: &str = r#"const state = { cancelled: 0, reason: undefined };
+    const mk = () => new ReadableStream({
+      pull(c) { c.enqueue(1); },
+      cancel(r) { state.cancelled++; state.reason = r; },
+    });"#;
+
+#[tokio::test]
+async fn tee_cancelling_both_branches_cancels_the_source() {
+    let v = run(&format!(
+        r#"{SRC}
+           const [a, b] = mk().tee();
+           const pa = a.cancel("ra"); // settles only once both branches are cancelled
+           await new Promise(r => setTimeout(r, 10));
+           const afterOne = state.cancelled;
+           const pb = b.cancel("rb");
+           await Promise.race([Promise.all([pa, pb]), new Promise((_, rej) => setTimeout(() => rej(new Error("hang")), 2000))]);
+           return [afterOne, state.cancelled];"#
+    ))
+    .await;
+    assert_eq!(v, json!([0, 1]));
+}
+
+#[tokio::test]
+async fn tee_cancelled_branch_gets_no_more_chunks() {
+    let v = run(&format!(
+        r#"{SRC}
+           const [a, b] = mk().tee();
+           a.cancel();
+           const r = b.getReader();
+           for (let i = 0; i < 3; i++) await r.read();
+           return state.cancelled;"#
+    ))
+    .await;
+    assert_eq!(v, 0);
+}
+
+#[tokio::test]
+async fn for_await_break_cancels_the_source_unless_prevent_cancel() {
+    let v = run(&format!(
+        r#"{SRC}
+           for await (const _ of mk()) break;
+           const kept = mk();
+           for await (const _ of kept.values({{ preventCancel: true }})) break;
+           kept.getReader().releaseLock;
+           return state.cancelled;"#
+    ))
+    .await;
+    assert_eq!(v, 1);
+}

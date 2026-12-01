@@ -106,8 +106,7 @@
   // the timer path's CPU-trip and scheduling rules. An immediate queued by a running immediate
   // waits for the next drain (as in Node). pi-durable's session writer needs it (its `hop()`).
   let immediates = [];
-  let nextImmediate = 1;
-  const pending = new Map();
+    const pending = new Map();
   let drainTimer = 0;
   const drain = () => {
     drainTimer = 0;
@@ -125,7 +124,7 @@
   };
   define("setImmediate", (cb, ...args) => {
     if (typeof cb !== "function") throw new TypeError("setImmediate callback must be a function");
-    const im = { id: nextImmediate++, cb, args };
+    const im = { id: nextTimer++, cb, args };
     pending.set(im.id, im);
     immediates.push(im);
     if (drainTimer === 0) drainTimer = schedule(drain, 0, [], false);
@@ -829,6 +828,7 @@
     tee() {
       const reader = this.getReader();
       const branches = [null, null];
+      const cancelled = [false, false];
       const reasons = [undefined, undefined];
       let reading = false;
       let cancelDone;
@@ -839,6 +839,7 @@
         try {
           const { done, value } = await reader.read();
           for (let i = 0; i < 2; i++) {
+            if (cancelled[i]) continue;
             if (done) branches[i].close();
             else branches[i].enqueue(value);
           }
@@ -856,7 +857,9 @@
           },
           pull,
           cancel(reason) {
+            cancelled[i] = true;
             reasons[i] = reason;
+            if (cancelled[0] && cancelled[1]) reader.cancel(reasons).then(cancelDone, cancelDone);
             return cancelPromise;
           },
         });
@@ -887,7 +890,9 @@
         async return(value) {
           if (!finished) {
             finished = true;
+            const cancelled = preventCancel ? undefined : reader.cancel(value);
             reader.releaseLock();
+            await cancelled;
           }
           return { value, done: true };
         },
