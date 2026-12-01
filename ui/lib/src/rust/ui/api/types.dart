@@ -472,7 +472,8 @@ class UiNotice {
   final PlatformInt64 atMs;
 
   /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
-  /// `StorageTerminal`, `RunFailed` (which can retry its conversation) or `AwakePaused`.
+  /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused` or
+  /// `ExtensionFailed`.
   final String kind;
   final String title;
   final String body;
