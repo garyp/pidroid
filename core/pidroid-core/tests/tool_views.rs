@@ -230,7 +230,13 @@ async fn installed_views_merge() {
         let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
         let store = ExtensionStore::new(data, policy).unwrap();
         for (version, summary) in [("1.0.0", "old {args.name}"), ("1.0.1", "new {args.name}")] {
-            let id = store.stage(&greeter_at(version, summary), "{}", pidroid_core::ext::api_stamp()).unwrap();
+            let id = store
+                .stage(
+                    &greeter_at(version, summary),
+                    "{}",
+                    pidroid_core::ext::api_stamp(),
+                )
+                .unwrap();
             store.install(&id).unwrap();
         }
         store.set_active("greeter", Some("1.0.1")).unwrap();
@@ -286,7 +292,11 @@ async fn reboot_republishes_installed() {
         let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
         let store = ExtensionStore::new(data, policy).unwrap();
         let id = store
-            .stage(&greeter_at("1.0.0", "{args.name}"), "{}", pidroid_core::ext::api_stamp())
+            .stage(
+                &greeter_at("1.0.0", "{args.name}"),
+                "{}",
+                pidroid_core::ext::api_stamp(),
+            )
             .unwrap();
         store.install(&id).unwrap();
         store.set_active("greeter", Some("1.0.0")).unwrap();

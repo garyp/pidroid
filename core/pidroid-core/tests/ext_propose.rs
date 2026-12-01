@@ -32,9 +32,15 @@ const GREETER_TS: &str = include_str!("fixtures/ext/greeter/index.ts");
 const GREETER_TEST: &str = include_str!("fixtures/ext/greeter/test.ts");
 const GREETER_PKG: &str = include_str!("fixtures/ext/greeter/package.json");
 const NOTIFIER: [(&str, &str); 4] = [
-    ("package.json", include_str!("fixtures/ext/notifier/package.json")),
+    (
+        "package.json",
+        include_str!("fixtures/ext/notifier/package.json"),
+    ),
     ("index.ts", include_str!("fixtures/ext/notifier/index.ts")),
-    ("lib/text.ts", include_str!("fixtures/ext/notifier/lib/text.ts")),
+    (
+        "lib/text.ts",
+        include_str!("fixtures/ext/notifier/lib/text.ts"),
+    ),
     ("test.ts", include_str!("fixtures/ext/notifier/test.ts")),
 ];
 const PROPOSED: &str =
@@ -471,6 +477,36 @@ async fn parallel_proposals_both_get_cards() {
     assert_eq!(runs, 2);
 }
 
+/// Preflight Q12 (review): a proposal the store would refuse (here an installed version) is
+/// refused before its tests run.
+#[tokio::test]
+async fn installed_version_is_refused_before_the_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose, Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("answer", app.answer_extension_proposal(card.id, true))
+        .await
+        .unwrap();
+    let runs = async || {
+        app.with_agent(async |a| a.extension_tests().debug_runs())
+            .await
+            .unwrap()
+    };
+    assert_eq!(runs().await, 1);
+    within("submit", app.submit_text("propose again", vec![]))
+        .await
+        .unwrap();
+    let result = last_result(&app).await;
+    assert!(
+        result.contains("version 1.0.0 of greeter is already installed"),
+        "{result}"
+    );
+    assert_eq!(runs().await, 1, "no sandbox run for a refusal");
+    assert_nothing_staged(&app, dir.path());
+}
+
 /// The installed version keeps the API stamp its tests passed under.
 #[tokio::test]
 async fn install_records_the_stamp() {
@@ -630,7 +666,13 @@ async fn hot_install_that_trips_keeps_the_old_version() {
         .await
         .unwrap();
     inbox_until(&app, "the card gone", |i| i.extensions.is_empty()).await;
-    write_draft(dir.path(), "1.0.1", "Hi", &agent_only("while (true) {}"), &[]);
+    write_draft(
+        dir.path(),
+        "1.0.1",
+        "Hi",
+        &agent_only("while (true) {}"),
+        &[],
+    );
     let card = propose(&app).await;
     let res = within("answer", app.answer_extension_proposal(card.id, true)).await;
     let err = res.unwrap_err().to_string();

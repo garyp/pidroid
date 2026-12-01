@@ -188,38 +188,16 @@ impl ExtensionStore {
         serde_json::from_str::<serde_json::Value>(card_json)
             .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
         let _w = self.lock();
-        let (installed, pending, old) = self.policy.with_tx(|tx| {
-            let installed: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
-                params![m.name, m.version],
-                |r| r.get(0),
-            )?;
-            let pending: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM ext_proposals WHERE name <> ?1",
-                [&m.name],
-                |r| r.get(0),
-            )?;
-            let old: Option<String> = tx
+        self.check_stage(&m.name, &m.version)?;
+        let old: Option<String> = self.policy.with_tx(|tx| {
+            Ok(tx
                 .query_row(
                     "SELECT id FROM ext_proposals WHERE name = ?1",
                     [&m.name],
                     |r| r.get(0),
                 )
-                .optional()?;
-            Ok((installed, pending, old))
+                .optional()?)
         })?;
-        if installed {
-            return Err(ExtError::Invalid(format!(
-                "version {} of {} is already installed; give the new one another version",
-                m.version, m.name
-            )));
-        }
-        if usize::try_from(pending).unwrap_or(usize::MAX) >= MAX_PENDING {
-            return Err(ExtError::Invalid(format!(
-                "at most {MAX_PENDING} extensions may wait for an answer; ask the user to answer \
-                 one first"
-            )));
-        }
         let id = random_id()?;
         let staged = self.staging(&id);
         snap.write_to(&staged).map_err(io(&staged))?;
@@ -250,6 +228,37 @@ impl ExtensionStore {
             },
         );
         Ok(id)
+    }
+
+    /// Whether version `version` of `name` could be staged now: refused when it is installed or
+    /// [`MAX_PENDING`] other names are pending. [`ExtensionStore::stage`] checks it again; a
+    /// proposal checks it before its tests run, so a refusal does not wait for them.
+    pub fn check_stage(&self, name: &str, version: &str) -> Result<(), ExtError> {
+        let (installed, pending) = self.policy.with_tx(|tx| {
+            let installed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
+                params![name, version],
+                |r| r.get(0),
+            )?;
+            let pending: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM ext_proposals WHERE name <> ?1",
+                [name],
+                |r| r.get(0),
+            )?;
+            Ok((installed, pending))
+        })?;
+        if installed {
+            return Err(ExtError::Invalid(format!(
+                "version {version} of {name} is already installed; give the new one another version"
+            )));
+        }
+        if usize::try_from(pending).unwrap_or(usize::MAX) >= MAX_PENDING {
+            return Err(ExtError::Invalid(format!(
+                "at most {MAX_PENDING} extensions may wait for an answer; ask the user to answer \
+                 one first"
+            )));
+        }
+        Ok(())
     }
 
     /// The card JSON proposal `id` was staged with.

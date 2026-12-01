@@ -74,7 +74,8 @@ const proposeTool = defineTool({
     `Ask the user to install the extension you drafted in ${DRAFTS}/<name> (package.json, its entries and its test). ` +
     "PiDroid takes a snapshot of the draft now and shows the user an install card with its files, capabilities and " +
     "changes; later edits to the draft are not part of this proposal (propose again with a new version). Nothing is " +
-    "installed until the user approves.",
+    "installed until the user approves. PiDroid first runs its tests (`pidroid.test`) in a sandbox; if any fails, " +
+    "there is no card and the result lists the failures.",
   parameters: obj({
     name: str({ description: `The extension's name: its directory under ${DRAFTS} and its package.json name.` }),
   }),

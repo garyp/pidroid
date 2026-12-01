@@ -1256,7 +1256,9 @@ fn restore_keeps_pins_and_checks_them() {
         let dir = Arc::new(DataDir::open(root.clone()).unwrap());
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
-        let id = store.stage(&greeter, "{}", pidroid_core::ext::api_stamp()).unwrap();
+        let id = store
+            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .unwrap();
         store.install(&id).unwrap();
         store.set_active("greeter", Some("1.0.0")).unwrap();
         let mut other = greeter.clone();
@@ -1267,7 +1269,9 @@ fn restore_keeps_pins_and_checks_them() {
                 .replace("\"greeter\"", "\"other\"")
                 .into_bytes(),
         );
-        store.stage(&other, "{}", pidroid_core::ext::api_stamp()).unwrap()
+        store
+            .stage(&other, "{}", pidroid_core::ext::api_stamp())
+            .unwrap()
     };
     let out = tmp.path().join("out.age");
     export::export_dir(&root, &out, PASS).unwrap();
@@ -1326,7 +1330,9 @@ fn restore_refuses_bad_extension_rows() {
         let dir = Arc::new(DataDir::open(root.clone()).unwrap());
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
-        let id = store.stage(&greeter, "{}", pidroid_core::ext::api_stamp()).unwrap();
+        let id = store
+            .stage(&greeter, "{}", pidroid_core::ext::api_stamp())
+            .unwrap();
         store.install(&id).unwrap();
     }
     let out = tmp.path().join("out.age");

@@ -38,8 +38,6 @@ const DIFF_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 pub const MAX_DESCRIPTION_CHARS: usize = 300;
 /// Most failures a refused proposal lists (plan 2b "Caps and values").
 pub const MAX_LISTED_FAILURES: usize = 10;
-/// Longest failure error listed, in characters.
-pub const MAX_FAILURE_CHARS: usize = 300;
 /// The first line of a card's `diff` when the active version's files cannot be read, so every
 /// file shows as new (`<previous>` is replaced by that version).
 pub const PREVIOUS_UNREADABLE: &str =
@@ -312,13 +310,15 @@ struct ProposeArgs {
 /// authorizes `fs:/workspace:read` for tool call `call` (its lease counts), so a revoked read
 /// blocks proposals too. It stages a proposal and never installs: only the user's answer does.
 ///
-/// In order: the draft is snapshotted and its manifest checked, its tests run in the sandbox
-/// (`tests`, holding no lock meanwhile), and only a passing suite is staged with its card.
+/// In order: the draft is snapshotted, its manifest and the store's limits checked, its tests
+/// run in the sandbox (`tests`, holding no lock meanwhile), and only a passing suite is staged
+/// with its card.
 pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtTests>) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store, tests) = (vfs.clone(), store.clone(), tests.clone());
         async move {
-            let snap = blocking(move || read(&vfs, &json)).await?;
+            let check = store.clone();
+            let snap = blocking(move || read(&vfs, &check, &json)).await?;
             let report = tests.run(&snap).await.map_err(|e| match e {
                 TestError::Failed(r) => {
                     format!("The tests could not run, so nothing was proposed: {r}")
@@ -347,7 +347,8 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The agent's error for a run whose cases failed: the counts, then the first
-/// [`MAX_LISTED_FAILURES`] failures, one per line.
+/// [`MAX_LISTED_FAILURES`] failures, one per line. Names and errors come already cut and
+/// cleaned by [`ExtTests::run`].
 fn failures(report: &TestReport) -> String {
     let n = report.passed_count + report.failed_count;
     let mut out = format!(
@@ -355,14 +356,15 @@ fn failures(report: &TestReport) -> String {
         report.failed_count
     );
     for (name, error) in report.failed.iter().take(MAX_LISTED_FAILURES) {
-        let error: String = error.chars().take(MAX_FAILURE_CHARS).collect();
         out.push_str(&format!("\n- {name}: {error}"));
     }
     out
 }
 
-/// Checks the arguments, resolves and snapshots the draft, and checks its manifest.
-fn read(vfs: &Vfs, json: &str) -> Result<Snapshot, String> {
+/// Checks the arguments, resolves and snapshots the draft, checks its manifest, and that the
+/// store would stage it (not installed, room for another proposal), so a refusal does not
+/// wait for the tests.
+fn read(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Snapshot, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|e| format!("BadHandle: bad ext_propose arguments: {e}"))?;
     let args: ProposeArgs = crate::host_args::parse(&v)
@@ -385,7 +387,10 @@ fn read(vfs: &Vfs, json: &str) -> Result<Snapshot, String> {
         _ => return Err(format!("{path}: no such directory")),
     }
     let snap = read_draft(disk)?;
-    snap.manifest()?;
+    let m = snap.manifest()?;
+    store
+        .check_stage(&m.name, &m.version)
+        .map_err(|e| e.to_string())?;
     Ok(snap)
 }
 
@@ -395,13 +400,13 @@ mod tests {
     use serde_json::json;
 
     /// The counts are the report's, not its lists' lengths (capped at 50); at most ten
-    /// failures are listed, each error cut.
+    /// failures are listed.
     #[test]
     fn failures_use_the_counts() {
         let report = TestReport {
             passed: vec!["p".into()],
             failed: (0..50)
-                .map(|i| (format!("case {i}"), "e".repeat(400)))
+                .map(|i| (format!("case {i}"), format!("e{i}")))
                 .collect(),
             passed_count: 3,
             failed_count: 70,
@@ -414,7 +419,7 @@ mod tests {
             "The tests failed (70 of 73), so nothing was proposed:"
         );
         assert_eq!(lines.len(), 1 + MAX_LISTED_FAILURES);
-        assert_eq!(lines[1], format!("- case 0: {}", "e".repeat(300)));
+        assert_eq!(lines[1], "- case 0: e0");
     }
 
     #[test]

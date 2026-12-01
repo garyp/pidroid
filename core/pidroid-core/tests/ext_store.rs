@@ -98,11 +98,17 @@ fn install_copies_exactly_the_stage() {
 #[test]
 fn stamp_survives_install() {
     let f = fixture();
-    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}", "s1").unwrap();
+    let id = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}", "s1")
+        .unwrap();
     let v = f.store.install(&id).unwrap();
     assert_eq!(v.tests_stamp.as_deref(), Some("s1"));
     f.store.set_tests_stamp("greeter", "1.0.0", "s2").unwrap();
-    assert_eq!(f.store.versions().unwrap()[0].tests_stamp.as_deref(), Some("s2"));
+    assert_eq!(
+        f.store.versions().unwrap()[0].tests_stamp.as_deref(),
+        Some("s2")
+    );
     assert!(matches!(
         f.store.set_tests_stamp("greeter", "9.9.9", "s3"),
         Err(ExtError::NotFound(_))
@@ -112,7 +118,10 @@ fn stamp_survives_install() {
 #[test]
 fn version_is_immutable() {
     let f = fixture();
-    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}", "s").unwrap();
+    let id = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}", "s")
+        .unwrap();
     f.store.install(&id).unwrap();
     let err = f
         .store
@@ -130,7 +139,10 @@ fn version_is_immutable() {
 fn one_active_version_per_name() {
     let f = fixture();
     for version in ["1.0.0", "1.0.1"] {
-        let id = f.store.stage(&snapshot("greeter", version), "{}", "s").unwrap();
+        let id = f
+            .store
+            .stage(&snapshot("greeter", version), "{}", "s")
+            .unwrap();
         f.store.install(&id).unwrap();
     }
     let id = f.store.stage(&snapshot("aaa", "2.0.0"), "{}", "s").unwrap();
@@ -187,7 +199,10 @@ fn one_active_version_per_name() {
 #[test]
 fn tampered_files_fail_the_pin() {
     let f = fixture();
-    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}", "s").unwrap();
+    let id = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}", "s")
+        .unwrap();
     let v = f.store.install(&id).unwrap();
     let file = f.root.join("vfs/extensions/greeter/1.0.0/index.ts");
     let mut bytes = std::fs::read(&file).unwrap();
@@ -241,13 +256,15 @@ fn pending_cap_and_replacement() {
     f.store.reject(&ids[1]).unwrap();
     assert!(!f.root.join("ext-staging").join(&ids[1]).exists());
     assert!(audit_kinds(&f.policy).ends_with(&["ExtensionRejected".into()]));
-    f.store.stage(&snapshot("ninth", "1.0.0"), "{}", "s").unwrap();
+    f.store
+        .stage(&snapshot("ninth", "1.0.0"), "{}", "s")
+        .unwrap();
     assert!(matches!(
         f.store.reject(&ids[1]),
         Err(ExtError::NotFound(_))
     ));
     // The card is stored as given.
-    assert_eq!(f.store.proposal_card(&again).unwrap(), r#"{"card":2}"#, "s");
+    assert_eq!(f.store.proposal_card(&again).unwrap(), r#"{"card":2}"#);
 }
 
 #[test]
@@ -258,7 +275,9 @@ fn stale_tmp_and_orphans_swept_at_start() {
         let dir = Arc::new(DataDir::open(root.clone()).unwrap());
         let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
         let store = ExtensionStore::new(dir, policy).unwrap();
-        let id = store.stage(&snapshot("greeter", "1.0.0"), "{}", "s").unwrap();
+        let id = store
+            .stage(&snapshot("greeter", "1.0.0"), "{}", "s")
+            .unwrap();
         store.install(&id).unwrap();
         store.stage(&snapshot("other", "1.0.0"), "{}", "s").unwrap();
     }
@@ -295,7 +314,10 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn install_never_touches_an_installed_version() {
     let f = fixture();
-    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}", "s").unwrap();
+    let id = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}", "s")
+        .unwrap();
     let dest = f.root.join("vfs/extensions/greeter/1.0.0");
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::write(dest.join("marker.txt"), "kept").unwrap();
@@ -343,7 +365,10 @@ fn unknown_name_and_card_cap() {
 #[test]
 fn bad_rows_fail_closed() {
     let f = fixture();
-    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}", "s").unwrap();
+    let id = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}", "s")
+        .unwrap();
     let good = f.store.install(&id).unwrap();
     // A file outside vfs/extensions that a `..` row would point at.
     std::fs::create_dir_all(f.root.join("vfs/workspace/x")).unwrap();
