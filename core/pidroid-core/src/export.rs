@@ -100,6 +100,20 @@ pub struct RestoreSummary {
     pub grants_restored: Vec<Grant>,
     /// Lowercase hex SHA-256 of every byte of the archive file that was read (all of it).
     pub digest: String,
+    /// The installed extension versions the restore brings back, by name then install order
+    /// (plan 2a ruling M4: the confirmation lists them, so the user sees extension code coming
+    /// back). Each row was checked ([`crate::ext::store::check_row`]): name and version are
+    /// valid, so plain text.
+    pub extensions: Vec<RestoredExtension>,
+}
+
+/// One installed extension version in a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredExtension {
+    pub name: String,
+    pub version: String,
+    /// It is the name's active version (it loads after the restore); otherwise it is off.
+    pub active: bool,
 }
 
 /// The trusted UI's "replace all data" answer.
@@ -724,19 +738,29 @@ fn stage(
         .map_err(corrupt)?;
     // The kept rows name installed directories: each must be a valid, self-consistent version
     // before anything builds a path from it.
-    let rows: Vec<(String, String, String, String)> = policy
+    let rows: Vec<(String, String, String, String, bool)> = policy
         .with_tx(|tx| {
-            let mut stmt =
-                tx.prepare("SELECT name, version, digest, manifest_json FROM extensions")?;
+            let mut stmt = tx.prepare(
+                "SELECT name, version, digest, manifest_json, active FROM extensions \
+                 ORDER BY name, seq",
+            )?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .map_err(corrupt)?;
-    for (name, version, digest, manifest_json) in &rows {
-        crate::ext::store::check_row(name, version, digest, manifest_json)
+    let mut extensions = Vec::with_capacity(rows.len());
+    for (name, version, digest, manifest_json, active) in rows {
+        crate::ext::store::check_row(&name, &version, &digest, &manifest_json)
             .map_err(|e| corrupt(format!("extension {name:?} {version:?}: {e}")))?;
+        extensions.push(RestoredExtension {
+            name,
+            version,
+            active,
+        });
     }
     let broker = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock));
     let grants_restored = broker.admin().list().map_err(corrupt)?;
@@ -755,6 +779,7 @@ fn stage(
             files,
             grants_restored,
             digest,
+            extensions,
         },
         policy,
     ))

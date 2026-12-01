@@ -2281,6 +2281,7 @@ impl SseDecode for crate::ui::api::types::UiNotice {
         let mut var_title = <String>::sse_decode(deserializer);
         let mut var_body = <String>::sse_decode(deserializer);
         let mut var_capability = <Option<String>>::sse_decode(deserializer);
+        let mut var_extension_ = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiNotice {
             id: var_id,
             at_ms: var_atMs,
@@ -2288,6 +2289,7 @@ impl SseDecode for crate::ui::api::types::UiNotice {
             title: var_title,
             body: var_body,
             capability: var_capability,
+            extension: var_extension_,
         };
     }
 }
@@ -2493,6 +2495,7 @@ impl SseDecode for crate::ui::api::types::UiToolView {
         let mut var_icon = <String>::sse_decode(deserializer);
         let mut var_summary = <String>::sse_decode(deserializer);
         let mut var_componentsJson = <Option<String>>::sse_decode(deserializer);
+        let mut var_builtin = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiToolView {
             ext: var_ext,
             ver: var_ver,
@@ -2501,6 +2504,7 @@ impl SseDecode for crate::ui::api::types::UiToolView {
             icon: var_icon,
             summary: var_summary,
             components_json: var_componentsJson,
+            builtin: var_builtin,
         };
     }
 }
@@ -3032,6 +3036,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiNotice {
             self.title.into_into_dart().into_dart(),
             self.body.into_into_dart().into_dart(),
             self.capability.into_into_dart().into_dart(),
+            self.extension.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3312,6 +3317,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiToolView {
             self.icon.into_into_dart().into_dart(),
             self.summary.into_into_dart().into_dart(),
             self.components_json.into_into_dart().into_dart(),
+            self.builtin.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3906,6 +3912,7 @@ impl SseEncode for crate::ui::api::types::UiNotice {
         <String>::sse_encode(self.title, serializer);
         <String>::sse_encode(self.body, serializer);
         <Option<String>>::sse_encode(self.capability, serializer);
+        <Option<String>>::sse_encode(self.extension, serializer);
     }
 }
 
@@ -4054,6 +4061,7 @@ impl SseEncode for crate::ui::api::types::UiToolView {
         <String>::sse_encode(self.icon, serializer);
         <String>::sse_encode(self.summary, serializer);
         <Option<String>>::sse_encode(self.components_json, serializer);
+        <bool>::sse_encode(self.builtin, serializer);
     }
 }
 

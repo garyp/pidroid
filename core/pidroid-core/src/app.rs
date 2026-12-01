@@ -85,7 +85,7 @@ use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target}
 use crate::export::{ExportError, ExportSummary};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
-use crate::ui::api::types::{UiExtension, UiExtensionProposal, UiInbox, UiSurface};
+use crate::ui::api::types::{UiExtension, UiExtensionProposal, UiInbox, UiSurface, UiToolView};
 use crate::ui::ConvFeed;
 use crate::policy::NoticeKind;
 use crate::waker::{
@@ -229,6 +229,9 @@ pub struct App {
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
+    /// The tool views ([`App::tool_views`]) and the store change they were read at, as
+    /// `proposals`.
+    pub(crate) tool_views: Mutex<Option<(usize, u64, Arc<Vec<UiToolView>>)>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
@@ -293,6 +296,7 @@ impl App {
             inbox_lock: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
             proposals: Mutex::new(None),
+            tool_views: Mutex::new(None),
             me: me.clone(),
             wake: Mutex::new(None),
             status: watch::Sender::new(AppStatus::Paused),

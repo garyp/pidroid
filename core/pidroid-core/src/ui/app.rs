@@ -37,10 +37,38 @@ pub const MAX_ACTIVITY: usize = 1_000;
 const LOG: &str = "pidroid::ui";
 
 impl App {
-    /// The built-ins' tool views ([`crate::a2ui::tool_views`]), parsed once from the
-    /// embedded `dist/tool-views.json`.
-    pub fn tool_views(&self) -> Arc<Vec<UiToolView>> {
-        crate::a2ui::tool_views()
+    /// The tool views (spec §7.6): the built-ins' ([`crate::a2ui::tool_views`], embedded from
+    /// `dist/tool-views.json`), then, while the agent runs, every installed version's, active
+    /// or not ([`crate::a2ui::installed_tool_views`]), each keyed by its extension and version,
+    /// so a row stamped with a version takes that version's view. Reread only when the
+    /// extension store changed. The built-ins' alone when the agent does not run or the store
+    /// cannot be read.
+    pub async fn tool_views(&self) -> Arc<Vec<UiToolView>> {
+        let builtins = crate::a2ui::tool_views();
+        let slot = self.agent.read().await;
+        let Some(agent) = slot.as_ref().filter(|_| self.status() == AppStatus::Running) else {
+            return builtins;
+        };
+        let store = agent.extensions();
+        let key = (Arc::as_ptr(store) as usize, store.generation());
+        let mut cache = self.tool_views.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ptr, generation, views)) = cache.as_ref() {
+            if (*ptr, *generation) == key {
+                return views.clone();
+            }
+        }
+        let versions = match store.versions() {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!(target: LOG, "reading the installed extensions' views: {e}");
+                return builtins;
+            }
+        };
+        let mut views = (*builtins).clone();
+        views.extend(crate::a2ui::installed_tool_views(&versions));
+        let views = Arc::new(views);
+        *cache = Some((key.0, key.1, views.clone()));
+        views
     }
 
     /// Home: the pinned surfaces in order. [`App::start`] loads it before any boot; every pin,
@@ -1299,6 +1327,8 @@ impl App {
     /// `Running`).
     pub(crate) fn clear_inbox(&self) {
         *self.proposals.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // A new agent's store may reuse the old one's address.
+        *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.send_if_modified(|cur| {
             let empty =

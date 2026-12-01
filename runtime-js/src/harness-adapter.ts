@@ -78,7 +78,7 @@ import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
 import { bindHarness } from "./approvals.ts";
-import { bindRegistry } from "./extensions.ts";
+import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 
@@ -605,9 +605,22 @@ async function reportRunFailure(r: ReportInfo): Promise<void> {
   await hostCall("run_failed", { conversationId, taskId: String(failure.taskId), reason: failure.reason });
 }
 
-/** Test-only: what `onReport` does with report `r` about a run failure, awaited. */
-export function debugReport(r: ReportInfo): Promise<void> {
-  return reportRunFailure(r);
+/**
+ * For a repeated fault of an installed extension's task (`task_faulted` or `task_interrupted` with `restart_limit`,
+ * whose `extension` names the extension that installed the task's definition: pi-durable `ReportInfo`, `dist/types.d.ts`;
+ * built-in tasks, tool calls among them, carry none): tells Rust (`ext_faulted`), which keeps the name only if it is
+ * an installed active extension and adds a notice that can turn it off (spec §7.10 step 5). Built-ins are never sent.
+ */
+async function reportExtensionFault(r: ReportInfo): Promise<void> {
+  if (r.kind !== "task_faulted" && r.kind !== "task_interrupted") return;
+  if (r.reason !== "restart_limit" || r.extension === undefined || !isInstalledExtension(r.extension)) return;
+  await hostCall("ext_faulted", { extension: r.extension, taskId: String(r.task.id) });
+}
+
+/** Test-only: what `onReport` does with report `r` about a run failure or an extension's fault, awaited. */
+export async function debugReport(r: ReportInfo): Promise<void> {
+  await reportExtensionFault(r);
+  await reportRunFailure(r);
 }
 
 /**
@@ -764,7 +777,8 @@ export async function debugSetConversationRows(ids: string[]): Promise<void> {
 /**
  * Counted for `restartCount` (a `task_interrupted` one), and forwarded to Rust (`diag_report`), which stores it in the report ring and recovers
  * storage on `storage_failed`. The error crosses as its message. Reports are fire-and-forget diagnostics that Durable
- * does not persist; one about a task may also add a failed-run notice (`reportRunFailure`, read from `pi.live`).
+ * does not persist; one about a task may also add a failed-run notice (`reportRunFailure`, read from `pi.live`), and
+ * one about a repeated fault of an installed extension's task an `ExtensionFaulted` notice (`reportExtensionFault`).
  */
 function onReport(r: Report): void {
   if (r.kind === "task_interrupted") interruptedRestarts = Math.max(interruptedRestarts, r.restarts);
@@ -772,6 +786,7 @@ function onReport(r: Report): void {
   const report = { ...info, error: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
   hostCall("diag_report", { report }).catch(() => {});
   reportRunFailure(info).catch(() => {});
+  reportExtensionFault(info).catch(() => {});
 }
 
 /** Test-only: the settings the Harness was opened with. */

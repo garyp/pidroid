@@ -120,6 +120,10 @@ pub struct UiToolView {
     pub summary: String,
     /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.
     pub components_json: Option<String>,
+    /// A built-in's view (embedded at build time); `false` for an installed extension
+    /// version's (plan 2a Task 9). Only a built-in's view may stand in for a row whose own
+    /// version declares none.
+    pub builtin: bool,
 }
 
 /// One row of the conversation, oldest first.
@@ -252,14 +256,17 @@ pub struct UiNotice {
     pub id: i64,
     pub at_ms: i64,
     /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
-    /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused` or
-    /// `ExtensionFailed`.
+    /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
+    /// `ExtensionFailed` or `ExtensionFaulted` (which can turn its extension off).
     pub kind: String,
     pub title: String,
     pub body: String,
     /// What a `CapabilityRequired` notice can grant: the capability, and for `fs` the path the
     /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
     pub capability: Option<String>,
+    /// The installed extension an `ExtensionFaulted` notice can turn off (Rust checked it was
+    /// installed and active when the notice was added).
+    pub extension: Option<String>,
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but

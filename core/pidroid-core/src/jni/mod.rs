@@ -530,11 +530,17 @@ fn restore_json(s: &RestoreSummary) -> String {
             })
         })
         .collect();
+    let extensions: Vec<Value> = s
+        .extensions
+        .iter()
+        .map(|e| json!({"name": e.name, "version": e.version, "active": e.active}))
+        .collect();
     json!({
         "databases": s.databases,
         "files": s.files,
         "grants": grants,
         "digest": s.digest,
+        "extensions": extensions,
     })
     .to_string()
 }

@@ -103,6 +103,16 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 ("An extension was turned off".into(), body)
             }
         },
+        // `ext_faulted` stored a name and version it checked against the installed active
+        // versions (Rust's, not the runtime's).
+        NoticeKind::ExtensionFaulted => (
+            "An extension keeps failing".into(),
+            format!(
+                "{} {}: one of its tasks kept failing and was stopped. Turn it off, or dismiss.",
+                n.detail["name"].as_str().unwrap_or("?"),
+                n.detail["version"].as_str().unwrap_or("?")
+            ),
+        ),
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -150,6 +160,10 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
                 .as_str()
                 .is_some_and(crate::broker::card_only)
         }),
+        extension: match n.kind {
+            NoticeKind::ExtensionFaulted => n.detail["name"].as_str().map(str::to_owned),
+            _ => None,
+        },
     }
 }
 
@@ -438,6 +452,14 @@ mod tests {
             assert_eq!(title, "Extensions were not loaded");
             assert!(body.contains(needle), "{body}");
         }
+        let faulted = notice(
+            NoticeKind::ExtensionFaulted,
+            json!({"name": "greeter", "version": "1.0.0", "taskId": "7"}),
+        );
+        assert_eq!(notice_text(&faulted).0, "An extension keeps failing");
+        assert_eq!(notice_view(&faulted).extension.as_deref(), Some("greeter"));
+        let off = notice(NoticeKind::ExtensionFailed, json!({"name": "greeter"}));
+        assert_eq!(notice_view(&off).extension, None);
         let paused = notice_text(&notice(NoticeKind::AwakePaused, json!({})));
         assert_eq!(paused.0, "Background work paused");
         assert!(paused.1.contains("Keep going"), "{}", paused.1);

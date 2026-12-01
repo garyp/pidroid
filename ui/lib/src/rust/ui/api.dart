@@ -199,7 +199,8 @@ Future<List<UiSecret>> secrets() => RustLib.instance.api.crateUiApiSecrets();
 Future<void> removeSecret({required String name}) =>
     RustLib.instance.api.crateUiApiRemoveSecret(name: name);
 
-/// The built-ins' tool views (spec §7.6), embedded at build time.
+/// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
+/// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.
 Future<List<UiToolView>> toolViews() =>
     RustLib.instance.api.crateUiApiToolViews();
 

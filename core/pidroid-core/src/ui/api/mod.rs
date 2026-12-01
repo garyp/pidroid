@@ -541,9 +541,10 @@ pub async fn remove_secret(name: String) -> Result<(), UiError> {
     run(|app| async move { app.remove_secret(&name).await }).await
 }
 
-/// The built-ins' tool views (spec §7.6), embedded at build time.
+/// The tool views (spec §7.6): the built-ins', embedded at build time, then every installed
+/// extension version's (plan 2a Task 9). Read again on each `watch_extensions` change.
 pub async fn tool_views() -> Result<Vec<UiToolView>, UiError> {
-    Ok((*attached()?.app.tool_views()).clone())
+    run(|app| async move { Ok((*app.tool_views().await).clone()) }).await
 }
 
 /// The user's standing instructions (`""` when none are set).

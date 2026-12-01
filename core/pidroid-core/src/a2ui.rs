@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::ext::ExtensionVersion;
 use crate::ui::api::types::UiToolView;
 
 /// The built-ins' tool views (spec §7.6), as `runtime-js/build.mjs` writes them after checking
@@ -112,10 +113,45 @@ fn parse_tool_views(json: &str) -> Result<Vec<UiToolView>, String> {
                 icon: v.icon,
                 summary: v.summary,
                 components_json: v.components.map(|c| c.to_string()),
+                builtin: true,
             });
         }
     }
     Ok(out)
+}
+
+/// The tool views of installed versions `versions` (plan 2a Task 9), keyed by each version's
+/// name and version as the built-ins' are. Each view goes through [`check_tool_view`] again
+/// (P17; the stored manifest was checked at install, and the catalog check of its `components`
+/// ran in JS when it was proposed): one that fails is dropped and logged, so its rows get the
+/// fallback row and it is never rendered.
+pub fn installed_tool_views(versions: &[ExtensionVersion]) -> Vec<UiToolView> {
+    let mut out = Vec::new();
+    for v in versions {
+        let Value::Object(views) = &v.manifest.tool_views else {
+            continue;
+        };
+        for (tool, view) in views {
+            if let Err(e) = check_tool_view(view) {
+                log::warn!(target: "pidroid::a2ui", "{}@{} view {tool}: {e}", v.name, v.version);
+                continue;
+            }
+            let Ok(d) = ToolViewDecl::deserialize(view) else {
+                continue;
+            };
+            out.push(UiToolView {
+                ext: v.name.clone(),
+                ver: v.version.clone(),
+                tool: tool.clone(),
+                display_name: d.display_name,
+                icon: d.icon,
+                summary: d.summary,
+                components_json: d.components.map(|c| c.to_string()),
+                builtin: false,
+            });
+        }
+    }
+    out
 }
 
 /// Longest pointer quoted in a reason, in characters.

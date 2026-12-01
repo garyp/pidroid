@@ -666,8 +666,8 @@ class UiNotice {
   final PlatformInt64 atMs;
 
   /// `CapabilityRequired`, `CapabilityOverflow`, `BudgetWarning`, `BudgetCap`,
-  /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused` or
-  /// `ExtensionFailed`.
+  /// `StorageTerminal`, `RunFailed` (which can retry its conversation), `AwakePaused`,
+  /// `ExtensionFailed` or `ExtensionFaulted` (which can turn its extension off).
   final String kind;
   final String title;
   final String body;
@@ -676,6 +676,10 @@ class UiNotice {
   /// grant covers (`fs:/shared:read /shared/Photos/a.jpg`, that path and below).
   final String? capability;
 
+  /// The installed extension an `ExtensionFaulted` notice can turn off (Rust checked it was
+  /// installed and active when the notice was added).
+  final String? extension_;
+
   const UiNotice({
     required this.id,
     required this.atMs,
@@ -683,6 +687,7 @@ class UiNotice {
     required this.title,
     required this.body,
     this.capability,
+    this.extension_,
   });
 
   @override
@@ -692,7 +697,8 @@ class UiNotice {
       kind.hashCode ^
       title.hashCode ^
       body.hashCode ^
-      capability.hashCode;
+      capability.hashCode ^
+      extension_.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -704,7 +710,8 @@ class UiNotice {
           kind == other.kind &&
           title == other.title &&
           body == other.body &&
-          capability == other.capability;
+          capability == other.capability &&
+          extension_ == other.extension_;
 }
 
 /// What [`crate::app::App::open_link`] did.
@@ -1041,6 +1048,11 @@ class UiToolView {
   /// A JSON array of A2UI v1.0 components with one `root`, if the view has any.
   final String? componentsJson;
 
+  /// A built-in's view (embedded at build time); `false` for an installed extension
+  /// version's (plan 2a Task 9). Only a built-in's view may stand in for a row whose own
+  /// version declares none.
+  final bool builtin;
+
   const UiToolView({
     required this.ext,
     required this.ver,
@@ -1049,6 +1061,7 @@ class UiToolView {
     required this.icon,
     required this.summary,
     this.componentsJson,
+    required this.builtin,
   });
 
   @override
@@ -1059,7 +1072,8 @@ class UiToolView {
       displayName.hashCode ^
       icon.hashCode ^
       summary.hashCode ^
-      componentsJson.hashCode;
+      componentsJson.hashCode ^
+      builtin.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1072,5 +1086,6 @@ class UiToolView {
           displayName == other.displayName &&
           icon == other.icon &&
           summary == other.summary &&
-          componentsJson == other.componentsJson;
+          componentsJson == other.componentsJson &&
+          builtin == other.builtin;
 }

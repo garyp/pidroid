@@ -202,3 +202,99 @@ async fn registry_names_are_reserved() {
     assert_eq!(&installed, pidroid_core::ext::builtin_extensions());
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// The greeter fixture at `version`, with `greet`'s view summary `summary`.
+fn greeter_at(version: &str, summary: &str) -> pidroid_core::ext::Snapshot {
+    let mut snap = pidroid_core::ext::read_draft(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"),
+    )
+    .unwrap();
+    let mut pkg: Value = serde_json::from_slice(&snap.files["package.json"]).unwrap();
+    pkg["version"] = json!(version);
+    pkg["pidroid"]["toolViews"]["greet"]["summary"] = json!(summary);
+    snap.files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    snap
+}
+
+/// Plan 2a Task 9: `App::tool_views()` holds the built-ins' views plus every installed
+/// version's (active or not), keyed `<ext>@<ver>`; only the built-ins' are marked `builtin`.
+#[tokio::test]
+async fn installed_views_merge() {
+    use pidroid_core::datadir::DataDir;
+    use pidroid_core::ext::ExtensionStore;
+    use pidroid_core::policy::PolicyStore;
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+        let store = ExtensionStore::new(data, policy).unwrap();
+        for (version, summary) in [("1.0.0", "old {args.name}"), ("1.0.1", "new {args.name}")] {
+            let id = store.stage(&greeter_at(version, summary), "{}").unwrap();
+            store.install(&id).unwrap();
+        }
+        store.set_active("greeter", Some("1.0.1")).unwrap();
+    }
+    let server = ScriptedServer::start(vec![]).await;
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), &server.origin()),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let views = app.tool_views().await;
+    let builtins = pidroid_core::a2ui::tool_views();
+    for b in builtins.iter() {
+        assert!(views.contains(b), "{b:?} missing");
+        assert!(b.builtin, "{b:?}");
+    }
+    let greet: Vec<_> = views
+        .iter()
+        .filter(|v| v.ext == "greeter")
+        .map(|v| {
+            (
+                v.ver.as_str(),
+                v.tool.as_str(),
+                v.summary.as_str(),
+                v.builtin,
+            )
+        })
+        .collect();
+    assert_eq!(
+        greet,
+        vec![
+            ("1.0.0", "greet", "old {args.name}", false),
+            ("1.0.1", "greet", "new {args.name}", false),
+        ]
+    );
+    assert_eq!(views.len(), builtins.len() + 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+    // Not running: the built-ins only.
+    assert_eq!(*app.tool_views().await, *builtins);
+}
+
+/// P17: an installed version's view goes through `check_tool_view` again when merged; one
+/// that fails is dropped (its rows get the fallback row), the version's others stay.
+#[test]
+fn installed_view_failing_checks_dropped() {
+    let snap = greeter_at("1.0.0", "{args.name}");
+    let mut manifest = snap.manifest().unwrap();
+    manifest.tool_views = json!({
+        "greet": {"displayName": "Greet", "icon": "tool", "summary": "{args.name}"},
+        "bad_icon": {"displayName": "Bad", "icon": "rocket", "summary": ""},
+        "bad_components": {"displayName": "Bad", "icon": "tool", "summary": "",
+                           "components": [{"id": "a", "component": "Text"}]},
+    });
+    let v = pidroid_core::ext::ExtensionVersion {
+        name: "greeter".into(),
+        version: "1.0.0".into(),
+        digest: "0".repeat(64),
+        manifest,
+        installed_ms: 0,
+        active: true,
+        load_error: None,
+    };
+    let views = pidroid_core::a2ui::installed_tool_views(&[v]);
+    let tools: Vec<_> = views.iter().map(|v| v.tool.as_str()).collect();
+    assert_eq!(tools, vec!["greet"]);
+    assert!(!views[0].builtin);
+}

@@ -74,10 +74,14 @@ pub enum NoticeKind {
     /// An installed extension was turned off at load (it failed, used too much time or memory,
     /// or its files no longer match the pin); `{name, version, reason}`.
     ExtensionFailed,
+    /// A task of an installed active extension kept failing (Durable's `restart_limit`) and was
+    /// stopped; the notice can turn the extension off (spec §7.10 step 5).
+    /// `{name, version, taskId}`.
+    ExtensionFaulted,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 8] = [
+    const ALL: [NoticeKind; 9] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -86,6 +90,7 @@ impl NoticeKind {
         Self::RunFailed,
         Self::AwakePaused,
         Self::ExtensionFailed,
+        Self::ExtensionFaulted,
     ];
 
     /// The stored name.
@@ -99,6 +104,7 @@ impl NoticeKind {
             Self::RunFailed => "RunFailed",
             Self::AwakePaused => "AwakePaused",
             Self::ExtensionFailed => "ExtensionFailed",
+            Self::ExtensionFaulted => "ExtensionFaulted",
         }
     }
 

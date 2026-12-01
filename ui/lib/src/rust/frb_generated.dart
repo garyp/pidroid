@@ -1968,8 +1968,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiNotice dco_decode_ui_notice(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiNotice(
       id: dco_decode_i_64(arr[0]),
       atMs: dco_decode_i_64(arr[1]),
@@ -1977,6 +1977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       title: dco_decode_String(arr[3]),
       body: dco_decode_String(arr[4]),
       capability: dco_decode_opt_String(arr[5]),
+      extension_: dco_decode_opt_String(arr[6]),
     );
   }
 
@@ -2132,8 +2133,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiToolView dco_decode_ui_tool_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiToolView(
       ext: dco_decode_String(arr[0]),
       ver: dco_decode_String(arr[1]),
@@ -2142,6 +2143,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       icon: dco_decode_String(arr[4]),
       summary: dco_decode_String(arr[5]),
       componentsJson: dco_decode_opt_String(arr[6]),
+      builtin: dco_decode_bool(arr[7]),
     );
   }
 
@@ -2866,6 +2868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_title = sse_decode_String(deserializer);
     var var_body = sse_decode_String(deserializer);
     var var_capability = sse_decode_opt_String(deserializer);
+    var var_extension_ = sse_decode_opt_String(deserializer);
     return UiNotice(
       id: var_id,
       atMs: var_atMs,
@@ -2873,6 +2876,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       title: var_title,
       body: var_body,
       capability: var_capability,
+      extension_: var_extension_,
     );
   }
 
@@ -3051,6 +3055,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_icon = sse_decode_String(deserializer);
     var var_summary = sse_decode_String(deserializer);
     var var_componentsJson = sse_decode_opt_String(deserializer);
+    var var_builtin = sse_decode_bool(deserializer);
     return UiToolView(
       ext: var_ext,
       ver: var_ver,
@@ -3059,6 +3064,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       icon: var_icon,
       summary: var_summary,
       componentsJson: var_componentsJson,
+      builtin: var_builtin,
     );
   }
 
@@ -3734,6 +3740,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.title, serializer);
     sse_encode_String(self.body, serializer);
     sse_encode_opt_String(self.capability, serializer);
+    sse_encode_opt_String(self.extension_, serializer);
   }
 
   @protected
@@ -3861,6 +3868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.icon, serializer);
     sse_encode_String(self.summary, serializer);
     sse_encode_opt_String(self.componentsJson, serializer);
+    sse_encode_bool(self.builtin, serializer);
   }
 
   @protected

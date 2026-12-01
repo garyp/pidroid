@@ -1276,6 +1276,16 @@ fn restore_keeps_pins_and_checks_them() {
         !names.iter().any(|n| n.starts_with("ext-staging")),
         "{names:?}"
     );
+    // Task 9 (ruling M4): the confirmation lists the extensions the backup brings back.
+    let shown = export::inspect_archive(&out, PASS).unwrap().extensions;
+    assert_eq!(
+        shown,
+        vec![export::RestoredExtension {
+            name: "greeter".into(),
+            version: "1.0.0".into(),
+            active: true,
+        }]
+    );
 
     // Restored over the same directory: its staged proposal goes, with its row.
     restore(&root, &out).unwrap();

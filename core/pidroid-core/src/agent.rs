@@ -1776,6 +1776,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         run_failed_fn(settings.policy.clone(), settings.conversations.clone()),
     );
     host.insert(
+        "ext_faulted".into(),
+        ext_faulted_fn(
+            settings.policy.clone(),
+            settings.extensions.clone(),
+            settings.clock.clone(),
+        ),
+    );
+    host.insert(
         "user_instructions_get".into(),
         user_instructions_get_fn(settings.data_dir.root().to_path_buf()),
     );
@@ -2318,6 +2326,55 @@ fn run_failed_fn(
             let detail = json!({"conversationId": conversation, "taskId": task, "reason": reason});
             policy
                 .add_run_failed_notice(conversation, task, detail)
+                .map_err(|e| format!("SqlError: {e}"))?;
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Host function `ext_faulted` `{extension, taskId}` -> `{}` (plan 2a P20; spec §7.10 step
+/// 5): a task of extension `extension` was stopped for repeated faults (Durable's
+/// `task_faulted`/`task_interrupted` report with `restart_limit`). The name is the runtime's,
+/// so it is kept only when it is an installed extension with an active version (`NotFound`
+/// otherwise); built-ins are never in the store. Adds an `ExtensionFaulted` notice
+/// (`{name, version, taskId}`, all checked) at most once a day per version, so any JS calling
+/// this cannot flood the Inbox; the Inbox offers to turn the extension off.
+fn ext_faulted_fn(
+    policy: Arc<PolicyStore>,
+    store: Arc<ExtensionStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let policy = policy.clone();
+        let store = store.clone();
+        let day = crate::broker::local_day(&*clock);
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad ext_faulted arguments: {e}"))?;
+            let name = v["extension"]
+                .as_str()
+                .ok_or("BadHandle: ext_faulted needs an extension name")?;
+            let task = v["taskId"]
+                .as_str()
+                .filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                })
+                .ok_or("BadHandle: ext_faulted needs a taskId of 1 to 64 [A-Za-z0-9_-]")?;
+            let active = store.active().map_err(|e| format!("SqlError: {e}"))?;
+            let Some(version) = active.iter().find(|a| a.name == name) else {
+                return Err("NotFound: ext_faulted names no installed active extension".into());
+            };
+            let detail = json!({"name": version.name, "version": version.version, "taskId": task});
+            policy
+                .add_notice_once_per_day(
+                    NoticeKind::ExtensionFaulted,
+                    &format!("{}@{}", version.name, version.version),
+                    &day,
+                    detail,
+                )
                 .map_err(|e| format!("SqlError: {e}"))?;
             Ok("{}".to_string())
         }

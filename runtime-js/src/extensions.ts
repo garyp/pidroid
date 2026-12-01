@@ -100,6 +100,11 @@ export function installExtension(
   return { tools };
 }
 
+/** Whether `name` is an installed extension (not a built-in). */
+export function isInstalledExtension(name: string): boolean {
+  return installed.has(name);
+}
+
 /** Uninstalls installed extension `name` (not a built-in). */
 export function uninstallExtension(name: string): void {
   const { registry: r } = booted();

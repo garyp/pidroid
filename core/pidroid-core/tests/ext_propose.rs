@@ -769,3 +769,97 @@ async fn five_parallel_tool_calls_complete_and_the_next_turn_works() {
         .await
         .unwrap();
 }
+
+/// Plan 2a P20 (spec §7.10 step 5): a repeated fault (`restart_limit`) of an installed active
+/// extension's task gets an Inbox notice that names it (`UiNotice.extension`), so the card can
+/// turn it off. A built-in's, an unknown name's or a one-off (`threw`) fault adds none, and
+/// Rust refuses a name that is not an installed active extension even from a direct call.
+#[tokio::test]
+async fn faulted_extension_notice_offers_turn_off() {
+    let dir = tempfile::tempdir().unwrap();
+    write_draft(dir.path(), "1.0.0", "Hello", "", &[]);
+    let server = model(&[Turn::Propose]).await;
+    let app = running(dir.path(), &server).await;
+    let card = propose(&app).await;
+    within("answer", app.answer_extension_proposal(card.id, true))
+        .await
+        .unwrap();
+    let report = |extension: &str, kind: &str, reason: &str| {
+        let mut r = json!({
+            "kind": kind,
+            "task": {"id": 7, "kind": "greeter.job", "conversationId": 2},
+            "extension": extension,
+            "reason": reason,
+        });
+        if kind == "task_interrupted" {
+            r["restarts"] = json!(10);
+        }
+        format!(r#"const m = await import("agent"); await m.debugReport({r}); return "ok";"#)
+    };
+    let eval = async |body: String| {
+        let out = app
+            .with_agent(async |a| a.debug_eval(&body).await)
+            .await
+            .unwrap();
+        assert_eq!(out.unwrap(), "\"ok\"");
+    };
+    // Not forwarded: a built-in, an unknown name, a fault that is not repeated.
+    eval(report("fs-tools", "task_faulted", "restart_limit")).await;
+    eval(report("nope", "task_interrupted", "restart_limit")).await;
+    eval(report("greeter", "task_faulted", "threw")).await;
+    // Rust refuses names that are not installed active extensions, whoever calls.
+    for ext in ["nope", "fs-tools", "../x"] {
+        let refused = app
+            .with_agent(async |a| {
+                let args = json!({"extension": ext, "taskId": "7"});
+                a.debug_host_call("ext_faulted", Message::json(args.to_string()))
+                    .await
+                    .unwrap_err()
+            })
+            .await
+            .unwrap();
+        assert!(refused.starts_with("NotFound: "), "{ext}: {refused}");
+    }
+    let faulted = |i: &UiInbox| {
+        i.notices
+            .iter()
+            .filter(|n| n.extension.is_some())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(faulted(&app.watch_inbox().borrow()).is_empty());
+
+    eval(report("greeter", "task_interrupted", "restart_limit")).await;
+    let inbox = inbox_until(&app, "the notice", |i| !faulted(i).is_empty()).await;
+    let notices = faulted(&inbox);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let n = &notices[0];
+    assert_eq!(n.kind, "ExtensionFaulted");
+    assert_eq!(n.extension.as_deref(), Some("greeter"));
+    assert_eq!(n.title, "An extension keeps failing");
+    assert_eq!(
+        n.body,
+        "greeter 1.0.0: one of its tasks kept failing and was stopped. Turn it off, or dismiss."
+    );
+    // Again the same day (any task) adds nothing more.
+    eval(report("greeter", "task_faulted", "restart_limit")).await;
+    assert_eq!(faulted(&app.watch_inbox().borrow()).len(), 1);
+
+    // The card's action: turn the extension off.
+    within("turn off", app.set_extension_active("greeter".into(), None))
+        .await
+        .unwrap();
+    assert_eq!(app.extensions().await.unwrap()[0].active, None);
+    // Off: a later report names no installed active extension.
+    let refused = app
+        .with_agent(async |a| {
+            let args = json!({"extension": "greeter", "taskId": "8"});
+            a.debug_host_call("ext_faulted", Message::json(args.to_string()))
+                .await
+                .unwrap_err()
+        })
+        .await
+        .unwrap();
+    assert!(refused.starts_with("NotFound: "), "{refused}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
