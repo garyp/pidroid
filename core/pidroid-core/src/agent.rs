@@ -1200,15 +1200,26 @@ impl Agent {
         Ok(())
     }
 
-    /// **Stop them** on the `TasksBlocked` notice (trusted UI only): aborts every task blocked
-    /// on a missing definition with upstream `Harness.abortTask` (runtime `abortBlockedTasks`),
-    /// which settles each as `orphaned`, so the conversations waiting on them can go on.
+    /// **Stop them** on `TasksBlocked` notice `notice_id` (trusted UI only): aborts every task
+    /// blocked on a missing definition with upstream `Harness.abortTask` (runtime
+    /// `abortBlockedTasks`), which settles each as `orphaned`, so the conversations waiting on
+    /// them can go on, then dismisses the notice. Holds [`Settings::activation`] throughout, so
+    /// no extension is turned on or off in between. Refused (`Invalid`, nothing aborted) while
+    /// an extension that is on is not loaded ([`all_active_loaded`]: waiting for its re-test,
+    /// not loaded this time, or extensions skipped): its tasks lack a definition only for now.
     /// Returns how many it stopped.
-    pub async fn stop_blocked_tasks(&self) -> Result<u32, AgentError> {
+    pub async fn stop_blocked_tasks(&self, notice_id: i64) -> Result<u32, AgentError> {
+        let _one = self.settings.activation.lock().await;
+        if !all_active_loaded(&self.settings) {
+            return Err(ExtError::Invalid(STILL_LOADING.into()).into());
+        }
         let v = self.call("abortBlockedTasks", json!([])).await?;
-        v.as_u64()
+        let n = v
+            .as_u64()
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| AgentError::BadResult(format!("abortBlockedTasks: {v}")))
+            .ok_or_else(|| AgentError::BadResult(format!("abortBlockedTasks: {v}")))?;
+        self.settings.policy.dismiss_notice(notice_id)?;
+        Ok(n)
     }
 
     /// Home's pinned surfaces (core-only: the runtime cannot open `surfaces.db`).
@@ -2024,29 +2035,35 @@ async fn finish_parts(settings: &Settings, parts: &Parts) {
         }
         Err(e) => log::error!(target: "pidroid::agent", "undelivered answers unreadable: {e}"),
     }
-    // A version waiting for its re-test is not loaded yet: the pass's end counts then.
-    if !retests_due(settings) {
-        refresh_blocked_notice(settings, parts).await;
-    }
+    refresh_blocked_notice(settings, parts).await;
 }
 
-/// Whether an active version waits for the re-test pass ([`still_due`]).
-fn retests_due(settings: &Settings) -> bool {
-    settings.extensions_unreadable.is_none()
-        && settings
-            .extensions
-            .active()
-            .unwrap_or_default()
-            .iter()
-            .any(|v| still_due(settings, v).is_some())
+/// Whether every extension that is on is loaded in the current runtime: extensions are not
+/// skipped, the store is readable, and each active version this agent did not turn off is
+/// known ([`Settings::known`]). Only then is a task without a definition one of a turned-off
+/// extension, rather than one of an extension waiting for its re-test or not loaded this
+/// time ([`Loaded::Unavailable`]), whose tasks must not be offered for stopping.
+fn all_active_loaded(settings: &Settings) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if settings.skip_extensions.load(SeqCst) || settings.extensions_unreadable.is_some() {
+        return false;
+    }
+    let Ok(active) = settings.extensions.active() else {
+        return false;
+    };
+    let off = settings.turned_off.lock().unwrap_or_else(|e| e.into_inner());
+    active
+        .iter()
+        .filter(|v| !off.contains(&(v.name.clone(), v.version.clone())))
+        .all(|v| settings.known.contains(&v.name))
 }
 
 /// Keeps the one `TasksBlocked` notice (plan 2a P21) in step with the runtime: counts the
 /// tasks that cannot run because no definition takes their kind (runtime `blockedTasks`,
-/// upstream `Harness.inspect`'s `missing_task`); with some and no open notice adds one
-/// `{count}`, with none dismisses any. Called at the end of each boot when no version waits
-/// for its re-test, at the end of the re-test pass, and after [`Agent::activate`] and
-/// [`Agent::deactivate`]. A boot owns `parts` (at start) or holds them for writing (a
+/// upstream `Harness.inspect`'s `missing_task`); with none dismisses any; with some, no open
+/// notice and every extension that is on loaded ([`all_active_loaded`]) adds one `{count}`.
+/// Called at the end of each boot, at the end of the re-test pass, and after
+/// [`Agent::activate`] and [`Agent::deactivate`]. A boot owns `parts` (at start) or holds them for writing (a
 /// restart); every other caller holds them for reading and holds [`Settings::activation`], so
 /// two calls never both add one.
 async fn refresh_blocked_notice(settings: &Settings, parts: &Parts) {
@@ -2082,7 +2099,7 @@ async fn refresh_blocked_notice(settings: &Settings, parts: &Parts) {
     let res = if n == 0 {
         open.into_iter()
             .try_for_each(|id| settings.policy.dismiss_notice(id))
-    } else if open.is_empty() {
+    } else if open.is_empty() && all_active_loaded(settings) {
         settings
             .policy
             .add_notice(NoticeKind::TasksBlocked, json!({ "count": n }))
@@ -2604,6 +2621,9 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
         log::error!(target: "pidroid::agent", "extension notice: {e}");
     }
 }
+
+/// Why [`Agent::stop_blocked_tasks`] refused.
+pub const STILL_LOADING: &str = "An extension is still loading; try again shortly";
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
 /// the runtime.

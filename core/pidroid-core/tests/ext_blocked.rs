@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::test_config;
-use pidroid_core::agent::{Agent, AgentConfig, AgentError, BootGate, SubmitOutcome};
+use pidroid_core::agent::{Agent, AgentConfig, AgentError, BootGate, SubmitOutcome, STILL_LOADING};
 use pidroid_core::app::{App, AppConfig, AppStatus};
+use pidroid_core::convert::{ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{api_stamp, read_draft, ExtensionStore};
 use pidroid_core::policy::{Notice, NoticeKind, PolicyStore};
@@ -238,7 +239,7 @@ async fn stop_them_aborts_and_dismisses() {
 #[tokio::test]
 async fn turning_on_again_clears_the_notice() {
     let dir = tempfile::tempdir().unwrap();
-    let server = model(1_000, 0).await;
+    let server = model(60_000, 0).await;
     let (app, task, _) = nap_then_turn_off(dir.path(), &server).await;
     within(
         "turn on",
@@ -247,34 +248,21 @@ async fn turning_on_again_clears_the_notice() {
     .await
     .unwrap();
     within("shutdown", app.shutdown()).await.unwrap();
-    assert_eq!(
-        within("restart", app.start(false)).await,
-        AppStatus::Running
-    );
-    within("the nap's end", async {
-        loop {
-            let status = app
-                .with_agent(async |a| task_status(a, &task).await)
-                .await
-                .unwrap();
-            if status == "terminal:completed" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    app.with_agent(async |a| {
-        assert_eq!(call(a, "blockedTasks").await, json!(0));
-        assert!(blocked_notices(&a.notices().unwrap()).is_empty());
-    })
-    .await
-    .unwrap();
-    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    // Restarted as a bare agent: an app would resume, which stays awake for a sleep due
+    // within its grace window (the 60 s nap) and so holds up the shutdown.
+    let agent = start(test_config(dir.path(), &server.origin())).await;
+    within("re-tests", agent.debug_retests_done()).await;
+    // Its definition is back: the nap sleeps on, no longer blocked.
+    assert_eq!(call(&agent, "blockedTasks").await, json!(0));
+    assert_eq!(task_status(&agent, &task).await, "sleeping");
+    assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
+    within("close", agent.close()).await.unwrap();
 }
 
 /// A version waiting for its re-test is not loaded at boot, yet its tasks are not offered for
-/// stopping: the notice is decided once the pass ends (here it passes, so there is none).
+/// stopping: Stop them on a notice left open by an earlier session is refused and aborts
+/// nothing, and the notice is decided once the pass ends (here it passes, so it goes).
 #[tokio::test]
 async fn no_notice_while_retest_pending() {
     let dir = tempfile::tempdir().unwrap();
@@ -291,20 +279,12 @@ async fn no_notice_while_retest_pending() {
         let store = ExtensionStore::new(data, policy).unwrap();
         store.set_tests_stamp("sleeper", "1.0.0", "old").unwrap();
     }
+    // A notice left open by an earlier session.
+    let notice = open_notice(dir.path());
     let gate = BootGate::default();
     let mut cfg = test_config(dir.path(), &server.origin());
     cfg.debug_ext_tests_hold = Some(gate.clone());
-    let agent = within("start", async {
-        loop {
-            match Agent::start(cfg.clone()).await {
-                Err(AgentError::DataDirLocked) => {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                res => return res.unwrap(),
-            }
-        }
-    })
-    .await;
+    let agent = start(cfg).await;
     within("the held run", gate.reached.notified()).await;
     // Not loaded: its sleeping nap has no definition, but no notice yet.
     assert!(!agent
@@ -313,7 +293,12 @@ async fn no_notice_while_retest_pending() {
         .unwrap()
         .contains_key("sleeper"));
     assert_eq!(call(&agent, "blockedTasks").await, json!(1));
-    assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
+    assert_eq!(blocked_notices(&agent.notices().unwrap()).len(), 1);
+    // Stop them is refused while sleeper waits for its re-test: nothing is aborted.
+    let err = agent.stop_blocked_tasks(notice).await.unwrap_err();
+    assert!(err.to_string().contains(STILL_LOADING), "{err}");
+    assert_eq!(task_status(&agent, &task).await, "sleeping");
+    assert_eq!(blocked_notices(&agent.notices().unwrap()).len(), 1);
     gate.release.notify_one();
     within("re-tests", agent.debug_retests_done()).await;
     assert!(agent
@@ -323,6 +308,82 @@ async fn no_notice_while_retest_pending() {
         .contains_key("sleeper"));
     assert_eq!(call(&agent, "blockedTasks").await, json!(0));
     assert_eq!(task_status(&agent, &task).await, "sleeping");
+    // Loaded and passed: nothing is blocked, so the pass's end dismissed the old notice.
     assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
     within("close", agent.close()).await.unwrap();
+}
+
+/// A version that could not be loaded this time (the converter stays busy) is still on: its
+/// nap gets no notice and Stop them is refused.
+#[tokio::test]
+async fn not_loaded_this_time_is_not_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = model(60_000, 0).await;
+    install_sleeper(dir.path(), false);
+    let app = running(test_config(dir.path(), &server.origin())).await;
+    let task = nap(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    // Not transpiled yet, and the converter refuses every run.
+    std::fs::remove_dir_all(dir.path().join("cache/ext-js")).unwrap();
+    let notice = open_notice(dir.path());
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.converter = Arc::new(BusyConverter);
+    let agent = start(cfg).await;
+    within("re-tests", agent.debug_retests_done()).await;
+    assert!(!agent
+        .debug_extensions()
+        .await
+        .unwrap()
+        .contains_key("sleeper"));
+    assert_eq!(call(&agent, "blockedTasks").await, json!(1));
+    let err = agent.stop_blocked_tasks(notice).await.unwrap_err();
+    assert!(err.to_string().contains(STILL_LOADING), "{err}");
+    assert_eq!(task_status(&agent, &task).await, "sleeping");
+    within("close", agent.close()).await.unwrap();
+
+    // Without the old notice, none is added either.
+    let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data).unwrap();
+    policy.dismiss_notice(notice).unwrap();
+    drop(policy);
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.converter = Arc::new(BusyConverter);
+    let agent = start(cfg).await;
+    within("re-tests", agent.debug_retests_done()).await;
+    assert!(blocked_notices(&agent.notices().unwrap()).is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A converter that is always busy.
+struct BusyConverter;
+
+impl Converter for BusyConverter {
+    fn run(&self, _: Op, _: &[u8], _: usize, _: Duration) -> Result<Vec<u8>, ConvertError> {
+        Err(ConvertError::Busy)
+    }
+}
+
+/// Adds a `TasksBlocked` notice to data directory `dir` (no agent running), as an earlier
+/// session left it; its id.
+fn open_notice(dir: &Path) -> i64 {
+    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data).unwrap();
+    policy
+        .add_notice(NoticeKind::TasksBlocked, json!({"count": 1}))
+        .unwrap()
+}
+
+async fn start(cfg: AgentConfig) -> Agent {
+    within("start", async {
+        loop {
+            match Agent::start(cfg.clone()).await {
+                Err(AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res.unwrap(),
+            }
+        }
+    })
+    .await
 }

@@ -620,8 +620,9 @@ impl App {
     }
 
     /// **Stop them** on `TasksBlocked` notice `id`: aborts every task blocked on a missing
-    /// definition ([`crate::agent::Agent::stop_blocked_tasks`]; each settles `orphaned`), then
-    /// dismisses the notice. `Invalid`: a notice that is gone or of another kind.
+    /// definition and dismisses the notice ([`crate::agent::Agent::stop_blocked_tasks`]; each
+    /// settles `orphaned`). `Invalid`: a notice that is gone or of another kind, or an
+    /// extension that is on is still loading.
     pub async fn stop_blocked_tasks(&self, id: i64) -> Result<(), AppError> {
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
@@ -634,8 +635,11 @@ impl App {
                 "only a blocked-tasks notice can stop tasks".into(),
             ));
         }
-        agent.stop_blocked_tasks().await?;
-        Ok(agent.dismiss_notice(id)?)
+        match agent.stop_blocked_tasks(id).await {
+            Ok(_) => Ok(()),
+            Err(AgentError::Extension(ExtError::Invalid(why))) => Err(AppError::Invalid(why)),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// `<data>/vfs`.

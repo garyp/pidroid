@@ -419,6 +419,11 @@ impl KnownExtensions {
             .insert(name.to_string());
     }
 
+    /// Whether the current runtime loaded installed extension `name`.
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).contains(name)
+    }
+
     /// Removes extension `name` (turned off by the user).
     pub fn remove(&self, name: &str) {
         self.0.write().unwrap_or_else(|e| e.into_inner()).remove(name);

@@ -652,11 +652,12 @@ export function setPaused(paused: boolean): void {
 }
 
 /**
- * The live tasks that cannot run because no registered definition takes their kind (an installed extension's, turned
- * off; plan 2a P21): `blocked` with reason `missing_task` (pi-durable `Harness.inspect()`, `TaskInspection.state`,
- * `dist/harness/types.d.ts`), and those asleep or waiting with such a kind, which `inspect()` shows as `sleeping` or
- * `waiting` until they wake and then as blocked. A `running` one finishes under its old definition, and a
- * `completing` one needs none.
+ * The live tasks that cannot run because no registered definition takes their kind (plan 2a P21): `blocked` with
+ * reason `missing_task` (pi-durable `Harness.inspect()`, `TaskInspection.state`, `dist/harness/types.d.ts`), and also
+ * those `sleeping` or `waiting` with an unregistered kind, which `inspect()` shows as blocked only once they wake. A
+ * `running` one finishes under its old definition, and a `completing` one needs none. A kind is unregistered for any
+ * reason, an extension that is on but not loaded yet included: Rust adds the notice and lets `abortBlockedTasks` run
+ * only while every extension that is on is loaded (`all_active_loaded`, agent.rs).
  */
 async function missingTasks(): Promise<TaskId[]> {
   const { harness } = booted();
