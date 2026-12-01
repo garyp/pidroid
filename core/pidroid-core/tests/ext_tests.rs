@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, BootGate};
-use pidroid_core::convert::ChildRunner;
+use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{
     read_draft, ExtTests, ExtensionStore, Snapshot, TestError, TestReport, TranspileCache,
@@ -275,6 +275,66 @@ it("settles", () => {});
             "never settles".to_string(),
             "timed out after 500 ms".to_string()
         )]
+    );
+}
+
+/// A converter that waits `delay` before each transpile, then runs in the desktop child.
+struct Slow(Duration);
+
+impl Converter for Slow {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        limit: usize,
+        t: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        if matches!(op, Op::Transpile { .. }) {
+            std::thread::sleep(self.0);
+        }
+        ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")).run(op, input, limit, t)
+    }
+}
+
+/// Fix wave M1: the transpile counts toward the run's wall cap, so a slow one does not hold
+/// the one permit for longer than the cap: a transpile past it fails the run, and the sandbox
+/// gets what is left.
+#[tokio::test]
+async fn slow_transpile_counts_toward_the_cap() {
+    let slow = |dir: &Path, delay_ms: u64, wall_s: u64| {
+        let cache = Arc::new(TranspileCache::new(
+            dir.join("ext-js"),
+            Arc::new(Slow(Duration::from_millis(delay_ms))),
+        ));
+        ExtTests::new(Arc::new(QuickJsSandbox), cache).with_limits(SandboxLimits {
+            wall: Duration::from_secs(wall_s),
+            ..SandboxLimits::default()
+        })
+    };
+    // Two files at 1.5 s each, then a test that never settles: 4 s in all, not 3 + 4.
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = inline("hangs", INDEX_TS, "await new Promise(() => {});\n");
+    let t0 = Instant::now();
+    assert_eq!(
+        failed(run(&slow(dir.path(), 1_500, 4), &hangs).await),
+        "its tests did not finish within 4 s"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(5_500),
+        "{:?}",
+        t0.elapsed()
+    );
+    // A transpile longer than the whole cap.
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = Instant::now();
+    assert_eq!(
+        failed(run(&slow(dir.path(), 3_000, 1), &hangs).await),
+        "its tests did not finish within 1 s"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(2_500),
+        "{:?}",
+        t0.elapsed()
     );
 }
 

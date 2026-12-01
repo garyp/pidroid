@@ -151,7 +151,9 @@ impl ExtTests {
 
     /// Transpiles `snap` (on a blocking thread), then runs its `pidroid.test` entry in a fresh
     /// sandbox (empty host table, bundle loaded), one run at a time. Ok even when cases failed
-    /// (see [`TestReport::ok`]).
+    /// (see [`TestReport::ok`]). The wall cap covers both (fix wave M1): a transpile still
+    /// running at the cap fails the run (and gives up the permit; the converter's own timeout
+    /// ends its call), and the sandbox gets what is left.
     pub async fn run(&self, snap: &Snapshot) -> Result<TestReport, TestError> {
         let _permit = self.one.acquire().await.expect("the semaphore is never closed");
         #[cfg(feature = "test-hooks")]
@@ -163,8 +165,10 @@ impl ExtTests {
             }
         }
         let start = Instant::now();
+        let wall = self.limits.wall;
+        let too_long = || TestError::Failed(format!("its tests did not finish within {} s", wall.as_secs()));
         let (snap, cache) = (snap.clone(), self.cache.clone());
-        let (prepared, test) = tokio::task::spawn_blocking(move || {
+        let preparing = tokio::task::spawn_blocking(move || {
             let m = snap.manifest().map_err(|e| failed_to_load(&e))?;
             let p = prepare(&snap, &m, &cache).map_err(|e| match e {
                 TranspileError::Refused(e) => failed_to_load(&e),
@@ -172,9 +176,11 @@ impl ExtTests {
                 TranspileError::FailedTwice(e) => TestError::ConverterFailed(load_error_text(&e)),
             })?;
             Ok((p, m.test))
-        })
-        .await
-        .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
+        });
+        let (prepared, test) = tokio::time::timeout(wall, preparing)
+            .await
+            .map_err(|_| too_long())?
+            .map_err(|e| TestError::Unavailable(format!("preparing the tests failed: {e}")))??;
         let modules = ExtModules::sandbox();
         let module = modules
             .add_test(prepared, &test)
@@ -186,7 +192,10 @@ impl ExtTests {
             module,
             export: "run".into(),
             args: Message::json("[]"),
-            limits: self.limits,
+            limits: SandboxLimits {
+                wall: wall.saturating_sub(start.elapsed()),
+                ..self.limits
+            },
         };
         #[cfg(feature = "test-hooks")]
         self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -194,9 +203,7 @@ impl ExtTests {
             SandboxError::Limit => {
                 TestError::Failed("its tests used too much time or memory".into())
             }
-            SandboxError::TimedOut(s) => {
-                TestError::Failed(format!("its tests did not finish within {s} s"))
-            }
+            SandboxError::TimedOut(_) => too_long(),
             SandboxError::Js(e) => failed_to_load(&e),
             e @ SandboxError::Start(_) => TestError::Unavailable(e.to_string()),
         })?;

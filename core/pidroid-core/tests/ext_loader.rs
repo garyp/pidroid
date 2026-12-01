@@ -864,6 +864,43 @@ async fn converter_failing_twice_turns_off() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Fix wave M1: the pin check and transpile count toward the load timeout. A transpile still
+/// running at it turns the version off (no runtime restart), and the others load.
+#[tokio::test]
+async fn slow_transpile_counts_toward_the_load_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[fixture("greeter")]);
+    let model = ScriptedServer::start(vec![]).await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.converter = Arc::new(Slow(Duration::from_secs(8)));
+    cfg.debug_ext_load_timeout = Some(Duration::from_secs(2));
+    let t0 = std::time::Instant::now();
+    let agent = start(cfg).await;
+    // Without the cap on the transpile, the start would wait at least 8 s.
+    assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
+    assert_eq!(agent.debug_boots(), 1, "no runtime restart");
+    assert_turned_off(&agent, "greeter", TOO_MUCH);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A converter that waits `delay` before each transpile, then runs in the desktop child.
+struct Slow(Duration);
+
+impl Converter for Slow {
+    fn run(
+        &self,
+        op: Op,
+        input: &[u8],
+        limit: usize,
+        t: Duration,
+    ) -> Result<Vec<u8>, ConvertError> {
+        if matches!(op, Op::Transpile { .. }) {
+            std::thread::sleep(self.0);
+        }
+        ChildRunner::new(env!("CARGO_BIN_EXE_pidroid-convert")).run(op, input, limit, t)
+    }
+}
+
 /// A busy converter is asked once more after a short wait.
 #[tokio::test]
 async fn busy_converter_is_retried_once() {

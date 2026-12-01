@@ -115,9 +115,10 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for a fresh runtime to load the bundle and boot the harness.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
-/// Longest wait for one installed extension's load (its modules and `install` call). Its CPU is
-/// capped by the normal slice; this catches a load that waits forever (a top-level `await` that
-/// never settles), which is treated like a trip.
+/// Longest wait for one installed extension's load (its pin check and transpile, then its
+/// modules and `install` call: fix wave M1). Its CPU is capped by the normal slice; this catches
+/// a load that waits forever (a top-level `await` that never settles), which is treated like a
+/// trip.
 const EXT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Unattributed limit trips in a row (in runtimes with extensions loaded) after which runtimes
 /// are built without installed extensions (fix round 1, ruling 1).
@@ -2234,14 +2235,17 @@ enum Loaded {
 /// Loads version `v` into `parts`' runtime: checks its pin ([`ExtensionStore::verify`]),
 /// transpiles its files outside the runtime (P12), then loads its generated
 /// `install:<name>@<version>` module and calls its `install` with the manifest's capability
-/// declarations.
+/// declarations. [`EXT_LOAD_TIMEOUT`] covers it all (fix wave M1): a pin check and transpile
+/// still running at it fail the version ([`TOO_MUCH_LOADING`]; the runtime is untouched), and
+/// the load gets what is left.
 async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) -> Loaded {
+    let start = Instant::now();
     let ext = settings.extensions.clone();
     let cache = settings.transpile.clone();
     let checked = v.clone();
     // The pin check and the transpile read files and may call the converter: off the
     // runtime's threads and outside its CPU slice.
-    let prepared = tokio::task::spawn_blocking(move || {
+    let preparing = tokio::task::spawn_blocking(move || {
         let snap = ext.verify(&checked).map_err(|e| match e {
             ExtError::PinMismatch { .. } => {
                 log::warn!(target: "pidroid::agent", "{e}");
@@ -2255,18 +2259,19 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             }
             TranspileError::Unavailable { message, .. } => Loaded::Unavailable(message),
         })
-    })
-    .await
-    .unwrap_or_else(|e| Err(Loaded::Failed(failed_to_load(&format!("preparing panicked: {e}")))));
-    let prepared = match prepared {
-        Ok(p) => p,
-        Err(not) => return not,
+    });
+    let prepared = match tokio::time::timeout(settings.ext_load_timeout, preparing).await {
+        Ok(Ok(Ok(p))) => p,
+        Ok(Ok(Err(not))) => return not,
+        Ok(Err(e)) => return Loaded::Failed(failed_to_load(&format!("preparing panicked: {e}"))),
+        Err(_) => return Loaded::Failed(TOO_MUCH_LOADING.into()),
     };
     let install = parts.modules.add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
     let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
-    let loaded = tokio::time::timeout(settings.ext_load_timeout, async move {
+    let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
+    let loaded = tokio::time::timeout(left, async move {
         rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
             .await?;
         rt.call(&install, "install", Message::json(json!([caps]).to_string()))
