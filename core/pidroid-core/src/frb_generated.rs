@@ -2156,9 +2156,11 @@ impl SseDecode for crate::ui::api::types::UiAgentChoice {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_modelId = <String>::sse_decode(deserializer);
         let mut var_thinkingLevel = <String>::sse_decode(deserializer);
+        let mut var_available = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiAgentChoice {
             model_id: var_modelId,
             thinking_level: var_thinkingLevel,
+            available: var_available,
         };
     }
 }
@@ -2834,6 +2836,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiAgentChoice {
         [
             self.model_id.into_into_dart().into_dart(),
             self.thinking_level.into_into_dart().into_dart(),
+            self.available.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3985,6 +3988,7 @@ impl SseEncode for crate::ui::api::types::UiAgentChoice {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.model_id, serializer);
         <String>::sse_encode(self.thinking_level, serializer);
+        <bool>::sse_encode(self.available, serializer);
     }
 }
 

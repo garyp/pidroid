@@ -80,6 +80,7 @@ use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
 use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
+use crate::runtime::RuntimeError;
 use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
 use crate::export::{ExportError, ExportSummary};
@@ -191,6 +192,42 @@ pub enum AppError {
     /// be shown).
     #[error("{0}")]
     Failed(String),
+    /// pi-ai no longer lists the model: the stored default's (`default`, refused by
+    /// [`App::new_conversation`]) or the conversation's (refused before its input is
+    /// admitted). The user picks another (UI code `model_unavailable`); nothing falls back.
+    #[error("{}", model_unavailable_text(.model_id, *.default))]
+    ModelUnavailable { model_id: String, default: bool },
+}
+
+/// The model id of a runtime `ModelUnavailable: <id>` (a [valid](crate::models::valid_model_id) id only).
+pub(crate) fn unavailable_model(m: &str) -> Option<&str> {
+    m.strip_prefix("Error: ")
+        .unwrap_or(m)
+        .strip_prefix("ModelUnavailable: ")
+        .filter(|id| crate::models::valid_model_id(id))
+}
+
+/// A runtime `ModelUnavailable: <id>` as [`AppError::ModelUnavailable`] (`default`: the stored
+/// default's model, else the conversation's); anything else unchanged.
+pub(crate) fn model_unavailable(e: AgentError, default: bool) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) => match unavailable_model(&m) {
+            Some(id) => AppError::ModelUnavailable {
+                model_id: id.to_owned(),
+                default,
+            },
+            None => AgentError::Runtime(RuntimeError::Js(m)).into(),
+        },
+        e => e.into(),
+    }
+}
+
+fn model_unavailable_text(model_id: &str, default: bool) -> String {
+    if default {
+        format!("The default model {model_id} is no longer available; choose another")
+    } else {
+        format!("This conversation's model {model_id} is no longer available; choose another")
+    }
 }
 
 impl AppError {
@@ -507,9 +544,10 @@ impl App {
         let agent = self.running(&slot)?;
         let target = self.resolve_target(agent)?;
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
-        Ok(agent
+        agent
             .submit_with(text, request_id, Some(&target), attachments)
-            .await?)
+            .await
+            .map_err(|e| model_unavailable(e, false))
     }
 
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {

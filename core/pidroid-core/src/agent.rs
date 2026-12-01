@@ -1364,7 +1364,8 @@ impl Agent {
 
     /// A new ownerless conversation with the default model and level ([`Agent::default_agent`],
     /// read on each call) and the configured working directory, listed at once (it is not
-    /// selected); its id.
+    /// selected); its id. A default model pi-ai does not list is a runtime
+    /// `ModelUnavailable: <id>` error.
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
         let v = self
             .call("createConversation", json!([self.default_choice()]))
@@ -1990,7 +1991,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
-    // A conversation boot creates (none listed) starts from the stored default.
+    // A conversation boot creates (none listed) starts from the stored default; while pi-ai does
+    // not list its model, boot creates none and its options carry the built-in model.
     let default = read_default(&settings.policy, &provider.model_id);
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
@@ -2060,6 +2062,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             "dbName": HARNESS_DB,
             "modelId": default.model_id,
             "thinkingLevel": default.thinking_level,
+            "builtinModelId": provider.model_id,
             "provider": provider.provider,
             "apiKeyEnv": provider.api_key_env,
             "placeholder": placeholder,
@@ -2725,8 +2728,6 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
 /// Why [`Agent::stop_blocked_tasks`] refused.
 pub const STILL_LOADING: &str = "An extension is still loading; try again shortly";
 
-/// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
-/// the runtime.
 /// `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`] passes.
 fn checked(model_id: &str, thinking_level: &str) -> Result<AgentChoice, AgentError> {
     check_choice(model_id, thinking_level).map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
@@ -2746,6 +2747,8 @@ fn applied(export: &str, v: Value) -> Result<(String, String), AgentError> {
     }
 }
 
+/// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
+/// the runtime.
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
         Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(

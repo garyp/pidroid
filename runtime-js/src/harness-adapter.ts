@@ -24,7 +24,7 @@
 // or an app open. pi-durable (1.6.1; also 1.7.0) has no way to pause scheduling once `resume()` enabled it, so a task
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
-import { AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -93,6 +93,11 @@ export type BootConfig = {
   /** With `thinkingLevel`: the stored default (Rust `Agent::default_agent`), for a conversation `boot` creates. */
   modelId: string;
   thinkingLevel?: string;
+  /**
+   * The provider's built-in model (Rust `ProviderConfig::model_id`): the boot options' model while pi-ai does not list
+   * `modelId` (an app update can drop one). No conversation is created on it then: the user picks another.
+   */
+  builtinModelId?: string;
   provider: string;
   apiKeyEnv: string;
   placeholder: string;
@@ -209,8 +214,11 @@ function booted(): { harness: Harness } {
 /** Root's id as Rust and the UI carry it. */
 const ROOT_ID = String(ROOT_CONVERSATION_ID);
 
-/** Boots; resolves with the conversation the feed shows (Rust keeps it as its selection). */
-export async function boot(cfg: BootConfig): Promise<string> {
+/**
+ * Boots; resolves with the conversation the feed shows (Rust keeps it as its selection), or `null` when none is listed
+ * and the default model is unavailable.
+ */
+export async function boot(cfg: BootConfig): Promise<string | null> {
   if (harness) throw new Error("already booted");
   schedulingPaused = cfg.paused === true;
   // v1 bundles the Anthropic provider only (OD-30).
@@ -290,9 +298,14 @@ export async function boot(cfg: BootConfig): Promise<string> {
         "the agent's storage uses the root conversation (an older layout); there is no migration before release, so delete the data directory and start again",
       );
     }
+    // The stored default, when pi-ai lists its model; else the built-in model, which only the boot options carry: no
+    // conversation is created while the default is unavailable (`createConversation` refuses it, and so does boot).
+    const at = { provider: cfg.provider, models };
+    const defaultAvailable = models.getModel(cfg.provider, cfg.modelId) !== undefined;
     agentOptions = {
-      model: { provider: cfg.provider, modelId: cfg.modelId },
-      ...(typeof cfg.thinkingLevel === "string" ? { thinkingLevel: cfg.thinkingLevel as ModelThinkingLevel } : {}),
+      ...(defaultAvailable
+        ? agentChange({ modelId: cfg.modelId, thinkingLevel: cfg.thinkingLevel ?? "off" }, at)
+        : agentChange({ modelId: cfg.builtinModelId ?? cfg.modelId, thinkingLevel: "off" }, at)),
       cwd: cfg.cwd ?? "/workspace",
     };
     harness = h;
@@ -308,13 +321,17 @@ export async function boot(cfg: BootConfig): Promise<string> {
       }
     };
     // Every visible conversation is a created one: when no listed row resolves (a fresh data dir, rows lost), a new
-    // one is created (its commit makes the list document) and shown.
+    // one is created (its commit makes the list document) and shown; while the default model is unavailable, none is,
+    // and nothing is shown until the user picks a model and creates one.
     const selected =
       (await listed(cfg.conversationId)) ??
       (await listed(newest(before))) ??
-      (await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT));
-    if (!selected) throw new Error("the new conversation is gone");
+      (defaultAvailable ? await h.conversation(conversationIdOf(await createConversation()), BACKGROUND_CONTEXT) : undefined);
+    if (!selected && defaultAvailable) throw new Error("the new conversation is gone");
+    // The list document exists once a conversation is created; without one, made empty so the list can be watched.
+    if (!selected) await h.commit(async tx => void (await tx.doc(ConversationsDoc)), BACKGROUND_CONTEXT);
     await watchConversations(h);
+    if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
   } catch (e) {
@@ -367,11 +384,12 @@ async function conversationFor(id?: string): Promise<Conversation> {
 /**
  * A new ownerless conversation, listed by `conversationCreated`; its id. Its agent is the boot options with the model
  * and level of `agent` (Rust's stored default, passed on each call: owner answer A1), clamped as `checkAgent` does;
- * without `agent`, the boot model and level.
+ * without `agent`, the boot model and level. A model pi-ai does not list: `ModelUnavailable: <id>` (the user picks
+ * another default; nothing falls back silently).
  */
 export async function createConversation(agent?: AgentChoice | null): Promise<string> {
   const { harness } = booted();
-  const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...agentChange(agent) };
+  const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...available(agent) };
   const c = await harness.createConversation(
     { ownership: { kind: "ownerless" }, ...(options ? { agent: options } : {}) },
     BACKGROUND_CONTEXT,
@@ -405,12 +423,41 @@ export function models(): ModelInfo[] {
  * (pi-ai: the level itself when the model supports it, else the nearest supported one above, then below). Throws
  * `UnknownModel: <id>` for a model pi-ai does not list.
  */
-function agentChange(choice: AgentChoice): { model: { provider: string; modelId: string }; thinkingLevel: ModelThinkingLevel } {
+function agentChange(
+  choice: AgentChoice,
+  at: { provider: string; models: ReturnType<typeof createModels> } = { provider: provider(), models: bootModels! },
+): { model: { provider: string; modelId: string }; thinkingLevel: ModelThinkingLevel } {
   if (typeof choice?.modelId !== "string" || typeof choice.thinkingLevel !== "string") throw new Error("invalid: bad agent choice");
-  const p = provider();
-  const model = bootModels!.getModel(p, choice.modelId);
+  const p = at.provider;
+  const model = at.models.getModel(p, choice.modelId);
   if (!model) throw new Error(`UnknownModel: ${choice.modelId}`);
   return { model: { provider: p, modelId: model.id }, thinkingLevel: clampThinkingLevel(model, choice.thinkingLevel as ModelThinkingLevel) };
+}
+
+/** `agentChange(choice)`, but a model pi-ai does not list is `ModelUnavailable: <id>` (a stored choice, not a pick). */
+function available(choice: AgentChoice): ReturnType<typeof agentChange> {
+  if (typeof choice?.modelId === "string" && !bootModels?.getModel(provider(), choice.modelId)) {
+    throw new Error(`ModelUnavailable: ${choice.modelId}`);
+  }
+  return agentChange(choice);
+}
+
+/**
+ * Refuses input to `conversation` while its configured model (`pi.agent`, pi-durable `AgentDoc`) is one pi-ai does not
+ * list: `ModelUnavailable: <id>`, before anything is admitted, so no run fails inside Durable (`failNoModel`). The user
+ * picks another with `configureConversation`.
+ */
+async function checkModel(conversation: Conversation): Promise<void> {
+  const { harness } = booted();
+  const state = await harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
+  const ref = state?.model;
+  if (ref && !bootModels?.getModel(ref.provider, ref.modelId)) throw new Error(`ModelUnavailable: ${ref.modelId}`);
+}
+
+/** Test-only: sets conversation `id`'s stored model to `modelId` unchecked, as a model pi-ai later dropped would be. */
+export async function debugConfigureModel(id: string, modelId: string): Promise<void> {
+  const conversation = await conversationFor(id);
+  await conversation.configure({ model: { provider: provider(), modelId } }, BACKGROUND_CONTEXT);
 }
 
 /** `choice` as `configureConversation` would apply it (Rust stores the Settings default this way). */
@@ -512,6 +559,7 @@ export async function submit(
   if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) throw new Error("invalid: attachments must be paths");
   if (paths.length > MAX_ATTACHMENTS) throw new Error(`LimitExceeded: at most ${MAX_ATTACHMENTS} attachments`);
   const conversation = await conversationFor(conversationId ?? undefined);
+  await checkModel(conversation);
   // Fitted before the commit (it reads files and prepares images), as example 47 fits before it submits.
   let content: UserInput = text;
   let entry: InputEntry | undefined;
@@ -574,6 +622,7 @@ export async function submitUiMessage(
   const { harness } = booted();
   if (typeof surfaceKey !== "string" || typeof requestId !== "string") throw new Error("invalid: bad arguments");
   const conversation = await conversationFor(conversationId ?? undefined);
+  await checkModel(conversation);
   const turn = await uiTurn(surfaceKey, message, typeof renderId === "string" ? renderId : "");
   if (turn === undefined) return { status: "dropped" };
   const admit = async (): Promise<Submission | undefined> => {
@@ -650,6 +699,7 @@ export async function retryConversation(conversationId: string, requestId: strin
   const { harness } = booted();
   if (typeof requestId !== "string") throw new Error("invalid: requestId must be a string");
   const conversation = await conversationFor(conversationId);
+  await checkModel(conversation);
   const live = await harness.snapshot(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
   if (live?.run !== undefined) throw new Error(BUSY);
   if (live?.runFailure === undefined) throw new Error("Nothing to retry");

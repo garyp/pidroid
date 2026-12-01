@@ -34,6 +34,7 @@ export {
   models,
   checkAgent,
   configureConversation,
+  debugConfigureModel,
   selectConversation,
   setConversationMeta,
   debugFork,

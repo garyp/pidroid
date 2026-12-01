@@ -13,6 +13,7 @@ use common::test_config;
 use pidroid_core::agent::SubmitOutcome;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::policy::PolicyStore;
 use pidroid_core::waker::RecordingPlatform;
 use test_support::{ScriptedServer, Step};
 
@@ -210,7 +211,7 @@ async fn new_conversation_uses_settings_default() {
     let app = running(dir.path(), &server).await;
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (HAIKU.to_owned(), "off".to_owned()),
+        (HAIKU.to_owned(), "off".to_owned(), true),
         "the built-in default"
     );
     within("default", app.set_default_agent(SONNET, "high"))
@@ -232,7 +233,7 @@ async fn new_conversation_uses_settings_default() {
     let app = running(dir.path(), &server).await;
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (SONNET.to_owned(), "high".to_owned())
+        (SONNET.to_owned(), "high".to_owned(), true)
     );
     within("new", app.new_conversation()).await.unwrap();
     within("submit", app.submit_text("again", vec![]))
@@ -256,7 +257,7 @@ async fn default_clamped_and_used_at_first_boot() {
         .unwrap();
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (SONNET.to_owned(), "low".to_owned())
+        (SONNET.to_owned(), "low".to_owned(), true)
     );
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
@@ -274,5 +275,118 @@ async fn default_clamped_and_used_at_first_boot() {
     let b = bodies(&server);
     assert!(b[0].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[0]);
     assert!(b[0].contains(r#""effort":"low""#), "{}", b[0]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+fn unavailable<T: std::fmt::Debug>(r: Result<T, AppError>) -> (String, bool) {
+    match r {
+        Err(AppError::ModelUnavailable { model_id, default }) => (model_id, default),
+        other => panic!("expected ModelUnavailable, got {other:?}"),
+    }
+}
+
+/// Removes the harness database: the next boot finds no conversation listed.
+fn drop_harness_db(dir: &Path) {
+    for f in std::fs::read_dir(dir.join("db")).unwrap().flatten() {
+        if f.file_name().to_string_lossy().starts_with("harness.db") {
+            std::fs::remove_file(f.path()).unwrap();
+        }
+    }
+}
+
+/// A stored default naming a model pi-ai no longer lists (an app update can drop one): the app
+/// starts, but no conversation is created on it, by boot or by `new_conversation`, until the
+/// user picks another (owner: never fall back silently).
+#[tokio::test]
+async fn unavailable_default_needs_a_pick() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let policy = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    policy
+        .execute_for_test(
+            "INSERT INTO settings(key, value_json) VALUES \
+             ('agent.default', '{\"modelId\":\"claude-gone\",\"thinkingLevel\":\"high\"}')",
+        )
+        .unwrap();
+    drop(policy);
+    // A fresh harness database: boot would create the first conversation.
+    drop_harness_db(dir.path());
+
+    let app = running(dir.path(), &server).await;
+    assert_eq!(
+        app.default_agent().await.unwrap(),
+        ("claude-gone".to_owned(), "high".to_owned(), false)
+    );
+    assert!(
+        app.watch_conversations().borrow().is_empty(),
+        "boot created a conversation on an unavailable model"
+    );
+    assert_eq!(
+        unavailable(app.new_conversation().await),
+        ("claude-gone".to_owned(), true)
+    );
+    let ui = pidroid_core::ui::api::UiError::from(app.new_conversation().await.unwrap_err());
+    assert_eq!(ui.code, "model_unavailable");
+    assert_eq!(
+        ui.message,
+        "The default model claude-gone is no longer available; choose another"
+    );
+    assert!(bodies(&server).is_empty());
+
+    within("pick", app.set_default_agent(HAIKU, "off"))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.default_agent().await.unwrap(),
+        (HAIKU.to_owned(), "off".to_owned(), true)
+    );
+    within("new", app.new_conversation()).await.unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let b = bodies(&server);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].contains(r#""model":"claude-haiku-5-5""#), "{}", b[0]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A conversation whose model pi-ai no longer lists refuses input before it is admitted, until
+/// the user configures another.
+#[tokio::test]
+async fn unavailable_conversation_model_needs_a_pick() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    app.with_agent(async |a| {
+        a.debug_call("agent", "debugConfigureModel", r#"["2","claude-gone"]"#)
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        unavailable(app.submit_text("hi", vec![]).await),
+        ("claude-gone".to_owned(), false)
+    );
+    assert!(bodies(&server).is_empty());
+    let t = app
+        .with_agent(async |a| a.transcript_of(Some(FIRST)).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(t.is_empty(), "the input was admitted: {t:?}");
+
+    within("pick", app.configure_conversation(FIRST, SONNET, "high"))
+        .await
+        .unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let b = bodies(&server);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[0]);
     within("shutdown", app.shutdown()).await.unwrap();
 }

@@ -14,10 +14,19 @@ class UiAgentChoice {
   final String modelId;
   final String thinkingLevel;
 
-  const UiAgentChoice({required this.modelId, required this.thinkingLevel});
+  /// Whether pi-ai lists the model; `false` after an update dropped it: the user must pick
+  /// another before a new conversation can start.
+  final bool available;
+
+  const UiAgentChoice({
+    required this.modelId,
+    required this.thinkingLevel,
+    required this.available,
+  });
 
   @override
-  int get hashCode => modelId.hashCode ^ thinkingLevel.hashCode;
+  int get hashCode =>
+      modelId.hashCode ^ thinkingLevel.hashCode ^ available.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -25,7 +34,8 @@ class UiAgentChoice {
       other is UiAgentChoice &&
           runtimeType == other.runtimeType &&
           modelId == other.modelId &&
-          thinkingLevel == other.thinkingLevel;
+          thinkingLevel == other.thinkingLevel &&
+          available == other.available;
 }
 
 /// A pending approval as the trusted card shows it. Built only from `policy.db`'s pending

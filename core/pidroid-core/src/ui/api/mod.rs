@@ -97,7 +97,8 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
 pub struct UiError {
     /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
     /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
-    /// the capability) or `failed`.
+    /// the capability), `model_unavailable` (pi-ai no longer lists the default model or the
+    /// conversation's: the user picks another) or `failed`.
     pub code: String,
     pub message: String,
 }
@@ -136,6 +137,7 @@ impl From<AppError> for UiError {
             | AppError::LimitExceeded(_) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             AppError::Refused(_) => "refused",
+            AppError::ModelUnavailable { .. } => "model_unavailable",
             _ => "failed",
         };
         // The readable text for the user; `Display` stays for logs.
@@ -362,7 +364,8 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
     spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
 }
 
-/// Creates a conversation and opens it; returns its id.
+/// Creates a conversation and opens it; returns its id. `model_unavailable`: pi-ai no longer
+/// lists the default model ([`default_agent`]); the user picks another ([`set_default_agent`]).
 pub async fn new_conversation() -> Result<String, UiError> {
     run(|app| async move { app.new_conversation().await }).await
 }
@@ -388,13 +391,16 @@ pub async fn configure_conversation(
     .await
 }
 
-/// The model and level new conversations start from (Settings). Needs the running agent.
+/// The model and level new conversations start from (Settings), and whether pi-ai still lists
+/// the model (`available: false`: [`new_conversation`] is `model_unavailable` until the user
+/// picks another). Needs the running agent.
 pub async fn default_agent() -> Result<UiAgentChoice, UiError> {
     run(|app| async move {
-        let (model_id, thinking_level) = app.default_agent().await?;
+        let (model_id, thinking_level, available) = app.default_agent().await?;
         Ok(UiAgentChoice {
             model_id,
             thinking_level,
+            available,
         })
     })
     .await

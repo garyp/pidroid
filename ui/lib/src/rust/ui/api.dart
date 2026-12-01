@@ -42,7 +42,8 @@ Stream<List<UiSurface>> watchHome() =>
 Stream<List<UiConversationMeta>> watchConversations() =>
     RustLib.instance.api.crateUiApiWatchConversations();
 
-/// Creates a conversation and opens it; returns its id.
+/// Creates a conversation and opens it; returns its id. `model_unavailable`: pi-ai no longer
+/// lists the default model ([`default_agent`]); the user picks another ([`set_default_agent`]).
 Future<String> newConversation() =>
     RustLib.instance.api.crateUiApiNewConversation();
 
@@ -63,7 +64,9 @@ Future<void> configureConversation({
   thinkingLevel: thinkingLevel,
 );
 
-/// The model and level new conversations start from (Settings). Needs the running agent.
+/// The model and level new conversations start from (Settings), and whether pi-ai still lists
+/// the model (`available: false`: [`new_conversation`] is `model_unavailable` until the user
+/// picks another). Needs the running agent.
 Future<UiAgentChoice> defaultAgent() =>
     RustLib.instance.api.crateUiApiDefaultAgent();
 
@@ -252,7 +255,8 @@ Future<void> setInstructions({required String text}) =>
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
   /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
-  /// the capability) or `failed`.
+  /// the capability), `model_unavailable` (pi-ai no longer lists the default model or the
+  /// conversation's: the user picks another) or `failed`.
   final String code;
   final String message;
 

@@ -15,6 +15,7 @@ use crate::app::UI_OPEN_PREFIX;
 use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::media::{MediaError, MediaKind};
+use crate::app::{model_unavailable, unavailable_model};
 use crate::models::check_choice;
 use crate::policy::NoticeKind;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
@@ -353,6 +354,9 @@ fn check_conversation_id(id: &str) -> Result<(), AppError> {
 /// error's leading text counts, not `NotFound:` inside another error's (provider) text.
 fn not_found(e: AgentError) -> AppError {
     match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if unavailable_model(&m).is_some() => {
+            model_unavailable(AgentError::Runtime(RuntimeError::Js(m)), false)
+        }
         AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("NotFound:") => {
             AppError::Invalid("no such conversation".into())
         }
@@ -396,11 +400,15 @@ impl App {
 
     /// Creates a conversation (with the default model and level, [`App::default_agent`], and
     /// the configured working directory) and opens it ([`App::open_conversation`]); returns
-    /// its id.
+    /// its id. [`AppError::ModelUnavailable`] (`default`) while pi-ai does not list the default
+    /// model: nothing is created.
     pub async fn new_conversation(&self) -> Result<String, AppError> {
         let id = {
             let slot = self.agent.read().await;
-            self.running(&slot)?.create_conversation().await?
+            self.running(&slot)?
+                .create_conversation()
+                .await
+                .map_err(|e| model_unavailable(e, true))?
         };
         self.open_conversation(&id).await?;
         Ok(id)
@@ -443,11 +451,16 @@ impl App {
         Ok(())
     }
 
-    /// The model and level new conversations start from (Settings; owner answer A1). Needs the
-    /// running agent, as [`App::set_default_agent`] does.
-    pub async fn default_agent(&self) -> Result<(String, String), AppError> {
+    /// The model and level new conversations start from (Settings; owner answer A1), and
+    /// whether pi-ai lists the model ([`App::models`]): `false` after an update dropped it, when
+    /// [`App::new_conversation`] is [`AppError::ModelUnavailable`] until the user picks another.
+    /// Needs the running agent, as [`App::set_default_agent`] does.
+    pub async fn default_agent(&self) -> Result<(String, String, bool), AppError> {
         let slot = self.agent.read().await;
-        Ok(self.running(&slot)?.default_agent())
+        let agent = self.running(&slot)?;
+        let (model_id, level) = agent.default_agent();
+        let available = agent.models().await?.iter().any(|m| m.id == model_id);
+        Ok((model_id, level, available))
     }
 
     /// Stores the default new conversations start from, checked and clamped as

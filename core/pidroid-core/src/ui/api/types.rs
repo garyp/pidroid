@@ -419,6 +419,9 @@ pub struct UiModel {
 pub struct UiAgentChoice {
     pub model_id: String,
     pub thinking_level: String,
+    /// Whether pi-ai lists the model; `false` after an update dropped it: the user must pick
+    /// another before a new conversation can start.
+    pub available: bool,
 }
 
 /// A sealed secret's binding, for Settings → Secrets. Never its value.
