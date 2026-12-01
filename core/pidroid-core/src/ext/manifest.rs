@@ -76,7 +76,8 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
     let version = string(&top, "version", "version")?.ok_or("version: missing")?;
     if !is_version(version) {
         return Err(format!(
-            "version: {version:?} is not 1-32 characters of [0-9A-Za-z.+-]"
+            "version: {version:?} is not 1-32 characters of [0-9A-Za-z.+-], starting with a \
+             letter or digit and not ending .tmp"
         ));
     }
     let description = string(&top, "description", "description")?.map(str::to_owned);
@@ -127,9 +128,12 @@ fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `^[0-9A-Za-z.+-]{1,32}$`.
+/// `^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$`, not ending `.tmp`: it names the installed version's
+/// directory, so it is never `.`, `..` or the name of an install's temporary directory.
 fn is_version(s: &str) -> bool {
     (1..=32).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && !s.ends_with(".tmp")
         && s
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))

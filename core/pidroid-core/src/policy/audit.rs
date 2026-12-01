@@ -71,6 +71,29 @@ pub enum AuditKind {
         name: String,
         removed: bool,
     },
+    /// An extension version was staged for the user's answer (`ext` is its name, as for the
+    /// other extension kinds).
+    ExtensionProposed {
+        name: String,
+        version: String,
+        digest: String,
+    },
+    ExtensionInstalled {
+        name: String,
+        version: String,
+        digest: String,
+    },
+    ExtensionRejected {
+        name: String,
+        version: String,
+    },
+    ExtensionEnabled {
+        name: String,
+        version: String,
+    },
+    ExtensionDisabled {
+        name: String,
+    },
     Export,
     Restore {
         grants_restored: u32,

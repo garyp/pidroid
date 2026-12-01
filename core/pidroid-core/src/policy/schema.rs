@@ -10,8 +10,10 @@ use super::PolicyError;
 
 /// The schema version this build writes and reads. 2: `budget_usage` and `reports` (Tasks 15
 /// and 16). 3: no `db:<namespace>` capability (plan 1d Task R), so a stored `db:` grant,
-/// approval or notice would no longer read.
-pub(crate) const VERSION: i64 = 3;
+/// approval or notice would no longer read. 4 (plan 2a, P4): the extension tables, and every
+/// other stored-format change of plan 2a with them: attachments per conversation
+/// (`inbox/attachments/<conversation id>/…`) and the `request` detail of capability notices.
+pub(crate) const VERSION: i64 = 4;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -86,6 +88,32 @@ const SCHEMA: &str = r#"
         at_ms INTEGER NOT NULL,
         kind TEXT NOT NULL,
         json TEXT NOT NULL
+    );
+
+    -- Installed extension versions (plan 2a Task 6). `digest` is the pin: the snapshot's
+    -- SHA-256, hex. `manifest_json` is the version's package.json. `seq` is the install order.
+    -- A version is immutable; at most one version of a name is active.
+    CREATE TABLE extensions (
+        name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        installed_ms INTEGER NOT NULL,
+        seq INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 0,
+        load_error TEXT,
+        PRIMARY KEY (name, version)
+    );
+    CREATE UNIQUE INDEX extensions_active ON extensions(name) WHERE active = 1;
+
+    -- Pending proposals, one per name; their files are in <data>/ext-staging/<id>.
+    CREATE TABLE ext_proposals (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        version TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        card_json TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
     );
 "#;
 

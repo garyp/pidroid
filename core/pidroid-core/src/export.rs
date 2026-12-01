@@ -23,9 +23,11 @@
 //! (version and every `sqlite_schema` row; `db/surfaces.db` too, if present, with its rows
 //! within the pin limits), keeps only `always` grants (but no `fs:/shared`
 //! grant: the trees are install state) and drops pending or
-//! undelivered approvals. Only then does it swap the directories in through `<root>/.replaced`;
-//! [`DataDir::open`] rolls back a swap that was interrupted before it committed. `keys/` is never
-//! touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
+//! undelivered approvals and pending extension proposals (installed versions keep their pins,
+//! checked against the restored files at each load). Only then does it swap the directories in
+//! through `<root>/.replaced`; [`DataDir::open`] rolls back a swap that was interrupted before
+//! it committed. Once committed, it empties `ext-staging` (the dropped proposals' files). `keys/`
+//! is never touched. [`inspect_archive`] runs the same checks without changing anything, so the trusted
 //! UI can show the grants a restore would bring back before the user confirms. Both hash the
 //! archive file as they read it; [`restore`] goes ahead only if the digest equals the one the
 //! user confirmed ([`RestoreConfirm::Digest`]), so a file replaced or changed since the
@@ -50,7 +52,7 @@ use crate::broker::capability::Defaults;
 use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
-    INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING, SWAPPED,
+    EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING, SWAPPED,
 };
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
@@ -607,6 +609,11 @@ fn restore_inner(
     std::fs::rename(&replaced, &done).map_err(io_err(&replaced))?;
     sync_dir(root).map_err(io_err(root))?;
     let _ = std::fs::remove_dir_all(&done);
+    // The live proposals' rows were replaced by the archive's (none, see `stage`): their
+    // staged files go too (P10). Whatever is left, `ExtensionStore::new` removes.
+    let ext_staging = root.join(EXT_STAGING);
+    let _ = std::fs::remove_dir_all(&ext_staging);
+    let _ = std::fs::create_dir_all(&ext_staging);
     Ok(summary)
 }
 
@@ -708,6 +715,10 @@ fn stage(
             // are reset to a fresh database's (none stored: the defaults apply).
             tx.execute("DELETE FROM settings", [])?;
             tx.execute("DELETE FROM budget_usage", [])?;
+            // Pending proposals are not restored (their files are in `ext-staging`, which is
+            // not exported). Installed versions keep their pins, checked against the restored
+            // files when each is loaded (`ExtensionStore::verify`).
+            tx.execute("DELETE FROM ext_proposals", [])?;
             Ok(())
         })
         .map_err(corrupt)?;

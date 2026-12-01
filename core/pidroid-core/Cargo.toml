@@ -244,3 +244,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ext_transpile"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_store"
+required-features = ["test-hooks"]

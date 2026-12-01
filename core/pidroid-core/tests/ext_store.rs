@@ -1,0 +1,274 @@
+//! Plan 2a Task 6: the extension store in `policy.db` v4 (versions, pins, proposals, staging).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pidroid_core::datadir::DataDir;
+use pidroid_core::ext::{read_draft, ExtError, ExtensionStore, Snapshot, MAX_PENDING};
+use pidroid_core::policy::PolicyStore;
+use serde_json::Value;
+
+fn greeter_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter")
+}
+
+/// The greeter fixture, renamed `name` at `version`.
+fn snapshot(name: &str, version: &str) -> Snapshot {
+    let mut s = read_draft(&greeter_dir()).unwrap();
+    let mut pkg: Value = serde_json::from_slice(&s.files["package.json"]).unwrap();
+    pkg["name"] = name.into();
+    pkg["version"] = version.into();
+    s.files
+        .insert("package.json".into(), serde_json::to_vec(&pkg).unwrap());
+    s
+}
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    policy: Arc<PolicyStore>,
+    store: ExtensionStore,
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy.clone()).unwrap();
+    Fixture {
+        _tmp: tmp,
+        root,
+        policy,
+        store,
+    }
+}
+
+fn staging_entries(root: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join("ext-staging"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn audit_kinds(policy: &PolicyStore) -> Vec<String> {
+    let mut v: Vec<String> = policy
+        .audit_tail(100)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.kind)
+        .collect();
+    v.reverse();
+    v
+}
+
+#[test]
+fn install_copies_exactly_the_stage() {
+    let f = fixture();
+    let snap = snapshot("greeter", "1.0.0");
+    let id = f.store.stage(&snap, "{}").unwrap();
+    assert!(f.root.join("ext-staging").join(&id).is_dir());
+    let v = f.store.install(&id).unwrap();
+    assert_eq!((v.name.as_str(), v.version.as_str()), ("greeter", "1.0.0"));
+    assert!(!v.active);
+    assert_eq!(v.load_error, None);
+    assert_eq!(v.manifest.name, "greeter");
+    let dir = f.root.join("vfs/extensions/greeter/1.0.0");
+    assert_eq!(pidroid_core::ext::read_installed(&dir).unwrap(), snap);
+    assert_eq!(v.digest, hex(&snap.digest()));
+    assert_eq!(f.store.versions().unwrap(), vec![v.clone()]);
+    assert!(staging_entries(&f.root).is_empty());
+    assert_eq!(f.store.verify(&v).unwrap(), snap);
+    assert_eq!(
+        audit_kinds(&f.policy),
+        ["ExtensionProposed", "ExtensionInstalled"]
+    );
+    let tail = f.policy.audit_tail(1).unwrap();
+    assert_eq!(tail[0].ext.as_deref(), Some("greeter"));
+    assert_eq!(tail[0].detail["digest"], v.digest.as_str());
+    // A used proposal is gone.
+    assert!(matches!(f.store.install(&id), Err(ExtError::NotFound(_))));
+}
+
+#[test]
+fn version_is_immutable() {
+    let f = fixture();
+    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}").unwrap();
+    f.store.install(&id).unwrap();
+    let err = f
+        .store
+        .stage(&snapshot("greeter", "1.0.0"), "{}")
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("version 1.0.0 of greeter is already installed"),
+        "{err}"
+    );
+    assert!(staging_entries(&f.root).is_empty());
+}
+
+#[test]
+fn one_active_version_per_name() {
+    let f = fixture();
+    for version in ["1.0.0", "1.0.1"] {
+        let id = f.store.stage(&snapshot("greeter", version), "{}").unwrap();
+        f.store.install(&id).unwrap();
+    }
+    let id = f.store.stage(&snapshot("aaa", "2.0.0"), "{}").unwrap();
+    f.store.install(&id).unwrap();
+    f.store.set_active("greeter", Some("1.0.0")).unwrap();
+    f.store.set_active("aaa", Some("2.0.0")).unwrap();
+    f.store.set_active("greeter", Some("1.0.1")).unwrap();
+    let active: Vec<_> = f
+        .store
+        .active()
+        .unwrap()
+        .into_iter()
+        .map(|v| format!("{} {}", v.name, v.version))
+        .collect();
+    // In the order of each name's first install.
+    assert_eq!(active, ["greeter 1.0.1", "aaa 2.0.0"]);
+    let versions: Vec<_> = f
+        .store
+        .versions()
+        .unwrap()
+        .into_iter()
+        .map(|v| format!("{} {} {}", v.name, v.version, v.active))
+        .collect();
+    assert_eq!(
+        versions,
+        [
+            "aaa 2.0.0 true",
+            "greeter 1.0.0 false",
+            "greeter 1.0.1 true"
+        ]
+    );
+    f.store.set_active("greeter", None).unwrap();
+    assert_eq!(f.store.active().unwrap().len(), 1);
+    assert!(matches!(
+        f.store.set_active("greeter", Some("9.9.9")),
+        Err(ExtError::NotFound(_))
+    ));
+    f.store
+        .set_load_error("greeter", "1.0.1", Some("boom"))
+        .unwrap();
+    let v = f.store.versions().unwrap();
+    assert_eq!(v[2].load_error.as_deref(), Some("boom"));
+    f.store.set_load_error("greeter", "1.0.1", None).unwrap();
+    assert_eq!(f.store.versions().unwrap()[2].load_error, None);
+    let kinds = audit_kinds(&f.policy);
+    assert!(kinds.ends_with(&[
+        "ExtensionEnabled".into(),
+        "ExtensionEnabled".into(),
+        "ExtensionEnabled".into(),
+        "ExtensionDisabled".into(),
+    ]));
+}
+
+#[test]
+fn tampered_files_fail_the_pin() {
+    let f = fixture();
+    let id = f.store.stage(&snapshot("greeter", "1.0.0"), "{}").unwrap();
+    let v = f.store.install(&id).unwrap();
+    let file = f.root.join("vfs/extensions/greeter/1.0.0/index.ts");
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(&file, &bytes).unwrap();
+    let err = f.store.verify(&v).unwrap_err();
+    assert!(matches!(err, ExtError::PinMismatch { .. }), "{err}");
+    assert!(err.to_string().contains("no longer match"), "{err}");
+    // A missing directory, or an extra file, fails the same way.
+    std::fs::write(f.root.join("vfs/extensions/greeter/1.0.0/x.md"), "x").unwrap();
+    assert!(matches!(
+        f.store.verify(&v),
+        Err(ExtError::PinMismatch { .. })
+    ));
+    std::fs::remove_dir_all(f.root.join("vfs/extensions/greeter")).unwrap();
+    assert!(matches!(
+        f.store.verify(&v),
+        Err(ExtError::PinMismatch { .. })
+    ));
+}
+
+#[test]
+fn pending_cap_and_replacement() {
+    let f = fixture();
+    let mut ids = vec![];
+    for i in 0..MAX_PENDING {
+        ids.push(
+            f.store
+                .stage(&snapshot(&format!("ext-{i}"), "1.0.0"), "{}")
+                .unwrap(),
+        );
+    }
+    let err = f
+        .store
+        .stage(&snapshot("ninth", "1.0.0"), "{}")
+        .unwrap_err();
+    assert!(err.to_string().contains("at most 8"), "{err}");
+    // A second proposal for a pending name replaces the first, staging dir included.
+    let again = f
+        .store
+        .stage(&snapshot("ext-0", "1.0.1"), r#"{"card":2}"#)
+        .unwrap();
+    assert_ne!(again, ids[0]);
+    assert!(!f.root.join("ext-staging").join(&ids[0]).exists());
+    assert!(matches!(
+        f.store.install(&ids[0]),
+        Err(ExtError::NotFound(_))
+    ));
+    assert_eq!(staging_entries(&f.root).len(), MAX_PENDING);
+    // A rejection frees a slot and removes the staging dir.
+    f.store.reject(&ids[1]).unwrap();
+    assert!(!f.root.join("ext-staging").join(&ids[1]).exists());
+    assert!(audit_kinds(&f.policy).ends_with(&["ExtensionRejected".into()]));
+    f.store.stage(&snapshot("ninth", "1.0.0"), "{}").unwrap();
+    assert!(matches!(
+        f.store.reject(&ids[1]),
+        Err(ExtError::NotFound(_))
+    ));
+    // The card is stored as given.
+    assert_eq!(f.store.proposal_card(&again).unwrap(), r#"{"card":2}"#);
+}
+
+#[test]
+fn stale_tmp_and_orphans_swept_at_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store.stage(&snapshot("greeter", "1.0.0"), "{}").unwrap();
+        store.install(&id).unwrap();
+        store.stage(&snapshot("other", "1.0.0"), "{}").unwrap();
+    }
+    let ext = root.join("vfs/extensions");
+    for d in [
+        ext.join("greeter/1.0.1.tmp"),
+        ext.join("greeter/1.0.2"),
+        ext.join("ghost/1.0.0"),
+        root.join("ext-staging/abc.tmp"),
+        root.join("ext-staging/orphan"),
+    ] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    let mut left: Vec<_> = std::fs::read_dir(ext.join("greeter"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["1.0.0"]);
+    assert!(!ext.join("ghost").exists());
+    assert_eq!(staging_entries(&root).len(), 1);
+    assert_eq!(store.versions().unwrap().len(), 1);
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}

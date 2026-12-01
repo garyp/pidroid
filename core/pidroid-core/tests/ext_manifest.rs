@@ -89,6 +89,10 @@ fn refuses_bad_manifests() {
     let cases: Vec<(String, &str)> = vec![
         (refused(|v| drop(v.as_object_mut().unwrap().remove("version"))), "version: missing"),
         (refused(|v| v["version"] = json!("1.0 beta")), "version:"),
+        // The version names a directory (`vfs/extensions/<name>/<version>`, Task 6).
+        (refused(|v| v["version"] = json!("..")), "version:"),
+        (refused(|v| v["version"] = json!(".1")), "version:"),
+        (refused(|v| v["version"] = json!("1.0.tmp")), "version:"),
         (refused(|v| v["name"] = json!("Greeter")), "name:"),
         (refused(|v| v["name"] = json!("web-fetch")), "name:"),
         (refused(|v| v["name"] = json!("media")), "name:"),

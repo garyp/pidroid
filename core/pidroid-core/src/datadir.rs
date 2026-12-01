@@ -13,6 +13,9 @@
 //!                                 by the trusted Settings page (F1), exported and restored
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
+//! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
+//!                                 not exported, emptied by a restore
+//! <root>/cache/ext-js/            the transpile cache (crate::ext::TranspileCache); not exported
 //! ```
 //!
 //! Only one [`DataDir`] per root can be open at a time, across processes and within one: a
@@ -120,7 +123,12 @@ impl DataDir {
         })?;
         roll_back_restore(&root).map_err(|e| io(&root, e))?;
         let dir = Self { root, _lock: lock };
-        let mut dirs = vec![dir.db_dir(), dir.policy_dir(), dir.config_dir()];
+        let mut dirs = vec![
+            dir.db_dir(),
+            dir.policy_dir(),
+            dir.config_dir(),
+            dir.ext_staging_dir(),
+        ];
         dirs.extend(VFS_MOUNTS.iter().map(|m| dir.vfs_root().join(m)));
         for d in dirs {
             std::fs::create_dir_all(&d).map_err(|e| io(&d, e))?;
@@ -164,11 +172,24 @@ impl DataDir {
         self.root.join(CONFIG)
     }
 
+    /// Proposed extensions' snapshots, one directory per proposal, outside the VFS.
+    pub fn ext_staging_dir(&self) -> PathBuf {
+        self.root.join(EXT_STAGING)
+    }
+
+    /// The transpile cache ([`TranspileCache`](crate::ext::TranspileCache)); may be deleted at
+    /// any time.
+    pub fn ext_js_cache_dir(&self) -> PathBuf {
+        self.root.join("cache/ext-js")
+    }
+
     fn policy_dir(&self) -> PathBuf {
         self.root.join("policy")
     }
 }
 
+/// Proposed extensions' snapshots, relative to the root.
+pub(crate) const EXT_STAGING: &str = "ext-staging";
 /// The user's configuration directory, relative to the root.
 pub(crate) const CONFIG: &str = "config";
 /// The user's instructions, relative to the root.

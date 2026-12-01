@@ -1,15 +1,17 @@
 //! Installed extensions (spec §7.7, §7.10; plan 2a): the manifest, the snapshot of an
-//! extension's files, and the TypeScript transpiler.
+//! extension's files, the store of versions, pins and proposals, and the TypeScript transpiler.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub mod manifest;
 pub mod snapshot;
+pub mod store;
 pub mod transpile;
 
 pub use manifest::{parse_manifest, Manifest};
 pub use snapshot::{read_draft, read_installed, Snapshot};
+pub use store::{ExtError, ExtensionStore, ExtensionVersion, MAX_PENDING};
 pub use transpile::{transpile, TranspileCache};
 
 /// The extensions the runtime installs itself, with their tools: `{"<name>": ["<tool>", …]}`.

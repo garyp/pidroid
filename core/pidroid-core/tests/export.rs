@@ -1240,3 +1240,62 @@ async fn oversized_instructions_exported_cut() {
         kept
     );
 }
+
+/// Plan 2a Task 6: a restore keeps the installed versions and their pins, drops pending
+/// proposals and empties `ext-staging` (P10); the pin is checked against the restored files.
+#[test]
+fn restore_keeps_pins_and_checks_them() {
+    use pidroid_core::ext::{read_draft, ExtError, ExtensionStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let greeter =
+        read_draft(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter"))
+            .unwrap();
+    let pending = {
+        let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+        let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+        let store = ExtensionStore::new(dir, policy).unwrap();
+        let id = store.stage(&greeter, "{}").unwrap();
+        store.install(&id).unwrap();
+        store.set_active("greeter", Some("1.0.0")).unwrap();
+        let mut other = greeter.clone();
+        other.files.insert(
+            "package.json".into(),
+            String::from_utf8(other.files["package.json"].clone())
+                .unwrap()
+                .replace("\"greeter\"", "\"other\"")
+                .into_bytes(),
+        );
+        store.stage(&other, "{}").unwrap()
+    };
+    let out = tmp.path().join("out.age");
+    export::export_dir(&root, &out, PASS).unwrap();
+    let names: Vec<String> = entries(&decrypt(&out)).into_iter().map(|e| e.0).collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with("ext-staging")),
+        "{names:?}"
+    );
+
+    // Restored over the same directory: its staged proposal goes, with its row.
+    restore(&root, &out).unwrap();
+    assert!(!root.join("ext-staging").join(&pending).exists());
+    let dir = Arc::new(DataDir::open(root.clone()).unwrap());
+    let policy = PolicyStore::in_data_dir(dir.clone()).unwrap();
+    let store = ExtensionStore::new(dir, policy).unwrap();
+    assert!(matches!(
+        store.install(&pending),
+        Err(ExtError::NotFound(_))
+    ));
+    let versions = store.versions().unwrap();
+    assert_eq!(versions.len(), 1);
+    let v = &versions[0];
+    assert_eq!(
+        (v.name.as_str(), v.version.as_str(), v.active),
+        ("greeter", "1.0.0", true)
+    );
+    assert_eq!(store.verify(v).unwrap(), greeter);
+    let file = root.join("vfs/extensions/greeter/1.0.0/test.ts");
+    std::fs::write(&file, b"// changed\n").unwrap();
+    assert!(matches!(store.verify(v), Err(ExtError::PinMismatch { .. })));
+}

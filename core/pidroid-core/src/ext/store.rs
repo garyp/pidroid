@@ -1,0 +1,506 @@
+//! The extension store (plan 2a Task 6): installed versions and their pins, and pending
+//! proposals, in `policy.db`; a proposal's files in `<data>/ext-staging/<id>`; installed files
+//! in `<data>/vfs/extensions/<name>/<version>`.
+//!
+//! Only trusted Rust installs: the runtime can stage a proposal (Task 8), and only the user's
+//! answer installs it. A version is immutable once installed, and its pin (the snapshot's
+//! digest) is checked by [`ExtensionStore::verify`] each time it is loaded, after a restore
+//! too.
+//!
+//! Crash safety: files are written to a `.tmp` directory, synced and renamed into place before
+//! the row that names them is committed; [`ExtensionStore::new`] removes every directory no row
+//! names (a stale `.tmp`, or files whose row never committed). A crash leaves either nothing
+//! or both.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{params, OptionalExtension};
+
+use super::manifest::{parse_manifest, Manifest};
+use super::snapshot::{read_installed, Snapshot, PACKAGE_JSON};
+use crate::broker::{Clock, SystemClock};
+use crate::datadir::DataDir;
+use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
+
+/// Most pending proposals (plan 2a "Extension rules").
+pub const MAX_PENDING: usize = 8;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ExtError {
+    /// Refused; the text is for the user (or the agent).
+    #[error("{0}")]
+    Invalid(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// The installed files are not the pinned snapshot (changed, missing or unreadable).
+    #[error("{name} {version}: its files no longer match what you installed")]
+    PinMismatch { name: String, version: String },
+    #[error("extension files: {0}")]
+    Io(String),
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+}
+
+impl From<rusqlite::Error> for ExtError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Policy(e.into())
+    }
+}
+
+fn io(what: &Path) -> impl Fn(std::io::Error) -> ExtError + '_ {
+    move |e| ExtError::Io(format!("{}: {e}", what.display()))
+}
+
+/// One installed version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionVersion {
+    pub name: String,
+    pub version: String,
+    /// The pin: the snapshot's [`digest`](Snapshot::digest), lowercase hex.
+    pub digest: String,
+    pub manifest: Manifest,
+    pub installed_ms: u64,
+    pub active: bool,
+    pub load_error: Option<String>,
+}
+
+pub struct ExtensionStore {
+    dir: Arc<DataDir>,
+    policy: Arc<PolicyStore>,
+    /// Serializes the changes that touch both files and rows.
+    write: Mutex<()>,
+}
+
+const COLUMNS: &str = "name, version, digest, manifest_json, installed_ms, active, load_error";
+
+impl ExtensionStore {
+    /// The store of `dir`, whose `policy.db` is `policy`. Removes what no row names: staging
+    /// directories without a proposal, and installed directories without a version (see the
+    /// module docs).
+    pub fn new(dir: Arc<DataDir>, policy: Arc<PolicyStore>) -> Result<Self, ExtError> {
+        let store = Self {
+            dir,
+            policy,
+            write: Mutex::new(()),
+        };
+        store.sweep()?;
+        Ok(store)
+    }
+
+    /// Every installed version, by name, then install order.
+    pub fn versions(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
+        self.query(&format!(
+            "SELECT {COLUMNS} FROM extensions ORDER BY name, seq"
+        ))
+    }
+
+    /// The active versions, in the order each name was first installed.
+    pub fn active(&self) -> Result<Vec<ExtensionVersion>, ExtError> {
+        self.query(&format!(
+            "SELECT {COLUMNS} FROM extensions e WHERE active = 1 ORDER BY \
+             (SELECT MIN(seq) FROM extensions f WHERE f.name = e.name)"
+        ))
+    }
+
+    /// Stages `snap` as a proposal with the card `card_json` (opaque JSON, Task 8's
+    /// `ProposalCard`; P9) and returns its id. It replaces the name's pending proposal. Refused
+    /// when the manifest is invalid, the version is installed, or [`MAX_PENDING`] other names
+    /// are pending.
+    pub fn stage(&self, snap: &Snapshot, card_json: &str) -> Result<String, ExtError> {
+        let m = snap.manifest().map_err(ExtError::Invalid)?;
+        serde_json::from_str::<serde_json::Value>(card_json)
+            .map_err(|e| ExtError::Invalid(format!("card: {e}")))?;
+        let _w = self.lock();
+        let (installed, pending, old) = self.policy.with_tx(|tx| {
+            let installed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
+                params![m.name, m.version],
+                |r| r.get(0),
+            )?;
+            let pending: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM ext_proposals WHERE name <> ?1",
+                [&m.name],
+                |r| r.get(0),
+            )?;
+            let old: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM ext_proposals WHERE name = ?1",
+                    [&m.name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok((installed, pending, old))
+        })?;
+        if installed {
+            return Err(ExtError::Invalid(format!(
+                "version {} of {} is already installed; give the new one another version",
+                m.version, m.name
+            )));
+        }
+        if usize::try_from(pending).unwrap_or(usize::MAX) >= MAX_PENDING {
+            return Err(ExtError::Invalid(format!(
+                "at most {MAX_PENDING} extensions may wait for an answer; ask the user to answer \
+                 one first"
+            )));
+        }
+        let id = random_id()?;
+        let staged = self.staging(&id);
+        snap.write_to(&staged).map_err(io(&staged))?;
+        let digest = hex(&snap.digest());
+        let stored = self.policy.with_tx(|tx| {
+            tx.execute("DELETE FROM ext_proposals WHERE name = ?1", [&m.name])?;
+            tx.execute(
+                "INSERT INTO ext_proposals(id, name, version, digest, card_json, created_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, m.name, m.version, digest, card_json, now_ms()],
+            )?;
+            Ok(())
+        });
+        if let Err(e) = stored {
+            remove_dir(&staged);
+            return Err(e.into());
+        }
+        if let Some(old) = old {
+            remove_dir(&self.staging(&old));
+        }
+        self.audit(
+            &m.name,
+            AuditKind::ExtensionProposed {
+                name: m.name.clone(),
+                version: m.version.clone(),
+                digest,
+            },
+        );
+        Ok(id)
+    }
+
+    /// The card JSON proposal `id` was staged with.
+    pub fn proposal_card(&self, id: &str) -> Result<String, ExtError> {
+        self.policy
+            .with_tx(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT card_json FROM ext_proposals WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?)
+            })?
+            .ok_or_else(|| ExtError::NotFound(format!("proposal {id}")))
+    }
+
+    /// Installs proposal `proposal`, inactive: its staged files, whose digest must still be
+    /// the proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row
+    /// is added and the proposal removed in one transaction.
+    pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
+        let _w = self.lock();
+        let (name, version, digest) = self.proposal(proposal)?;
+        let staged = self.staging(proposal);
+        let snap = read_installed(&staged).map_err(ExtError::Io)?;
+        if hex(&snap.digest()) != digest {
+            return Err(ExtError::PinMismatch { name, version });
+        }
+        let m = snap.manifest().map_err(ExtError::Invalid)?;
+        if (m.name.as_str(), m.version.as_str()) != (name.as_str(), version.as_str()) {
+            return Err(ExtError::PinMismatch { name, version });
+        }
+        let dest = self.installed_dir(&name, &version);
+        let parent = dest.parent().expect("an installed dir has a parent");
+        std::fs::create_dir_all(parent).map_err(io(parent))?;
+        // Stage refuses an installed version, so a directory here has no row: a crash's.
+        match std::fs::remove_dir_all(&dest) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dest)(e)),
+            _ => {}
+        }
+        snap.write_to(&dest).map_err(io(&dest))?;
+        let manifest_json = String::from_utf8_lossy(&snap.files[PACKAGE_JSON]).into_owned();
+        let stored = self.policy.with_tx(|tx| {
+            tx.execute(
+                "INSERT INTO extensions(name, version, digest, manifest_json, installed_ms, seq) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, \
+                         (SELECT COALESCE(MAX(seq), 0) + 1 FROM extensions))",
+                params![name, version, digest, manifest_json, now_ms()],
+            )?;
+            tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
+            Ok(())
+        });
+        if let Err(e) = stored {
+            remove_dir(&dest);
+            return Err(e.into());
+        }
+        remove_dir(&staged);
+        // Cached JS is content-addressed, but a new version is a cheap point to drop entries
+        // no version uses any more (progress carry-over from Task 5).
+        remove_dir(&self.dir.ext_js_cache_dir());
+        self.audit(
+            &name,
+            AuditKind::ExtensionInstalled {
+                name: name.clone(),
+                version: version.clone(),
+                digest,
+            },
+        );
+        self.version(&name, &version)
+    }
+
+    /// Makes `version` the name's one active version, or, with `None`, disables the name.
+    pub fn set_active(&self, name: &str, version: Option<&str>) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let found = self.policy.with_tx(|tx| {
+            if let Some(v) = version {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM extensions WHERE name = ?1 AND version = ?2)",
+                    params![name, v],
+                    |r| r.get(0),
+                )?;
+                if !exists {
+                    return Ok(false);
+                }
+            }
+            tx.execute("UPDATE extensions SET active = 0 WHERE name = ?1", [name])?;
+            if let Some(v) = version {
+                tx.execute(
+                    "UPDATE extensions SET active = 1 WHERE name = ?1 AND version = ?2",
+                    params![name, v],
+                )?;
+            }
+            Ok(true)
+        })?;
+        if !found {
+            return Err(ExtError::NotFound(format!(
+                "version {} of {name}",
+                version.unwrap_or_default()
+            )));
+        }
+        let kind = match version {
+            Some(v) => AuditKind::ExtensionEnabled {
+                name: name.into(),
+                version: v.into(),
+            },
+            None => AuditKind::ExtensionDisabled { name: name.into() },
+        };
+        self.audit(name, kind);
+        Ok(())
+    }
+
+    /// Sets (or, with `None`, clears) the version's load error, shown in Settings.
+    pub fn set_load_error(
+        &self,
+        name: &str,
+        version: &str,
+        err: Option<&str>,
+    ) -> Result<(), ExtError> {
+        let n = self.policy.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE extensions SET load_error = ?3 WHERE name = ?1 AND version = ?2",
+                params![name, version, err],
+            )?)
+        })?;
+        if n == 0 {
+            return Err(ExtError::NotFound(format!("version {version} of {name}")));
+        }
+        Ok(())
+    }
+
+    /// Reads `v`'s installed files; they must hash to its pin, else
+    /// [`ExtError::PinMismatch`] (also when they are missing or break the snapshot rules).
+    pub fn verify(&self, v: &ExtensionVersion) -> Result<Snapshot, ExtError> {
+        let mismatch = || ExtError::PinMismatch {
+            name: v.name.clone(),
+            version: v.version.clone(),
+        };
+        let snap = read_installed(&self.installed_dir(&v.name, &v.version)).map_err(|e| {
+            log::warn!(target: "pidroid::ext", "{} {}: {e}", v.name, v.version);
+            mismatch()
+        })?;
+        if hex(&snap.digest()) != v.digest {
+            return Err(mismatch());
+        }
+        Ok(snap)
+    }
+
+    /// Drops proposal `proposal` and its staged files.
+    pub fn reject(&self, proposal: &str) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let (name, version, _) = self.proposal(proposal)?;
+        self.policy.with_tx(|tx| {
+            tx.execute("DELETE FROM ext_proposals WHERE id = ?1", [proposal])?;
+            Ok(())
+        })?;
+        remove_dir(&self.staging(proposal));
+        self.audit(&name, AuditKind::ExtensionRejected { name: name.clone(), version });
+        Ok(())
+    }
+
+    fn proposal(&self, id: &str) -> Result<(String, String, String), ExtError> {
+        self.policy
+            .with_tx(|tx| {
+                Ok(tx
+                    .query_row(
+                        "SELECT name, version, digest FROM ext_proposals WHERE id = ?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?)
+            })?
+            .ok_or_else(|| ExtError::NotFound(format!("proposal {id}")))
+    }
+
+    fn version(&self, name: &str, version: &str) -> Result<ExtensionVersion, ExtError> {
+        let sql = format!("SELECT {COLUMNS} FROM extensions WHERE name = ?1 AND version = ?2");
+        self.policy.with_tx(|tx| {
+            let mut stmt = tx.prepare(&sql)?;
+            let row = stmt.query_row(params![name, version], read_row)?;
+            to_version(row)
+        })
+        .map_err(Into::into)
+    }
+
+    fn query(&self, sql: &str) -> Result<Vec<ExtensionVersion>, ExtError> {
+        Ok(self.policy.with_tx(|tx| {
+            let mut stmt = tx.prepare(sql)?;
+            let rows = stmt.query_map([], read_row)?;
+            rows.map(|r| to_version(r?)).collect()
+        })?)
+    }
+
+    /// Removes the staging directories without a proposal, and every entry of
+    /// `vfs/extensions` that is not an installed version's directory or its name's directory.
+    fn sweep(&self) -> Result<(), ExtError> {
+        let _w = self.lock();
+        let (proposals, versions) = self.policy.with_tx(|tx| {
+            let ids = tx
+                .prepare("SELECT id FROM ext_proposals")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            let versions = tx
+                .prepare("SELECT name, version FROM extensions")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<HashSet<_>>>()?;
+            Ok((ids, versions))
+        })?;
+        let staging = self.dir.ext_staging_dir();
+        for (entry, name) in entries(&staging)? {
+            if !proposals.contains(&name) {
+                remove_entry(&entry);
+            }
+        }
+        let names: HashSet<&str> = versions.iter().map(|(n, _)| n.as_str()).collect();
+        let installed = self.dir.vfs_root().join("extensions");
+        for (entry, name) in entries(&installed)? {
+            if !names.contains(name.as_str()) || !entry.is_dir() || entry.is_symlink() {
+                remove_entry(&entry);
+                continue;
+            }
+            for (inner, version) in entries(&entry)? {
+                if !versions.contains(&(name.clone(), version)) {
+                    remove_entry(&inner);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn staging(&self, id: &str) -> PathBuf {
+        self.dir.ext_staging_dir().join(id)
+    }
+
+    fn installed_dir(&self, name: &str, version: &str) -> PathBuf {
+        self.dir
+            .vfs_root()
+            .join("extensions")
+            .join(name)
+            .join(version)
+    }
+
+    fn audit(&self, name: &str, kind: AuditKind) {
+        self.policy.record(AuditEvent {
+            ext: Some(name.into()),
+            kind,
+        });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.write.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+type Row = (String, String, String, String, i64, bool, Option<String>);
+
+fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
+}
+
+fn to_version(row: Row) -> Result<ExtensionVersion, PolicyError> {
+    let (name, version, digest, manifest_json, installed_ms, active, load_error) = row;
+    let manifest = parse_manifest(manifest_json.as_bytes())
+        .map_err(|e| PolicyError::Corrupt(format!("extension {name} {version}: {e}")))?;
+    Ok(ExtensionVersion {
+        name,
+        version,
+        digest,
+        manifest,
+        installed_ms: u64::try_from(installed_ms).unwrap_or(0),
+        active,
+        load_error,
+    })
+}
+
+/// The entries of `dir` with their names (none if it does not exist); a name that is not
+/// UTF-8 is given lossily, so it matches no row and is removed.
+fn entries(dir: &Path) -> Result<Vec<(PathBuf, String)>, ExtError> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(io(dir)(e)),
+    };
+    rd.map(|e| {
+        let e = e.map_err(io(dir))?;
+        Ok((e.path(), e.file_name().to_string_lossy().into_owned()))
+    })
+    .collect()
+}
+
+fn remove_entry(path: &Path) {
+    let r = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = r {
+        log::warn!(target: "pidroid::ext", "removing {}: {e}", path.display());
+    }
+}
+
+fn remove_dir(path: &Path) {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!(target: "pidroid::ext", "removing {}: {e}", path.display());
+        }
+        _ => {}
+    }
+}
+
+fn random_id() -> Result<String, ExtError> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| ExtError::Io(format!("random: {e}")))?;
+    Ok(hex(&b))
+}
+
+pub(crate) fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(SystemClock.now_ms()).unwrap_or(i64::MAX)
+}
