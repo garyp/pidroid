@@ -1,0 +1,288 @@
+//! Plan 2a Task 5: an extension's manifest, the draft snapshot's caps and its digest.
+
+use std::path::{Path, PathBuf};
+
+use pidroid_core::ext::{
+    builtin_extensions, is_reserved_name, parse_manifest, read_draft, read_installed, Snapshot,
+};
+use serde_json::{json, Value};
+
+fn greeter_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ext/greeter")
+}
+
+fn greeter_json() -> Value {
+    serde_json::from_slice(&std::fs::read(greeter_dir().join("package.json")).unwrap()).unwrap()
+}
+
+/// A copy of the greeter draft in a temporary directory.
+fn greeter_copy() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for f in ["package.json", "index.ts", "test.ts"] {
+        std::fs::copy(greeter_dir().join(f), dir.path().join(f)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn parses_the_greeter() {
+    let snapshot = read_draft(&greeter_dir()).unwrap();
+    assert_eq!(
+        snapshot.files.keys().collect::<Vec<_>>(),
+        ["index.ts", "package.json", "test.ts"]
+    );
+    let m = snapshot.manifest().unwrap();
+    assert_eq!(m.name, "greeter");
+    assert_eq!(m.version, "1.0.0");
+    assert!(m.description.as_deref().unwrap().starts_with("Greets"));
+    assert_eq!(m.entries, ["./index.ts"]);
+    assert_eq!(m.test, "./test.ts");
+    assert_eq!(m.capabilities.len(), 1);
+    assert_eq!(
+        m.capabilities["greet"],
+        [json!({"kind": "fs", "op": "write", "path": "{args.path}"})]
+    );
+    assert_eq!(m.tool_views["greet"]["icon"], "tool");
+}
+
+#[test]
+fn builtin_names_are_embedded_and_reserved() {
+    let b = builtin_extensions();
+    assert!(b["fs-tools"].iter().any(|t| t == "write"), "{b:?}");
+    assert!(
+        b.contains_key("stamp") && b.contains_key("fit-images"),
+        "{b:?}"
+    );
+    for n in [
+        "web-fetch",
+        "stamp",
+        "fit-images",
+        "image-budget",
+        "debug-tools",
+        "extension-install",
+        "media",
+    ] {
+        assert!(is_reserved_name(n), "{n}");
+    }
+    assert!(!is_reserved_name("greeter"));
+}
+
+/// `parse_manifest` on the greeter's `package.json` changed by `edit`; the error.
+fn refused(edit: impl FnOnce(&mut Value)) -> String {
+    let mut v = greeter_json();
+    edit(&mut v);
+    parse_manifest(&serde_json::to_vec(&v).unwrap())
+        .map(|m| panic!("accepted {v}: {m:?}"))
+        .unwrap_err()
+}
+
+/// The greeter with `greet`'s capability requests replaced by `requests`.
+fn with_requests(requests: Value) -> Result<(), String> {
+    let mut v = greeter_json();
+    v["pidroid"]["capabilities"]["greet"] = requests;
+    parse_manifest(&serde_json::to_vec(&v).unwrap()).map(drop)
+}
+
+#[test]
+fn refuses_bad_manifests() {
+    let req = "pidroid.capabilities.greet[0]";
+    let cases: Vec<(String, &str)> = vec![
+        (refused(|v| drop(v.as_object_mut().unwrap().remove("version"))), "version: missing"),
+        (refused(|v| v["version"] = json!("1.0 beta")), "version:"),
+        (refused(|v| v["name"] = json!("Greeter")), "name:"),
+        (refused(|v| v["name"] = json!("web-fetch")), "name:"),
+        (refused(|v| v["name"] = json!("media")), "name:"),
+        (refused(|v| v["name"] = json!("extension-install")), "name:"),
+        (refused(|v| v["pi"] = json!({"extensions": ["./index.ts"]})), "pi.extensions:"),
+        (refused(|v| v["pidroid"]["skills"] = json!([])), "pidroid.skills:"),
+        (refused(|v| v["pidroid"]["extensions"] = json!([])), "pidroid.extensions:"),
+        (refused(|v| v["pidroid"]["extensions"] = json!(["../x.ts"])), "pidroid.extensions[0]:"),
+        (refused(|v| v["pidroid"]["extensions"] = json!(["/index.ts"])), "pidroid.extensions[0]:"),
+        (refused(|v| v["pidroid"]["extensions"] = json!(["./a.md"])), "pidroid.extensions[0]:"),
+        (refused(|v| drop(v["pidroid"].as_object_mut().unwrap().remove("test"))), "pidroid.test: missing"),
+        (
+            refused(|v| v["pidroid"]["capabilities"]["greet"][0]["mount"] = json!("{args.mount}")),
+            "pidroid.capabilities.greet[0].mount:",
+        ),
+        (
+            refused(|v| v["pidroid"]["capabilities"]["greet"][0]["path"] = json!("{args.a-b}")),
+            "pidroid.capabilities.greet[0].path:",
+        ),
+        (
+            refused(|v| v["pidroid"]["capabilities"]["greet"][0]["kind"] = json!("camera")),
+            "pidroid.capabilities.greet[0].kind:",
+        ),
+        (
+            refused(|v| v["pidroid"]["toolViews"]["greet"]["icon"] = json!("rocket")),
+            "pidroid.toolViews.greet.icon:",
+        ),
+        (with_requests(json!([{"kind": "{args.k}"}])).unwrap_err(), "[0].kind:"),
+        (with_requests(json!([{"kind": "fs", "op": "{args.op}", "path": "/files"}])).unwrap_err(), "[0].op:"),
+        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/elsewhere/x"}])).unwrap_err(), "[0].path:"),
+        (with_requests(json!([{"kind": "fs", "op": "write", "path": "notes.md"}])).unwrap_err(), "[0].path:"),
+        (
+            with_requests(json!([{"kind": "fs", "mount": "/files", "op": "write", "path": "/workspace/x"}])).unwrap_err(),
+            "[0].path:",
+        ),
+        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/files/{args.name}"}])).unwrap_err(), "[0].path:"),
+        (with_requests(json!([{"kind": "fs", "op": "write"}])).unwrap_err(), "[0].path: missing"),
+        (with_requests(json!([{"kind": "fs", "op": "write", "path": "/files/a", "x": 1}])).unwrap_err(), "[0].x:"),
+        (with_requests(json!([{"kind": "net"}])).unwrap_err(), "[0].origin:"),
+        (with_requests(json!([{"kind": "net", "origin": "ftp://example.com"}])).unwrap_err(), "[0].origin:"),
+        (with_requests(json!([{"kind": "net", "url": "file:///etc"}])).unwrap_err(), "[0].url:"),
+        (
+            with_requests(json!([{"kind": "net", "origin": "https://a.example", "url": "https://b.example/x"}])).unwrap_err(),
+            "[0].url:",
+        ),
+        (with_requests(json!([{"kind": "net", "origin": "https://a.example", "method": "GET"}])).unwrap_err(), "[0].method:"),
+        (with_requests(json!([{"kind": "device", "op": "camera"}])).unwrap_err(), "[0].op:"),
+        (
+            with_requests(json!([{"kind": "device", "op": "share", "args": {"x": {"y": "{args.p}"}}}])).unwrap_err(),
+            "[0].args.x:",
+        ),
+        (with_requests(json!([{"kind": "secret", "name": "a b"}])).unwrap_err(), "[0].name:"),
+        (with_requests(json!([{"kind": "mcp", "server": "s"}])).unwrap_err(), "[0].tool: missing"),
+        (with_requests(json!([])).unwrap_err(), "pidroid.capabilities.greet:"),
+    ];
+    for (e, field) in cases {
+        assert!(e.contains(field), "{field:?} not in {e:?}");
+        if field.starts_with("[0]") {
+            assert!(e.starts_with(req), "{e}");
+        }
+    }
+
+    // The missing test file is the snapshot's check (`parse_manifest` checks only the shape).
+    let mut snapshot = read_draft(&greeter_dir()).unwrap();
+    snapshot.files.remove("test.ts");
+    let e = snapshot.manifest().unwrap_err();
+    assert!(e.starts_with("pidroid.test:"), "{e}");
+    snapshot.files.remove("package.json");
+    assert!(snapshot.manifest().unwrap_err().starts_with("package.json"));
+}
+
+#[test]
+fn accepts_request_templates() {
+    for requests in [
+        json!([{"kind": "fs", "op": "read", "path": "/files/notes.md"}]),
+        json!([{"kind": "fs", "mount": "/workspace", "op": "write", "path": "{args.path}"}]),
+        json!([{"kind": "net", "url": "{args.url}"}]),
+        json!([{"kind": "net", "origin": "https://Example.com:443", "method": "post", "url": "https://example.com/a"}]),
+        json!([{"kind": "net", "origin": "{args.origin}"}]),
+        json!([{"kind": "device", "op": "share", "args": {"path": "{args.path}"}}]),
+        json!([{"kind": "device", "op": "notify.post", "args": {"title": "Done", "text": "{args.text}"}}]),
+        json!([{"kind": "surface"}, {"kind": "model", "provider": "anthropic"}]),
+        json!([{"kind": "secret", "name": "{args.secret}"}, {"kind": "mcp", "server": "s", "tool": "t"}]),
+    ] {
+        with_requests(requests.clone()).unwrap_or_else(|e| panic!("{requests}: {e}"));
+    }
+}
+
+/// A draft holding `files` (relative path → bytes).
+fn draft(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (rel, bytes) in files {
+        let p = dir.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn snapshot_caps() {
+    const KIB: usize = 1024;
+    let many: Vec<(String, Vec<u8>)> = (0..129)
+        .map(|i| (format!("f{i:03}.md"), b"x".to_vec()))
+        .collect();
+    let many: Vec<(&str, Vec<u8>)> = many.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    let symlink = greeter_copy();
+    std::os::unix::fs::symlink("index.ts", symlink.path().join("link.ts")).unwrap();
+    let cases = [
+        (draft(&many), "f128.md", "128 files"),
+        (
+            draft(&[("big.txt", vec![b'x'; 513 * KIB])]),
+            "big.txt",
+            "at most 524288",
+        ),
+        (
+            draft(&[
+                ("a.txt", vec![b'x'; 512 * KIB]),
+                ("b.txt", vec![b'x'; 512 * KIB]),
+                ("c.txt", vec![b'x'; 512 * KIB]),
+                ("d.txt", vec![b'x'; 512 * KIB]),
+                ("e.txt", b"x".to_vec()),
+            ]),
+            "e.txt",
+            "at most 2097152 in total",
+        ),
+        (symlink, "link.ts", "symlinks"),
+        (
+            draft(&[("x.wasm", b"\0asm".to_vec())]),
+            "x.wasm",
+            "file type",
+        ),
+        (draft(&[("bad.txt", vec![0xff, 0xfe])]), "bad.txt", "UTF-8"),
+        (
+            draft(&[("a/b/c/d/e/f/g.ts", b"".to_vec())]),
+            "a/b/c/d/e/f/g.ts",
+            "at most 6",
+        ),
+        (
+            draft(&[("a b.ts", b"".to_vec())]),
+            "a b.ts",
+            "[A-Za-z0-9._-]",
+        ),
+    ];
+    for (dir, file, cap) in cases {
+        let e = read_draft(dir.path()).unwrap_err();
+        assert!(e.starts_with(file) && e.contains(cap), "{file}, {cap}: {e}");
+    }
+    // At the caps: fine.
+    let at: Vec<(String, Vec<u8>)> = (0..4)
+        .map(|i| (format!("a/b/c/d/e/{i}.txt"), vec![b'x'; 512 * KIB]))
+        .collect();
+    let at: Vec<(&str, Vec<u8>)> = at.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    assert_eq!(read_draft(draft(&at).path()).unwrap().files.len(), 4);
+}
+
+#[test]
+fn digest_is_order_and_content_sensitive() {
+    let dir = greeter_copy();
+    let a = read_draft(dir.path()).unwrap();
+    assert_eq!(read_draft(dir.path()).unwrap().digest(), a.digest());
+
+    std::fs::rename(dir.path().join("test.ts"), dir.path().join("test2.ts")).unwrap();
+    let renamed = read_draft(dir.path()).unwrap();
+    assert_ne!(renamed.digest(), a.digest());
+    std::fs::rename(dir.path().join("test2.ts"), dir.path().join("test.ts")).unwrap();
+    assert_eq!(read_draft(dir.path()).unwrap().digest(), a.digest());
+
+    let mut bytes = std::fs::read(dir.path().join("index.ts")).unwrap();
+    bytes[0] ^= 1;
+    std::fs::write(dir.path().join("index.ts"), bytes).unwrap();
+    assert_ne!(read_draft(dir.path()).unwrap().digest(), a.digest());
+
+    // The digest is over path, length and bytes: moving a byte between files changes it.
+    let s1 = Snapshot {
+        files: [("a".into(), b"xy".to_vec()), ("b".into(), b"z".to_vec())].into(),
+    };
+    let s2 = Snapshot {
+        files: [("a".into(), b"x".to_vec()), ("b".into(), b"yz".to_vec())].into(),
+    };
+    assert_ne!(s1.digest(), s2.digest());
+}
+
+#[test]
+fn write_to_round_trips() {
+    let snapshot = read_draft(&greeter_dir()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("greeter/1.0.0");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    // A temporary directory a crash left behind is replaced.
+    std::fs::create_dir_all(root.path().join("greeter/1.0.0.tmp/stale")).unwrap();
+    snapshot.write_to(&dest).unwrap();
+    assert_eq!(read_installed(&dest).unwrap(), snapshot);
+    assert!(!root.path().join("greeter/1.0.0.tmp").exists());
+    // An existing version is never overwritten.
+    assert!(snapshot.write_to(&dest).is_err());
+}
