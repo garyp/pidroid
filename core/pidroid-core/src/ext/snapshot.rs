@@ -93,7 +93,7 @@ fn read(dir: &Path) -> Result<Snapshot, String> {
         let mut bytes = Vec::with_capacity(len as usize);
         std::io::Read::read_to_end(
             &mut std::io::Read::take(
-                fs::File::open(entry.path()).map_err(|e| format!("{rel}: {e}"))?,
+                open_no_follow(entry.path()).map_err(|e| format!("{rel}: {e}"))?,
                 MAX_FILE_BYTES + 1,
             ),
             &mut bytes,
@@ -117,6 +117,16 @@ fn read(dir: &Path) -> Result<Snapshot, String> {
         files.insert(rel, bytes);
     }
     Ok(Snapshot { files })
+}
+
+/// Opens a file for reading without following a symlink at its last component, so a file
+/// swapped for a symlink after the walk saw it is refused, not followed.
+fn open_no_follow(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
 }
 
 /// The path rules: `/`-separated segments of `[A-Za-z0-9._-]{1,64}`, none `.` or `..`, at most

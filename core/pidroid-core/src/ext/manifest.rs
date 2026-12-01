@@ -222,7 +222,15 @@ fn tool_views(v: &Value) -> Result<Value, String> {
                 "{field}: {tool:?} is not a tool name (1-64 characters of [A-Za-z0-9_-])"
             ));
         }
-        crate::a2ui::check_tool_view(view).map_err(|e| format!("{field}.{e}"))?;
+        // `check_tool_view` names the view's field first (`icon: …`); serde's errors do not.
+        crate::a2ui::check_tool_view(view).map_err(|e| {
+            let sep = if e.split_once(':').is_some_and(|(f, _)| !f.contains(' ')) {
+                "."
+            } else {
+                ": "
+            };
+            format!("{field}{sep}{e}")
+        })?;
     }
     Ok(v.clone())
 }
