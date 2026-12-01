@@ -189,6 +189,61 @@ async fn wall_timeout() {
     );
 }
 
+/// A job that resets its CPU slice with host calls, never tripping the watchdog, still ends at
+/// the wall, and its engine is stopped.
+#[tokio::test]
+async fn wall_stops_a_job_that_keeps_resetting_its_slice() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let held = DropProbe(dropped.clone());
+    let f: HostFn = Arc::new(move |_m: Message| {
+        let _ = &held;
+        futures::future::ready(Ok(Message::json("null"))).boxed()
+    });
+    let src = r#"export async function main() {
+  for (;;) { await __host.f("null"); const t = Date.now(); while (Date.now() - t < 1800) {} }
+}"#;
+    let mut j = job(src, "[]");
+    j.host = HashMap::from([("f".to_string(), f)]);
+    j.limits.wall = Duration::from_secs(1);
+    let start = Instant::now();
+    let res = tokio::time::timeout(Duration::from_secs(10), QuickJsSandbox.run(j))
+        .await
+        .expect("the job ran past its wall");
+    assert_eq!(res, Err(SandboxError::TimedOut(1)));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the engine thread is still running"
+    );
+}
+
+/// A module source that panics.
+struct PanickingModules;
+
+impl ModuleSource for PanickingModules {
+    fn resolve(&self, _base: &str, name: &str) -> Result<String, String> {
+        Ok(name.to_string())
+    }
+
+    fn load(&self, _name: &str) -> Result<String, String> {
+        panic!("source bug")
+    }
+}
+
+#[tokio::test]
+async fn panicking_module_source_is_js() {
+    let mut j = job("", "[]");
+    j.modules = Arc::new(PanickingModules);
+    assert_eq!(
+        QuickJsSandbox.run(j).await,
+        Err(SandboxError::Js("module source failed".into()))
+    );
+}
+
 #[tokio::test]
 async fn load_and_call_errors_are_js() {
     let res = QuickJsSandbox

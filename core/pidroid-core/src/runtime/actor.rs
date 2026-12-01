@@ -4,8 +4,7 @@
 //!
 //! The actor is poisoned when the CPU watchdog trips (in a command or in a job run by the
 //! drive future), when the heap is found at its cap around a command (a caught or detached
-//! OOM), when a command fails with `HeapExhausted` or fails after an allocation was refused,
-//! or when a command task panics. The first command to observe a limit error reports it; every
+//! OOM), when a command fails with `HeapExhausted`, or when a command task panics. The first command to observe a limit error reports it; every
 //! other later or in-flight command returns [`RuntimeError::Poisoned`]. Callers must spawn a
 //! new runtime. A dead actor thread reads as `Poisoned` too.
 
@@ -95,12 +94,15 @@ impl RuntimeHandle {
         })
     }
 
-    /// Stops the actor for every handle and waits until its thread has exited. In-flight and
-    /// later commands get [`RuntimeError::Poisoned`]. Once this returns, the engine and the
+    /// Stops the actor for every handle and waits until its thread has exited. It poisons the
+    /// actor first, so running JS is interrupted at its next check (it may be resetting its CPU
+    /// slice through host calls), and no host call starts. In-flight and later commands get
+    /// [`RuntimeError::Poisoned`]. Once this returns, the engine and the
     /// host functions it held (and whatever they captured) have been dropped, and the actor's
     /// blocking tasks have finished. Only the first call (from any clone) waits; later calls
     /// return at once, even while that first wait is still in progress.
     pub async fn shutdown(&self) {
+        self.trip.set();
         let _ = self.tx.send(Command::Shutdown);
         let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(thread) = thread {
@@ -379,7 +381,6 @@ impl Poison {
             self.trip.trip_heap();
             return Err(self.poisoned_error());
         }
-        let refusals = self.trip.heap_refusals();
         let res = tokio::select! {
             biased;
             res = op => res,
@@ -388,12 +389,6 @@ impl Poison {
         // Recorded before any await, so the command that hit the limit is the one to report it.
         if let Err(e @ (RuntimeError::HeapExhausted | RuntimeError::CpuBudgetExceeded)) = res {
             return Err(self.report(e));
-        }
-        // An error after a refused allocation is the heap's, whatever JS saw: when even the
-        // "out of memory" error cannot be allocated, QuickJS throws `null`, and the memory may
-        // be freed again (the heap no longer at its cap) by the time the command ends.
-        if res.is_err() && self.trip.heap_refusals() != refusals {
-            return Err(self.report(RuntimeError::HeapExhausted));
         }
         if engine.heap_at_cap().await {
             return Err(self.report(RuntimeError::HeapExhausted));

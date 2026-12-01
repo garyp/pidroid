@@ -124,6 +124,48 @@ async fn oom_without_room_for_the_error_is_heap_exhausted() {
     assert_eq!(err, RuntimeError::HeapExhausted);
 }
 
+/// A refusal JS caught (the heap freed again) does not make a later, unrelated error the
+/// heap's: neither one thrown afterwards nor one thrown while the refusal happens elsewhere.
+#[tokio::test]
+async fn caught_refusal_then_unrelated_throw_stays_js() {
+    let sleep: HostFn = json_host_fn(|s: String| async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        Ok(s)
+    });
+    let host = HashMap::from([("sleep".to_string(), sleep)]);
+    let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), host).unwrap();
+    rt.load_module(
+        "m",
+        r#"export function grow(){
+             let a = [];
+             try { for (;;) a.push(new Array(1e6)); } catch (e) { a = null; return "caught"; }
+           }
+           export function fail(){ throw new Error("unrelated"); }
+           export async function later(){ await __host.sleep("null"); throw new Error("unrelated"); }"#
+            .into(),
+    )
+    .await
+    .unwrap();
+    // Concurrent: `later` is waiting on its host call while `grow` hits the cap.
+    let later = rt.call("m", "later", "[]".into());
+    let grow = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        rt.call("m", "grow", "[]".into()).await
+    };
+    let (later, grow) = within(async { tokio::join!(later, grow) }).await;
+    assert_eq!(grow.unwrap().json, r#""caught""#);
+    assert!(
+        matches!(&later, Err(RuntimeError::Js(e)) if e.contains("unrelated")),
+        "{later:?}"
+    );
+    // Afterwards.
+    let err = within(rt.call("m", "fail", "[]".into())).await.unwrap_err();
+    assert!(
+        matches!(&err, RuntimeError::Js(e) if e.contains("unrelated")),
+        "{err:?}"
+    );
+}
+
 #[tokio::test]
 async fn heap_growth_capped() {
     let rt = RuntimeHandle::spawn(limits(32 * MIB, 2000), HashMap::new()).unwrap();

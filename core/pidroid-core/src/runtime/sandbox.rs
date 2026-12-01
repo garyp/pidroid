@@ -8,7 +8,10 @@
 //! (`dist/runtime/remote.d.ts`, 1.6.1 and 1.7.0) makes "one RPC call per execution":
 //! `remote.execute(request, exchange)` runs the VM and calls back `exchange(messages)` once per
 //! tool call and once with the terminal message. That maps onto one [`SandboxJob`] per
-//! execution, `execute` as its `export`, and `exchange` as a job host function.
+//! execution, `execute` as its `export`, and `exchange` as a job host function. Upstream's
+//! remote side (`serveCodemodeRemote`) needs a quickjs-wasi wasm module (`WorkerData.wasm`,
+//! `dist/runtime/protocol.d.ts`), so 2c writes its own remote side speaking that file's
+//! `VmStartData`, `WorkerToHostMessage` and `HostToWorkerMessage`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -119,7 +122,10 @@ impl SandboxRuntime for QuickJsSandbox {
                 rt.load_bytecode(BUNDLE_MODULE, crate::agent::BUNDLE_BYTECODE, Trust::Bundled)
                     .await?;
             }
-            let code = modules.load(&module).map_err(SandboxError::Js)?;
+            let load = std::panic::AssertUnwindSafe(|| modules.load(&module));
+            let code = std::panic::catch_unwind(load)
+                .unwrap_or_else(|_| Err("module source failed".to_string()))
+                .map_err(SandboxError::Js)?;
             rt.load_module_with(&module, code, Trust::Untrusted).await?;
             Ok(rt.call(&module, &export, args).await?)
         };

@@ -92,7 +92,7 @@ impl Tripwire {
     }
 
     /// Allocations the heap cap refused so far.
-    pub(super) fn heap_refusals(&self) -> u64 {
+    fn heap_refusals(&self) -> u64 {
         self.heap_refusals.load(Ordering::Relaxed)
     }
 
@@ -1037,8 +1037,10 @@ const OUT_OF_MEMORY: &str = "out of memory";
 /// Limits are classified by state, never by text JS controls: an uncatchable exception (only
 /// an interrupt makes one; JS cannot) or a CPU trip of `trip` is `CpuBudgetExceeded`. An
 /// out-of-memory `InternalError` object is `HeapExhausted`; JS could construct a lookalike,
-/// but that only poisons its own runtime, as exhausting the heap itself would. Everything
-/// else is `Js`, with the exception's text.
+/// but that only poisons its own runtime, as exhausting the heap itself would. So is a `null`
+/// exception once the heap cap has refused an allocation: QuickJS throws `null` when it cannot
+/// allocate its "out of memory" error (`throw null` after a refusal poisons only its own
+/// runtime too). Everything else is `Js`, with the exception's text.
 fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError {
     if matches!(e, rquickjs::Error::Allocation) {
         return RuntimeError::HeapExhausted;
@@ -1056,7 +1058,7 @@ fn js_error(ctx: &Ctx<'_>, e: rquickjs::Error, trip: &Tripwire) -> RuntimeError 
         .as_object()
         .and_then(|o| Exception::from_object(o.clone()))
         .is_some_and(|x| x.message().as_deref() == Some(OUT_OF_MEMORY));
-    if oom {
+    if oom || (exc.is_null() && trip.heap_refusals() > 0) {
         return RuntimeError::HeapExhausted;
     }
     let text = match Coerced::<String>::from_js(ctx, exc) {
