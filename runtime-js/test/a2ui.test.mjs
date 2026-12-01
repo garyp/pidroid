@@ -322,6 +322,12 @@ test("media_rules_in_skill", () => {
   );
 });
 
+test("inputs_note_in_guidelines", () => {
+  assert.ok(
+    skill("guidelines.md").includes("can be changed by the user only when its value is bound to a data path"),
+  );
+});
+
 const ACTION = {
   version: "1.0",
   action: {

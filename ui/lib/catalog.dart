@@ -60,7 +60,10 @@ class SurfaceServices extends InheritedWidget {
 ///
 /// `DateTimeInput` is upstream's, picker included (owner, 1d-R11): its Material
 /// `DatePickerDialog`/`TimePickerDialog` carries no agent text (only the initial date and the
-/// range), and opens on the root navigator.
+/// range), and opens on the root navigator. Without `min`/`max` upstream spans year 1 to 9999,
+/// and Flutter's `YearPicker` scrolls to the initial year by a fixed row height that ignores
+/// text scaling, so it opened around 1906. [boundedDateTimeInput] defaults the range to
+/// today ± [dateRangeYears].
 ///
 /// The basic catalog's functions (`formatNumber`, `formatCurrency`, `formatDate`, …) format
 /// for [locale], a BCP 47 tag (upstream `basicCatalog(locale:)`; a tag intl has no data for
@@ -151,6 +154,9 @@ CatalogImplementation pidroidCatalog({
     'AudioPlayer': audio,
     'Modal': _buildInlineModal,
     'Button': _buildButton,
+    'DateTimeInput': boundedDateTimeInput(
+      basic.components['DateTimeInput']!.builder,
+    ),
   };
   return CatalogImplementation(
     id: basic.id,
@@ -167,6 +173,33 @@ CatalogImplementation pidroidCatalog({
     definitions: basic.definitions,
   );
 }
+
+/// Years before and after today that a DateTimeInput without `min`/`max` spans.
+const dateRangeYears = 100;
+
+/// Upstream's DateTimeInput [upstream] with `min`/`max` defaulted (when absent, for a date input)
+/// to today ± [dateRangeYears], as `YYYY-MM-DD`.
+ComponentWidgetBuilder boundedDateTimeInput(
+  ComponentWidgetBuilder upstream, {
+  DateTime Function() now = DateTime.now,
+}) => (context, node, props, buildChild) {
+  final time = props.boolean('enableTime') ?? false;
+  final date = (props.boolean('enableDate') ?? false) || !time;
+  if (!date) return upstream(context, node, props, buildChild);
+  final today = now();
+  String ymd(int year) =>
+      DateTime(year, today.month, today.day).toIso8601String().substring(0, 10);
+  return upstream(
+    context,
+    node,
+    ComponentProps({
+      ...props,
+      if (props.string('min') == null) 'min': ymd(today.year - dateRangeYears),
+      if (props.string('max') == null) 'max': ymd(today.year + dateRangeYears),
+    }),
+    buildChild,
+  );
+};
 
 /// `Button` as the basic catalog builds it, except that a failing check's message shows
 /// under the disabled button instead of in a tooltip.

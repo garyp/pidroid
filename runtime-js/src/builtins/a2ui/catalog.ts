@@ -12,7 +12,10 @@ export const PIDROID_NOTES =
   "\nImage, Video and AudioPlayer take an http(s) or data: URL or a PiDroid file path (/files/…, /inbox/…, " +
   "/resources/…, /shared/…, /workspace/…). PiDroid loads them only from origins and folders the user allowed; " +
   "otherwise a placeholder shows.\nopenUrl asks the user, showing the exact link, before it opens any link " +
-  "(https, mailto, tel, …) in another app.";
+  "(https, mailto, tel, …) in another app." +
+  "\nAn input (CheckBox, TextField, ChoicePicker, Slider, DateTimeInput) can be changed by the user only when its " +
+  "value is bound to a data path, such as {\"@path\": \"/done\"}; a literal value renders it read-only. Bind it " +
+  "and put the initial value in the data model.";
 
 /** Where the upstream examples start in the basic catalog's instructions; everything from there is cut. */
 const EXAMPLES = "\n## Examples";
