@@ -235,30 +235,29 @@ async fn proposal_card_shows_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let pkg = package_json("1.0.0", &[]);
     let base = "/workspace/ext-drafts/greeter";
-    // One write per turn: three parallel tool calls in one answer make Durable's session writer
-    // reach for `setImmediate`/`MessageChannel`, which the runtime lacks (reported in Task 8).
+    // The three files are written by parallel tool calls in one answer.
     let server = model(&[
-        Turn::Calls(vec![(
-            "write",
-            json!({"path": format!("{base}/package.json"), "content": pkg}),
-        )]),
-        Turn::Calls(vec![(
-            "write",
-            json!({"path": format!("{base}/index.ts"), "content": GREETER_TS}),
-        )]),
-        Turn::Calls(vec![(
-            "write",
-            json!({"path": format!("{base}/test.ts"), "content": GREETER_TEST}),
-        )]),
+        Turn::Calls(vec![
+            (
+                "write",
+                json!({"path": format!("{base}/package.json"), "content": pkg}),
+            ),
+            (
+                "write",
+                json!({"path": format!("{base}/index.ts"), "content": GREETER_TS}),
+            ),
+            (
+                "write",
+                json!({"path": format!("{base}/test.ts"), "content": GREETER_TEST}),
+            ),
+        ]),
         Turn::Propose,
     ])
     .await;
     let app = running(dir.path(), &server).await;
-    for _ in 0..3 {
-        within("submit", app.submit_text("write the draft", vec![]))
-            .await
-            .unwrap();
-    }
+    within("submit", app.submit_text("write the draft", vec![]))
+        .await
+        .unwrap();
     let card = propose(&app).await;
     assert_eq!(last_result(&app).await, PROPOSED);
     assert_eq!(card.name, "greeter");
@@ -739,4 +738,34 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Five parallel tool calls in one answer (the writer publishes the parts a macrotask apart,
+/// which needs `setImmediate`), then another turn.
+#[tokio::test]
+async fn five_parallel_tool_calls_complete_and_the_next_turn_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls: Vec<(&'static str, Value)> = (0..5)
+        .map(|i| {
+            (
+                "write",
+                json!({"path": format!("/workspace/p{i}.txt"), "content": format!("n{i}")}),
+            )
+        })
+        .collect();
+    let server = model(&[Turn::Calls(calls), Turn::Greet]).await;
+    let app = running(dir.path(), &server).await;
+    within("submit", app.submit_text("write five", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(tool_results(&app).await.len(), 5);
+    for i in 0..5 {
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(format!("vfs/workspace/p{i}.txt"))).unwrap(),
+            format!("n{i}")
+        );
+    }
+    within("submit", app.submit_text("again", vec![]))
+        .await
+        .unwrap();
 }

@@ -673,3 +673,55 @@ async fn host_table_lookup_ignores_object_prototype() {
         "{v}"
     );
 }
+
+// ---- setImmediate ----
+
+#[tokio::test]
+async fn set_immediate_is_a_macrotask_in_fifo_order() {
+    let v = run(r#"const log = [];
+                   setImmediate((a, b) => log.push("i1" + a + b), "x", "y");
+                   setImmediate(() => log.push("i2"));
+                   queueMicrotask(() => log.push("m"));
+                   Promise.resolve().then(() => log.push("p"));
+                   log.push("sync");
+                   await new Promise(r => setTimeout(r, 40));
+                   return log;"#)
+    .await;
+    assert_eq!(v, json!(["sync", "m", "p", "i1xy", "i2"]));
+}
+
+#[tokio::test]
+async fn set_immediate_queued_while_draining_runs_later_and_errors_are_reported() {
+    let v = run(r#"const log = [];
+                   setImmediate(() => { log.push("a"); setImmediate(() => log.push("c")); });
+                   setImmediate(() => { throw new Error("boom") });
+                   setImmediate(() => log.push("b"));
+                   await new Promise(r => setTimeout(r, 60));
+                   return log;"#)
+    .await;
+    assert_eq!(v, json!(["a", "b", "c"]));
+}
+
+#[tokio::test]
+async fn clear_immediate_cancels() {
+    let v = run(r#"const log = [];
+                   const a = setImmediate(() => log.push("a"));
+                   setImmediate(() => log.push("b"));
+                   clearImmediate(a);
+                   clearImmediate(a);
+                   clearImmediate(undefined);
+                   const only = setImmediate(() => log.push("never"));
+                   clearImmediate(only);
+                   const x = setImmediate(() => { clearImmediate(y); log.push("x") });
+                   const y = setImmediate(() => log.push("y-should-not-run"));
+                   await new Promise(r => setTimeout(r, 40));
+                   return log;"#)
+    .await;
+    assert_eq!(v, json!(["b", "x"]));
+}
+
+#[tokio::test]
+async fn set_immediate_rejects_a_non_function() {
+    let v = run(r#"try { setImmediate("x"); return "no" } catch (e) { return e.name }"#).await;
+    assert_eq!(v, "TypeError");
+}

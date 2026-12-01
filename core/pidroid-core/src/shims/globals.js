@@ -101,6 +101,48 @@
   define("clearTimeout", clear);
   define("clearInterval", clear);
 
+  // setImmediate: one FIFO queue drained by a single 0 ms timer, so immediates run in call order
+  // even where equal-delay timers might not, after the microtasks queued before them, and ride
+  // the timer path's CPU-trip and scheduling rules. An immediate queued by a running immediate
+  // waits for the next drain (as in Node). pi-durable's session writer needs it (its `hop()`).
+  let immediates = [];
+  let nextImmediate = 1;
+  const pending = new Map();
+  let drainTimer = 0;
+  const drain = () => {
+    drainTimer = 0;
+    const batch = immediates;
+    immediates = [];
+    for (const im of batch) {
+      if (pending.get(im.id) !== im) continue;
+      pending.delete(im.id);
+      try {
+        im.cb.apply(G, im.args);
+      } catch (e) {
+        report(e);
+      }
+    }
+  };
+  define("setImmediate", (cb, ...args) => {
+    if (typeof cb !== "function") throw new TypeError("setImmediate callback must be a function");
+    const im = { id: nextImmediate++, cb, args };
+    pending.set(im.id, im);
+    immediates.push(im);
+    if (drainTimer === 0) drainTimer = schedule(drain, 0, [], false);
+    return im.id;
+  });
+  define("clearImmediate", (id) => {
+    const im = pending.get(id);
+    if (im === undefined) return;
+    pending.delete(id);
+    const i = immediates.indexOf(im);
+    if (i >= 0) immediates.splice(i, 1);
+    if (immediates.length === 0 && drainTimer !== 0) {
+      clear(drainTimer);
+      drainTimer = 0;
+    }
+  });
+
   const enqueue =
     typeof G.queueMicrotask === "function"
       ? G.queueMicrotask
@@ -787,7 +829,6 @@
     tee() {
       const reader = this.getReader();
       const branches = [null, null];
-      const cancelled = [false, false];
       const reasons = [undefined, undefined];
       let reading = false;
       let cancelDone;
@@ -798,7 +839,6 @@
         try {
           const { done, value } = await reader.read();
           for (let i = 0; i < 2; i++) {
-            if (cancelled[i]) continue;
             if (done) branches[i].close();
             else branches[i].enqueue(value);
           }
@@ -816,9 +856,7 @@
           },
           pull,
           cancel(reason) {
-            cancelled[i] = true;
             reasons[i] = reason;
-            if (cancelled[0] && cancelled[1]) reader.cancel(reasons).then(cancelDone, cancelDone);
             return cancelPromise;
           },
         });
@@ -849,9 +887,7 @@
         async return(value) {
           if (!finished) {
             finished = true;
-            const cancelled = preventCancel ? undefined : reader.cancel(value);
             reader.releaseLock();
-            await cancelled;
           }
           return { value, done: true };
         },
