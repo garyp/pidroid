@@ -402,6 +402,25 @@ pub struct UiBudget {
     pub usage_json: String,
 }
 
+/// A model the picker lists (pi-ai's, capped and cleaned in Rust): the name is runtime-reported
+/// text, at most 128 characters on one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiModel {
+    pub id: String,
+    pub name: String,
+    /// Tokens.
+    pub context_window: i64,
+    /// The levels the model takes, in pi-ai's order (`off` … `max`).
+    pub thinking_levels: Vec<String>,
+}
+
+/// A model and thinking level: the default new conversations start from (Settings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAgentChoice {
+    pub model_id: String,
+    pub thinking_level: String,
+}
+
 /// A sealed secret's binding, for Settings → Secrets. Never its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSecret {

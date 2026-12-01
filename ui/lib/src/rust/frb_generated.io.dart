@@ -127,6 +127,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> dco_decode_list_ui_item(dynamic raw);
 
   @protected
+  List<UiModel> dco_decode_list_ui_model(dynamic raw);
+
+  @protected
   List<UiNotice> dco_decode_list_ui_notice(dynamic raw);
 
   @protected
@@ -158,6 +161,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_8(dynamic raw);
+
+  @protected
+  UiAgentChoice dco_decode_ui_agent_choice(dynamic raw);
 
   @protected
   UiApproval dco_decode_ui_approval(dynamic raw);
@@ -215,6 +221,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiMediaKind dco_decode_ui_media_kind(dynamic raw);
+
+  @protected
+  UiModel dco_decode_ui_model(dynamic raw);
 
   @protected
   UiNotice dco_decode_ui_notice(dynamic raw);
@@ -384,6 +393,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> sse_decode_list_ui_item(SseDeserializer deserializer);
 
   @protected
+  List<UiModel> sse_decode_list_ui_model(SseDeserializer deserializer);
+
+  @protected
   List<UiNotice> sse_decode_list_ui_notice(SseDeserializer deserializer);
 
   @protected
@@ -417,6 +429,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
+
+  @protected
+  UiAgentChoice sse_decode_ui_agent_choice(SseDeserializer deserializer);
 
   @protected
   UiApproval sse_decode_ui_approval(SseDeserializer deserializer);
@@ -482,6 +497,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiMediaKind sse_decode_ui_media_kind(SseDeserializer deserializer);
+
+  @protected
+  UiModel sse_decode_ui_model(SseDeserializer deserializer);
 
   @protected
   UiNotice sse_decode_ui_notice(SseDeserializer deserializer);
@@ -684,6 +702,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_item(List<UiItem> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_model(List<UiModel> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_ui_notice(List<UiNotice> self, SseSerializer serializer);
 
   @protected
@@ -727,6 +748,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_agent_choice(UiAgentChoice self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_approval(UiApproval self, SseSerializer serializer);
@@ -802,6 +826,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_media_kind(UiMediaKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_model(UiModel self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_notice(UiNotice self, SseSerializer serializer);

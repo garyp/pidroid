@@ -29,7 +29,8 @@ import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cur
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { clampThinkingLevel, createModels, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import { createSqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
@@ -89,7 +90,9 @@ import type { FeedEntry } from "./ui-feed.ts";
  */
 export type BootConfig = {
   dbName: string;
+  /** With `thinkingLevel`: the stored default (Rust `Agent::default_agent`), for a conversation `boot` creates. */
   modelId: string;
+  thinkingLevel?: string;
   provider: string;
   apiKeyEnv: string;
   placeholder: string;
@@ -112,13 +115,20 @@ export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 /** A renderer message that is no turn ([`submitUiMessage`]). */
 export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
+/** A model of the configured provider (pi-ai `Model`), with its levels (`getSupportedThinkingLevels`). */
+export type ModelInfo = { id: string; name: string; contextWindow: number; thinkingLevels: string[] };
+/** A conversation's model and thinking level (pi-durable `AgentState.model.modelId` and `thinkingLevel`). */
+export type AgentChoice = { modelId: string; thinkingLevel: string };
 
 let harness: Harness | undefined;
 /** The registry `boot` filled (read by `debugExtensions`). */
 let bootRegistry: Registry | undefined;
-/** What every ownerless conversation is created with: the configured model and working directory. */
+/**
+ * What every ownerless conversation is created with: the boot model and level (the stored default at boot) and the
+ * working directory. `createConversation` replaces the model and level with Rust's current default.
+ */
 let agentOptions: AgentChange | undefined;
-/** The Harness's models (the attachments' image limits come from the configured model). */
+/** The Harness's models (the model list, clamping, and the attachments' image limits from the boot model). */
 let bootModels: ReturnType<typeof createModels> | undefined;
 /** The UI feed's window (test-only bounds; Durable's default otherwise). */
 let feedWindow: ConversationWindow | undefined;
@@ -280,7 +290,11 @@ export async function boot(cfg: BootConfig): Promise<string> {
         "the agent's storage uses the root conversation (an older layout); there is no migration before release, so delete the data directory and start again",
       );
     }
-    agentOptions = { model: { provider: cfg.provider, modelId: cfg.modelId }, cwd: cfg.cwd ?? "/workspace" };
+    agentOptions = {
+      model: { provider: cfg.provider, modelId: cfg.modelId },
+      ...(typeof cfg.thinkingLevel === "string" ? { thinkingLevel: cfg.thinkingLevel as ModelThinkingLevel } : {}),
+      cwd: cfg.cwd ?? "/workspace",
+    };
     harness = h;
     bindHarness(h);
     feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
@@ -350,14 +364,72 @@ async function conversationFor(id?: string): Promise<Conversation> {
   return conversation;
 }
 
-/** A new ownerless conversation with the configured agent options, listed by `conversationCreated`; its id. */
-export async function createConversation(): Promise<string> {
+/**
+ * A new ownerless conversation, listed by `conversationCreated`; its id. Its agent is the boot options with the model
+ * and level of `agent` (Rust's stored default, passed on each call: owner answer A1), clamped as `checkAgent` does;
+ * without `agent`, the boot model and level.
+ */
+export async function createConversation(agent?: AgentChoice | null): Promise<string> {
   const { harness } = booted();
+  const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...agentChange(agent) };
   const c = await harness.createConversation(
-    { ownership: { kind: "ownerless" }, ...(agentOptions ? { agent: agentOptions } : {}) },
+    { ownership: { kind: "ownerless" }, ...(options ? { agent: options } : {}) },
     BACKGROUND_CONTEXT,
   );
   return String(c.id);
+}
+
+/** The configured provider (v1: Anthropic, OD-30). */
+function provider(): string {
+  const p = agentOptions?.model?.provider;
+  if (p === undefined || !bootModels) throw new Error("not booted");
+  return p;
+}
+
+/**
+ * pi-ai's chat models of the configured provider (`Models.getModels(provider)`, pi-ai 1.7.0 `dist/models.d.ts`), each
+ * with `getSupportedThinkingLevels`. Rust caps and cleans the list.
+ */
+export function models(): ModelInfo[] {
+  const p = provider();
+  return bootModels!.getModels(p).map(m => ({
+    id: m.id,
+    name: m.name,
+    contextWindow: m.contextWindow,
+    thinkingLevels: getSupportedThinkingLevels(m),
+  }));
+}
+
+/**
+ * The `pi.agent` change for `choice`: the provider's model `choice.modelId` and `clampThinkingLevel(model, level)`
+ * (pi-ai: the level itself when the model supports it, else the nearest supported one above, then below). Throws
+ * `UnknownModel: <id>` for a model pi-ai does not list.
+ */
+function agentChange(choice: AgentChoice): { model: { provider: string; modelId: string }; thinkingLevel: ModelThinkingLevel } {
+  if (typeof choice?.modelId !== "string" || typeof choice.thinkingLevel !== "string") throw new Error("invalid: bad agent choice");
+  const p = provider();
+  const model = bootModels!.getModel(p, choice.modelId);
+  if (!model) throw new Error(`UnknownModel: ${choice.modelId}`);
+  return { model: { provider: p, modelId: model.id }, thinkingLevel: clampThinkingLevel(model, choice.thinkingLevel as ModelThinkingLevel) };
+}
+
+/** `choice` as `configureConversation` would apply it (Rust stores the Settings default this way). */
+export function checkAgent(choice: AgentChoice): AgentChoice {
+  const c = agentChange(choice);
+  return { modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
+}
+
+/**
+ * Sets listed conversation `id`'s model and thinking level with pi-durable's `Conversation.configure` (README
+ * "Per-Conversation Agent": stored in `pi.agent` in one commit; "a change applies from the next request", so a run
+ * parked on an approval goes on and its next request uses it). Resolves the applied pair (`checkAgent`). Unknown model:
+ * `UnknownModel: <id>`; unknown conversation: `NotFound: …`.
+ */
+export async function configureConversation(id: string, change: AgentChoice): Promise<AgentChoice> {
+  const conversation = await conversationFor(id);
+  const c = agentChange(change);
+  await conversation.configure(c, BACKGROUND_CONTEXT);
+  return { modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
 }
 
 /** Makes the UI feed show listed conversation `id` (its pushes carry that id). Unknown id: `NotFound: …`. */
@@ -408,7 +480,11 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
   return undefined;
 }
 
-/** The configured model (v1 has one), for image limits. */
+/**
+ * The boot model (the stored default when the runtime booted), for image limits. A conversation configured to another
+ * model still gets these limits (preflight Q11): v1 has one provider, whose models in pi-ai 1.7.0 share the image resize
+ * limits (2000 px, 4.5 MiB) and differ only in images per request (100 or 600).
+ */
 function configuredModel() {
   const ref = agentOptions?.model;
   return ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;

@@ -61,6 +61,8 @@ use crate::ext::{
     TestError, TranspileCache, TranspileError,
 };
 use crate::gateway::ModelBudget;
+pub use crate::models::{ModelInfo, THINKING_LEVELS};
+use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
@@ -151,7 +153,8 @@ pub struct ProviderConfig {
     pub api: String,
     /// The provider's API origin.
     pub origin: String,
-    /// Model of every conversation.
+    /// The built-in default model: new conversations start from the stored default
+    /// ([`Agent::default_agent`]), this one until a default is stored.
     pub model_id: String,
     /// The environment name pi-ai reads the key from; JS answers it with the placeholder.
     pub api_key_env: String,
@@ -1359,14 +1362,76 @@ impl Agent {
         Ok(wake)
     }
 
-    /// A new ownerless conversation with the configured model and working directory,
-    /// listed at once (it is not selected); its id.
+    /// A new ownerless conversation with the default model and level ([`Agent::default_agent`],
+    /// read on each call) and the configured working directory, listed at once (it is not
+    /// selected); its id.
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
-        let v = self.call("createConversation", json!([])).await?;
+        let v = self
+            .call("createConversation", json!([self.default_choice()]))
+            .await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
             _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
         }
+    }
+
+    /// pi-ai's models of the configured provider with their thinking levels, capped and cleaned
+    /// ([`crate::models::parse_models`]).
+    pub async fn models(&self) -> Result<Vec<ModelInfo>, AgentError> {
+        let v = self.call("models", json!([])).await?;
+        parse_models(&v).ok_or_else(|| AgentError::BadResult(format!("models: {v}")))
+    }
+
+    /// Sets listed conversation `id`'s model and thinking level (Pi Durable's `configure`; it
+    /// applies from the conversation's next request, a run parked on an approval included).
+    /// Returns the applied pair: the level clamped to the model's (pi-ai `clampThinkingLevel`).
+    /// A model pi-ai does not list is a runtime `UnknownModel: …` error, an unlisted
+    /// conversation `NotFound: …`.
+    pub async fn configure_conversation(
+        &self,
+        id: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<(String, String), AgentError> {
+        check_conversation_id(Some(id))?;
+        let choice = checked(model_id, thinking_level)?;
+        let v = self
+            .call("configureConversation", json!([id, choice]))
+            .await?;
+        applied("configureConversation", v)
+    }
+
+    /// The model and level new conversations start from: the stored default, else the
+    /// provider's model with level `off`.
+    pub fn default_agent(&self) -> (String, String) {
+        let c = self.default_choice();
+        (c.model_id, c.thinking_level)
+    }
+
+    /// Stores the default new conversations start from, as [`Agent::configure_conversation`]
+    /// would apply it (the runtime's `checkAgent`: `UnknownModel: …` for a model pi-ai does
+    /// not list, the level clamped). Returns the stored pair. Conversations that exist keep
+    /// theirs.
+    pub async fn set_default_agent(
+        &self,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<(String, String), AgentError> {
+        let choice = checked(model_id, thinking_level)?;
+        let v = self.call("checkAgent", json!([choice])).await?;
+        let (model_id, thinking_level) = applied("checkAgent", v)?;
+        store_default(
+            &self.settings.policy,
+            &AgentChoice {
+                model_id: model_id.clone(),
+                thinking_level: thinking_level.clone(),
+            },
+        )?;
+        Ok((model_id, thinking_level))
+    }
+
+    fn default_choice(&self) -> AgentChoice {
+        read_default(&self.settings.policy, &self.settings.provider.model_id)
     }
 
     /// Makes the feed ([`Agent::ui_window`]) show listed conversation `id`; a restarted runtime
@@ -1925,6 +1990,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
+    // A conversation boot creates (none listed) starts from the stored default.
+    let default = read_default(&settings.policy, &provider.model_id);
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let debug_tools = settings.debug_tools;
@@ -1991,7 +2058,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         let placeholder = provider.binding()?.placeholder();
         let mut cfg = json!({
             "dbName": HARNESS_DB,
-            "modelId": provider.model_id,
+            "modelId": default.model_id,
+            "thinkingLevel": default.thinking_level,
             "provider": provider.provider,
             "apiKeyEnv": provider.api_key_env,
             "placeholder": placeholder,
@@ -2659,6 +2727,25 @@ pub const STILL_LOADING: &str = "An extension is still loading; try again shortl
 
 /// Refuses a conversation id that is not decimal (a Durable conversation id), before it reaches
 /// the runtime.
+/// `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`] passes.
+fn checked(model_id: &str, thinking_level: &str) -> Result<AgentChoice, AgentError> {
+    check_choice(model_id, thinking_level).map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
+    Ok(AgentChoice {
+        model_id: model_id.to_owned(),
+        thinking_level: thinking_level.to_owned(),
+    })
+}
+
+/// The runtime's applied `{modelId, thinkingLevel}`, checked as the UI's input is.
+fn applied(export: &str, v: Value) -> Result<(String, String), AgentError> {
+    match serde_json::from_value::<AgentChoice>(v.clone()) {
+        Ok(c) if check_choice(&c.model_id, &c.thinking_level).is_ok() => {
+            Ok((c.model_id, c.thinking_level))
+        }
+        _ => Err(AgentError::BadResult(format!("{export}: {v}"))),
+    }
+}
+
 fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     match id {
         Some(id) if !valid_conversation_id(id) => Err(AgentError::BadResult(format!(

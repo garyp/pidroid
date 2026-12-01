@@ -46,6 +46,38 @@ Stream<List<UiConversationMeta>> watchConversations() =>
 Future<String> newConversation() =>
     RustLib.instance.api.crateUiApiNewConversation();
 
+/// pi-ai's models of the configured provider, with their thinking levels. Needs the running
+/// agent.
+Future<List<UiModel>> models() => RustLib.instance.api.crateUiApiModels();
+
+/// Sets conversation `conversation_id`'s model and thinking level from its next request (the
+/// level clamped to the model's). `invalid`: a bad id, an unknown level, `unknown model <id>`,
+/// `no such conversation`.
+Future<void> configureConversation({
+  required String conversationId,
+  required String modelId,
+  required String thinkingLevel,
+}) => RustLib.instance.api.crateUiApiConfigureConversation(
+  conversationId: conversationId,
+  modelId: modelId,
+  thinkingLevel: thinkingLevel,
+);
+
+/// The model and level new conversations start from (Settings). Needs the running agent.
+Future<UiAgentChoice> defaultAgent() =>
+    RustLib.instance.api.crateUiApiDefaultAgent();
+
+/// Stores the default new conversations start from (the level clamped to the model's);
+/// existing conversations keep theirs. `invalid` as [`configure_conversation`]. Needs the
+/// running agent.
+Future<void> setDefaultAgent({
+  required String modelId,
+  required String thinkingLevel,
+}) => RustLib.instance.api.crateUiApiSetDefaultAgent(
+  modelId: modelId,
+  thinkingLevel: thinkingLevel,
+);
+
 /// Shows conversation `id` (the feed and the composer follow it). `invalid`: not listed.
 Future<void> openConversation({required String id}) =>
     RustLib.instance.api.crateUiApiOpenConversation(id: id);

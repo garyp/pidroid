@@ -25,9 +25,9 @@ use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::surfaces::SurfaceError;
 use types::{
-    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant, UiInbox, UiLive,
-    UiMedia, UiMediaKind, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSurface,
-    UiSurfaceInput, UiToolView,
+    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
+    UiInbox, UiLive, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope,
+    UiSecret, UiSurface, UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -365,6 +365,46 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
 /// Creates a conversation and opens it; returns its id.
 pub async fn new_conversation() -> Result<String, UiError> {
     run(|app| async move { app.new_conversation().await }).await
+}
+
+/// pi-ai's models of the configured provider, with their thinking levels. Needs the running
+/// agent.
+pub async fn models() -> Result<Vec<UiModel>, UiError> {
+    run(|app| async move { app.models().await }).await
+}
+
+/// Sets conversation `conversation_id`'s model and thinking level from its next request (the
+/// level clamped to the model's). `invalid`: a bad id, an unknown level, `unknown model <id>`,
+/// `no such conversation`.
+pub async fn configure_conversation(
+    conversation_id: String,
+    model_id: String,
+    thinking_level: String,
+) -> Result<(), UiError> {
+    run(move |app| async move {
+        app.configure_conversation(&conversation_id, &model_id, &thinking_level)
+            .await
+    })
+    .await
+}
+
+/// The model and level new conversations start from (Settings). Needs the running agent.
+pub async fn default_agent() -> Result<UiAgentChoice, UiError> {
+    run(|app| async move {
+        let (model_id, thinking_level) = app.default_agent().await?;
+        Ok(UiAgentChoice {
+            model_id,
+            thinking_level,
+        })
+    })
+    .await
+}
+
+/// Stores the default new conversations start from (the level clamped to the model's);
+/// existing conversations keep theirs. `invalid` as [`configure_conversation`]. Needs the
+/// running agent.
+pub async fn set_default_agent(model_id: String, thinking_level: String) -> Result<(), UiError> {
+    run(move |app| async move { app.set_default_agent(&model_id, &thinking_level).await }).await
 }
 
 /// Shows conversation `id` (the feed and the composer follow it). `invalid`: not listed.

@@ -15,6 +15,7 @@ use crate::app::UI_OPEN_PREFIX;
 use crate::broker::capability::{Capability, CapabilityRequest, DeviceOp, Mode, Params};
 use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeGrant};
 use crate::media::{MediaError, MediaKind};
+use crate::models::check_choice;
 use crate::policy::NoticeKind;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
@@ -23,7 +24,7 @@ use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
 use crate::ui::api::types::{
     UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
     UiMedia, UiOpenLink,
-    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiSecret,
+    UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
     UiRendererMessage, UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
@@ -359,6 +360,17 @@ fn not_found(e: AgentError) -> AppError {
     }
 }
 
+/// [`not_found`], and a runtime `UnknownModel: …` as `unknown model <model_id>` (the id Rust
+/// checked, not the runtime's text).
+fn unknown_model(e: AgentError, model_id: &str) -> AppError {
+    match e {
+        AgentError::Runtime(RuntimeError::Js(m)) if js_message(&m).starts_with("UnknownModel:") => {
+            AppError::Invalid(format!("unknown model {model_id}"))
+        }
+        e => not_found(e),
+    }
+}
+
 impl App {
     /// The conversation shown: the held entries assembled into items. Changes when a push,
     /// [`App::load_earlier`] or [`App::open_conversation`] changes them.
@@ -382,8 +394,9 @@ impl App {
         self.feed.lock().shown.clone()
     }
 
-    /// Creates a conversation (with the configured model and working directory) and
-    /// opens it ([`App::open_conversation`]); returns its id.
+    /// Creates a conversation (with the default model and level, [`App::default_agent`], and
+    /// the configured working directory) and opens it ([`App::open_conversation`]); returns
+    /// its id.
     pub async fn new_conversation(&self) -> Result<String, AppError> {
         let id = {
             let slot = self.agent.read().await;
@@ -391,6 +404,63 @@ impl App {
         };
         self.open_conversation(&id).await?;
         Ok(id)
+    }
+
+    /// pi-ai's models of the configured provider, for the model picker (capped and cleaned in
+    /// Rust: [`crate::models::parse_models`]). Needs the running agent.
+    pub async fn models(&self) -> Result<Vec<UiModel>, AppError> {
+        let slot = self.agent.read().await;
+        let models = self.running(&slot)?.models().await?;
+        Ok(models
+            .into_iter()
+            .map(|m| UiModel {
+                id: m.id,
+                name: m.name,
+                context_window: to_i64(m.context_window),
+                thinking_levels: m.thinking_levels,
+            })
+            .collect())
+    }
+
+    /// Sets conversation `id`'s model and thinking level from its next request (the level
+    /// clamped to the model's, pi-ai `clampThinkingLevel`; the feed's push shows what applies).
+    /// [`AppError::Invalid`]: a malformed conversation id, a model id or level Rust refuses
+    /// (before any runtime call), `unknown model <id>` for one pi-ai does not list, `no such
+    /// conversation` for an unlisted one.
+    pub async fn configure_conversation(
+        &self,
+        id: &str,
+        model_id: &str,
+        thinking_level: &str,
+    ) -> Result<(), AppError> {
+        check_conversation_id(id)?;
+        check_choice(model_id, thinking_level).map_err(AppError::Invalid)?;
+        let slot = self.agent.read().await;
+        self.running(&slot)?
+            .configure_conversation(id, model_id, thinking_level)
+            .await
+            .map_err(|e| unknown_model(e, model_id))?;
+        Ok(())
+    }
+
+    /// The model and level new conversations start from (Settings; owner answer A1). Needs the
+    /// running agent, as [`App::set_default_agent`] does.
+    pub async fn default_agent(&self) -> Result<(String, String), AppError> {
+        let slot = self.agent.read().await;
+        Ok(self.running(&slot)?.default_agent())
+    }
+
+    /// Stores the default new conversations start from, checked and clamped as
+    /// [`App::configure_conversation`] does (the same [`AppError::Invalid`] texts). Existing
+    /// conversations keep theirs.
+    pub async fn set_default_agent(&self, model_id: &str, thinking_level: &str) -> Result<(), AppError> {
+        check_choice(model_id, thinking_level).map_err(AppError::Invalid)?;
+        let slot = self.agent.read().await;
+        self.running(&slot)?
+            .set_default_agent(model_id, thinking_level)
+            .await
+            .map_err(|e| unknown_model(e, model_id))?;
+        Ok(())
     }
 
     /// Shows listed conversation `id`: clears the held feed at once, then shows `id`'s pushes
