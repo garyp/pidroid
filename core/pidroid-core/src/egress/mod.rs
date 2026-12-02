@@ -56,8 +56,12 @@
 //! - `manual` (the Fetch standard's): the first response is returned, and a 3xx's `Location`
 //!   is checked as a hop target and made absolute (`manual_location`): ASCII, the placeholder
 //!   rule, http(s). Nothing is resolved or pinned: a fetch of it is an ordinary new request,
-//!   authorized and SSRF-filtered as every request. Direct requests are never pinned, so a
-//!   request straight to a private address is blocked by the SSRF filter.
+//!   authorized and SSRF-filtered as every request. Direct requests are never pinned: a
+//!   hostname that resolves to a blocked address is refused at connect, and an IP-literal
+//!   origin in a blocked range is connected to once its own `net:` rule allows it (an
+//!   ordinary page card, with no local-network sentence). So an extension that follows a
+//!   `manual` redirect to a private literal itself gets that ordinary card, not the
+//!   local-network one a `follow` hop gets.
 //!
 //! Host functions (see [`Egress::host_fns`]):
 //!
@@ -794,8 +798,8 @@ impl Inner {
     /// [`Broker::ask`] for `req` of `who`, the wait ended by `cancelled` turning `true`
     /// (`fetch_abort`): the fetch fails `Aborted` and its card is cancelled, as an aborted VFS,
     /// device or surface host call's is, except while the runtime closes, when the card stays
-    /// pending for the call's rerun ([`Broker::ask_watching`]). A refusal for no live call says
-    /// how a request names its call.
+    /// pending for the call's rerun ([`Broker::ask_watching`]). A refusal of a fetch that names
+    /// no call at all says how a request names its call; one whose call has ended does not.
     async fn ask(
         &self,
         req: &CapabilityRequest,
@@ -808,9 +812,9 @@ impl Inner {
         match self.broker.ask_watching(req, who.ext, who.call, pin, watch).await {
             Ok(auth) => Ok(auth),
             Err(_) if aborted() => Err(EgressError::Aborted("fetch was aborted".into())),
-            Err(CapabilityError::Required(m))
-                if who.call.and_then(|c| self.broker.lease_task(c)).is_none() =>
-            {
+            // A request that names no call at all (an ended call's token names one that has
+            // finished: no hint).
+            Err(CapabilityError::Required(m)) if who.call.is_none() => {
                 Err(EgressError::CapabilityRequired(format!("{m}{NO_CALL_HINT}")))
             }
             Err(e) => Err(e.into()),

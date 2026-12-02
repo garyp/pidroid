@@ -383,7 +383,7 @@ A tool that waits for the outside world (a person, a slow job) returns a park in
 
 ### Calling Other Tools
 
-`api.executeTool(name, args, context)` runs another tool as a nested call: it is validated, passes the same gate (its capabilities are checked, but a nested call that needs the user fails with `CapabilityRequired` instead of parking), and returns its result to your tool instead of the transcript.
+`api.executeTool(name, args, context)` runs another tool as a nested call: it is validated, passes the same gate as any call (a nested call that needs the user asks on its own approval card and waits for the answer, as in step 7; your `await` waits with it), and returns its result to your tool instead of the transcript.
 
 ## Custom UI
 
@@ -400,7 +400,7 @@ Approval cards are drawn by the app from the core's data, with a frame no extens
 - A tool that throws, or returns `isError: true`, gives the model an error result; the run goes on.
 - A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call.
 - A throwing commit callback rolls that commit back.
-- Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (ask with `request_grant`, then retry; not for what the call declared, which already asked in the chat), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
+- Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (inside a tool, the request was made without the call's signal or `context`: pass `context.abortSignal` to `fetch` and `context` to `pidroid:*` calls, and the request asks on the call's card instead; a request without them gets no card, is refused, and leaves a notice in the Inbox; from a hook or a background task, which has no call, ask ahead with `request_grant`), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
 - An engine that runs out of memory or time is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
 
 ## Testing

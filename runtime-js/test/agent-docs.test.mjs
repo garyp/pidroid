@@ -23,6 +23,11 @@ test("extensions_doc_matches_the_loader", () => {
   assert.ok(doc.includes("fetch(url, { signal: context.abortSignal })"));
   assert.ok(doc.includes("A request without the signal is not part of any call and fails with CapabilityRequired."));
   assert.ok(!doc.includes("pidroidContext"));
+  // The Error Handling section gives the same remedy, and nested calls ask like any call (no "instead of parking").
+  const errors = section("Error Handling");
+  assert.ok(errors.includes("pass `context.abortSignal` to `fetch`"), "CapabilityRequired names the signal");
+  assert.ok(errors.includes("gets no card, is refused, and leaves a notice in the Inbox"));
+  assert.ok(!doc.includes("instead of parking"));
   assert.ok(!/provisional/i.test(doc));
 });
 

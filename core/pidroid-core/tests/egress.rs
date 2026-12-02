@@ -2043,6 +2043,70 @@ async fn hop_pin_storage_error_is_not_a_denial() {
     assert!(local.requests().is_empty(), "failed closed");
 }
 
+/// Review ⚠️ (Task 5): a local-network hop whose stored approval has no valid pinned address
+/// (missing, or not an IP) fails closed: a rerun of the call's identical hop is refused
+/// `CapabilityDenied` before anything is sent, and no fresh DNS answer or new card stands in.
+#[tokio::test]
+async fn local_hop_without_stored_pin_fails_closed() {
+    for broken in ["NULL", "'not-an-ip'"] {
+        let local = ScriptedServer::start(vec![ok_route("/x")]).await;
+        let target = format!("{}/x", local.origin());
+        let page = ScriptedServer::start(vec![(
+            "/a",
+            (0..2)
+                .map(|_| vec![Step::Redirect(302, target.clone())])
+                .collect(),
+        )])
+        .await;
+        let o = page.origin();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("policy.db");
+        let broker = Broker::new(
+            pidroid_core::policy::PolicyStore::open(&db).unwrap(),
+            pidroid_core::broker::capability::Defaults {
+                model_providers: vec!["anthropic".into()],
+                ..Default::default()
+            },
+            Arc::new(pidroid_core::broker::SystemClock),
+        );
+        grant(&broker, net(&o), Mode::Allow, GrantScope::Always);
+        let k = live_call(&broker, "t1");
+        let egress = egress_dns(broker.clone(), &[]);
+        let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+        // The first run asks the local-network card, which stores the pin.
+        let (v, cards) = tokio::join!(
+            run(egress.clone().host_fns(), &o, &src),
+            answer_cards(&broker, 1, ApprovalAnswer::Allow(GrantScope::Once), |c| {
+                assert!(c.local_network, "{c:?}");
+            }),
+        );
+        assert_eq!(v["text"], json!("ok"), "{v}");
+        assert_eq!(cards[0].request, hop_request(&target));
+        assert_eq!(local.requests().len(), 1);
+        // The stored pin is lost.
+        let changed = rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                &format!("UPDATE approvals SET pinned_ip = {broken} WHERE local_network = 1"),
+                [],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        // The call's rerun of the same hop is refused, with nothing sent and no new card.
+        let v = run(egress.host_fns(), &o, &src).await;
+        let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
+        assert!(
+            msg.starts_with(&format!(
+                "CapabilityDenied: net:{} GET {target}",
+                local.origin()
+            )) && msg.contains("no pinned address"),
+            "{broken}: {msg}"
+        );
+        assert_eq!(local.requests().len(), 1, "{broken}: failed closed");
+        assert!(broker.pending().unwrap().is_empty());
+    }
+}
+
 /// A followed hop whose host resolves to a public address is not pinned: it asks an ordinary
 /// page card, and the SSRF filter still checks the address it connects to, so a name that
 /// resolves to a private address by then is blocked.
@@ -2110,27 +2174,47 @@ async fn fetch_abort_cancels_card_unless_closing() {
             }
         });
         host.insert("card_filed".into(), filed);
+        // `wait_ended()` resolves once no host call waits on a card: the runtime stays up until
+        // Rust has seen the abort (dropping the runtime instead drops the wait, as a close does).
+        let b = broker.clone();
+        let ended: HostFn = pidroid_core::runtime::json_host_fn(move |_| {
+            let b = b.clone();
+            async move {
+                while !b.waiting_tasks().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok("null".to_string())
+            }
+        });
+        host.insert("wait_ended".into(), ended);
         let src = format!(
             r#"{FOLLOW}
                const c = new AbortController();
                const signal = AbortSignal.any([signalOf({k}), c.signal]);
                __host.card_filed("null").then(() => c.abort());
                try {{ await fetch("http://a.test/a", {{ signal }}); return "ok"; }}
-               catch (e) {{ return String(e.name); }}"#
+               catch (e) {{ await __host.wait_ended("null"); return String(e.name); }}"#
         );
         let v = run(host, "http://a.test", &src).await;
         assert_eq!(v, json!("AbortError"), "closing {closing}");
+        // The shim rejects at once; Rust ends the wait, then cancels the card (or keeps it).
         let card = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if broker.waiting_tasks().is_empty() {
-                    return broker.pending().unwrap();
+                    let pending = broker.pending().unwrap();
+                    if closing || pending.is_empty() {
+                        return pending;
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("closing {closing}: the card was not cancelled"));
         if closing {
+            // Nothing cancels it later either.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(broker.pending().unwrap(), card);
             assert_eq!(card.len(), 1, "kept for the rerun");
             assert_eq!(card[0].request, hop_request("http://b.test/b"));
         } else {

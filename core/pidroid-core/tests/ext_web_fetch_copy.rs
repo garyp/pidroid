@@ -198,6 +198,8 @@ impl Servers {
 #[derive(Debug, PartialEq)]
 struct Run {
     cards: Vec<CardShape>,
+    /// Each card's description (the tool's name in it the built-in's).
+    descriptions: Vec<String>,
     seen: Vec<Vec<Vec<String>>>,
     result: String,
     details: Value,
@@ -250,11 +252,11 @@ async fn run(
                 .await
                 .unwrap()
                 .unwrap();
-            cards.push(shape(&card));
+            cards.push((shape(&card), card.description.replace(COPY_TOOL, TOOL)));
         }
         (cards, seen)
     };
-    let ((), (cards, mut seen)) =
+    let ((), (shaped, mut seen)) =
         within("the turn", async { tokio::join!(driver, answerer) }).await;
     assert!(pending(app).await.is_empty(), "every card answered");
     seen.push(since(servers.paths()));
@@ -273,8 +275,10 @@ async fn run(
     if let Some(d) = details.as_object_mut() {
         d.remove("_pidroid");
     }
+    let (cards, descriptions) = shaped.into_iter().unzip();
     Run {
         cards,
+        descriptions,
         seen,
         result: results.last().unwrap().replace(COPY_TOOL, TOOL),
         details,
@@ -494,6 +498,12 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
     // 4. The private literal: a local-network card with no site option.
     let (r, _) = &runs[3];
     assert_eq!(r.cards, vec![card(&local_origin, &target, true)]);
+    assert!(
+        r.descriptions[0]
+            .starts_with("This redirect goes to a device on your local network (127.0.0.1). "),
+        "{}",
+        r.descriptions[0]
+    );
     assert_eq!(
         r.seen,
         vec![vec![p(&["/a"]), p(&[])], vec![p(&["/a"]), p(&["/x"])]]
