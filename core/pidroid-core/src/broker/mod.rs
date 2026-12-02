@@ -11,6 +11,7 @@ mod grants;
 pub mod wire;
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -100,6 +101,9 @@ pub struct Broker {
 struct LeaseTokens {
     by_token: HashMap<String, String>,
     by_task: HashMap<String, String>,
+    /// Task → redirect hop URL → the private address it was pinned to
+    /// ([`Broker::pin_local_hop`]), until [`Broker::cancel_task`].
+    local_hops: HashMap<String, HashMap<String, IpAddr>>,
 }
 
 impl Broker {
@@ -141,8 +145,10 @@ impl Broker {
     /// names none). `call` is the token [`Broker::gate`] returned with `Allow`, never a task
     /// id: an unknown or ended token names no call, so code that only knows a task id gets no
     /// lease. Consumes nothing: a lease of the call covers each of its matching host calls
-    /// while it is live (ruling O9). A refusal is audited and adds a `CapabilityRequired`
-    /// notice ([`Broker::refused`]: one per local day per capability, or per path for `fs`).
+    /// while it is live (ruling O9). A refusal is audited. Only a refusal for no live tool
+    /// call (`call` names no task) adds a `CapabilityRequired` notice ([`Broker::refused`]:
+    /// one per local day per capability, or per path for `fs`): a live call has its own card
+    /// to ask on, and gets the refusal back.
     pub fn authorize(
         &self,
         req: &CapabilityRequest,
@@ -163,14 +169,108 @@ impl Broker {
                 Mode::Deny
             }
         };
-        let denied = mode == Mode::Deny;
-        self.refused(req, denied, ext);
+        Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none()))
+    }
+
+    /// [`Broker::refused`], and the error for it.
+    fn refusal(
+        &self,
+        req: &CapabilityRequest,
+        denied: bool,
+        ext: Option<&str>,
+        notice: bool,
+    ) -> CapabilityError {
+        self.refused(req, denied, ext, notice);
         let what = describe(req);
-        Err(if denied {
+        if denied {
             CapabilityError::Denied(what)
         } else {
             CapabilityError::Required(what)
-        })
+        }
+    }
+
+    /// Pins redirect hop `url` (a `Location` egress returned to tool call `call`, in `manual`
+    /// mode) to `ip`, the private address egress resolved it to: from then on, in that call,
+    /// [`Broker::gate`] asks for `url` on a local-network card that no grant, site grant or
+    /// other lease covers, and egress connects to exactly `ip` once that card is allowed
+    /// ([`Broker::authorize_local_hop`]). A URL already pinned keeps its first address.
+    /// Returns `false` (nothing pinned) when `call` names no live task.
+    pub(crate) fn pin_local_hop(&self, call: &str, url: &str, ip: IpAddr) -> bool {
+        let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(task) = tokens.by_token.get(call).cloned() else {
+            return false;
+        };
+        tokens
+            .local_hops
+            .entry(task)
+            .or_default()
+            .entry(url.to_owned())
+            .or_insert(ip);
+        true
+    }
+
+    /// The address redirect hop `url` of the tool call lease token `call` names is pinned to.
+    pub(crate) fn local_hop(&self, call: &str, url: &str) -> Option<IpAddr> {
+        let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        let task = tokens.by_token.get(call)?;
+        tokens.local_hops.get(task)?.get(url).copied()
+    }
+
+    /// Whether `req` is a pinned redirect hop of task `task_id` ([`Broker::pin_local_hop`]).
+    fn is_local_hop(&self, task_id: &str, req: &CapabilityRequest) -> bool {
+        let Params::Net { url, .. } = req.params() else {
+            return false;
+        };
+        let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        tokens
+            .local_hops
+            .get(task_id)
+            .is_some_and(|hops| hops.contains_key(url))
+    }
+
+    /// [`Broker::authorize`] for a pinned redirect hop ([`Broker::pin_local_hop`]): allowed
+    /// only by the opened lease that an `Allow(Once)` answer to this call's local-network card
+    /// for exactly `req` minted. No other grant or lease counts; a deny still wins.
+    pub(crate) fn authorize_local_hop(
+        &self,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: &str,
+    ) -> Result<Authorized, CapabilityError> {
+        let task = self.lease_task(call);
+        let now = self.clock.now_ms() as i64;
+        let decided = self.policy.with_tx(|tx| {
+            if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
+                return Ok((Mode::Deny, None));
+            }
+            let Some(task) = task.as_deref() else {
+                return Ok((Mode::Ask, None));
+            };
+            let lease: Option<i64> = tx
+                .query_row(
+                    "SELECT g.id FROM grants g JOIN approvals a ON g.approval = a.id \
+                     WHERE a.task_id = ?1 AND a.request_json = ?2 AND a.local_network = 1 \
+                     AND a.answer = 'allow' AND g.scope = 'once' AND g.consumed = 0 \
+                     AND g.expires_ms IS NOT NULL AND g.expires_ms > ?3 \
+                     ORDER BY g.id DESC LIMIT 1",
+                    rusqlite::params![task, request_json(req), now],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match lease {
+                Some(id) => (Mode::Allow, Some(id)),
+                None => (Mode::Ask, None),
+            })
+        });
+        let mode = match decided {
+            Ok((Mode::Allow, grant_id)) => return Ok(Authorized { grant_id }),
+            Ok((mode, _)) => mode,
+            Err(e) => {
+                log::error!(target: "pidroid::broker", "authorize failed closed: {e}");
+                Mode::Deny
+            }
+        };
+        Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none()))
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
@@ -233,14 +333,16 @@ impl Broker {
         })
     }
 
-    /// Audits a refusal of `req` and, unless it was denied (a deny the user or the defaults
-    /// chose needs no prompt), adds its Inbox notice, at most [`MAX_CAPABILITY_NOTICES`] a day.
+    /// Audits a refusal of `req` and, with `notice` and unless it was denied (a deny the user or
+    /// the defaults chose needs no prompt), adds its Inbox notice, at most
+    /// [`MAX_CAPABILITY_NOTICES`] a day. `notice` is for a refusal that has no tool call to
+    /// ask on ([`Broker::authorize`] with no live call); the gate never notices.
     /// The notice stores the refused request, which [`Broker::grant_from_notice`] grants. Its
     /// once-per-local-day key is what that grant covers: `"<capability> <path>"` for `fs`
     /// (the grant covers that path), the capability alone otherwise (the grant covers every
     /// use; `net:<origin>` is already origin-wide), so `net` refusals add one notice per
     /// origin, not one per URL.
-    fn refused(&self, req: &CapabilityRequest, denied: bool, ext: Option<&str>) {
+    fn refused(&self, req: &CapabilityRequest, denied: bool, ext: Option<&str>, notice: bool) {
         let capability = req.capability().to_string();
         let kind = if denied {
             AuditKind::CapabilityDenied {
@@ -257,7 +359,7 @@ impl Broker {
         });
         // A capability approved only on its card gets no notice: nothing could grant it from
         // there, and the refused call already says `CapabilityRequired`.
-        if denied || card_only(&capability) {
+        if !notice || denied || card_only(&capability) {
             return;
         }
         let key = match req.params() {

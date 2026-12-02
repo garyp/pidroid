@@ -51,8 +51,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
     UiScope.always => 'until you revoke it',
   };
 
+  // A local-network hop (Rust's `localNetwork`) is allowed once or denied: Rust refuses any
+  // other answer.
   static UiScope _defaultScope(UiApproval a) =>
-      a.onceAllowed ? UiScope.once : UiScope.oneHour;
+      a.onceAllowed || a.localNetwork ? UiScope.once : UiScope.oneHour;
 
   @override
   void initState() {
@@ -166,30 +168,34 @@ class _ApprovalCardState extends State<ApprovalCard> {
             ),
           ),
           const SizedBox(height: 16),
-          SegmentedButton<UiScope>(
-            segments: [
-              if (a.onceAllowed)
-                const ButtonSegment(value: UiScope.once, label: Text('Once')),
-              const ButtonSegment(
-                value: UiScope.oneHour,
-                label: Text('1 hour'),
-              ),
-              const ButtonSegment(value: UiScope.always, label: Text('Always')),
-            ],
-            selected: {_scope},
-            showSelectedIcon: false,
-            onSelectionChanged: _busy
-                ? null
-                : (s) => setState(() {
-                    _scope = s.single;
-                    _scopePicked = true;
-                  }),
-          ),
+          if (!a.localNetwork)
+            SegmentedButton<UiScope>(
+              segments: [
+                if (a.onceAllowed)
+                  const ButtonSegment(value: UiScope.once, label: Text('Once')),
+                const ButtonSegment(
+                  value: UiScope.oneHour,
+                  label: Text('1 hour'),
+                ),
+                const ButtonSegment(
+                  value: UiScope.always,
+                  label: Text('Always'),
+                ),
+              ],
+              selected: {_scope},
+              showSelectedIcon: false,
+              onSelectionChanged: _busy
+                  ? null
+                  : (s) => setState(() {
+                      _scope = s.single;
+                      _scopePicked = true;
+                    }),
+            ),
           if (_error case final error?) ...[
             const SizedBox(height: 8),
             Text(error, style: body?.copyWith(color: scheme.error)),
           ],
-          if (a.siteAllowed) ...[
+          if (a.siteAllowed && !a.localNetwork) ...[
             const SizedBox(height: 12),
             // A site grant is `net:<origin>` for any target: every page and every method,
             // for the duration "Allow this site" answers.
@@ -210,7 +216,12 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 onPressed: _busy ? null : () => _answer(false),
                 child: const Text('Deny'),
               ),
-              if (a.siteAllowed) ...[
+              if (a.localNetwork)
+                FilledButton(
+                  onPressed: _busy ? null : () => _answer(true),
+                  child: const Text('Allow once'),
+                )
+              else if (a.siteAllowed) ...[
                 FilledButton(
                   onPressed: _busy ? null : () => _answer(true),
                   child: const Text('Allow this page'),

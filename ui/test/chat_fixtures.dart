@@ -104,6 +104,7 @@ UiApproval fsApproval({
   createdMs: 1764200000000,
   onceAllowed: onceAllowed,
   siteAllowed: false,
+  localNetwork: false,
 );
 
 /// A look-alike origin with a 2,000-character URL (Review Focus 2).
@@ -124,6 +125,27 @@ UiApproval netApproval() => UiApproval(
   createdMs: 1764200000000,
   onceAllowed: true,
   siteAllowed: true,
+  localNetwork: false,
+);
+
+/// A redirect hop to a device on the local network, as Rust builds its card.
+UiApproval localApproval() => const UiApproval(
+  id: 'apr_local',
+  taskId: 'task_local',
+  tool: 'web_fetch',
+  capability: 'net:http://192.168.1.10',
+  fields: [
+    UiField(name: 'origin', value: 'http://192.168.1.10'),
+    UiField(name: 'method', value: 'GET'),
+    UiField(name: 'url', value: 'http://192.168.1.10/admin'),
+  ],
+  description:
+      'This redirect goes to a device on your local network (192.168.1.10). '
+      'Fetch GET http://192.168.1.10/admin.',
+  createdMs: 1764200000000,
+  onceAllowed: true,
+  siteAllowed: false,
+  localNetwork: true,
 );
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.

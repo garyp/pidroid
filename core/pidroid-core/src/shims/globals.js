@@ -1161,8 +1161,11 @@
       if (init.headers !== undefined) this.#headers = new Headers(init.headers);
       if ("signal" in init) this[kSignal] = init.signal ?? null;
       if (init.redirect !== undefined) {
-        if (init.redirect !== "follow") throw new TypeError(`Request: redirect mode "${init.redirect}" is not supported`);
-        this.#redirect = "follow";
+        // "manual" as Node's fetch: the 3xx itself, with its (absolute) Location; Rust follows nothing.
+        if (init.redirect !== "follow" && init.redirect !== "manual") {
+          throw new TypeError(`Request: redirect mode "${init.redirect}" is not supported`);
+        }
+        this.#redirect = init.redirect;
       }
       if (init.body != null) {
         const { src: s, type } = extractBody(init.body);
@@ -1335,6 +1338,7 @@
         body: body === null ? null : { $buf: 0 },
         requestId,
         ...(call === undefined ? {} : { call }),
+        ...(req.redirect === "manual" ? { redirect: "manual" } : {}),
       }, body === null ? [] : [body]).then(
         ([r]) => {
           id = r.id;

@@ -28,13 +28,28 @@
 //! of the call. Plain `fetch()` names none; the shim's `fetch` looks up the token of the call
 //! whose `Context` is `init.pidroidContext` (the `web_fetch` built-in passes it).
 //!
-//! **Redirect hops.** The [`Authorized`] values of one `fetch_open` stay in that call, on the
-//! Rust side. A hop is first checked with [`Broker::covered_by`] against them, so a grant
-//! covers every hop of the fetch it authorized even if it expires meanwhile; any other hop (a
-//! new origin, or a use the grant does not cover) is authorized afresh. A grant whose target is
-//! `Exact(Params::Net)` covers only that one URL, so it never covers a redirect hop to another
-//! URL: such a hop is authorized afresh and, without another grant, refused (fail closed, by
-//! design).
+//! **Redirect hops** (`fetch_open`'s `redirect`):
+//! - `follow` (the default): Rust follows them. The [`Authorized`] values of one `fetch_open`
+//!   stay in that call, on the Rust side. A hop is first checked with [`Broker::covered_by`]
+//!   against them, so a grant covers every hop of the fetch it authorized even if it expires
+//!   meanwhile; any other hop (a new origin, or a use the grant does not cover) is authorized
+//!   afresh. A grant whose target is `Exact(Params::Net)` covers only that one URL, so it never
+//!   covers a redirect hop to another URL: such a hop is authorized afresh and, without another
+//!   grant, refused (fail closed, by design).
+//! - `manual` (the `web_fetch` built-in): the first response is returned, and a 3xx's
+//!   `Location` is checked as a hop target and made absolute (`manual_location`): ASCII, the
+//!   placeholder rule, http(s). JS then gates the hop (an approval card of its own) and opens
+//!   it with a new `fetch_open`, authorized and SSRF-filtered as every request.
+//!
+//! **Hops to the local network** (owner, 2026-12-02). In `manual` mode, for a fetch that names
+//! a live tool call, Rust resolves the `Location` host (an IP literal, or DNS) when it returns
+//! the 3xx. If every address is in a blocked range ([`is_blocked`]), it pins the first for that
+//! hop URL in that call ([`Broker::pin_local_hop`]). The gate then asks for the hop on a
+//! local-network card that no grant covers, and the hop's `fetch_open` is authorized only by
+//! that card's `Allow(Once)` ([`Broker::authorize_local_hop`]) and connects to exactly the
+//! pinned address, past the SSRF filter, never resolving the name again (no DNS rebinding).
+//! A hop whose name resolved to a public address is not pinned: the SSRF filter still blocks
+//! it at connect if it resolves to a private one then. Direct requests are not pinned.
 //!
 //! Host functions (see [`Egress::host_fns`]):
 //!
@@ -264,8 +279,9 @@ impl EgressSecrets {
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
 /// `send` is reached for authorized origins only. `.1`: a provider's origin, metered by the
-/// model budget.
-struct HopOrigin(String, bool);
+/// model budget. `.2`: the private address a local-network hop connects to (see the module
+/// docs).
+struct HopOrigin(String, bool, Option<IpAddr>);
 
 /// The checked, immutable policy plus the client and open bodies.
 struct Inner {
@@ -275,6 +291,9 @@ struct Inner {
     model_origin: Option<String>,
     rewrites: HashMap<String, Url>,
     client: reqwest::Client,
+    /// The client's TLS configuration and resolver, for a client of a pinned hop.
+    tls: rustls::ClientConfig,
+    resolver: ssrf::SsrfResolver,
     header_timeout: Duration,
     audit: Arc<dyn AuditSink>,
     budget: Option<Arc<ModelBudget>>,
@@ -429,15 +448,8 @@ impl Egress {
         .with_no_client_auth();
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
-        // `tls_backend_preconfigured` is what the deprecated `use_preconfigured_tls` calls.
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(30))
-            .dns_resolver(ssrf::SsrfResolver::new(cfg.dns_overrides))
-            .build()
-            .expect("egress HTTP client");
+        let resolver = ssrf::SsrfResolver::new(cfg.dns_overrides);
+        let client = client(&tls, &resolver, None).expect("egress HTTP client");
 
         let model_origin = cfg
             .model_origin
@@ -469,6 +481,8 @@ impl Egress {
                 model_origin,
                 rewrites,
                 client,
+                tls,
+                resolver,
                 header_timeout: cfg.header_timeout,
                 audit: cfg.audit,
                 budget: cfg.budget,
@@ -489,6 +503,12 @@ impl Egress {
         drop(stop);
         // A panicked I/O thread has exited too.
         let _ = thread.join();
+    }
+
+    /// Test-only: `host` now resolves to `ips` (a DNS answer that changed).
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_set_dns(&self, host: &str, ips: Vec<IpAddr>) {
+        self.inner.resolver.set_override(host, ips);
     }
 
     /// `fetch_open`, `fetch_read` and `fetch_abort`.
@@ -549,6 +569,27 @@ impl Egress {
     }
 }
 
+/// The HTTP client (ring + webpki roots, no proxy, no automatic redirects) over `resolver`.
+/// `pin`: `host` connects to that address only, never resolved (a local-network hop).
+fn client(
+    tls: &rustls::ClientConfig,
+    resolver: &ssrf::SsrfResolver,
+    pin: Option<(&str, IpAddr)>,
+) -> reqwest::Result<reqwest::Client> {
+    // `tls_backend_preconfigured` is what the deprecated `use_preconfigured_tls` calls.
+    let mut b = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls.clone())
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(30))
+        .dns_resolver(resolver.clone());
+    if let Some((host, ip)) = pin {
+        // The port comes from the URL.
+        b = b.resolve(host, std::net::SocketAddr::new(ip, 0));
+    }
+    b.build()
+}
+
 /// Normalises test-only origin rewrites; ignores them outside `test-hooks` builds.
 fn rewrites(list: Vec<(String, String)>) -> HashMap<String, Url> {
     if !cfg!(feature = "test-hooks") {
@@ -604,6 +645,9 @@ struct OpenArgs {
     request_id: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     call: Option<String>,
+    /// `"follow"` (default) or `"manual"`; anything else is `Network("bad redirect mode")`.
+    #[serde(default, deserialize_with = "lenient")]
+    redirect: Option<String>,
 }
 
 /// `{id}` of an open fetch body; a mismatch is `BadHandle`.
@@ -678,12 +722,14 @@ impl Inner {
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
     /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
-    /// tool call it names, whose leases count.
+    /// tool call it names, whose leases count. `pin`: the hop is a pinned local-network hop
+    /// (see the module docs).
     fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
+        pin: Option<IpAddr>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
             return Err(EgressError::OriginNotAllowed(format!(
@@ -712,7 +758,7 @@ impl Inner {
             .collect();
         check_and_substitute(req, &set.bindings)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        let hop = self.authorize_hop(req, origin, &set, auths, who)?;
+        let hop = self.authorize_hop(req, origin, &set, auths, who, pin)?;
         for name in used {
             let inject = CapabilityRequest::new(
                 Capability::Secret {
@@ -726,7 +772,8 @@ impl Inner {
         Ok(hop)
     }
 
-    /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`.
+    /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`. A
+    /// pinned local-network hop (`pin`) is authorized only by its own card's lease.
     fn authorize_hop(
         &self,
         req: &PreparedRequest,
@@ -734,6 +781,7 @@ impl Inner {
         set: &SecretSet,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
+        pin: Option<IpAddr>,
     ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
@@ -741,6 +789,20 @@ impl Inner {
         };
         // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
+        if let (Some(ip), Some(call)) = (pin, who.call) {
+            let net = CapabilityRequest::new(
+                Capability::Net {
+                    origin: origin.clone(),
+                },
+                Params::Net {
+                    method: req.method.clone(),
+                    url: req.url.to_string(),
+                },
+            )
+            .map_err(invalid)?;
+            auths.push(self.broker.authorize_local_hop(&net, who.ext, call)?);
+            return Ok(HopOrigin(origin, metered, Some(ip)));
+        }
         let provider = (self.model_origin.as_deref() == Some(origin.as_str()))
             .then(|| set.provider_of(&origin))
             .flatten();
@@ -753,7 +815,7 @@ impl Inner {
             )
             .map_err(invalid)?;
             self.broker.authorize(&model, who.ext, who.call)?;
-            return Ok(HopOrigin(origin, metered));
+            return Ok(HopOrigin(origin, metered, None));
         }
         let net = CapabilityRequest::new(
             Capability::Net {
@@ -768,7 +830,7 @@ impl Inner {
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
             auths.push(self.broker.authorize(&net, who.ext, who.call)?);
         }
-        Ok(HopOrigin(origin, metered))
+        Ok(HopOrigin(origin, metered, None))
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -831,8 +893,17 @@ impl Inner {
         mut bufs: Bufs,
         who: Who<'_>,
     ) -> Result<(Value, reqwest::Response, Option<Arc<ModelBudget>>), EgressError> {
+        let manual = match a.redirect.as_deref() {
+            None | Some("follow") => false,
+            Some("manual") => true,
+            Some(_) => return Err(EgressError::Network("bad redirect mode".into())),
+        };
         let url =
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
+        // A local-network hop this call was handed in `manual` mode (see the module docs).
+        let pin = who
+            .call
+            .and_then(|c| self.broker.local_hop(c, url.as_str()));
         let mut headers = Vec::new();
         for pair in &a.headers {
             match pair.as_array().map(Vec::as_slice) {
@@ -864,7 +935,7 @@ impl Inner {
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let mut origin = self.prepare_hop(&mut req, &mut auths, who)?;
+        let mut origin = self.prepare_hop(&mut req, &mut auths, who, pin)?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -872,6 +943,8 @@ impl Inner {
         });
 
         let mut redirects = 0;
+        // `manual`: the checked, absolute `Location` of the 3xx returned.
+        let mut hop = None;
         let resp = loop {
             self.admit(&req, &origin)?;
             let resp = self.send(&req, &origin, who.ext, cancelled.as_mut()).await?;
@@ -881,6 +954,10 @@ impl Inner {
                 break resp;
             };
             if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                break resp;
+            }
+            if manual {
+                hop = Some(self.manual_location(&req.url, &location, &origin, who).await?);
                 break resp;
             }
             drop(resp);
@@ -907,7 +984,10 @@ impl Inner {
         let headers: Vec<Value> = resp
             .headers()
             .iter()
-            .map(|(k, v)| json!([k.as_str(), latin1(v.as_bytes())]))
+            .map(|(k, v)| match &hop {
+                Some(hop) if k == LOCATION => json!([k.as_str(), hop.as_str()]),
+                _ => json!([k.as_str(), latin1(v.as_bytes())]),
+            })
             .collect();
         let head = json!({
             "status": status.as_u16(),
@@ -916,6 +996,60 @@ impl Inner {
             "headers": headers,
         });
         Ok((head, resp, self.budget.clone().filter(|_| origin.1)))
+    }
+
+    /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked
+    /// as a hop target and made absolute: the placeholder rule (audited), ASCII, and http(s)
+    /// (else `OriginNotAllowed`). For a fetch that names a live tool call, a target whose
+    /// host resolves only to blocked addresses is pinned to the first of them
+    /// ([`Broker::pin_local_hop`]; see the module docs). Nothing is connected to.
+    async fn manual_location(
+        &self,
+        base: &Url,
+        raw: &HeaderValue,
+        origin: &HopOrigin,
+        who: Who<'_>,
+    ) -> Result<Url, EgressError> {
+        secrets::check_location(raw.as_bytes())
+            .map_err(|e| self.audit_refusal(who.ext, &origin.0, e))?;
+        let location = raw
+            .to_str()
+            .map_err(|_| EgressError::Network("redirect location is not ASCII".into()))?;
+        let next = base
+            .join(location)
+            .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
+        let Some(next_origin) = origin_of(&next) else {
+            return Err(EgressError::OriginNotAllowed(format!(
+                "unsupported scheme {}",
+                next.scheme()
+            )));
+        };
+        // A test-only rewrite stands for a public origin: never resolved, never pinned.
+        if let (Some(call), false) = (who.call, self.rewrites.contains_key(&next_origin)) {
+            if let Some(ip) = self.local_address(&next).await {
+                self.broker.pin_local_hop(call, next.as_str(), ip);
+            }
+        }
+        Ok(next)
+    }
+
+    /// The address a hop to `url` would connect to when every address its host resolves to
+    /// is blocked (the first of them), else `None` (a public address, or a failed lookup,
+    /// which the SSRF filter handles at connect).
+    async fn local_address(&self, url: &Url) -> Option<IpAddr> {
+        let addrs = match url.host()? {
+            url::Host::Ipv4(a) => vec![a.into()],
+            url::Host::Ipv6(a) => vec![a.into()],
+            url::Host::Domain(d) => {
+                let lookup = self.resolver.lookup(d);
+                tokio::time::timeout(self.header_timeout, lookup)
+                    .await
+                    .ok()?
+                    .ok()?
+            }
+        };
+        let first = *addrs.first()?;
+        addrs.iter().all(|ip| is_blocked(*ip)).then_some(first)
     }
 
     /// Moves `req` to the redirect target `next`: rewrites the method and body as `fetch`
@@ -940,7 +1074,7 @@ impl Inner {
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
         req.url = next;
-        self.prepare_hop(req, auths, who)
+        self.prepare_hop(req, auths, who, None)
     }
 
     /// Admits the hop to a metered origin with the model budget, counting its body.
@@ -988,9 +1122,31 @@ impl Inner {
     ) -> Result<reqwest::Response, EgressError> {
         let method = Method::from_bytes(req.method.as_bytes())
             .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
-        let connect = self.connect_url(&req.url, origin);
-        self.check_literal(&connect, origin)?;
-        let mut rb = self.client.request(method, connect);
+        let mut rb = match origin.2 {
+            // A local-network hop the user allowed: exactly the pinned address, no rewrite.
+            Some(ip) => {
+                let pin = match req.url.host() {
+                    Some(url::Host::Domain(d)) => Some((d, ip)),
+                    Some(url::Host::Ipv4(a)) if IpAddr::from(a) == ip => None,
+                    Some(url::Host::Ipv6(a)) if IpAddr::from(a) == ip => None,
+                    _ => {
+                        return Err(EgressError::Network(
+                            "local hop does not match its pinned address".into(),
+                        ))
+                    }
+                };
+                let client = match pin {
+                    Some(pin) => client(&self.tls, &self.resolver, Some(pin)).map_err(network)?,
+                    None => self.client.clone(),
+                };
+                client.request(method, req.url.clone())
+            }
+            None => {
+                let connect = self.connect_url(&req.url, origin);
+                self.check_literal(&connect, origin)?;
+                self.client.request(method, connect)
+            }
+        };
         for h in &req.headers {
             let name = HeaderName::from_bytes(h.name.as_bytes())
                 .map_err(|_| EgressError::Network(format!("invalid header name {:?}", h.name)))?;
@@ -1090,6 +1246,7 @@ impl PrivateFetch {
             body: None,
             request_id: None,
             call: None,
+            redirect: None,
         };
         let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
         self.on_io(async move {
@@ -1227,7 +1384,7 @@ mod tests {
             "http://[::ffff:192.168.0.1]/",
         ] {
             let err = inner
-                .prepare_hop(&mut req(url), &mut auths, Who::default())
+                .prepare_hop(&mut req(url), &mut auths, Who::default(), None)
                 .err()
                 .unwrap();
             assert!(
@@ -1238,7 +1395,7 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default())
+            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default(), None)
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
             let err = inner.send(&req(url), &authorized, None, None).await.unwrap_err();
@@ -1250,7 +1407,7 @@ mod tests {
         // The authorized origin's own literal and its rewrite target pass the check (the
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
-            let origin = inner.prepare_hop(&mut req(url), &mut auths, Who::default()).unwrap();
+            let origin = inner.prepare_hop(&mut req(url), &mut auths, Who::default(), None).unwrap();
             let err = inner.send(&req(url), &origin, None, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }

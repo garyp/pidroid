@@ -64,6 +64,10 @@ class UiApproval {
   /// Whether the card offers "Allow this site" (a page request: `net` with a URL, `GET`).
   final bool siteAllowed;
 
+  /// A redirect hop to a device on the user's local network: the card offers only "Allow
+  /// once" and "Deny" (Rust refuses any other answer), and `description` says so.
+  final bool localNetwork;
+
   const UiApproval({
     required this.id,
     required this.taskId,
@@ -75,6 +79,7 @@ class UiApproval {
     required this.createdMs,
     required this.onceAllowed,
     required this.siteAllowed,
+    required this.localNetwork,
   });
 
   @override
@@ -88,7 +93,8 @@ class UiApproval {
       agentSays.hashCode ^
       createdMs.hashCode ^
       onceAllowed.hashCode ^
-      siteAllowed.hashCode;
+      siteAllowed.hashCode ^
+      localNetwork.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -104,7 +110,8 @@ class UiApproval {
           agentSays == other.agentSays &&
           createdMs == other.createdMs &&
           onceAllowed == other.onceAllowed &&
-          siteAllowed == other.siteAllowed;
+          siteAllowed == other.siteAllowed &&
+          localNetwork == other.localNetwork;
 }
 
 /// One audit row, for Settings → Activity.

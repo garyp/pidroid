@@ -91,6 +91,7 @@ void main() {
       createdMs: older.createdMs + 1000,
       onceAllowed: true,
       siteAllowed: false,
+      localNetwork: false,
     );
     await pumpInbox(
       tester,

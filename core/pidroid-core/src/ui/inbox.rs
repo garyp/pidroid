@@ -25,20 +25,20 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
             let body = match shown.and_then(|(_, covers)| covers) {
                 // Exactly what Always would grant (the grants screen's wording).
                 Some(covers) => format!(
-                    "Something PiDroid ran in the background needed \"{capability}\". Allow it \
-                     here for {covers}, or dismiss."
+                    "A request for \"{capability}\" was refused because it could not be asked \
+                     in a chat. Allow it here for {covers}, or dismiss."
                 ),
                 None => format!(
-                    "Something PiDroid ran in the background needed \"{capability}\". Allow it \
-                     here, or dismiss."
+                    "A request for \"{capability}\" was refused because it could not be asked \
+                     in a chat. Allow it here, or dismiss."
                 ),
             };
             ("Permission needed".into(), body)
         }
         NoticeKind::CapabilityOverflow => (
             "More permission requests were refused today".into(),
-            "PiDroid refused more background permission requests today than the Inbox lists. \
-             Each one is in Settings → Activity."
+            "PiDroid refused more permission requests today than the Inbox lists. Each one \
+             is in Settings → Activity."
                 .into(),
         ),
         NoticeKind::BudgetWarning => {
@@ -202,6 +202,7 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         created_ms: to_i64(p.created_ms),
         once_allowed: p.once_allowed,
         site_allowed: p.site_allowed,
+        local_network: p.local_network,
     }
 }
 
@@ -309,6 +310,7 @@ mod tests {
             created_ms: 7,
             once_allowed,
             site_allowed: false,
+            local_network: false,
         }
     }
 
@@ -439,8 +441,8 @@ mod tests {
         assert_eq!(v.title, "Permission needed");
         assert_eq!(
             v.body,
-            "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here \
-             for /files/a.md and below, or dismiss."
+            "A request for \"fs:/files:write\" was refused because it could not be asked in a \
+             chat. Allow it here for /files/a.md and below, or dismiss."
         );
         // The card names what Always would grant, in the grants screen's words.
         assert_eq!(

@@ -7,13 +7,18 @@ mod common;
 mod html_cases;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{net, test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
-use pidroid_core::broker::capability::{card_fields, Mode};
-use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::capability::{card_fields, Defaults, Mode};
+use pidroid_core::broker::{
+    ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
+    Target,
+};
 use pidroid_core::html_text::{CONVERT_TIMEOUT, TOO_COMPLEX};
+use pidroid_core::policy::{NoticeKind, PolicyStore};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -229,31 +234,6 @@ async fn once_lease_covers_web_fetch() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Review Focus 3: a granted page redirecting to another origin is refused there, before any
-/// byte goes to it, as an error result naming the capability; no second card appears.
-#[tokio::test]
-async fn redirect_to_other_origin_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let other = ScriptedServer::start(vec![("/x", vec![page("text/plain", b"no".to_vec())])]).await;
-    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
-    let pages = ScriptedServer::start(vec![(
-        "/a",
-        vec![vec![
-            Step::Redirect(302, format!("{}/x", other.origin())),
-            Step::End,
-        ]],
-    )])
-    .await;
-    let agent = start(config(dir.path(), &model, &pages)).await;
-    allow_always(&agent, PAGE);
-    let results = answered(&agent, 1, Duration::from_secs(30)).await;
-    let expected = format!("CapabilityRequired: net:{}", other.origin());
-    assert!(results[0].starts_with(&expected), "{}", results[0]);
-    assert!(other.requests().is_empty());
-    assert_eq!(pages.requests().len(), 1);
-    within("close", agent.close()).await.unwrap();
-}
-
 /// Review Focus 3: a granted hostname that resolves to a private address is blocked by the
 /// SSRF filter.
 #[tokio::test]
@@ -267,48 +247,6 @@ async fn private_address_blocked() {
     allow_always(&agent, "http://private.test");
     let results = answered(&agent, 1, Duration::from_secs(30)).await;
     assert!(results[0].starts_with("SsrfBlocked"), "{}", results[0]);
-    within("close", agent.close()).await.unwrap();
-}
-
-/// 1a Ruling B3: `Allow(Once)` covers the exact URL only, so even a same-origin redirect needs a
-/// new grant; it is refused without a card.
-#[tokio::test]
-async fn same_origin_redirect_after_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let model = ScriptedServer::start(vec![(
-        "/v1/messages",
-        vec![script(TOOL_WEB_FETCH), script(HELLO)],
-    )])
-    .await;
-    let pages = ScriptedServer::start(vec![
-        (
-            "/a",
-            vec![vec![Step::Redirect(302, "/b".into()), Step::End]],
-        ),
-        ("/b", vec![page("text/plain", b"b".to_vec())]),
-    ])
-    .await;
-    let agent = start(config(dir.path(), &model, &pages)).await;
-    let outcome = within("submit", agent.submit("fetch it", "r1", None))
-        .await
-        .unwrap();
-    assert_eq!(outcome, SubmitOutcome::Parked);
-    let pending = agent.approvals().pending().unwrap();
-    agent
-        .approvals()
-        .answer(&pending[0].id, ApprovalAnswer::Allow(GrantScope::Once))
-        .await
-        .unwrap();
-    within("resume", agent.resume()).await.unwrap();
-    let results = tool_results(&agent).await;
-    let last = results.last().unwrap();
-    assert!(
-        last.starts_with(&format!("CapabilityRequired: net:{PAGE}")),
-        "{last}"
-    );
-    assert!(agent.approvals().pending().unwrap().is_empty());
-    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
-    assert_eq!(paths, vec!["/a"]);
     within("close", agent.close()).await.unwrap();
 }
 
@@ -557,8 +495,8 @@ async fn request_grant_site_covers_other_pages() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// "Allow this site", once: a same-site redirect is followed (unlike a page answer,
-/// `same_origin_redirect_after_once`).
+/// "Allow this site", once: a same-site redirect is followed with no second card (unlike a
+/// page answer, `page_once_redirect_asks_for_hop`).
 #[tokio::test]
 async fn site_once_covers_same_origin_redirect() {
     let dir = tempfile::tempdir().unwrap();
@@ -587,27 +525,328 @@ async fn site_once_covers_same_origin_redirect() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// Review Focus 1: a site grant never covers a redirect to another origin: the hop is refused
-/// before any byte goes there, and no card appears.
+// ---- Single-path approvals: every redirect hop asks on the in-chat card ----
+
+/// Another origin, rewritten to its own server.
+const OTHER: &str = "http://other.test";
+
+/// The `CapabilityRequired` notices in the Inbox.
+fn capability_notices(agent: &Agent) -> usize {
+    agent
+        .notices()
+        .unwrap()
+        .iter()
+        .filter(|n| n.kind == NoticeKind::CapabilityRequired)
+        .count()
+}
+
+/// The one pending approval.
+fn the_card(agent: &Agent) -> PendingApproval {
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    pending.into_iter().next().unwrap()
+}
+
+/// The fields of the card for a GET of `url` on `origin`.
+fn page_fields(origin: &str, url: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("origin", origin.to_string()),
+        ("method", "GET".to_string()),
+        ("url", url.to_string()),
+    ]
+}
+
+/// Answers the one pending card `answer` and resumes.
+async fn answer_and_resume(agent: &Agent, answer: ApprovalAnswer) -> PendingApproval {
+    let card = the_card(agent);
+    agent.approvals().answer(&card.id, answer).await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    card
+}
+
+/// The pages server: `/a` redirects to `/b`, which is a text page `b`.
+async fn a_to_b() -> ScriptedServer {
+    ScriptedServer::start(vec![
+        (
+            "/a",
+            vec![vec![Step::Redirect(302, "/b".into()), Step::End]],
+        ),
+        ("/b", vec![page("text/plain", b"b".to_vec())]),
+    ])
+    .await
+}
+
+/// The owner's report: after "Allow this page" (once), a same-site redirect asks on a second
+/// card of the same call (1a Ruling B3: the lease covers the exact URL), and answering it
+/// fetches the hop. No Inbox notice.
 #[tokio::test]
-async fn site_grant_does_not_cover_other_origin_redirect() {
+async fn page_once_redirect_asks_for_hop() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = a_to_b().await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let first = answer_and_resume(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    let hop = the_card(&agent);
+    assert_eq!(hop.tool, "web_fetch");
+    assert_eq!(
+        hop.task_id, first.task_id,
+        "the hop's card is the same call's"
+    );
+    assert_eq!(
+        card_fields(&hop.request),
+        page_fields(PAGE, &format!("{PAGE}/b"))
+    );
+    assert!(hop.site_allowed && !hop.local_network);
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        vec!["/a"],
+        "nothing fetched for the hop before its answer"
+    );
+    answer_and_resume(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 http://page.test/b (text/plain)\nb"
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a", "/b"]);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Review Focus 1: a granted page (or site) redirecting to another origin parks on a card for
+/// `net:<other>`; the other origin gets nothing before the answer, and a deny is
+/// `CapabilityDenied` with nothing sent there.
+async fn other_origin_case(site: bool) {
     let dir = tempfile::tempdir().unwrap();
     let other = ScriptedServer::start(vec![("/x", vec![page("text/plain", b"no".to_vec())])]).await;
     let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
     let pages = ScriptedServer::start(vec![(
         "/a",
-        vec![vec![
-            Step::Redirect(302, format!("{}/x", other.origin())),
-            Step::End,
-        ]],
+        vec![vec![Step::Redirect(302, format!("{OTHER}/x")), Step::End]],
+    )])
+    .await;
+    let mut cfg = config(dir.path(), &model, &pages);
+    cfg.origin_rewrites.push((OTHER.into(), other.origin()));
+    let agent = start(cfg).await;
+    if !site {
+        allow_always(&agent, PAGE);
+    }
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    if site {
+        answer_and_resume(&agent, ApprovalAnswer::AllowSite(GrantScope::Always)).await;
+    }
+    let hop = the_card(&agent);
+    assert_eq!(
+        card_fields(&hop.request),
+        page_fields(OTHER, &format!("{OTHER}/x"))
+    );
+    assert!(other.requests().is_empty());
+    answer_and_resume(&agent, ApprovalAnswer::Deny(GrantScope::Once)).await;
+    let results = tool_results(&agent).await;
+    let last = results.last().unwrap();
+    assert!(
+        last.starts_with(&format!(
+            "CapabilityDenied: Denied by the user: net:{OTHER}"
+        )),
+        "{last}"
+    );
+    assert!(other.requests().is_empty());
+    assert_eq!(pages.requests().len(), 1);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn other_origin_redirect_asks_for_hop() {
+    other_origin_case(false).await;
+    other_origin_case(true).await;
+}
+
+/// Review Focus 2: with the site granted, `/a` and `/b` redirecting to each other stop after
+/// 10 redirects (11 requests), with no card.
+#[tokio::test]
+async fn redirect_loop_stops_at_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let to = |path: &str| vec![Step::Redirect(302, path.into()), Step::End];
+    let pages = ScriptedServer::start(vec![
+        ("/a", (0..6).map(|_| to("/b")).collect()),
+        ("/b", (0..6).map(|_| to("/a")).collect()),
+    ])
+    .await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    allow_always(&agent, PAGE);
+    let results = answered(&agent, 1, Duration::from_secs(30)).await;
+    assert!(
+        results[0].starts_with("more than 10 redirects"),
+        "{}",
+        results[0]
+    );
+    assert_eq!(pages.requests().len(), 11);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Owner answer 1: a hop to a private address (here the loopback literal of a local server)
+/// asks on a local-network card that offers no site and no duration; Rust refuses those
+/// answers. Deny is `CapabilityDenied` with no request made; Once fetches the pinned address.
+async fn local_case(allow: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let local =
+        ScriptedServer::start(vec![("/x", vec![page("text/plain", b"local".to_vec())])]).await;
+    let target = format!("{}/x", local.origin());
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone()), Step::End]],
     )])
     .await;
     let agent = start(config(dir.path(), &model, &pages)).await;
-    answer_the_card(&agent, ApprovalAnswer::AllowSite(GrantScope::Always)).await;
+    allow_always(&agent, PAGE);
+    // Neither a site grant for the local origin covers the hop.
+    allow_always(&agent, &local.origin());
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent);
+    assert!(
+        card.local_network && !card.site_allowed && card.once_allowed,
+        "{card:?}"
+    );
+    assert!(
+        card.description
+            .starts_with("This redirect goes to a device on your local network (127.0.0.1)."),
+        "{}",
+        card.description
+    );
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(&local.origin(), &target)
+    );
+    for answer in [
+        ApprovalAnswer::AllowSite(GrantScope::Once),
+        ApprovalAnswer::Allow(GrantScope::OneHour),
+    ] {
+        assert!(agent.approvals().answer(&card.id, answer).await.is_err());
+    }
+    assert!(local.requests().is_empty());
+    let answer = if allow {
+        ApprovalAnswer::Allow(GrantScope::Once)
+    } else {
+        ApprovalAnswer::Deny(GrantScope::Once)
+    };
+    answer_and_resume(&agent, answer).await;
     let results = tool_results(&agent).await;
-    let expected = format!("CapabilityRequired: net:{}", other.origin());
-    assert!(results[0].starts_with(&expected), "{}", results[0]);
-    assert!(other.requests().is_empty());
-    assert_eq!(pages.requests().len(), 1);
+    let last = results.last().unwrap();
+    if allow {
+        assert_eq!(last, &format!("HTTP 200 {target} (text/plain)\nlocal"));
+        assert_eq!(local.requests().len(), 1);
+    } else {
+        assert!(
+            last.starts_with(&format!(
+                "CapabilityDenied: Denied by the user: net:{}",
+                local.origin()
+            )),
+            "{last}"
+        );
+        assert!(local.requests().is_empty());
+    }
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn redirect_to_private_literal_asks_local_card() {
+    local_case(false).await;
+    local_case(true).await;
+}
+
+/// The broker of the stopped agent in `dir`, as the trusted channel opens it offline.
+fn offline_broker(dir: &Path) -> Arc<Broker> {
+    let store = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
+    let defaults = Defaults {
+        model_providers: vec!["anthropic".into()],
+        ..Defaults::default()
+    };
+    Broker::new(store, defaults, Arc::new(SystemClock))
+}
+
+/// Parks a page `Allow(Once)` call on its redirect hop's card.
+async fn parked_on_hop(agent: &Agent) {
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    answer_and_resume(agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    let hop = the_card(agent);
+    assert_eq!(
+        card_fields(&hop.request),
+        page_fields(PAGE, &format!("{PAGE}/b"))
+    );
+}
+
+/// Review Focus 5: stop while parked on a hop's card: the card leaves, nothing is delivered and
+/// no notice is left.
+#[tokio::test]
+async fn hop_park_cancelled_by_abort() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = a_to_b().await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    parked_on_hop(&agent).await;
+    agent.debug_call("agent", "debugAbort", "[]").await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a"]);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Review Focus 5: a hop's card answered while PiDroid is stopped is delivered at the next boot,
+/// and the call refetches the hop from its checkpoint.
+#[tokio::test]
+async fn hop_answer_while_stopped_delivered_on_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = a_to_b().await;
+    let cfg = || config(dir.path(), &model, &pages);
+    let agent = start(cfg()).await;
+    parked_on_hop(&agent).await;
+    within("close", agent.close()).await.unwrap();
+    {
+        let channel = ApprovalChannel::offline(offline_broker(dir.path()));
+        let pending = channel.pending().unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        channel
+            .answer(&pending[0].id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+    }
+    let agent = start(cfg()).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 http://page.test/b (text/plain)\nb"
+    );
+    let paths: Vec<String> = pages.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a", "/b"]);
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    assert_eq!(capability_notices(&agent), 0);
     within("close", agent.close()).await.unwrap();
 }

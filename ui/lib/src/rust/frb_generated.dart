@@ -1911,8 +1911,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -1924,6 +1924,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       createdMs: dco_decode_i_64(arr[7]),
       onceAllowed: dco_decode_bool(arr[8]),
       siteAllowed: dco_decode_bool(arr[9]),
+      localNetwork: dco_decode_bool(arr[10]),
     );
   }
 
@@ -2867,6 +2868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_createdMs = sse_decode_i_64(deserializer);
     var var_onceAllowed = sse_decode_bool(deserializer);
     var var_siteAllowed = sse_decode_bool(deserializer);
+    var var_localNetwork = sse_decode_bool(deserializer);
     return UiApproval(
       id: var_id,
       taskId: var_taskId,
@@ -2878,6 +2880,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       createdMs: var_createdMs,
       onceAllowed: var_onceAllowed,
       siteAllowed: var_siteAllowed,
+      localNetwork: var_localNetwork,
     );
   }
 
@@ -3912,6 +3915,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.createdMs, serializer);
     sse_encode_bool(self.onceAllowed, serializer);
     sse_encode_bool(self.siteAllowed, serializer);
+    sse_encode_bool(self.localNetwork, serializer);
   }
 
   @protected

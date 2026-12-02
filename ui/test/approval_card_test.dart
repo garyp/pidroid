@@ -158,6 +158,42 @@ void main() {
     expect(answered, UiScope.oneHour);
   });
 
+  testWidgets('local_network_once_or_deny', (tester) async {
+    final answers = <(bool, UiScope, bool)>[];
+    await pumpCard(
+      tester,
+      localApproval(),
+      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
+    );
+    expect(
+      inCard(
+        find.textContaining(
+          'This redirect goes to a device on your local network (192.168.1.10).',
+        ),
+      ),
+      findsOneWidget,
+    );
+    // No durations and no site: only "Allow once" and "Deny".
+    expect(find.byType(SegmentedButton<UiScope>), findsNothing);
+    expect(inCard(find.textContaining('Allow this site')), findsNothing);
+    expect(inCard(find.text('Allow this page')), findsNothing);
+    await tester.tap(find.text('Allow once'));
+    await tester.pumpAndSettle();
+    expect(answers, [(true, UiScope.once, false)]);
+  });
+
+  testWidgets('local_network_deny_is_once', (tester) async {
+    final answers = <(bool, UiScope, bool)>[];
+    await pumpCard(
+      tester,
+      localApproval(),
+      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
+    );
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.once, false)]);
+  });
+
   testWidgets('once_is_default_when_allowed', (tester) async {
     final answers = <(bool, UiScope)>[];
     await pumpCard(

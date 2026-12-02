@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, RwLock};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -95,10 +96,12 @@ pub struct SsrfBlockedError {
     pub ip: IpAddr,
 }
 
-/// Resolves hostnames and drops blocked addresses (loopback kept for `localhost`).
+/// Resolves hostnames and drops blocked addresses (loopback kept for `localhost`). Clones
+/// share their test-only overrides.
+#[derive(Clone)]
 pub(crate) struct SsrfResolver {
     /// Test-only: host (lower-case) -> addresses, used instead of a real lookup.
-    overrides: HashMap<String, Vec<IpAddr>>,
+    overrides: Arc<RwLock<HashMap<String, Vec<IpAddr>>>>,
 }
 
 impl SsrfResolver {
@@ -112,7 +115,36 @@ impl SsrfResolver {
         } else if !overrides.is_empty() {
             log::error!(target: "pidroid::egress", "dns overrides need the test-hooks feature; ignoring them");
         }
-        Self { overrides: map }
+        Self {
+            overrides: Arc::new(RwLock::new(map)),
+        }
+    }
+
+    /// Test-only: `host` now resolves to `ips` (a changed DNS answer).
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn set_override(&self, host: &str, ips: Vec<IpAddr>) {
+        self.overrides
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_ascii_lowercase(), ips);
+    }
+
+    /// Every address `host` resolves to, blocked or not.
+    pub(crate) async fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
+        let host = host.to_ascii_lowercase();
+        let fixed = self
+            .overrides
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&host)
+            .cloned();
+        Ok(match fixed {
+            Some(ips) => ips,
+            None => tokio::net::lookup_host((host.as_str(), 0))
+                .await?
+                .map(|sa| sa.ip())
+                .collect(),
+        })
     }
 }
 
@@ -134,15 +166,9 @@ fn filter(host: &str, addrs: Vec<IpAddr>) -> Result<Vec<IpAddr>, SsrfBlockedErro
 impl Resolve for SsrfResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_ascii_lowercase();
-        let fixed = self.overrides.get(&host).cloned();
+        let resolver = self.clone();
         Box::pin(async move {
-            let addrs = match fixed {
-                Some(ips) => ips,
-                None => tokio::net::lookup_host((host.as_str(), 0))
-                    .await?
-                    .map(|sa| sa.ip())
-                    .collect(),
-            };
+            let addrs = resolver.lookup(&host).await?;
             let ok = filter(&host, addrs)?;
             // Port 0 is replaced by the URL's port.
             let it: Addrs = Box::new(ok.into_iter().map(|ip| SocketAddr::new(ip, 0)));

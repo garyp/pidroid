@@ -268,6 +268,9 @@ pub struct UiApproval {
     pub once_allowed: bool,
     /// Whether the card offers "Allow this site" (a page request: `net` with a URL, `GET`).
     pub site_allowed: bool,
+    /// A redirect hop to a device on the user's local network: the card offers only "Allow
+    /// once" and "Deny" (Rust refuses any other answer), and `description` says so.
+    pub local_network: bool,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.

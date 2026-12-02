@@ -647,6 +647,31 @@ fn nested_never_parks() {
         );
     }
     assert!(b.pending().unwrap().is_empty());
+    // The refusal goes back to the call: no Inbox notice.
+    assert_eq!(capability_notices(&f.store), 0);
+}
+
+/// A host call refused for a live tool call (its lease token names a task) adds no notice:
+/// the call asks on its own card. With no call, it notices.
+#[test]
+fn authorize_refusal_in_call_adds_no_notice() {
+    let f = fixture();
+    let b = &f.broker;
+    let surface = CapabilityRequest::new(Capability::Surface, Params::None).unwrap();
+    let GateVerdict::Allow { lease } = b
+        .gate("t1", "update_surface_data", &[surface], None, false)
+        .unwrap()
+    else {
+        panic!("expected Allow");
+    };
+    let o = "https://a.example";
+    let req = net_url(o, "https://a.example/x");
+    assert!(matches!(
+        b.authorize(&req, None, Some(&lease)),
+        Err(CapabilityError::Required(_))
+    ));
+    assert_eq!(capability_notices(&f.store), 0);
+    assert!(b.authorize(&req, None, None).is_err());
     assert_eq!(capability_notices(&f.store), 1);
 }
 
@@ -699,7 +724,7 @@ fn pending_capped() {
         }
     );
     assert_eq!(b.pending().unwrap().len(), 100);
-    assert_eq!(capability_notices(&f.store), 1);
+    assert_eq!(capability_notices(&f.store), 0);
 }
 
 #[test]

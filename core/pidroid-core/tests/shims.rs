@@ -777,3 +777,15 @@ async fn for_await_break_cancels_the_source_unless_prevent_cancel() {
     .await;
     assert_eq!(v, 1);
 }
+
+/// `redirect: "manual"` is kept on a `Request` (and its copy); other modes but `follow` throw.
+#[tokio::test]
+async fn request_redirect_manual() {
+    let v = run(r#"const u = "https://example.com/a";
+                   const r = new Request(u, { redirect: "manual" });
+                   let error = null;
+                   try { new Request(u, { redirect: "error" }); } catch (e) { error = e.name; }
+                   return [r.redirect, new Request(r).redirect, new Request(u).redirect, error];"#)
+    .await;
+    assert_eq!(v, json!(["manual", "manual", "follow", "TypeError"]));
+}

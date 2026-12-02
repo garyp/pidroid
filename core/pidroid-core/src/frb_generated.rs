@@ -2191,6 +2191,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_onceAllowed = <bool>::sse_decode(deserializer);
         let mut var_siteAllowed = <bool>::sse_decode(deserializer);
+        let mut var_localNetwork = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
@@ -2202,6 +2203,7 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             created_ms: var_createdMs,
             once_allowed: var_onceAllowed,
             site_allowed: var_siteAllowed,
+            local_network: var_localNetwork,
         };
     }
 }
@@ -2901,6 +2903,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.created_ms.into_into_dart().into_dart(),
             self.once_allowed.into_into_dart().into_dart(),
             self.site_allowed.into_into_dart().into_dart(),
+            self.local_network.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4076,6 +4079,7 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <i64>::sse_encode(self.created_ms, serializer);
         <bool>::sse_encode(self.once_allowed, serializer);
         <bool>::sse_encode(self.site_allowed, serializer);
+        <bool>::sse_encode(self.local_network, serializer);
     }
 }
 

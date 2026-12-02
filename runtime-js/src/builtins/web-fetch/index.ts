@@ -1,5 +1,5 @@
 // The `web-fetch` built-in (plan 1d Task 8): `web_fetch` GETs one URL through the global `fetch`, which is Rust's
-// egress (grants, the SSRF filter, redirects followed in Rust and re-checked on every hop), and returns the response as
+// egress (grants, the SSRF filter, every redirect hop checked there), and returns the response as
 // text: `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text outside the runtime and
 // the core (host call `html_text`, core/pidroid-core/src/html_text.rs: html2text in a process Rust kills after a
 // deadline; Task 8b); `text/*`, JSON and XML go as-is; any other type is only counted.
@@ -16,12 +16,29 @@
 // page content is parsed in JS.
 //
 // The call names its tool call in `fetch` by its `Context` (`pidroidContext`, ruling O9): the shim looks up the call's
-// lease token, so an `Allow once` lease on this call covers the fetch. That lease is for the exact URL (1a Ruling B3): a redirect, even to another path on the same origin, is a new
-// URL that needs its own grant, and Rust refuses it `CapabilityRequired` (no silent follow, no second card).
+// lease token, so an `Allow once` lease on this call covers the fetch. That lease is for the exact URL (1a Ruling B3): a
+// redirect, even to another path on the same origin, is a new URL. So Rust follows no redirect here (`redirect:
+// "manual"`): it returns the 3xx with a checked, absolute `Location`, and each hop is gated like the first URL
+// (`gateCall`, the `beforeTool` gate's broker pass) and may park on its own card. The park is Durable's tool park
+// (pi-durable 1.7.0 README "Tools that park"; `ToolPark` in `dist/harness/types.d.ts`): `{ kind: "sleep", signals,
+// checkpoint }`, on the same `ApprovalSignal` the gate parks on, with the hop and the redirect count as the checkpoint.
+// Once woken, `execute()` runs again from the checkpoint and Rust decides again. A hop Rust pinned to a device on the
+// local network asks on a local-network card (core egress module docs). Rust still authorizes and SSRF-filters every
+// hop's `fetch_open`, whatever this loop gated.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { ApprovalSignal, bindCall, declareWebFetch, gateCall } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
+
+/** Most redirects one call follows, as Rust's egress (`MAX_REDIRECTS`). */
+export const MAX_REDIRECTS = 10;
+/** The statuses whose `Location` is a redirect hop (Rust's egress, `fetch`). */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** Where the hop loop is: the URL to fetch next, and how many redirects led there. */
+type Hop = { url: string; redirects: number };
 
 /** `maxBytes` when the call gives none, and the most it may ask for. */
 export const DEFAULT_BODY_BYTES = 1024 * 1024;
@@ -143,7 +160,7 @@ export function cutError(text: string): string {
   return text.length <= MAX_ERROR_CHARS ? text : `${text.slice(0, MAX_ERROR_CHARS)}…`;
 }
 
-/** An error result with `text` (cut), which the model can act on (`request_grant` after `CapabilityRequired`). */
+/** An error result with `text` (cut), which the model can act on (another URL, or an answer for the user). */
 function failed(text: string) {
   return { output: [{ type: "text" as const, text: cutError(text) }], isError: true };
 }
@@ -191,34 +208,53 @@ const parameters = obj({
   ),
 });
 
-const webFetch = defineTool({
+const webFetch = defineTool<typeof parameters, JsonValue, Hop>({
   name: "web_fetch",
   description:
     "Fetch a web page or other URL with HTTP GET and return its status line and body as text. " +
     "HTML is converted to plain text; text, JSON and XML are returned as-is; " +
     `other types are not shown. Output is truncated to ${MAX_OUTPUT_BYTES / 1024}KB. ` +
-    "Each URL needs the user's approval: they may allow that page or the whole site. A redirect within an allowed " +
-    "site is followed; a redirect to a page or site they have not allowed fails with CapabilityRequired: then " +
-    "fetch the new URL, or ask with request_grant.",
+    "Each page and each redirect it follows needs the user's approval, which is asked in the chat while the call " +
+    "waits; they may allow that page or the whole site. A page the user denies fails with CapabilityDenied.",
   parameters,
   replay: "safe",
   outputLimits: { maxBytes: MAX_OUTPUT_BYTES },
-  execute: async (args, _api, context: Context) => {
+  execute: async (args, api, context: Context) => {
     const url = URL.canParse(args.url) ? new URL(args.url) : undefined;
     if (url === undefined) return failed(`Invalid URL: ${args.url}`);
     if (url.protocol !== "https:" && url.protocol !== "http:") {
       return failed(`Only http and https URLs can be fetched: ${args.url}`);
     }
     const limit = bodyLimit(args.maxBytes);
+    // Durable's nested call ids are `<callId>/<key>`: a nested call never parks on a card (Rust says `required`).
+    const nested = api.callId.includes("/");
+    let hop: Hop = api.checkpoint ?? { url: url.href, redirects: 0 };
     let res: Response;
-    try {
-      // `pidroidContext`: the egress shim passes the call's lease token to Rust as `fetch_open`'s `call`, so this
-      // call's leases count.
-      const init = { method: "GET", signal: context.abortSignal, pidroidContext: context };
-      res = await fetch(url.href, init as RequestInit);
-    } catch (e) {
-      if (context.abortSignal?.aborted) throw e;
-      return failed(errorText(e));
+    for (;;) {
+      // Hop 0 of a fresh call was gated by `beforeTool` already: the same lease again, no new card.
+      const requests = declareWebFetch({ url: hop.url });
+      if (requests.length === 0) return failed(`Only http and https URLs can be fetched: ${hop.url}`);
+      const gate = await gateCall(String(api.taskId), "web_fetch", requests, undefined, nested);
+      if (gate.kind === "ask") {
+        return { kind: "sleep", signals: [ApprovalSignal.key(gate.approvalId)], checkpoint: hop };
+      }
+      if (gate.kind === "refused") return failed(gate.text);
+      bindCall(context, gate.lease);
+      try {
+        // `pidroidContext`: the egress shim passes the call's lease token to Rust as `fetch_open`'s `call`, so this
+        // call's leases count. `manual`: Rust returns a redirect instead of following it.
+        const init = { method: "GET", redirect: "manual", signal: context.abortSignal, pidroidContext: context };
+        res = await fetch(hop.url, init as RequestInit);
+      } catch (e) {
+        if (context.abortSignal?.aborted) throw e;
+        return failed(errorText(e));
+      }
+      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null;
+      if (location === null) break;
+      // Nothing stays open while the next hop is gated (or parked).
+      await res.body?.cancel().catch(() => {});
+      if (hop.redirects === MAX_REDIRECTS) return failed(`more than ${MAX_REDIRECTS} redirects`);
+      hop = { url: location, redirects: hop.redirects + 1 };
     }
     const header = res.headers.get("content-type");
     const mime = mimeType(header);

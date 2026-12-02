@@ -259,8 +259,8 @@ async fn notice_grant() {
     );
     assert_eq!(
         n.body,
-        "Something PiDroid ran in the background needed \"fs:/files:write\". Allow it here \
-         for /files/x and below, or dismiss."
+        "A request for \"fs:/files:write\" was refused because it could not be asked in a \
+         chat. Allow it here for /files/x and below, or dismiss."
     );
 
     let res = app.grant_from_notice(n.id, GrantScope::Once).await;

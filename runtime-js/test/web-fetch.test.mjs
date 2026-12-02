@@ -15,6 +15,7 @@ await build({
     contents: [
       'export * from "./src/builtins/web-fetch/index.ts";',
       'export { declarationOf } from "./src/approvals.ts";',
+      'export { RequestGrant } from "./src/builtins/request-grant/index.ts";',
     ].join("\n"),
     resolveDir: ".",
     sourcefile: "web-fetch-entry.ts",
@@ -99,4 +100,22 @@ test("tool_view", () => {
   assert.equal(tool.replay, "safe");
   assert.deepEqual(tool.outputLimits, { maxBytes: 64 * 1024 });
   assert.match(tool.description, /they may allow that page or the whole site/);
+});
+
+test("description_asks_in_chat", () => {
+  const { description } = m.WebFetch.tools[0];
+  assert.match(description, /each redirect it follows needs the user's approval/);
+  assert.match(description, /asked in the chat while the call waits/);
+  assert.doesNotMatch(description, /request_grant/);
+});
+
+test("max_redirects_matches_egress", () => {
+  // core/pidroid-core/src/egress/mod.rs `MAX_REDIRECTS`.
+  assert.equal(m.MAX_REDIRECTS, 10);
+});
+
+test("request_grant_description_ahead_only", () => {
+  const { description } = m.RequestGrant.tools[0];
+  assert.match(description, /ahead of time/);
+  assert.match(description, /do not call request_grant to retry/);
 });

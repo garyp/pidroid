@@ -8,6 +8,7 @@ import { defineSignal } from "@earendil-works/pi-durable";
 import { lit, obj, union } from "@earendil-works/pi-schema";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { CapabilityRequest } from "./generated/capabilities";
+import { hostCall } from "./host.ts";
 import { resolveToolPath } from "./tool-paths.ts";
 
 export type CapabilityRequestJson = CapabilityRequest;
@@ -123,6 +124,67 @@ export function callOf(context: Context): string | undefined {
 const setCallLookup = (globalThis as { __pidroidSetCallLookup?: (lookup: (context: object) => string | undefined) => void })
   .__pidroidSetCallLookup;
 if (typeof setCallLookup === "function") setCallLookup(context => callOf(context as Context));
+
+type DenyReason = "default" | "grant" | "answer";
+
+/** The block text after `CapabilityDenied: ` for each deny reason. */
+const DENY_TEXT: Record<DenyReason, string> = {
+  answer: "Denied by the user",
+  grant: "Blocked by a permission setting",
+  default: "Not allowed",
+};
+
+type Verdict =
+  | { verdict: "allow"; lease: string }
+  | { verdict: "deny"; capability: string; reason: DenyReason }
+  | { verdict: "ask"; approvalId: string }
+  | { verdict: "required"; capability: string }
+  | { verdict: "invalid"; detail: string };
+
+/** What the broker's gate decided for a tool call: run it under `lease`, ask (park on `approvalId`), or refuse it. */
+export type GateOutcome =
+  | { kind: "run"; lease: string }
+  | { kind: "ask"; approvalId: string }
+  | { kind: "refused"; text: string };
+
+/**
+ * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), shared by the `beforeTool`
+ * gate (builtins/approvals) and a tool that gates its own later steps (`web_fetch`'s redirect hops):
+ * - `allow` runs the call under the lease token Rust returned (the caller binds it with `bindCall`);
+ * - `ask` parks it on `ApprovalSignal` under the approval's id; every wake asks Rust again, so an answer never runs a
+ *   call by itself;
+ * - `deny` and `invalid` refuse it with `CapabilityDenied` (the `deny` text says what decided it: the user's answer, a
+ *   permission setting, or the default); `required` (a nested call, or the pending-approval cap) with
+ *   `CapabilityRequired`.
+ * Anything else (an unknown verdict or deny reason) refuses it: the gate fails closed.
+ */
+export async function gateCall(
+  taskId: string,
+  tool: string,
+  requests: CapabilityRequestJson[],
+  agentSays: string | undefined,
+  nested: boolean,
+): Promise<GateOutcome> {
+  const v = await hostCall<Verdict>("broker_check", { taskId, tool, requests, agentSays, nested });
+  const unknown: GateOutcome = { kind: "refused", text: "CapabilityDenied: unknown gate verdict" };
+  switch (v.verdict) {
+    case "allow":
+      return typeof v.lease === "string" ? { kind: "run", lease: v.lease } : unknown;
+    case "deny": {
+      const text = Object.hasOwn(DENY_TEXT, v.reason) ? DENY_TEXT[v.reason] : undefined;
+      if (text === undefined) return unknown;
+      return { kind: "refused", text: `CapabilityDenied: ${text}: ${v.capability}` };
+    }
+    case "invalid":
+      return { kind: "refused", text: `CapabilityDenied: ${v.detail}` };
+    case "required":
+      return { kind: "refused", text: `CapabilityRequired: ${v.capability}` };
+    case "ask":
+      return typeof v.approvalId === "string" ? { kind: "ask", approvalId: v.approvalId } : unknown;
+    default:
+      return unknown;
+  }
+}
 
 let harness: Harness | undefined;
 
