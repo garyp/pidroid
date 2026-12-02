@@ -25,6 +25,14 @@ and the UI code in `ui/lib/`.
     their bytes) and the attachment paths its text names.
   - `pidroid-fail-runs:<token>`: the first 4 requests (one run and Durable's 3 retries) get 500.
   - the plan 1c/1d markers `pidroid-tool-write`, `pidroid-render-ui`, `pidroid-grep`.
+
+  The test web server serves `/page/article.html` and redirects `/page/moved.html` there
+  (`302 Found`, `MockServer.REDIRECTS`). One debug hook drops a model: the test channel's
+  `debugCall configureModelUnchecked` sets a conversation's stored model to an id pi-ai does not
+  list, as a model pi-ai later dropped would be.
+- **Navigation.** The app bar's hamburger (tooltip `Open navigation menu`, with the approvals
+  badge) opens the drawer: Home, Inbox, Chat, Settings, **New conversation**, the search field
+  and the conversations. The tests go everywhere through it (`goTo`).
 - **Drives.** What only the device's own UI can do (the system photo and document pickers, the
   folder and save pickers, the notification shade, Home, Back, the keyboard, the restore screen)
   the test asks the run's driver for: it logs `DRIVE <n> <commands>`, and the script runs them
@@ -47,8 +55,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J1. First run: set the provider key
 
 - **Preconditions:** fresh install (debug build), no key.
-- **Steps:** open the app; Chat says what is missing; Settings → Provider key; paste the key;
-  Save; Settings → Diagnostics.
+- **Steps:** open the app; the drawer → Chat says what is missing; the drawer → Settings →
+  Provider key; paste the key; Save; Settings → Diagnostics.
 - **Expected:** Chat shows `PiDroid: missing_key`; after Save, `Key saved.`; Diagnostics shows
   `running` within 20 s.
 - **Crosses:** UI → frb → core (sealed secret store, Keystore-wrapped key file) → JS boot.
@@ -79,18 +87,23 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J4. Approval from a notification: Allow once, Deny, tap to the Inbox
 
 - **Preconditions:** key set; a turn parked on a write approval; the app goes to the background.
-- **Steps:** press Home; pull down the shade; **Allow once** (then a second write: **Deny**; then
-  a third: tap the notification itself); reopen the app.
+- **Steps:** press Home; pull down the shade; **Allow once** (then a second write: **Deny**;
+  then, with the page.test grants revoked in Settings → Permissions, a `web_fetch` of
+  `http://page.test/page/moved.html`: **Allow site once**; then a third write: tap the
+  notification itself); reopen the app.
 - **Expected:** the notification "PiDroid asks: write" appears only in the background; Allow once
   runs the write and the turn finishes while the app is in the background; Deny ends the call with
-  an error; tapping the notification opens the Inbox with the card, where Allow answers it.
+  an error; a web page request also offers **Allow site once** (owner answer A3), which lets the
+  fetch and its same-site redirect through; tapping the notification opens the Inbox (the app bar
+  reads `Inbox`, the drawer marks it) with the card, where Allow answers it.
 - **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
 
 ### J5. Approval from the Inbox
 
 - **Preconditions:** a pending approval.
-- **Steps:** the Inbox tab shows a badge with the count; open it; **Allow** the card.
+- **Steps:** the app bar's hamburger shows a badge with the count (the drawer's Inbox too); the
+  drawer → Inbox; **Allow** the card.
 - **Expected:** the badge shows `1`; the card in the Inbox; after Allow `Nothing needs you.` and
   the conversation continues.
 - **Crosses:** UI Inbox → frb `watch_inbox`/`answer_approval` → core broker → JS.
@@ -121,11 +134,24 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** a page on the test web server.
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/article.html`; the
-  card asks for `net:http://page.test`; **Allow**.
+  card asks for `net:http://page.test` and offers **Allow this page** and **Allow this site**;
+  **Allow this page**.
 - **Expected:** the answer carries the page as text (`HTTP 200 …`, the heading, the paragraph,
   the list) and none of its script or style text.
 - **Crosses:** JS (`web-fetch` built-in) → core egress (grant, SSRF filter, origin rewrite to the
   local server) → Android `ConvertService` (isolated process, html2text) → JS → mock model.
+
+### J8b. Allow a whole site; a same-site redirect
+
+- **Preconditions:** no site grant for `http://page.test` (J23's page grant covers only
+  `article.html`).
+- **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
+  to `/page/article.html`); the card shows `"Allow this site" covers any request to
+  http://page.test, not just this page.`; pick **1 hour**, then **Allow this site**.
+- **Expected:** the redirect is followed with no second card; the answer carries the article
+  (`heron`).
+- **Crosses:** UI (`ApprovalCard`, `answer_approval(…, site)`) → core broker (`AllowSite`: a
+  `net:<origin>` grant) → egress (redirect hops checked against the grants) → mock web server.
 
 ### J9. Attach photos (including HEIC) and a file in the composer
 
@@ -141,12 +167,15 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (`fitImage`) → core image prepare → Android `PlatformImages` (`MediaMetadataRetriever`) and
   `ConvertService` → mock model.
 
-### J10. `render_ui` surface: inline, action, pin to Home, action from Home
+### J10. `render_ui` surface: inline, action, pin to Home, action from Home, a checklist
 
 - **Steps:** a turn whose model calls `render_ui`; the surface draws inline; **Pin to Home**;
-  Home shows it; tap its button on Home.
+  Home shows it; tap its button on Home. (J10b) In a new conversation, a surface with a bound
+  `CheckBox("Milk", $/milk)`; tap `Milk`; send `hello`; then send a 200-line message and drag
+  the feed on it.
 - **Expected:** the surface inline and on Home; the action becomes a turn marked `Action`
-  (`Action: sign_in`) in its conversation.
+  (`Action: sign_in`) in its conversation. (J10b) The box checks, and stays checked after the
+  next answer; the long message has no scroll box of its own: the drag moves the feed.
 - **Crosses:** JS (`a2ui` built-in, `@a2ui/agent` compile) → core (surfaces store, size limits) →
   UI (`a2ui_flutter`, PiDroid catalog) → frb `submit_ui_message` → JS.
 
@@ -179,12 +208,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J14. Multiple conversations: new, switch, rename, pin, search, Back
 
-- **Steps:** Chat → back arrow to the list → **New conversation**; a turn; back to the list; long
-  press → **Rename**; long press → **Pin**; type in the search field; open a row; system Back;
-  open another row.
-- **Expected:** each conversation shows only its own entries; the renamed title in the list and
+- **Steps:** the drawer → **New conversation**; a turn; the drawer again; long press a row →
+  **Pin**; long press → **Rename**; open the row; system Back with the drawer open, then again;
+  type in the drawer's search field; open another row.
+- **Expected:** each conversation shows only its own entries; the renamed title in the drawer and
   the app bar; the pinned row first with its pin icon; the search filters the titles; system Back
-  returns from a conversation to the list, not out of the app.
+  closes an open drawer first, then goes from Chat to Home, never out of the app.
 - **Crosses:** UI → frb (`new_conversation`, `open_conversation`, `set_conversation_meta`,
   `watch_conversations`) → core → JS (`conversation-meta`, Durable conversations).
 - **Resolved (a test-binding artifact, not an app bug):** in `ui:conversations_manage`, after
@@ -254,6 +283,47 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** Android `UserStop` (exit reasons, `wasForceStopped`) → core init `paused` →
   `MainActivity.onResume` (`UserStop.clear`, `Native.appOpened`) → core resume → JS → mock.
 
+### J21. Drawer navigation
+
+- **Preconditions:** key set; several conversations (earlier journeys).
+- **Steps:** the hamburger → Home, Inbox, Settings, Chat in turn; the drawer again; open a
+  conversation's row.
+- **Expected:** the app bar reads the destination (on Chat, the conversation's title); the
+  drawer lists every conversation Rust lists; the row opens its conversation with its own
+  entries.
+- **Crosses:** UI (`ShellDrawer`, `NavigationDrawer`) → frb `watch_conversations`,
+  `open_conversation` → core → JS.
+
+### J22. Model picker, stats line and the default model
+
+- **Preconditions:** key set; the built-in default (`Claude Haiku 5.5`, thinking `off`).
+- **Steps:** in a new conversation, tap the stats line (or `Choose model` before it reports);
+  pick `Claude Sonnet 5.5`, then `high`; send probes for `claude-sonnet-5-5` and
+  `"effort":"high"`. Then a conversation whose model pi-ai no longer lists (debug hook): Send.
+  Then Settings → **Default model** → `Claude Sonnet 5.5`, `medium`; a new conversation.
+- **Expected:** the line reads `Claude Sonnet 5.5 · thinking high`; both probes are found in the
+  request; after the answer the line ends `/ 1M`. The unlisted model never falls back: Send opens
+  the required picker with Rust's reason (`This conversation's model claude-gone is no longer
+  available; choose another`); after a pick and **Continue** the message is sent. Settings showed
+  `Claude Haiku 5.5` (the chat pickers changed only their conversations); after the pick it
+  shows `Claude Sonnet 5.5` and `medium`, and the new conversation's request names
+  `claude-sonnet-5-5`.
+- **Crosses:** UI (`ChatStatsLine`, the model sheets, `withModelPick`, `DefaultAgentTiles`) → frb
+  (`models`, `configure_conversation`, `set_default_agent`, `watch_live`) → core (`policy.db`
+  settings row, `model_unavailable`) → JS (pi-ai models, Durable `Conversation.configure`) → mock
+  model.
+
+### J23. Permission request, then fetch
+
+- **Preconditions:** no grant for `http://page.test`.
+- **Steps:** a turn whose model calls `request_grant` for `net` on
+  `http://page.test/page/article.html` with a reason; the card's **Allow this page** (1 hour,
+  the default); then a `web_fetch` of that page.
+- **Expected:** `Tool result: Granted net:http://page.test. Retry the original call.`; the row
+  reads `Permission request`, not its raw JSON; the fetch answers (`heron`) with no card.
+- **Crosses:** JS (`request-grant` built-in) → core broker (page grant) → UI card → egress →
+  mock web server.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -268,13 +338,14 @@ pass.
 | J1 First run, key | fully: `ui:set_key_boots` | `ui:set_key_boots` (now also checks Chat's `missing_key` first) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
 | J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
-| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once and Deny, tap → Inbox) |
+| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, Deny and Allow site once, tap → Inbox); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
 | J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
-| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` |
+| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow this page) |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
-| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same |
+| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles` |
 | J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` |
 | J12 Share | partly: `all/device` `share_builds_chooser`, `background_posts_notification` (no turn, no card) | `ui:share_text` |
 | J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
@@ -285,6 +356,9 @@ pass.
 | J18 Export and restore | partly: `all/restore` `export_inspect_restore` (core and the restore screen with a debug passphrase; no Backup page or pickers) | `ui:export_restore` (and `all/restore`) |
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |
 | J20 User Stop | not (`--after-terminate` only records the exit reason) | `all/lifecycle` `user_stop_pauses` |
+| J21 Drawer navigation | not (new in the UX batch) | `ui:drawer_navigation`; Back with the drawer: `ui:conversations_manage` |
+| J22 Model picker, stats, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:model_unavailable_requires_pick`, `ui:settings_default_model` |
+| J23 Permission request, fetch | not (desktop `web_fetch.rs`) | `ui:request_grant_then_fetch` |
 
 ### Run notes
 

@@ -35,7 +35,7 @@ import org.json.JSONObject
  * [STALL_MS] after its first text delta, so the runtime can be poisoned mid-stream.
  *
  * Journey markers (the user journeys, `docs/testing/user-journeys.md`), read from the text of the
- * request's last message when it is a user message:
+ * request's last message (before any effort markers, [lastIndex]) when it is a user message:
  * - `pidroid-call:<tool> <json>` ([CALL_MARKER]): the model calls `<tool>` with the JSON object
  *   that ends the line. The request after it ran ends with that call's `tool_result`, and the
  *   model answers `Tool result: <its text>` (`Tool error: ...` for an error result), so a test
@@ -48,7 +48,7 @@ import org.json.JSONObject
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
  *   token are answered 500 (one run's first attempt and Durable's 3 retries), later ones normally.
  *
- * Paths under `/page/` serve the test web pages ([PAGES]); the debug core rewrites the origin
+ * Paths under `/page/` serve the test web pages ([PAGES]) and redirects ([REDIRECTS]); the debug core rewrites the origin
  * `http://page.test` to this server, so `web_fetch` reaches them through Rust's egress.
  */
 class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCloseable {
@@ -90,6 +90,9 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
 </body></html>
 """,
         )
+
+        /** Redirects under `/page/` (served as `302 Found` with that `Location`). */
+        val REDIRECTS = mapOf("moved.html" to "/page/article.html")
 
         private fun sseEvent(type: String, data: JSONObject) = "event: $type\ndata: $data\n\n"
 
@@ -154,10 +157,22 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             else -> ""
         }
 
-        /** The request's last message, when it is a user message. */
+        /**
+         * The index of [messages]' last message before any trailing `system` ones (pi-ai 1.7.0
+         * ends a request to a mid-conversation-effort model, Claude Sonnet 5.5 at a thinking
+         * level, with an effort marker `{"role":"system","content":[],"output_config":{...}}`:
+         * `insertThinkingLevelMessages` in `dist/api/anthropic-messages.js`), or -1.
+         */
+        private fun lastIndex(messages: JSONArray): Int {
+            var i = messages.length() - 1
+            while (i >= 0 && messages.optJSONObject(i)?.optString("role") == "system") i--
+            return i
+        }
+
+        /** The request's last message (before any effort markers), when it is a user message. */
         private fun lastUser(body: String): JSONObject? = try {
             val messages = JSONObject(body).optJSONArray("messages")
-            messages?.optJSONObject(messages.length() - 1)?.takeIf { it.optString("role") == "user" }
+            messages?.optJSONObject(lastIndex(messages))?.takeIf { it.optString("role") == "user" }
         } catch (e: JSONException) {
             null
         }
@@ -188,13 +203,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
 
         /** The content of the request's last message, as JSON text, when it is a user message. */
-        private fun lastUserContent(body: String): String? = try {
-            val messages = JSONObject(body).optJSONArray("messages")
-            val last = messages?.optJSONObject(messages.length() - 1)
-            if (last?.optString("role") == "user") last.opt("content")?.toString() else null
-        } catch (e: JSONException) {
-            null
-        }
+        private fun lastUserContent(body: String): String? = lastUser(body)?.opt("content")?.toString()
     }
 
     private val events: List<ByteArray> = events(sse)
@@ -335,10 +344,11 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             return toolCallSse("$CALL_ID${calls.incrementAndGet()}", m.groupValues[1], input)
         }
         Regex(Regex.escape(PROBE_MARKER) + "([^\\n]+)").find(text)?.let { m ->
-            // The system prompt and the earlier messages (Durable may send a changed section as a
-            // message); not the probe's own message, which holds the needle.
+            // The system prompt, the earlier messages (Durable may send a changed section as a
+            // message) and any effort marker after it; not the probe's own message, which holds
+            // the needle.
             val request = JSONObject(body)
-            request.optJSONArray("messages")?.let { it.remove(it.length() - 1) }
+            request.optJSONArray("messages")?.let { it.remove(lastIndex(it)) }
             return textSse(if (request.toString().contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
         }
         if (text.contains(ATTACH_ECHO_MARKER)) {
@@ -364,10 +374,13 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         return null
     }
 
-    /** A test web page ([PAGES]), or 404. */
+    /** A test web page ([PAGES]), a redirect ([REDIRECTS]), or 404. */
     private fun servePage(out: OutputStream, name: String) {
         val page = PAGES[name]
-        if (page == null) {
+        val target = REDIRECTS[name]
+        if (target != null) {
+            out.write("HTTP/1.1 302 Found\r\nLocation: $target\r\nContent-Length: 0\r\n\r\n".toByteArray())
+        } else if (page == null) {
             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
         } else {
             val bytes = page.toByteArray()

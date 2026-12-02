@@ -7,10 +7,12 @@ import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockServer
 import app.pidroid.debug.SelfTest
 import app.pidroid.restore.Restore
 import java.io.IOException
+import kotlin.concurrent.thread
 
 /** Debug-build hooks around the core's init. */
 object DebugHooks {
@@ -72,7 +74,9 @@ object DebugHooks {
      * `MainActivity`: the UI journeys' test channel `app.pidroid.debug/test` (debug build only).
      * `copyAsset {asset, path}` copies a debug asset (a test photo) to `path`, which must be in
      * the app's files or cache directory, for a journey to pick it in a system picker;
-     * `download {name, asset | text}` saves one in the shared Downloads (MediaStore).
+     * `download {name, asset | text}` saves one in the shared Downloads (MediaStore);
+     * `debugCall {op, args}` runs a core debug op ([DebugNative.debugCall], `args` its JSON) off
+     * the main thread and returns its JSON.
      */
     fun configureEngine(activity: Activity, messenger: BinaryMessenger) {
         val app = activity.applicationContext
@@ -114,6 +118,18 @@ object DebugHooks {
                         result.success(uri.toString())
                     } catch (e: Exception) {
                         result.error("failed", e.toString(), null)
+                    }
+                }
+                "debugCall" -> {
+                    val op = call.argument<String>("op")
+                    val args = call.argument<String>("args")
+                    if (op == null || args == null) {
+                        result.error("invalid", "debugCall needs an op and its JSON args", null)
+                    } else {
+                        thread(name = "debug-call") {
+                            val out = DebugNative.debugCall(op, args)
+                            activity.runOnUiThread { result.success(out) }
+                        }
                     }
                 }
                 else -> result.notImplemented()

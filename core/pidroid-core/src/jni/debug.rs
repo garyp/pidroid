@@ -256,6 +256,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
                 .map_err(|e| e.to_string())
         }
         "grantAlways" => grant_always(core()?, parse(op, args)?),
+        "configureModelUnchecked" => configure_model_unchecked(core()?, parse(op, args)?),
         "awakePause" => {
             let core = core()?;
             core.rt.block_on(core.app.debug_awake_pause());
@@ -558,6 +559,28 @@ fn grant_always(core: &Core, a: GrantArgs) -> Result<Value, String> {
         .block_on(core.app.grant(spec))
         .map_err(|e| e.to_string())?;
     Ok(json!({ "id": id }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelArgs {
+    conversation_id: String,
+    model_id: String,
+}
+
+/// `configureModelUnchecked {conversationId, modelId}`: sets the conversation's stored model to
+/// `modelId` unchecked (the runtime's `debugConfigureModel`), as a model pi-ai later dropped
+/// would be (the UI journey `model_unavailable_requires_pick`). Returns `{}`.
+fn configure_model_unchecked(core: &Core, a: ModelArgs) -> Result<Value, String> {
+    let args = json!([a.conversation_id, a.model_id]).to_string();
+    core.rt
+        .block_on(
+            core.app
+                .with_agent(async |agent| agent.debug_call("agent", "debugConfigureModel", &args).await),
+        )
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(json!({}))
 }
 
 /// The running agent's pending approvals, oldest first: `{"approvals":[{"id","taskId","tool"}]}`.

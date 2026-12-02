@@ -33,6 +33,8 @@ import 'package:integration_test/common.dart' show Failure;
 import 'package:integration_test/integration_test.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
+import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/host.dart';
@@ -48,7 +50,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 25;
+const _expected = 32;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -174,6 +176,86 @@ Future<int> callTool(
   return before;
 }
 
+/// Waits for the newest answer to hold [text] (after [before] answers), failing if an
+/// approval card shows meanwhile.
+Future<void> answerWithoutCard(
+  WidgetTester tester,
+  int before,
+  String text,
+) async {
+  var asked = false;
+  await waitUntil(
+    tester,
+    () {
+      if (find.byType(ApprovalCard).evaluate().isNotEmpty) asked = true;
+      return asked ||
+          (_answers().length > before && _answers().last.contains(text));
+    },
+    'an answer holding "$text"',
+    timeout: const Duration(seconds: 30),
+  );
+  if (asked) throw StateError('an approval card showed before "$text"');
+}
+
+/// The conversation `surface_checkbox_toggles` made (`drawer_navigation` opens it again).
+String? _checkboxConversation;
+
+/// [finder] inside the open bottom sheet (the model picker).
+Finder inSheet(Finder finder) =>
+    find.descendant(of: find.byType(BottomSheet), matching: finder);
+
+/// Taps the chat's stats line (or its `Choose model` chip, before the agent is reported):
+/// the model picker opens.
+Future<void> openModelPicker(WidgetTester tester) async {
+  await waitFor(tester, find.byType(ChatStatsLine));
+  final chip = find.widgetWithText(ActionChip, 'Choose model');
+  await tap(
+    tester,
+    chip.evaluate().isNotEmpty
+        ? chip
+        : find.descendant(
+            of: find.byType(ChatStatsLine),
+            matching: find.byType(InkWell),
+          ),
+  );
+  await waitFor(tester, inSheet(find.text('Model')));
+}
+
+/// In the open model sheet: picks [model], then [level], each once the sheet takes picks
+/// (a pick being applied disables them).
+Future<void> pickModel(WidgetTester tester, String model, String level) async {
+  final tile = inSheet(find.text(model));
+  await waitFor(tester, inSheet(find.byType(RadioListTile<String>)));
+  await scrollTo(tester, tile, find.byType(BottomSheet));
+  await tap(tester, tile);
+  final chip = inSheet(find.widgetWithText(ChoiceChip, level));
+  bool enabled() =>
+      chip.evaluate().isNotEmpty &&
+      tester.widget<ChoiceChip>(chip.first).onSelected != null;
+  await waitUntil(tester, enabled, 'the $level chip enabled');
+  await tap(tester, chip);
+  await waitUntil(
+    tester,
+    () => enabled() && tester.widget<ChoiceChip>(chip.first).selected,
+    'the $level chip picked',
+  );
+}
+
+/// Closes the open (dismissible) sheet with a tap on its barrier.
+Future<void> closeSheet(WidgetTester tester) async {
+  await tester.tapAt(
+    Offset(
+      tester.view.physicalSize.width / tester.view.devicePixelRatio / 2,
+      40,
+    ),
+  );
+  await waitUntil(
+    tester,
+    () => find.byType(BottomSheet).evaluate().isEmpty,
+    'the sheet closed',
+  );
+}
+
 /// The pending approval card that shows [text], once it shows.
 Future<Finder> cardWith(WidgetTester tester, String text) async {
   final card = find.ancestor(
@@ -184,8 +266,9 @@ Future<Finder> cardWith(WidgetTester tester, String text) async {
   return card.first;
 }
 
-/// Taps [label] (`Allow`, `Deny`) on [card], after choosing [scope] (`Once`, `1 hour`,
-/// `Always`) when given.
+/// Taps [label] (`Allow`, `Allow this page`, `Allow this site`, `Deny`) on [card], after
+/// choosing [scope] (`Once`, `1 hour`, `Always`) when given. The Allow buttons are
+/// [FilledButton]s (`FilledButton.tonal` too), Deny an [OutlinedButton].
 Future<void> answerCard(
   WidgetTester tester,
   Finder card,
@@ -200,21 +283,61 @@ Future<void> answerCard(
     find.descendant(
       of: card,
       matching: find.widgetWithText(
-        label == 'Allow' ? FilledButton : OutlinedButton,
+        label.startsWith('Allow') ? FilledButton : OutlinedButton,
         label,
       ),
     ),
   );
 }
 
-/// From Chat (open conversation or list): a new conversation, shown.
+/// [finder] inside the open drawer.
+Finder inDrawer(Finder finder) =>
+    find.descendant(of: find.byType(ShellDrawer), matching: finder);
+
+/// Opens the shell's drawer (the app bar's hamburger) and lets it settle.
+Future<void> openDrawer(WidgetTester tester) async {
+  await tap(tester, find.byTooltip('Open navigation menu'));
+  await waitFor(
+    tester,
+    find.byType(ShellDrawer),
+    timeout: const Duration(seconds: 5),
+  );
+  await tester.pump(const Duration(milliseconds: 400)); // the slide-in
+}
+
+/// Waits until the drawer has closed (it builds nothing then).
+Future<void> drawerClosed(WidgetTester tester) => waitUntil(
+  tester,
+  () => find.byType(ShellDrawer).evaluate().isEmpty,
+  'the drawer closed',
+);
+
+/// Opens the drawer (tooltip `Open navigation menu`) and taps [destination] (`Home`, `Inbox`,
+/// `Chat`, `Settings`) in it.
+Future<void> goTo(WidgetTester tester, String destination) async {
+  await openDrawer(tester);
+  await tap(tester, inDrawer(find.text(destination)));
+  await drawerClosed(tester);
+}
+
+/// The app bar's title shows [title].
+Finder appBarTitle(String title) =>
+    find.descendant(of: find.byType(AppBar), matching: anyText(title));
+
+/// The approvals badge on the app bar's hamburger, showing [count].
+Finder drawerBadge(String count) => find.descendant(
+  of: find.ancestor(
+    of: find.byType(DrawerButton),
+    matching: find.byType(Badge),
+  ),
+  matching: find.text(count),
+);
+
+/// A new conversation from the drawer's `New conversation`, shown.
 Future<void> openNewConversation(WidgetTester tester) async {
-  await tap(tester, find.text('Chat'));
-  final back = find.byType(BackButton);
-  await waitFor(tester, back, timeout: const Duration(seconds: 5));
-  await tap(tester, back);
+  await openDrawer(tester);
   final before = _conv?.conversationId;
-  await tap(tester, find.text('New conversation'));
+  await tap(tester, inDrawer(find.text('New conversation')));
   await waitUntil(
     tester,
     () =>
@@ -223,6 +346,7 @@ Future<void> openNewConversation(WidgetTester tester) async {
         _conv!.items.isEmpty,
     'the new conversation shown',
   );
+  await drawerClosed(tester);
   await waitFor(
     tester,
     find.byType(Composer),
@@ -265,6 +389,29 @@ Future<void> longPressFor(
       if (i == 3) rethrow;
     }
   }
+}
+
+/// The open drawer's row titled [title], scrolled into view (the drawer's list builds only the
+/// rows on screen).
+Future<Finder> drawerRow(WidgetTester tester, String title) async {
+  final row = listRow(title);
+  await scrollTo(tester, row, find.byType(ShellDrawer));
+  return row;
+}
+
+/// Scrolls the first scrollable in [within] forward until [finder] is built (a lazy list
+/// builds only what is on screen).
+Future<void> scrollTo(WidgetTester tester, Finder finder, Finder within) async {
+  final list = find
+      .descendant(of: within, matching: find.byType(Scrollable))
+      .first;
+  for (var i = 0; finder.evaluate().isEmpty; i++) {
+    if (i == 40) throw StateError('not found after scrolling: $finder');
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+  await tester.ensureVisible(finder.first);
+  await tester.pump();
 }
 
 /// The composer's lifted state (text and staged files).
@@ -387,9 +534,9 @@ Future<void> tapAway(WidgetTester tester, Finder finder) async {
   await tester.tap(finder.first);
 }
 
-/// Opens a Settings section from the Settings tab.
+/// Opens a Settings section from the drawer's Settings.
 Future<void> openSettings(WidgetTester tester, String section) async {
-  await tap(tester, find.text('Settings'));
+  await goTo(tester, 'Settings');
   await tap(tester, find.text(section));
   await tester.pump(const Duration(milliseconds: 400)); // the route transition
 }
@@ -497,7 +644,7 @@ void main() {
     drive('upload ui/integration_test/fixtures/photo-journey.jpg');
     await startApp(tester);
     // First run: no key yet, so Chat says what is missing instead of a conversation.
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     await waitFor(tester, anyText('missing_key'));
     await openSettings(tester, 'Provider key');
     final field = find.widgetWithText(TextField, 'Provider API key');
@@ -568,7 +715,7 @@ void main() {
 
   pidroidTest('inbox_empty_after_answer', (tester) async {
     await startApp(tester);
-    await tap(tester, find.text('Inbox'));
+    await goTo(tester, 'Inbox');
     await waitFor(
       tester,
       find.text('Nothing needs you.'),
@@ -618,7 +765,7 @@ void main() {
       find.text('Pinned to Home'),
       timeout: const Duration(seconds: 5),
     );
-    await tap(tester, find.text('Home'));
+    await goTo(tester, 'Home');
     await waitFor(
       tester,
       anyText(_surfaceText),
@@ -630,7 +777,7 @@ void main() {
     await startApp(tester);
     // The fixture's button: `Button(Text("Sign In"), Event("sign_in", …))`.
     await tap(tester, anyText('Sign In'));
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     await waitFor(
       tester,
       anyText('Action: sign_in'),
@@ -640,9 +787,7 @@ void main() {
 
   pidroidTest('new_conversation_isolated', (tester) async {
     await startApp(tester);
-    await tap(tester, find.text('Chat'));
-    await tap(tester, find.byType(BackButton));
-    await tap(tester, find.text('New conversation'));
+    await openNewConversation(tester);
     await send(tester, 'pidroid-grep please');
     // The grep row's view summary (fs-search's `{args.pattern} in {args.path}`).
     final grepRow = find.ancestor(
@@ -653,7 +798,7 @@ void main() {
       tester,
       find.descendant(of: grepRow, matching: find.byTooltip('Done')),
     );
-    await tap(tester, find.byType(BackButton));
+    await openDrawer(tester);
     final rows = find.descendant(
       of: find.byType(ShellDrawer),
       matching: find.byType(ListTile),
@@ -777,7 +922,7 @@ void journeys() {
     );
     await back(tester);
     // Revoked: it asks again; this time it is answered from the Inbox (badge 1).
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     before = await callTool(tester, 'write', {
       'path': path,
       'content': 'third',
@@ -785,10 +930,10 @@ void journeys() {
     await cardWith(tester, path);
     await waitFor(
       tester,
-      find.descendant(of: find.byType(NavigationBar), matching: find.text('1')),
+      drawerBadge('1'),
       timeout: const Duration(seconds: 5),
     );
-    await tap(tester, find.text('Inbox'));
+    await goTo(tester, 'Inbox');
     final inboxCard = find.descendant(
       of: find.byType(InboxPage),
       matching: find.ancestor(
@@ -799,7 +944,7 @@ void journeys() {
     await waitFor(tester, inboxCard, timeout: const Duration(seconds: 5));
     await answerCard(tester, inboxCard.first, 'Allow');
     await waitFor(tester, find.text('Nothing needs you.'));
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     await waitAnswer(tester, before, wrote);
   });
 
@@ -831,7 +976,7 @@ void journeys() {
       'url': 'http://page.test/page/article.html',
     });
     final card = await cardWith(tester, 'http://page.test');
-    await answerCard(tester, card, 'Allow');
+    await answerCard(tester, card, 'Allow this page');
     final answer = await waitAnswer(tester, before, 'heron waits by the river');
     for (final want in ['HTTP 200', 'Field notes', 'second item']) {
       if (!answer.contains(want)) throw StateError('no "$want" in: $answer');
@@ -839,6 +984,273 @@ void journeys() {
     for (final hidden in ['script-text-must-not-show', 'color: red']) {
       if (answer.contains(hidden)) throw StateError('"$hidden" in: $answer');
     }
+  });
+
+  pidroidTest('request_grant_then_fetch', (tester) async {
+    // J23: the agent asks for a page up front (request_grant); the card's "Allow this page"
+    // (1 hour, the default) grants it, and the fetch then runs without asking.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const url = 'http://page.test/page/article.html';
+    var before = await callTool(tester, 'request_grant', {
+      'capability': {'kind': 'net', 'origin': 'http://page.test', 'url': url},
+      'reason': 'read the notes',
+    });
+    await answerCard(
+      tester,
+      await cardWith(tester, 'http://page.test'),
+      'Allow this page',
+    );
+    await waitAnswer(
+      tester,
+      before,
+      'Tool result: Granted net:http://page.test. Retry the original call.',
+    );
+    // The row names the tool, not its raw arguments.
+    final row = find.ancestor(
+      of: anyText('Permission request'),
+      matching: find.byType(ToolRow),
+    );
+    await waitFor(tester, row, timeout: const Duration(seconds: 5));
+    if (find
+        .descendant(of: row, matching: anyText('{"kind"'))
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('the request_grant row shows its raw JSON');
+    }
+    before = await callTool(tester, 'web_fetch', {'url': url});
+    await answerWithoutCard(tester, before, 'heron');
+  });
+
+  pidroidTest('web_site_grant_and_redirect', (tester) async {
+    // J8b: a page that redirects within its site; "Allow this site" (1 hour) covers the
+    // redirect's target too, so it is followed with no second card.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final before = await callTool(tester, 'web_fetch', {
+      'url': 'http://page.test/page/moved.html',
+    });
+    final card = await cardWith(tester, 'http://page.test');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: card,
+        matching: anyText(
+          '"Allow this site" covers any request to http://page.test',
+        ),
+      ),
+    );
+    await answerCard(tester, card, 'Allow this site', scope: '1 hour');
+    await waitUntil(
+      tester,
+      () => find.byType(ApprovalCard).evaluate().isEmpty,
+      'the card answered',
+    );
+    await answerWithoutCard(tester, before, 'heron');
+  });
+
+  pidroidTest('surface_checkbox_toggles', (tester) async {
+    // J10b: a bound CheckBox in an inline surface toggles, and keeps its state while the
+    // conversation goes on; a long message scrolls the feed (no inner scroll box).
+    await startApp(tester);
+    await openNewConversation(tester);
+    _checkboxConversation = _conv!.conversationId;
+    var before = await callTool(tester, 'render_ui', {
+      'ui':
+          '<a2ui>\nsurface("list")\nroot = Column([CheckBox("Milk", \$/milk)])\n'
+          '\$/milk = false\n</a2ui>',
+    });
+    await waitAnswer(tester, before, 'Tool result:');
+    final box = find.byType(Checkbox);
+    bool? checked() => tester.widget<Checkbox>(box.first).value;
+    await waitFor(tester, box);
+    if (checked() != false) throw StateError('the box starts ${checked()}');
+    await tap(tester, find.text('Milk'));
+    await waitUntil(tester, () => checked() == true, 'the box checked');
+    before = _answers().length;
+    await send(tester, 'hello');
+    await waitAnswer(tester, before, 'Hello there.');
+    await waitFor(tester, box);
+    if (checked() != true) {
+      throw StateError('the box reads ${checked()} after a turn');
+    }
+
+    before = _answers().length;
+    await send(
+      tester,
+      ['A long list:', for (var i = 1; i <= 200; i++) 'line $i'].join('\n'),
+    );
+    await waitAnswer(tester, before, 'Hello there.');
+    // The feed (reverse: its end at offset 0) moves when dragged on the long message, which
+    // fills the view above the answer.
+    final feed = find
+        .descendant(
+          of: find.byType(ConversationPage),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await waitFor(tester, anyText('line 200'));
+    await tester.dragFrom(tester.getCenter(feed), const Offset(0, 300));
+    await tester.pump(const Duration(milliseconds: 500));
+    final pixels = tester.state<ScrollableState>(feed).position.pixels;
+    if (pixels < 100) {
+      throw StateError('the feed moved $pixels px on a 300 px drag');
+    }
+  });
+
+  pidroidTest('drawer_navigation', (tester) async {
+    // J21: every destination from the drawer, with its title in the app bar; the drawer lists
+    // the conversations, and a row opens its own entries.
+    await startApp(tester);
+    for (final d in ['Home', 'Inbox', 'Settings']) {
+      await goTo(tester, d);
+      await waitFor(
+        tester,
+        appBarTitle(d),
+        timeout: const Duration(seconds: 5),
+      );
+    }
+    await goTo(tester, 'Chat');
+    final metas = await RustGateway().conversations().first;
+    final shown = metas.where((m) => m.id == _conv?.conversationId).first;
+    await waitFor(
+      tester,
+      appBarTitle(shown.title.isEmpty ? 'Untitled' : shown.title),
+      timeout: const Duration(seconds: 5),
+    );
+    await openDrawer(tester);
+    for (final m in metas) {
+      if (m.title.isEmpty) continue;
+      await drawerRow(tester, m.title);
+    }
+    final target = metas.where((m) => m.id == _checkboxConversation).first;
+    await tap(tester, await drawerRow(tester, target.title));
+    await drawerClosed(tester);
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == target.id,
+      'the row\'s conversation shown',
+    );
+    // Its own entries: the long message at the end, the surface further up.
+    await waitFor(
+      tester,
+      anyText('line 200'),
+      timeout: const Duration(seconds: 5),
+    );
+    await tester.scrollUntilVisible(
+      find.text('Milk'),
+      500,
+      scrollable: find
+          .descendant(
+            of: find.byType(ConversationPage),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+  });
+
+  pidroidTest('model_picker_reaches_model', (tester) async {
+    // J22: the chat's stats line opens the model picker; the pick reaches the model's requests,
+    // and the line shows the model's context window after an answer.
+    await startApp(tester);
+    await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, 'Claude Sonnet 5.5', 'high');
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      anyText('Claude Sonnet 5.5 · thinking high'),
+      timeout: const Duration(seconds: 10),
+    );
+    var before = _answers().length;
+    await send(tester, 'pidroid-probe:claude-sonnet-5-5');
+    await waitAnswer(tester, before, 'Probe found');
+    before = _answers().length;
+    await send(tester, 'pidroid-probe:"effort":"high"');
+    await waitAnswer(tester, before, 'Probe found');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byType(ChatStatsLine),
+        matching: find.byWidgetPredicate(
+          (w) => w is Text && (w.data?.endsWith('/ 1M') ?? false),
+        ),
+      ),
+      timeout: const Duration(seconds: 10),
+    );
+  });
+
+  pidroidTest('model_unavailable_requires_pick', (tester) async {
+    // J22: a conversation whose model pi-ai no longer lists (set to an unknown id by a debug
+    // hook): Send opens the required picker with Rust's reason (never a silent fallback);
+    // after a pick, the message is sent.
+    await startApp(tester);
+    await openNewConversation(tester);
+    final id = _conv!.conversationId;
+    final out = await _debug.invokeMethod<String>('debugCall', {
+      'op': 'configureModelUnchecked',
+      'args': jsonEncode({'conversationId': id, 'modelId': 'claude-gone'}),
+    });
+    if (out == null || out.contains('"error"')) {
+      throw StateError('configureModelUnchecked: $out');
+    }
+    final before = _answers().length;
+    await send(tester, 'hello after the model went');
+    await waitFor(
+      tester,
+      inSheet(
+        anyText(
+          "This conversation's model claude-gone is no longer available; choose another",
+        ),
+      ),
+    );
+    await pickModel(tester, 'Claude Sonnet 5.5', 'medium');
+    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await waitAnswer(tester, before, 'Hello there.');
+    await waitFor(
+      tester,
+      anyText('Claude Sonnet 5.5 · thinking medium'),
+      timeout: const Duration(seconds: 10),
+    );
+  });
+
+  pidroidTest('settings_default_model', (tester) async {
+    // J22: Settings → Default model; the chat pickers above changed only their conversations,
+    // and a new conversation starts from the default picked here.
+    await startApp(tester);
+    await goTo(tester, 'Settings');
+    final model = find.ancestor(
+      of: find.text('Default model'),
+      matching: find.byType(ListTile),
+    );
+    final level = find.ancestor(
+      of: find.text('Default thinking level'),
+      matching: find.byType(ListTile),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: model, matching: anyText('Claude Haiku 5.5')),
+    );
+    await tap(tester, model);
+    await pickModel(tester, 'Claude Sonnet 5.5', 'medium');
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      find.descendant(of: model, matching: anyText('Claude Sonnet 5.5')),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: level, matching: find.text('medium')),
+    );
+    await openNewConversation(tester);
+    final before = _answers().length;
+    await send(tester, 'pidroid-probe:claude-sonnet-5-5');
+    await waitAnswer(tester, before, 'Probe found');
+    await waitFor(
+      tester,
+      anyText('Claude Sonnet 5.5 · thinking medium'),
+      timeout: const Duration(seconds: 10),
+    );
   });
 
   pidroidTest('failed_run_retry', (tester) async {
@@ -871,27 +1283,31 @@ void journeys() {
   });
 
   pidroidTest('conversations_manage', (tester) async {
-    // Rename, pin and search in the list (typed on the device keyboard), open one, system
-    // Back to the list, and switch to another.
+    // Rename, pin and search in the drawer (typed on the device keyboard), open one, system
+    // Back (the drawer closes first, then Chat goes Home), and switch to another.
     await startApp(tester);
-    await tap(tester, find.text('Chat'));
-    await tap(tester, find.byType(BackButton));
-    final grep = listRow('pidroid-grep please');
+    await openDrawer(tester);
+    final grep = await drawerRow(tester, 'pidroid-grep please');
     await waitFor(tester, grep, timeout: const Duration(seconds: 5));
     await longPressFor(tester, grep, find.text('Pin'));
     await tap(tester, find.text('Pin'));
-    await waitFor(
-      tester,
-      find.descendant(of: grep, matching: find.byIcon(Icons.push_pin)),
-      timeout: const Duration(seconds: 5),
-    );
-    // The sheet's exit transition first.
+    // The sheet's exit transition first; then the pinned row is first: back to the top.
     await waitUntil(
       tester,
       () => find.byType(BottomSheet).evaluate().isEmpty,
       'the sheet closed',
     );
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.drag(
+      inDrawer(find.byType(Scrollable)).first,
+      const Offset(0, 5000),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    await waitFor(
+      tester,
+      find.descendant(of: grep, matching: find.byIcon(Icons.push_pin)),
+      timeout: const Duration(seconds: 5),
+    );
     await longPressFor(tester, grep, find.text('Rename'));
     await tap(tester, find.text('Rename'));
     final field = find.descendant(
@@ -922,31 +1338,37 @@ void journeys() {
     // Open it from the same list (J14; see live_binding.dart): its new title in the app bar,
     // its own entries.
     await tap(tester, garden);
-    await waitFor(
-      tester,
-      find.descendant(
-        of: find.byType(AppBar),
-        matching: anyText('Garden plans'),
-      ),
-    );
+    await drawerClosed(tester);
+    await waitFor(tester, appBarTitle('Garden plans'));
     await waitFor(
       tester,
       anyText('needle in /files'),
       timeout: const Duration(seconds: 5),
     );
-    // System Back returns to the list (PopScope), not out of the app.
+    // System Back (PopScope): an open drawer closes first, then Chat goes Home; neither
+    // leaves the app.
     final awayBack = _lifecycle.away;
+    await openDrawer(tester);
+    drive('back');
+    await waitUntil(
+      tester,
+      () => find.byType(ShellDrawer).evaluate().isEmpty,
+      'Back closing the drawer',
+      timeout: const Duration(seconds: 60),
+    );
+    await waitFor(tester, appBarTitle('Garden plans'));
     drive('back');
     await waitFor(
       tester,
-      find.byType(SearchBar),
+      appBarTitle('Home'),
       timeout: const Duration(seconds: 60),
     );
     if (awayBack != _lifecycle.away) {
       throw StateError('Back left the app');
     }
     // Search: typed by the device keyboard (the field's own input path).
-    await tap(tester, find.byType(SearchBar));
+    await openDrawer(tester);
+    await tap(tester, inDrawer(find.byType(SearchBar)));
     final away = _lifecycle.away;
     drive('sleep 2 ; type rden');
     await waitUntil(
@@ -968,9 +1390,9 @@ void journeys() {
     // widget types again updates them in place).
     await tester.pumpWidget(const SizedBox.shrink());
     await startApp(tester);
-    await tap(tester, find.text('Chat'));
-    await tap(tester, find.byType(BackButton));
-    await tap(tester, listRow('pidroid-tool-write please'));
+    await openDrawer(tester);
+    await tap(tester, await drawerRow(tester, 'pidroid-tool-write please'));
+    await drawerClosed(tester);
     await waitFor(
       tester,
       anyText(_surfaceText),
@@ -982,8 +1404,8 @@ void journeys() {
   });
 
   pidroidTest('approval_from_notification', (tester) async {
-    // In the background, pending approvals are notifications: Allow once and Deny from the
-    // shade, and a tap on one opens the Inbox.
+    // In the background, pending approvals are notifications: Allow once, Deny and (a web
+    // page request) Allow site once from the shade, and a tap on one opens the Inbox.
     await startApp(tester);
     await openNewConversation(tester);
     const allowed = '/files/journey/notified.md';
@@ -1015,9 +1437,53 @@ void journeys() {
       () =>
           _answers().length > before && _answers().last.contains('Tool error:'),
       'the write denied from the notification',
-    );
+    ).catchError((Object e) {
+      throw StateError(
+        '$e; pending: ${_inbox?.approvals.map((a) => '${a.tool} ${a.id}').toList()}; '
+        'answers: ${_answers().skip(before).toList()}',
+      );
+    });
     await awayAndBack(tester, away);
     await waitAnswer(tester, before, 'Tool error:');
+
+    // A web page request also offers "Allow site once" (owner answer A3): the whole site, for
+    // this call, so the same-site redirect needs no second answer. The earlier journeys' page
+    // and site grants for page.test go first (Settings → Permissions).
+    await openSettings(tester, 'Permissions');
+    final pageGrants = find.ancestor(
+      of: anyText('page.test'),
+      matching: find.byType(Card),
+    );
+    await waitFor(tester, pageGrants, timeout: const Duration(seconds: 5));
+    for (var i = 0; pageGrants.evaluate().isNotEmpty; i++) {
+      if (i == 5) throw StateError('page.test grants left after 5 revokes');
+      final n = pageGrants.evaluate().length;
+      await tap(
+        tester,
+        find.descendant(of: pageGrants.first, matching: find.text('Revoke')),
+      );
+      await waitUntil(
+        tester,
+        () => pageGrants.evaluate().length < n,
+        'a page.test grant revoked',
+      );
+    }
+    await back(tester);
+    await goTo(tester, 'Chat');
+    before = await callTool(tester, 'web_fetch', {
+      'url': 'http://page.test/page/moved.html',
+    });
+    await cardWith(tester, 'http://page.test');
+    away = _lifecycle.away;
+    drive(
+      'home ; sleep 3 ; shade ; tap Allow site once ; sleep 2 ; back ; launch',
+    );
+    await waitOffscreen(
+      () => _answers().length > before && _answers().last.contains('heron'),
+      'the fetch allowed for the site from the notification',
+    );
+    await awayAndBack(tester, away);
+    await waitAnswer(tester, before, 'heron');
 
     const opened = '/files/journey/from-inbox.md';
     before = await callTool(tester, 'write', {
@@ -1036,23 +1502,23 @@ void journeys() {
         matching: find.byType(ApprovalCard),
       ),
     );
-    await waitFor(
-      tester,
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Inbox'),
-      ),
-    );
+    await waitFor(tester, appBarTitle('Inbox'));
     await waitFor(tester, inboxCard);
+    // The drawer marks the Inbox as the destination shown.
+    await openDrawer(tester);
     final tab = tester
-        .widget<NavigationBar>(find.byType(NavigationBar))
+        .widget<NavigationDrawer>(find.byType(NavigationDrawer))
         .selectedIndex;
-    if (tab != 1) {
-      throw StateError('the notification opened tab $tab, not the Inbox');
+    if (tab != ShellTab.inbox.index) {
+      throw StateError(
+        'the notification opened destination $tab, not the Inbox',
+      );
     }
+    await tap(tester, inDrawer(find.text('Inbox')));
+    await drawerClosed(tester);
     await answerCard(tester, inboxCard.first, 'Allow');
     await waitFor(tester, find.text('Nothing needs you.'));
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     await waitAnswer(tester, before, 'Successfully wrote to $opened');
   });
 
@@ -1067,8 +1533,9 @@ void journeys() {
       'text': 'Water the tomatoes',
     });
     await waitAnswer(tester, before, 'Tool result: Notification posted.');
-    await tap(tester, find.byType(BackButton));
+    await openDrawer(tester);
     await tap(tester, listRow('Garden plans'));
+    await drawerClosed(tester);
     await waitUntil(
       tester,
       () => _conv?.conversationId != id,
@@ -1177,7 +1644,7 @@ void journeys() {
     await tap(tester, find.text('Forget'));
     await waitFor(tester, find.text('No folders added.'));
     await back(tester);
-    await tap(tester, find.text('Chat'));
+    await goTo(tester, 'Chat');
     before = await callTool(tester, 'ls', {'path': '/shared/testdocs'});
     // Forgotten: no read grant any more; it asks (deny it) or fails.
     await waitUntil(
@@ -1372,10 +1839,7 @@ Future<void> exportRestoreContinued(WidgetTester tester) async {
     throw StateError('the restored instructions read "${text.text}"');
   }
   await back(tester);
-  await tap(tester, find.text('Chat'));
-  final back_ = find.byType(BackButton);
-  await waitFor(tester, back_);
-  await tap(tester, back_);
+  await openDrawer(tester);
   // The list is long by now: scroll down to the row (Rust lists it too).
   final titles = (await RustGateway().conversations().first).map(
     (c) => c.title,
