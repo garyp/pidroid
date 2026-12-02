@@ -268,8 +268,7 @@ void main() {
   testWidgets('new_conversation_model_unavailable_requires_pick', (
     tester,
   ) async {
-    const reason =
-        'The default model is no longer available; choose another';
+    const reason = 'The default model is no longer available; choose another';
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
       ..failOnce['newConversation'] = const UiError(
