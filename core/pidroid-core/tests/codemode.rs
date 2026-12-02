@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{test_config, tool_details, TEST_KEY};
-use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
+use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{card_fields, Defaults, Mode};
 use pidroid_core::broker::{
@@ -1333,4 +1333,409 @@ async fn waiting_survives_more_kills_than_restart_limit() {
     assert_eq!(results.len(), 1, "no restart_limit ending: {results:?}");
     assert_eq!(pages.requests().len(), 1);
     within("shutdown", app.shutdown()).await.unwrap();
+}
+
+// ---- Plan 2c Task 9: the desktop entry criterion (spec §7.8) ----
+//
+// A script replays correctly after a kill, and the agent stays responsive while a script runs.
+// A kill is a drop of the agent with no close: Durable finds the `codemode` call `running` at the
+// next open, counts a restart and reruns it (`replay: "safe"`, pi-durable 1.7.0
+// `dist/codemode/codemode.js` L71). The rerun runs the script from the start in a fresh child
+// and replays the journal: a journaled call's result is delivered again, not run again
+// (`onCall`/`deliverReplayed`, L440–495). The determinism layer makes the replayed script take
+// the same path, so its calls match the journal's (`diverge`, L325).
+
+/// An agent config on `dir` with the debug tools, `PAGE` going to `pages` when given, and
+/// codemode's interrupt budget `budget` (`None`: the shipped one).
+fn kill_config(
+    dir: &Path,
+    server: &ScriptedServer,
+    pages: Option<&ScriptedServer>,
+    budget: Option<u64>,
+) -> AgentConfig {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.debug_tools = true;
+    if let Some(pages) = pages {
+        cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
+    }
+    cfg.codemode_budget = budget;
+    cfg
+}
+
+/// Starts an agent on `cfg` once the previous one's lock is released.
+async fn boot(cfg: &AgentConfig) -> Agent {
+    within("start", async {
+        loop {
+            match Agent::start(cfg.clone()).await {
+                Err(AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res.unwrap(),
+            }
+        }
+    })
+    .await
+}
+
+/// Lines in `debug_count`'s file: how often it ran.
+fn count_lines(dir: &Path) -> usize {
+    std::fs::read_to_string(host_path(dir, "/workspace/debug-count.txt"))
+        .map_or(0, |f| f.lines().count())
+}
+
+/// Waits (at most 60 s) until `cond` holds.
+async fn until(what: &str, cond: impl Fn() -> bool) {
+    within(what, async {
+        while !cond() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+}
+
+/// Resumes the restarted agent and returns its one tool result, the script's.
+async fn resumed_result(agent: &Agent) -> String {
+    within("resume", agent.resume()).await.unwrap();
+    let results = tool_results(agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    results[0].clone()
+}
+
+/// Drives `submit` until `ready` holds, then drops it unfinished; the caller then kills the
+/// agent (a drop, no close).
+async fn submit_until<T: std::fmt::Debug>(
+    submit: impl std::future::Future<Output = T>,
+    what: &str,
+    ready: impl Fn() -> bool,
+) {
+    tokio::select! {
+        out = within("submit", submit) => panic!("the turn ended before the kill: {out:?}"),
+        () = until(what, ready) => {}
+    }
+}
+
+/// The entry criterion: killed while the script's `write` is parked on its card, answered
+/// `Allow once` while stopped, and started again, the script replays: `debug_count` is not run
+/// again (its journaled result is delivered), the `write` runs once on the stored answer, and the
+/// script completes. (Task 7's `waiting_idle_then_killed_resumes_after_answer` covers the clean
+/// suspend; this one asserts the replay, preflight F16.)
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_while_parked_replays_after_answer() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = r#"const n = await tools.debug_count({}); await tools.write({path:"/files/r.md", content: String(n)}); return [n, Math.random(), Date.now()]"#;
+    let server = server(&[&codemode_sse(code)]).await;
+    let cfg = kill_config(dir.path(), &server, None, None);
+    let agent = boot(&cfg).await;
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let card = cards[0].clone();
+    assert_eq!(card.tool, "write");
+    assert_eq!(card.request.capability().to_string(), "fs:/files:write");
+    assert_eq!(task_status(&agent, &card.task_id).await, "sleeping");
+    assert_eq!(count_lines(dir.path()), 1);
+    // Killed while parked.
+    drop(agent);
+    ApprovalChannel::offline(offline_broker(dir.path()))
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+
+    let agent = boot(&cfg).await;
+    let text = resumed_result(&agent).await;
+    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(!text.contains("different path"), "{text}");
+    assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
+    assert_eq!(
+        std::fs::read_to_string(host_path(dir.path(), "/files/r.md")).unwrap(),
+        "1"
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A page whose first request hangs (headers never sent) and whose second gets `body`.
+async fn hanging_once(body: &str) -> ScriptedServer {
+    let never = Arc::new(tokio::sync::Notify::new());
+    ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Gate(never), Step::End], text_page(body)],
+    )])
+    .await
+}
+
+/// Killed while the script's second call (a `web_fetch`) is in flight, the restarted script
+/// replays the finished `debug_count` from the journal and reruns only the call that was cut
+/// off.
+#[tokio::test(flavor = "multi_thread")]
+async fn kill_mid_call_does_not_rerun_finished_calls() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = format!(
+        r#"const n = await tools.debug_count({{}}); const page = await tools.web_fetch({{ url: "{PAGE}/a" }}); text("count " + n + " " + JSON.stringify(page));"#
+    );
+    let server = server(&[&codemode_sse(&code)]).await;
+    let pages = hanging_once("page a").await;
+    let cfg = kill_config(dir.path(), &server, Some(&pages), None);
+    let agent = boot(&cfg).await;
+    allow_always(&agent, PAGE);
+    submit_until(
+        agent.submit("run it", "r1", None),
+        "the fetch in flight",
+        || !pages.requests().is_empty(),
+    )
+    .await;
+    drop(agent);
+    assert_eq!(count_lines(dir.path()), 1);
+
+    let agent = boot(&cfg).await;
+    let text = resumed_result(&agent).await;
+    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(
+        text.contains("count 1 ") && text.contains("page a"),
+        "{text}"
+    );
+    assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
+    assert_eq!(pages.requests().len(), 2, "the cut-off fetch ran again");
+    let ok = |n: &str| (n.to_string(), "ok".to_string());
+    assert_eq!(
+        calls(&tool_details(&agent).await[0]),
+        [ok("debug_count"), ok("web_fetch")]
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The replayed script sees the clock and `Math.random` of its first run: the two `write`s it
+/// made before the kill carry them, and a replayed call with other arguments would end the
+/// script as a divergence. The values it returns after the restart equal the files' contents.
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_keeps_clock_and_randomness() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = format!(
+        r#"const first = [Math.random(), Date.now()];
+await tools.write({{ path: "/workspace/first.json", content: JSON.stringify(first) }});
+await tools.debug_count({{}});
+const second = [Math.random(), Date.now()];
+await tools.write({{ path: "/workspace/second.json", content: JSON.stringify(second) }});
+await tools.web_fetch({{ url: "{PAGE}/a" }});
+text(JSON.stringify({{ first, second }}));"#
+    );
+    let server = server(&[&codemode_sse(&code)]).await;
+    let pages = hanging_once("page a").await;
+    let cfg = kill_config(dir.path(), &server, Some(&pages), None);
+    let agent = boot(&cfg).await;
+    allow_always(&agent, PAGE);
+    submit_until(
+        agent.submit("run it", "r1", None),
+        "the fetch in flight",
+        || !pages.requests().is_empty(),
+    )
+    .await;
+    drop(agent);
+    let read = |p: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(host_path(dir.path(), p)).unwrap()).unwrap()
+    };
+    let (first, second) = (
+        read("/workspace/first.json"),
+        read("/workspace/second.json"),
+    );
+    assert_ne!(first[0], second[0], "seeded, not constant");
+
+    let agent = boot(&cfg).await;
+    let text = resumed_result(&agent).await;
+    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(!text.contains("different path"), "{text}");
+    let seen = script_json(&text, "first");
+    assert_eq!(seen, json!({ "first": first, "second": second }));
+    assert_eq!(read("/workspace/first.json"), first);
+    assert_eq!(count_lines(dir.path()), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Stop while the script awaits a nested call parked on its card ends the script's VM and the
+/// card: the approval is cancelled (nothing left to deliver), the child is gone within 1 s, and
+/// no Inbox notice is added.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_while_nested_parked_ends_vm_and_card() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = r#"await tools.write({path:"/files/r.md", content: "x"}); return "written""#;
+    let server = server(&[&codemode_sse(code)]).await;
+    let cfg = kill_config(dir.path(), &server, None, None);
+    let agent = boot(&cfg).await;
+    let before = codemode_children();
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].tool, "write");
+    let child = new_child(&before).await;
+    assert!(agent.notices().unwrap().is_empty());
+
+    agent.debug_call("agent", "debugAbort", "[]").await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!alive(child), "the script's child outlived the Stop by 1 s");
+    assert!(codemode_children().is_empty());
+    assert!(
+        agent.notices().unwrap().is_empty(),
+        "{:?}",
+        agent.notices().unwrap()
+    );
+    assert!(!host_path(dir.path(), "/files/r.md").exists());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// While a script spins (`code`), another conversation's turn settles and `App::status()`
+/// answers at once, 20 times; returns the script's result.
+async fn responsive_while(code: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let server = server(&[&codemode_sse(code)]).await;
+    let cfg = kill_config(dir.path(), &server, None, None);
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let before = codemode_children();
+    let a = tokio::spawn({
+        let app = app.clone();
+        async move { app.submit("spin", "rA").await }
+    });
+    let child = new_child(&before).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // B: a turn in another conversation.
+    let started = Instant::now();
+    let b = within(
+        "B's turn",
+        app.with_agent(async |agent| {
+            let c = agent.create_conversation().await.unwrap();
+            agent.submit("hello", "rB", Some(&c)).await
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(b, SubmitOutcome::Answered);
+    let took = started.elapsed();
+    for i in 0..20 {
+        let asked = Instant::now();
+        assert_eq!(app.status(), AppStatus::Running);
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_millis(200),
+            "status {i} took {took:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(alive(child), "B settled {took:?} in, while the script ran");
+
+    within("A's turn", a).await.unwrap().unwrap();
+    let results = app_results(&app).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+    results[0].clone()
+}
+
+/// The agent stays responsive while a script spins in JS (`for(;;){}`, ended by its interrupt
+/// budget) and while it spins in native code (`indexOf` over 4 MiB, which polls for interrupts
+/// too rarely for the budget: it ends at the compute limit, by the child's kill).
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_stays_responsive_while_script_spins() {
+    let _serial = SERIAL.lock().await;
+    let js = responsive_while("for(;;){}").await;
+    assert!(
+        js.contains(&pidroid_core::codemode::budget_timeout_message(
+            pidroid_core::codemode::wire::CODEMODE_INTERRUPT_BUDGET
+        )),
+        "{js}"
+    );
+    let native =
+        responsive_while(r#"const s = "a".repeat(4 << 20); for(;;) s.indexOf("x");"#).await;
+    assert!(
+        native.contains(&pidroid_core::codemode::wire::compute_timeout_message(
+            pidroid_core::codemode::wire::CODEMODE_COMPUTE_MS
+        )),
+        "{native}"
+    );
+}
+
+/// A script that counts once, then computes natively for a few seconds and returns the count.
+const COUNT_THEN_COMPUTE: &str = r#"const n = await tools.debug_count({});
+const s = "a".repeat(4 << 20);
+let k = 0;
+for (let i = 0; i < 1500; i++) k += s.indexOf("x");
+return [n, k];"#;
+
+/// Runs [`COUNT_THEN_COMPUTE`] on `cfg` and kills the agent while the child computes; returns
+/// the child's pid.
+async fn kill_while_computing(cfg: &AgentConfig, dir: &Path) -> u32 {
+    let agent = boot(cfg).await;
+    let before = codemode_children();
+    let pid = tokio::select! {
+        out = within("submit", agent.submit("run it", "r1", None)) => {
+            panic!("the turn ended before the kill: {out:?}")
+        }
+        p = async {
+            let p = new_child(&before).await;
+            until("the count", || count_lines(dir) == 1).await;
+            // Well into the native loop.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            p
+        } => p,
+    };
+    assert!(alive(pid), "the child computes");
+    drop(agent);
+    pid
+}
+
+/// Killed (main side) while the child computes: the child exits too, and after the restart the
+/// script replays from the journal in a fresh child and completes, with `debug_count` run once.
+#[tokio::test(flavor = "multi_thread")]
+async fn app_killed_while_child_runs_replays() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = server(&[&codemode_sse(COUNT_THEN_COMPUTE)]).await;
+    let cfg = kill_config(dir.path(), &server, None, None);
+    let old = kill_while_computing(&cfg, dir.path()).await;
+    until("the old child's exit", || !alive(old)).await;
+
+    let agent = boot(&cfg).await;
+    let before = codemode_children();
+    let resume = agent.resume();
+    let (wake, fresh) = tokio::join!(within("resume", resume), new_child(&before));
+    wake.unwrap();
+    assert_ne!(fresh, old);
+    let results = tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    let text = &results[0];
+    assert!(text.starts_with("Script completed"), "{text}");
+    assert!(text.contains("-1500"), "{text}");
+    assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
+    assert!(codemode_children().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A script killed under one sandbox cannot resume under another: restarted with another
+/// interrupt budget (part of the VM's fingerprint), the call ends with upstream's text
+/// (pi-durable 1.7.0 `dist/codemode/codemode.js` L413; `codemode.test.ts` L822).
+#[tokio::test(flavor = "multi_thread")]
+async fn fingerprint_change_refuses_resume() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = server(&[&codemode_sse(COUNT_THEN_COMPUTE)]).await;
+    let cfg = kill_config(dir.path(), &server, None, None);
+    kill_while_computing(&cfg, dir.path()).await;
+
+    let cfg = kill_config(dir.path(), &server, None, Some(50_000));
+    let agent = boot(&cfg).await;
+    let text = resumed_result(&agent).await;
+    assert!(
+        text.contains("The script cannot resume: the sandbox changed since it started"),
+        "{text}"
+    );
+    assert!(text.contains("budget 100000 -> "), "{text}");
+    assert!(text.contains("budget 50000)"), "{text}");
+    assert_eq!(count_lines(dir.path()), 1);
+    within("close", agent.close()).await.unwrap();
 }

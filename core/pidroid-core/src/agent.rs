@@ -311,6 +311,10 @@ pub struct AgentConfig {
     /// a line to `/workspace/debug-count.txt` and returns its line count, for codemode's tests).
     #[cfg(feature = "test-hooks")]
     pub debug_tools: bool,
+    /// Test-only: codemode's interrupt budget instead of [`wire::CODEMODE_INTERRUPT_BUDGET`].
+    /// The VM's fingerprint names it, so a script started under another budget cannot resume.
+    #[cfg(feature = "test-hooks")]
+    pub codemode_budget: Option<u64>,
     /// Test-only: host -> address pairs the egress's SSRF resolver answers instead of a real
     /// lookup ([`EgressConfig::dns_overrides`]), so a test can point a name at a private
     /// address.
@@ -364,6 +368,8 @@ impl AgentConfig {
             debug_wake_recheck_ms: None,
             #[cfg(feature = "test-hooks")]
             debug_tools: false,
+            #[cfg(feature = "test-hooks")]
+            codemode_budget: None,
             #[cfg(feature = "test-hooks")]
             debug_dns_overrides: Vec::new(),
             #[cfg(feature = "test-hooks")]
@@ -577,6 +583,8 @@ struct Settings {
     converter: Arc<dyn Converter>,
     /// Starts the codemode children of every runtime's `codemode_*` host functions.
     codemode_spawner: Arc<dyn CodemodeSpawner>,
+    /// The codemode VMs' caps: the defaults, or a test's interrupt budget.
+    codemode_limits: wire::VmLimits,
     /// The platform's device actions, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
@@ -791,6 +799,13 @@ impl Agent {
             shared: cfg.shared,
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
+            codemode_limits: wire::VmLimits {
+                #[cfg(feature = "test-hooks")]
+                interrupt_budget: cfg
+                    .codemode_budget
+                    .unwrap_or(wire::CODEMODE_INTERRUPT_BUDGET),
+                ..wire::VmLimits::default()
+            },
             device: cfg.device,
             notify_window: Arc::new(NotifyWindow::default()),
             media: crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
@@ -2006,7 +2021,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     host.extend(
         CodemodeHost::new(
             wire::MAX_CODEMODE_VMS,
-            wire::VmLimits::default(),
+            settings.codemode_limits,
             wire::CODEMODE_COMPUTE_MS,
             settings.codemode_spawner.clone(),
         )
