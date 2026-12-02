@@ -977,6 +977,10 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
 ## Known gaps after 2c
 
 - **`device` built-in tools** still declare in code (Audit row). Moving them to the manifest needs a `{conversationId}` template placeholder (`notify`). That is a small follow-up plan.
+- **A second real model provider needs Rust work:** an egress origin, a key binding and a `boot` default. No codemode work is needed (Task 5m).
+- **A `generateImages` reply over the 4 MiB frame ends the run,** and the script can't catch it (Task 5m).
+- **A kill or swipe-away within the 30 s window before suspend still counts as a Durable restart** (Task 7, `WAITING_SUSPEND_MS`).
+- **The core's image MIME allow-list is hand-copied** from upstream `IMAGE_SIGNATURES`. It should be derived from upstream.
 
 ## Owner questions
 
