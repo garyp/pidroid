@@ -28,7 +28,7 @@ import {
   type WatchTarget,
 } from "@earendil-works/pi-durable/env";
 import { callOf } from "./approvals.ts";
-import { hostCall } from "./host.ts";
+import { hostCall, hostCallUntil } from "./host.ts";
 
 /** Bytes per `vfs_reader_read` of the text, line and scan readers. */
 const CHUNK = 64 * 1024;
@@ -46,14 +46,19 @@ function aborted(context: Context, path?: string): Result<never, FileError> | un
   return context.abortSignal?.aborted ? err(new FileError("aborted", "aborted", path)) : undefined;
 }
 
-/** Calls VFS host function `name`; an aborted `context` gives `aborted` without calling it. */
+/**
+ * Calls VFS host function `name`; an aborted `context` gives `aborted` without calling it, and one aborted while the
+ * call waits (on an approval card, plan 2c Task 4) gives `aborted` at once.
+ */
 async function vfs<T>(name: string, args: Record<string, unknown>, context: Context, path?: string): Promise<Result<T, FileError>> {
   const stop = aborted(context, path);
   if (stop) return stop;
   let res: HostResult<T>;
   try {
-    res = await hostCall<HostResult<T>>(name, args);
+    res = await hostCallUntil<HostResult<T>>(name, args, context.abortSignal);
   } catch (e) {
+    const stop = aborted(context, path);
+    if (stop) return stop;
     return err(new FileError("unknown", e instanceof Error ? e.message : String(e), path));
   }
   return res.ok ? ok(res.value) : err(new FileError(res.error.code, res.error.message, path));

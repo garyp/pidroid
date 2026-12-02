@@ -28,14 +28,28 @@
 //! of the call. Plain `fetch()` names none; the shim's `fetch` looks up the token of the call
 //! whose `Context` is `init.pidroidContext` (the `web_fetch` built-in passes it).
 //!
+//! **Asking** (plan 2c, owner answer 4). Every check of a hop (`net`, `model`,
+//! `secret:<name>:inject`) goes through [`Broker::ask`]: for a fetch that names a live tool
+//! call, a check that needs the user files the call's approval card for exactly that request and
+//! the hop waits for the answer (Allow proceeds, Deny fails `CapabilityDenied`). `fetch_abort` of
+//! the fetch's `requestId` ends the wait (`Aborted`); the card stays pending for a rerun of the
+//! call. A fetch that names no call is refused as before, with a notice.
+//!
 //! **Redirect hops** (`fetch_open`'s `redirect`):
 //! - `follow` (the default): Rust follows them. The [`Authorized`] values of one `fetch_open`
 //!   stay in that call, on the Rust side. A hop is first checked with [`Broker::covered_by`]
 //!   against them, so a grant covers every hop of the fetch it authorized even if it expires
 //!   meanwhile; any other hop (a new origin, or a use the grant does not cover) is authorized
-//!   afresh. A grant whose target is `Exact(Params::Net)` covers only that one URL, so it never
-//!   covers a redirect hop to another URL: such a hop is authorized afresh and, without another
-//!   grant, refused (fail closed, by design).
+//!   afresh, and asks. A grant whose target is `Exact(Params::Net)` covers only that one URL, so
+//!   it never covers a redirect hop to another URL: such a hop asks on its own card.
+//!
+//!   For a fetch that names a live call, a hop from another origin whose host resolves only to
+//!   blocked addresses ([`is_blocked`]) is pinned to the first of them inside the loop and asked
+//!   on a local-network card (page Once or Deny only), which stores the pinned address; once
+//!   allowed, it connects to exactly that address, past the SSRF filter, never resolving the name
+//!   again. A same-origin hop inside a pinned device keeps the pin and follows the normal rules
+//!   (owner ruling, 2026-12-02). A hop whose approval already stores a pin (a rerun after a
+//!   restart) connects to the stored address, never a fresh DNS answer.
 //! - `manual` (the `web_fetch` built-in): the first response is returned, and a 3xx's
 //!   `Location` is checked as a hop target and made absolute (`manual_location`): ASCII, the
 //!   placeholder rule, http(s). JS then gates the hop (an approval card of its own) and opens
@@ -111,7 +125,7 @@ pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
-use crate::broker::{Authorized, Broker, CapabilityError, HopAddr};
+use crate::broker::{Authorized, Broker, CapabilityError, HopPin};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
@@ -729,13 +743,15 @@ impl Inner {
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
     /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
-    /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs).
-    fn prepare_hop(
+    /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs). A
+    /// check that asks waits for the answer until `cancelled` turns `true`.
+    async fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
-        pin: Option<HopAddr>,
+        pin: Option<HopPin>,
+        mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
             return Err(EgressError::OriginNotAllowed(format!(
@@ -764,7 +780,9 @@ impl Inner {
             .collect();
         check_and_substitute(req, &set.bindings)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        let hop = self.authorize_hop(req, origin, &set, auths, who, pin)?;
+        let hop = self
+            .authorize_hop(req, origin, &set, auths, who, pin, cancelled.as_deref_mut())
+            .await?;
         for name in used {
             let inject = CapabilityRequest::new(
                 Capability::Secret {
@@ -773,22 +791,45 @@ impl Inner {
                 Params::None,
             )
             .map_err(|e| EgressError::CapabilityDenied(format!("secret:{name}:inject {}", e.0)))?;
-            self.broker.authorize(&inject, who.ext, who.call)?;
+            self.ask(&inject, who, None, cancelled.as_deref_mut())
+                .await?;
         }
         Ok(hop)
     }
 
+    /// [`Broker::ask`] for `req` of `who`, the wait ended by `cancelled` turning `true`
+    /// (`fetch_abort`): dropping the broker's future stops its wait, and the card stays pending.
+    async fn ask(
+        &self,
+        req: &CapabilityRequest,
+        who: Who<'_>,
+        pin: Option<HopPin>,
+        cancelled: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Authorized, EgressError> {
+        let asked = self.broker.ask(req, who.ext, who.call, pin);
+        match cancelled {
+            None => Ok(asked.await?),
+            Some(rx) => tokio::select! {
+                r = asked => Ok(r?),
+                _ = rx.wait_for(|c| *c) => Err(EgressError::Aborted("fetch was aborted".into())),
+            },
+        }
+    }
+
     /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`. A
     /// pinned local-network hop (`pin`) is authorized only by its own card's lease; a pinned
-    /// same-origin hop by the `net:` rule, and either connects to its pinned address.
-    fn authorize_hop(
+    /// same-origin hop by the `net:` rule, and either connects to its pinned address. A hop
+    /// handed to `manual` mode's JS ([`Broker::pin_hop`]) does not ask: `web_fetch` gates it.
+    #[allow(clippy::too_many_arguments)]
+    async fn authorize_hop(
         &self,
         req: &PreparedRequest,
         origin: String,
         set: &SecretSet,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
-        pin: Option<HopAddr>,
+        pin: Option<HopPin>,
+        mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
@@ -796,7 +837,7 @@ impl Inner {
         };
         // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
-        if let (Some(HopAddr { ip, local: true }), Some(call)) = (pin, who.call) {
+        if let (Some(p @ HopPin { ip, local: true }), Some(call)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
                     origin: origin.clone(),
@@ -807,7 +848,13 @@ impl Inner {
                 },
             )
             .map_err(invalid)?;
-            auths.push(self.broker.authorize_local_hop(&net, who.ext, call)?);
+            let auth = if self.broker.is_manual_hop(call, req.url.as_str()) {
+                self.broker.authorize_local_hop(&net, who.ext, call)?
+            } else {
+                self.ask(&net, who, Some(p), cancelled.as_deref_mut())
+                    .await?
+            };
+            auths.push(auth);
             return Ok(HopOrigin(origin, metered, Some(ip)));
         }
         let provider = (pin.is_none() && self.model_origin.as_deref() == Some(origin.as_str()))
@@ -821,7 +868,8 @@ impl Inner {
                 Params::None,
             )
             .map_err(invalid)?;
-            self.broker.authorize(&model, who.ext, who.call)?;
+            self.ask(&model, who, None, cancelled.as_deref_mut())
+                .await?;
             return Ok(HopOrigin(origin, metered, None));
         }
         let net = CapabilityRequest::new(
@@ -835,7 +883,7 @@ impl Inner {
         )
         .map_err(invalid)?;
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
-            auths.push(self.broker.authorize(&net, who.ext, who.call)?);
+            auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
         Ok(HopOrigin(origin, metered, pin.map(|p| p.ip)))
     }
@@ -943,7 +991,9 @@ impl Inner {
 
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
-        let mut origin = self.prepare_hop(&mut req, &mut auths, who, pin)?;
+        let mut origin = self
+            .prepare_hop(&mut req, &mut auths, who, pin, cancelled.as_mut())
+            .await?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
                 .iter()
@@ -984,7 +1034,9 @@ impl Inner {
                 .url
                 .join(location)
                 .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
-            origin = self.redirect_hop(&mut req, status, next, &mut auths, who)?;
+            origin = self
+                .redirect_hop(&mut req, status, next, &origin, &mut auths, who, cancelled.as_mut())
+                .await?;
         };
 
         drop(cancel);
@@ -1065,15 +1117,19 @@ impl Inner {
         addrs.iter().all(|ip| is_blocked(*ip)).then_some(first)
     }
 
-    /// Moves `req` to the redirect target `next`: rewrites the method and body as `fetch`
-    /// does, then readies the new hop ([`Self::prepare_hop`]). Returns the new origin.
-    fn redirect_hop(
+    /// Moves `req` (the hop to `prev`) to the redirect target `next`: rewrites the method and
+    /// body as `fetch` does, pins the new hop for a live call ([`Self::follow_pin`]), then readies
+    /// it ([`Self::prepare_hop`]). Returns the new origin.
+    #[allow(clippy::too_many_arguments)]
+    async fn redirect_hop(
         &self,
         req: &mut PreparedRequest,
         status: StatusCode,
         next: Url,
+        prev: &HopOrigin,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
+        cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
         let to_get = match status.as_u16() {
             303 => req.method != "HEAD",
@@ -1087,7 +1143,51 @@ impl Inner {
                 .retain(|h| !BODY_HEADERS.iter().any(|b| h.name.eq_ignore_ascii_case(b)));
         }
         req.url = next;
-        self.prepare_hop(req, auths, who, None)
+        let pin = self.follow_pin(req, prev, who).await?;
+        self.prepare_hop(req, auths, who, pin, cancelled).await
+    }
+
+    /// The pin of `follow` mode's redirect hop `req` from the hop to `prev`, for a fetch that
+    /// names a live call (see the module docs): the one stored on the call's approval for `req`
+    /// (a rerun), else the previous hop's address for a same-origin hop inside a pinned device
+    /// (not local), else, for a hop from another origin whose host resolves only to blocked
+    /// addresses, the first of them (local). A test-only rewrite stands for a public origin:
+    /// never resolved, never pinned.
+    async fn follow_pin(
+        &self,
+        req: &PreparedRequest,
+        prev: &HopOrigin,
+        who: Who<'_>,
+    ) -> Result<Option<HopPin>, EgressError> {
+        let Some(call) = who.call.filter(|c| self.broker.lease_task(c).is_some()) else {
+            return Ok(None);
+        };
+        let Some(origin) = origin_of(&req.url) else {
+            return Ok(None);
+        };
+        if self.rewrites.contains_key(&origin) {
+            return Ok(None);
+        }
+        if let Ok(net) = CapabilityRequest::new(
+            Capability::Net {
+                origin: origin.clone(),
+            },
+            Params::Net {
+                method: req.method.clone(),
+                url: req.url.to_string(),
+            },
+        ) {
+            if let Some(stored) = self.broker.stored_hop_pin(call, &net)? {
+                return Ok(Some(stored));
+            }
+        }
+        if origin == prev.0 {
+            return Ok(prev.2.map(|ip| HopPin { ip, local: false }));
+        }
+        Ok(self
+            .local_address(&req.url)
+            .await
+            .map(|ip| HopPin { ip, local: true }))
     }
 
     /// Admits the hop to a metered origin with the model budget, counting its body.
@@ -1397,7 +1497,8 @@ mod tests {
             "http://[::ffff:192.168.0.1]/",
         ] {
             let err = inner
-                .prepare_hop(&mut req(url), &mut auths, Who::default(), None)
+                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, None)
+                .await
                 .err()
                 .unwrap();
             assert!(
@@ -1408,7 +1509,8 @@ mod tests {
         // An authorized hop origin does not vouch for another literal: refused before
         // connecting.
         let authorized = inner
-            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default(), None)
+            .prepare_hop(&mut req("http://127.0.0.1:9/x"), &mut auths, Who::default(), None, None)
+            .await
             .unwrap();
         for url in ["http://127.0.0.2:9/x", "http://10.0.0.1/x"] {
             let err = inner.send(&req(url), &authorized, None, None).await.unwrap_err();
@@ -1420,7 +1522,10 @@ mod tests {
         // The authorized origin's own literal and its rewrite target pass the check (the
         // connection then fails: nothing listens on ports 9 and 7).
         for url in ["http://127.0.0.1:9/x", "https://rewritten.test/x"] {
-            let origin = inner.prepare_hop(&mut req(url), &mut auths, Who::default(), None).unwrap();
+            let origin = inner
+                .prepare_hop(&mut req(url), &mut auths, Who::default(), None, None)
+                .await
+                .unwrap();
             let err = inner.send(&req(url), &origin, None, None).await.unwrap_err();
             assert!(matches!(err, EgressError::Network(_)), "{url}: {err}");
         }

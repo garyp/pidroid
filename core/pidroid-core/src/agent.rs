@@ -601,6 +601,8 @@ struct Parts {
     egress: Option<Arc<Egress>>,
     /// The VFS whose readers [`close_parts`] closes.
     vfs: Arc<Vfs>,
+    /// The broker whose waiting host calls [`close_parts`] releases.
+    broker: Arc<Broker>,
     /// The runtime's module source: the installed extensions it loaded.
     modules: Arc<ExtModules>,
     /// Bumped by every restart, so concurrent failures restart only once.
@@ -627,6 +629,9 @@ pub struct Agent {
     recovery: tokio::task::JoinHandle<()>,
     /// The re-test pass (see [`retest_pass`]), aborted when the agent closes or drops.
     retests: tokio::task::JoinHandle<()>,
+    /// Tells the runtime which tasks wait on a card ([`push_waiting`]), aborted when the agent
+    /// closes or drops.
+    waiting: tokio::task::JoinHandle<()>,
     /// Test-only: closed once the re-test pass ended ([`Agent::debug_retests_done`]).
     #[cfg(feature = "test-hooks")]
     retests_done: watch::Receiver<()>,
@@ -639,6 +644,7 @@ impl Drop for Agent {
     fn drop(&mut self) {
         self.recovery.abort();
         self.retests.abort();
+        self.waiting.abort();
     }
 }
 
@@ -816,11 +822,16 @@ impl Agent {
             Arc::downgrade(&parts),
             retests_done,
         ));
+        let waiting = tokio::spawn(push_waiting(
+            settings.broker.subscribe_waiting(),
+            Arc::downgrade(&parts),
+        ));
         Ok(Self {
             settings,
             parts,
             recovery,
             retests,
+            waiting,
             #[cfg(feature = "test-hooks")]
             retests_done: _done,
             #[cfg(feature = "test-hooks")]
@@ -1552,6 +1563,7 @@ impl Agent {
         // sandbox heaps (each capped at 128 MiB), bounded by that slice.
         self.retests.abort();
         let _ = (&mut self.retests).await;
+        self.waiting.abort();
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
         let closed = if p.sqlite.is_none() {
@@ -2055,6 +2067,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         sqlite: Some(sqlite),
         egress: Some(egress),
         vfs,
+        broker: settings.broker.clone(),
         modules,
         generation,
         restart_took: None,
@@ -2994,7 +3007,8 @@ struct SurfaceUpdateArgs {
 /// Host function `surface_update` `{ext, call?, conversationId?, surfaceId, path, value}` ->
 /// `{updated}`, called by `pidroid:surface`: refuses an `ext` that is neither a built-in nor a
 /// loaded extension (`BadHandle: unknown extension <ext>`), authorizes `surface:write` for
-/// extension `ext` (audit) and tool call `call`, then sets `value` at JSON Pointer `path` in the data of
+/// extension `ext` (audit) and tool call `call` ([`Broker::ask`]: a live call's request that
+/// needs the user asks on its card and waits), then sets `value` at JSON Pointer `path` in the data of
 /// every surface pinned from A2UI surface `surfaceId` (and from conversation `conversationId`,
 /// when given; F12), all or nothing ([`SurfaceStore::update_data`]). `updated` counts them; 0
 /// when none matches. A bad id or pointer is `invalid`; a value over 64 KiB, or a surface that
@@ -3011,12 +3025,30 @@ fn surface_update_fn(
     clock: Arc<dyn Clock>,
 ) -> HostFn {
     json_host_fn(move |json: String| {
-        let (broker, surfaces, now_ms) = (broker.clone(), surfaces.clone(), clock.now_ms());
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
         let known = known.clone();
         async move {
+            use crate::broker::capability::{Capability, CapabilityRequest, Params};
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+            let mut args: SurfaceUpdateArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
+            let value = args
+                .value
+                .take()
+                .ok_or("invalid: surface_update needs a value")?;
+            let req = CapabilityRequest::new(Capability::Surface, Params::None)
+                .map_err(|e| format!("invalid: {e}"))?;
+            let ext = known.check(args.ext.as_deref())?;
+            // A live call's request that needs the user asks on its card and waits.
+            broker
+                .ask(&req, Some(ext), args.call.as_deref(), None)
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
             // SQLite work off the runtime's async threads, like the other storage calls.
             tokio::task::spawn_blocking(move || {
-                surface_update(&broker, &known, &surfaces, now_ms, &json).map(|v| v.to_string())
+                surface_update(&surfaces, now_ms, &args, value).map(|v| v.to_string())
             })
             .await
             .map_err(|e| format!("SqlError: surface_update panicked: {e}"))?
@@ -3024,25 +3056,13 @@ fn surface_update_fn(
     })
 }
 
+/// [`surface_update_fn`]'s update, once `surface:write` is authorized.
 fn surface_update(
-    broker: &Broker,
-    known: &KnownExtensions,
     surfaces: &SurfaceStore,
     now_ms: u64,
-    json: &str,
+    args: &SurfaceUpdateArgs,
+    value: Value,
 ) -> Result<Value, String> {
-    use crate::broker::capability::{Capability, CapabilityRequest, Params};
-    let v: Value = serde_json::from_str(json)
-        .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
-    let args: SurfaceUpdateArgs = crate::host_args::parse(&v)
-        .map_err(|e| format!("BadHandle: bad surface_update arguments: {e}"))?;
-    let value = args.value.ok_or("invalid: surface_update needs a value")?;
-    let req = CapabilityRequest::new(Capability::Surface, Params::None)
-        .map_err(|e| format!("invalid: {e}"))?;
-    let ext = known.check(args.ext.as_deref())?;
-    broker
-        .authorize(&req, Some(ext), args.call.as_deref())
-        .map_err(|e| e.to_string())?;
     let updated = surfaces
         .update_data(
             &args.surface_id,
@@ -3099,9 +3119,34 @@ async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answere
     }
 }
 
+/// Tells the current runtime, on every change, which tool tasks have a host call waiting on a
+/// card ([`Broker::waiting_tasks`]): the runtime's `waitingChanged(taskIds)`. Ends with the
+/// agent's parts (or when aborted); a failed call is logged, and the next change sends the set
+/// again.
+async fn push_waiting(
+    mut changes: watch::Receiver<Vec<String>>,
+    parts: std::sync::Weak<RwLock<Parts>>,
+) {
+    while changes.changed().await.is_ok() {
+        let tasks = changes.borrow_and_update().clone();
+        let Some(parts) = parts.upgrade() else {
+            return;
+        };
+        let rt = parts.read().await.rt.clone();
+        drop(parts);
+        let args = Message::json(json!([tasks]).to_string());
+        if let Err(e) = rt.call(MODULE, "waitingChanged", args).await {
+            log::warn!(target: "pidroid::agent", "waitingChanged: {e}");
+        }
+    }
+}
+
 /// Stops the runtime and waits until its storage and egress are closed: open transactions
 /// rolled back, in-flight requests aborted, connections closed. Fails if they stay in use.
 async fn close_parts(p: &mut Parts) -> Result<(), AgentError> {
+    // Host calls still waiting on a card end now; their approvals stay pending, so a rerun of
+    // the call finds them (the harness, if it closed, stopped their calls first).
+    p.broker.release_waiters();
     tokio::time::timeout(SHUTDOWN_TIMEOUT, p.rt.shutdown())
         .await
         .map_err(|_| {

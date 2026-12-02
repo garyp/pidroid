@@ -1,14 +1,17 @@
 // The `approvals` extension: the `beforeTool` gate over declared capabilities (spec §7.3), installed before every other
-// extension so no other hook sees a call the user has not approved. The broker's verdict is mapped by `gateCall`
+// extension so no other hook sees a call the user has not approved. Every call passes the gate, one that declares
+// nothing with no request, so every call gets its lease token (plan 2c Task 4): a request it makes while running that
+// needs the user then asks on its card in Rust (`Broker::ask`). The broker's verdict is mapped by `gateCall`
 // (approvals.ts): `run` runs the call, `ask` parks it on `ApprovalSignal` under the approval's id (every wake runs the
 // gate again and Rust answers again, so an answer never runs a call by itself), and `refused` blocks it with the
 // `CapabilityDenied` or `CapabilityRequired` text. Anything unknown blocks the call: the gate fails closed.
-// `afterTool` tells the broker the call's task has ended, which ends its leases (ruling O9) and cancels approvals it
-// left pending. On `run`, the gate binds the call's `Context` to the lease token Rust returned with the verdict
-// (`bindCall`), so the call's environment, `pidroid:*` calls and `fetch` name the call by that token in every host call
-// and Rust lets the call's leases cover them.
+// `afterTool` tells the broker every call's task has ended, which ends its leases (ruling O9), cancels approvals it
+// left pending and ends a host call of it still waiting on a card. On `run`, the gate binds the call's `Context` to
+// the lease token Rust returned with the verdict (`bindCall`), so the call's environment, `pidroid:*` calls and
+// `fetch` name the call by that token in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
-import { ApprovalSignal, bindCall, declarationOf, gateCall } from "../../approvals.ts";
+import { ApprovalSignal, bindCall, declarationOf, forgetLease, gateCall, holdLease } from "../../approvals.ts";
+import type { CapabilityRequestJson } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
 
@@ -18,21 +21,17 @@ export const Approvals = defineExtension({
     hook(ToolTask, {
       beforeTool: async (call, api, context) => {
         const declaration = declarationOf(call.name);
-        if (!declaration) return undefined;
-        const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
-        const requests = declaration.declare(call.arguments, cwd, String(api.conversationId));
-        if (requests.length === 0) return undefined;
-        const gate = await gateCall(
-          String(api.taskId),
-          call.name,
-          requests,
-          declaration.agentSays?.(call.arguments),
-          call.parent !== undefined,
-        );
+        let requests: CapabilityRequestJson[] = [];
+        if (declaration) {
+          const cwd = (await api.snapshot(AgentDoc, api.conversationId, context))?.cwd ?? DEFAULT_CWD;
+          requests = declaration.declare(call.arguments, cwd, String(api.conversationId));
+        }
+        const gate = await gateCall(String(api.taskId), call.name, requests, declaration?.agentSays?.(call.arguments));
         switch (gate.kind) {
           case "run":
             // The call's host calls name it by the token, so its leases cover them (ruling O9).
             bindCall(context, gate.lease);
+            holdLease(String(api.taskId), gate.lease);
             return undefined;
           case "ask":
             return { sleep: { signals: [ApprovalSignal.key(gate.approvalId)] } };
@@ -40,8 +39,9 @@ export const Approvals = defineExtension({
             return { block: gate.text };
         }
       },
-      afterTool: async (call, _result, api) => {
-        if (declarationOf(call.name)) await hostCall("broker_task_ended", { taskId: String(api.taskId) });
+      afterTool: async (_call, _result, api) => {
+        forgetLease(String(api.taskId));
+        await hostCall("broker_task_ended", { taskId: String(api.taskId) });
         return undefined;
       },
     }),

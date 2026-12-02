@@ -54,6 +54,12 @@ impl Bufs {
         self.inbound.get_mut(buf_index(v)?)?.take()
     }
 
+    /// As [`Bufs::take`], but the bytes stay: a call run again (after an approval it asked
+    /// for, `crate::vfs`) finds them again.
+    pub fn get(&self, v: &Value) -> Option<&[u8]> {
+        self.inbound.get(buf_index(v)?)?.as_deref()
+    }
+
     /// Attaches `bytes` to the reply and returns its `{"$buf": i}` tag. Refuses (before copying
     /// a borrowed slice) once the reply's buffers would exceed [`MAX_CALL_BYTES`] in total.
     pub fn attach<B>(&mut self, bytes: B) -> Result<Value, LimitExceeded>

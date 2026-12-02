@@ -18,3 +18,28 @@ export async function hostCall<T>(name: string, args: unknown): Promise<T> {
   const [json, bufs] = await fn(...encode(args));
   return decode(json, bufs) as T;
 }
+
+/**
+ * `hostCall`, rejecting with `signal`'s reason as soon as `signal` aborts. A host call of a tool call may wait on the
+ * user's approval card in Rust (plan 2c Task 4); an aborted call (Stop, the runtime closing) must not wait for that.
+ * Rust ends the wait itself when the call ends; a result that arrives later is dropped.
+ */
+export async function hostCallUntil<T>(name: string, args: unknown, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return hostCall<T>(name, args);
+  signal.throwIfAborted();
+  const call = hostCall<T>(name, args);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    call.then(
+      v => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      e => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}

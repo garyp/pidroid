@@ -1,5 +1,5 @@
 // Calls its own `pidroid:device` instance, which Rust bound to the name "notifier": a notification (allowed by
-// default) and a link (asked by default, so without the user's answer it is refused and audited under that name).
+// default) and a link (asked by default: it asks on the call's card, and a denial is audited under that name).
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { notify, open } from "pidroid:device";

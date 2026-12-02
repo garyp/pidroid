@@ -329,27 +329,53 @@ pub(crate) struct DeviceHost {
     pub known: crate::ext::KnownExtensions,
 }
 
-/// Host function `device_call` `{ext, call?, op, args}` -> the [`Device`]'s result, on a
-/// blocking thread (the broker, the VFS and the platform call all block).
+/// Host function `device_call` `{ext, call?, op, args}` -> the [`Device`]'s result. The
+/// broker, the VFS and the platform call block, so they run on a blocking thread; a check that
+/// needs the user for a live call asks on its card and waits ([`Broker::ask`],
+/// [`crate::vfs::run_asking`]).
 pub(crate) fn host_fn(host: DeviceHost) -> HostFn {
     json_host_fn(move |json: String| {
         let host = host.clone();
-        async move {
-            tokio::task::spawn_blocking(move || host.call(&json).map(|v| v.to_string()))
-                .await
-                .map_err(|e| format!("BadHandle: device_call panicked: {e}"))?
-        }
+        async move { host.call(&json).await.map(|v| v.to_string()) }
     })
 }
 
+/// A `device_call` whose arguments are checked, before any capability is.
+#[derive(Clone)]
+struct Prepared {
+    op: DeviceOp,
+    args: Value,
+    req: CapabilityRequest,
+    ext: String,
+    call: Option<String>,
+    device: Arc<dyn Device>,
+}
+
 impl DeviceHost {
-    fn call(&self, json: &str) -> Result<Value, String> {
+    async fn call(&self, json: &str) -> Result<Value, String> {
+        let p = self.prepare(json)?;
+        self.broker
+            .ask(&p.req, Some(&p.ext), p.call.as_deref(), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        let host = self.clone();
+        // A shared file's `fs:<mount>:read` may ask too: the step runs again once answered.
+        let res = crate::vfs::run_asking(&self.broker, p, move |p: &mut Prepared| host.finish(p))
+            .await;
+        match res {
+            Ok(done) => done,
+            Err(e) => Err(fs_text(e)),
+        }
+    }
+
+    /// Parses and validates the arguments (`CapabilityRequest::new` validates `args`).
+    fn prepare(&self, json: &str) -> Result<Prepared, String> {
         let v: Value = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
         let a: CallArgs = crate::host_args::parse(&v)
             .map_err(|e| format!("BadHandle: bad device_call arguments: {e}"))?;
         // A built-in or a loaded extension: Rust wrote the name into its `pidroid:device`.
-        let ext = self.known.check(a.ext.as_deref())?;
+        let ext = self.known.check(a.ext.as_deref())?.to_owned();
         let device = self
             .device
             .clone()
@@ -361,66 +387,88 @@ impl DeviceHost {
             )
         })?;
         let args = a.args.unwrap_or_else(|| json!({}));
-        // `CapabilityRequest::new` validates the arguments (`validate`).
         let req = CapabilityRequest::new(
             Capability::Device { op },
             Params::Device { args: args.clone() },
         )
         .map_err(|e| format!("invalid: {}", e.0))?;
-        let call = a.call.as_deref();
-        self.broker
-            .authorize(&req, Some(ext), call)
-            .map_err(|e| e.to_string())?;
-        let platform_args = match (op, args.get("path").and_then(Value::as_str)) {
-            (DeviceOp::Share, Some(path)) => self.shared_file(path, call)?,
+        Ok(Prepared {
+            op,
+            args,
+            req,
+            ext,
+            call: a.call,
+            device,
+        })
+    }
+
+    /// After `device:<op>` is authorized: a shared file's checks, then the platform call. An
+    /// `Err` is only a VFS check that asks ([`crate::vfs::FsError`] with its approval); every
+    /// other failure is the inner `Err`.
+    fn finish(&self, p: &mut Prepared) -> Result<Result<Value, String>, crate::vfs::FsError> {
+        let call = p.call.as_deref();
+        let platform_args = match (p.op, p.args.get("path").and_then(Value::as_str)) {
+            (DeviceOp::Share, Some(path)) => match self.shared_file(path, call) {
+                Ok(v) => v,
+                Err(e) if e.ask.is_some() => return Err(e),
+                Err(e) => return Ok(Err(fs_text(e))),
+            },
             (DeviceOp::NotifyPost, _) => {
-                self.notify.admit(self.clock.now_ms())?;
-                args
+                if let Err(e) = self.notify.admit(self.clock.now_ms()) {
+                    return Ok(Err(e));
+                }
+                p.args.clone()
             }
-            _ => args,
+            _ => p.args.clone(),
         };
-        device.call(op, &platform_args).map_err(|e| {
+        Ok(p.device.call(p.op, &platform_args).map_err(|e| {
             format!(
                 "DeviceFailed: {}",
                 e.chars().take(MAX_ERROR_CHARS).collect::<String>()
             )
-        })
+        }))
     }
 
     /// `{realPath, mime, name}` of the file at VFS `path`, after `fs:<mount>:read` on it for
     /// tool call `call`: a regular file (no symlink on the way) of at most
     /// [`MAX_SHARE_FILE_BYTES`].
-    fn shared_file(&self, path: &str, call: Option<&str>) -> Result<Value, String> {
-        let r = self
-            .vfs
-            .resolve(path, FsOp::Read, call)
-            .map_err(|e| match e.code {
-                "permission_denied" => e.message,
-                _ => format!("invalid: {}", e.message),
-            })?;
+    fn shared_file(&self, path: &str, call: Option<&str>) -> Result<Value, crate::vfs::FsError> {
+        use crate::vfs::FsError;
+        let r = self.vfs.resolve(path, FsOp::Read, call)?;
         if !matches!(r.mount, Mount::Files | Mount::Workspace | Mount::Inbox) {
-            return Err(format!("invalid: {path} is not under /files, /workspace or /inbox"));
+            return Err(FsError::invalid(format!(
+                "{path} is not under /files, /workspace or /inbox"
+            )));
         }
-        let disk = r.disk().map_err(|e| format!("invalid: {}", e.message))?;
+        let disk = r.disk()?;
         let meta = std::fs::symlink_metadata(disk)
-            .map_err(|e| format!("invalid: {path}: {e}"))?;
+            .map_err(|e| FsError::invalid(format!("{path}: {e}")))?;
         if !meta.file_type().is_file() {
-            return Err(format!("invalid: {path} is not a file"));
+            return Err(FsError::invalid(format!("{path} is not a file")));
         }
         if meta.len() > MAX_SHARE_FILE_BYTES {
-            return Err(format!(
-                "invalid: {path} is {} bytes; at most {MAX_SHARE_FILE_BYTES} can be shared",
+            return Err(FsError::invalid(format!(
+                "{path} is {} bytes; at most {MAX_SHARE_FILE_BYTES} can be shared",
                 meta.len()
-            ));
+            )));
         }
-        let real = disk
-            .to_str()
-            .ok_or_else(|| format!("invalid: {path}: the data directory's path is not UTF-8"))?;
+        let real = disk.to_str().ok_or_else(|| {
+            FsError::invalid(format!("{path}: the data directory's path is not UTF-8"))
+        })?;
         let name = crate::vfs::vfs_name(&r.vfs);
         let mime = mime_guess::from_path(name)
             .first_raw()
             .unwrap_or("application/octet-stream");
         Ok(json!({ "realPath": real, "mime": mime, "name": name }))
+    }
+}
+
+/// A VFS refusal as `device_call` reports it: a permission refusal's own text
+/// (`CapabilityRequired: …`, `CapabilityDenied: …`), anything else as `invalid: …`.
+fn fs_text(e: crate::vfs::FsError) -> String {
+    match e.code {
+        "permission_denied" => e.message,
+        _ => format!("invalid: {}", e.message),
     }
 }
 

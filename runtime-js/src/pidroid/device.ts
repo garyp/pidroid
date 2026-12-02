@@ -8,7 +8,7 @@
 // `shown` says which. Each built-in imports its own instance (build-plugin.mjs).
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
-import { hostCall } from "../host.ts";
+import { hostCallUntil } from "../host.ts";
 
 /** How a device action reached the user. */
 export type Shown = { shown: string };
@@ -37,7 +37,8 @@ export function bind(ext: string): {
 } {
   const call = async (op: string, args: object, context: Context | undefined): Promise<Shown> => {
     const id = context === undefined ? undefined : callOf(context);
-    return hostCall<Shown>("device_call", { ext, ...(id === undefined ? {} : { call: id }), op, args });
+    // A request that asks on the call's card waits for the answer; aborting the call stops waiting.
+    return hostCallUntil<Shown>("device_call", { ext, ...(id === undefined ? {} : { call: id }), op, args }, context?.abortSignal);
   };
   return {
     ext,

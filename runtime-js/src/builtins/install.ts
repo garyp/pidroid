@@ -4,6 +4,7 @@
 // share `toolOwners`.
 import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { ensureBound } from "../approvals.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -20,11 +21,16 @@ export function stampDetails(details: unknown, ext: string, ver: string): JsonOb
   return { value: details as JsonValue, ...stamp };
 }
 
-/** `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. */
+/**
+ * `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. A run that
+ * skipped `beforeTool` (a rerun after a restart, a wake from a park) gets its call's lease token first
+ * (`ensureBound`), so its requests still name the call.
+ */
 export function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
   return {
     ...tool,
     execute: async (args, api, context) => {
+      await ensureBound(String(api.taskId), tool.name, context);
       // Whether this run reported details: the last report (already stamped) is the result's details then.
       let reported = false;
       const stampedApi: ToolExecutionApi = {

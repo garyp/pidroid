@@ -9,6 +9,13 @@
 //! takes a path, and `vfs_watch`, may name its tool call with `call` (its lease token; a task
 //! id names nothing); that call's leases then cover it (ruling O9).
 //!
+//! **Asking** (plan 2c, owner answer 4). The checks are synchronous, inside the operations. In a
+//! host call, a check that needs the user for a live call files that call's approval card
+//! ([`Broker::ask_pass`]) and fails with [`FsError::ask`] set, before any effect. The host
+//! function waits for the answer ([`Broker::wait_answer`]) and runs the operation once more. Each
+//! distinct request may ask once per host call (a move asks for both of its paths); one that
+//! asks again fails `CapabilityRequired`. A watch's recheck never asks.
+//!
 //! | Function | Capability |
 //! |---|---|
 //! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
@@ -40,7 +47,7 @@ use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
-use crate::broker::Broker;
+use crate::broker::{ApprovalId, AskPass, Broker};
 use crate::datadir::DataDir;
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
@@ -78,6 +85,9 @@ pub const MAX_VFS_HANDLES: usize = 256;
 pub struct FsError {
     pub code: &'static str,
     pub message: String,
+    /// Set when a check filed (or found) a live call's pending approval: the host call waits
+    /// for its answer and runs again (see the module docs). `permission_denied` otherwise.
+    pub(crate) ask: Option<ApprovalId>,
 }
 
 impl FsError {
@@ -85,6 +95,7 @@ impl FsError {
         Self {
             code,
             message: message.into(),
+            ask: None,
         }
     }
 
@@ -254,8 +265,8 @@ impl Vfs {
         t
     }
 
-    /// Wraps `op` as a host function run on the blocking pool. `op` takes bytes from, and
-    /// attaches bytes to, the call's [`Bufs`].
+    /// Wraps `op` as a host function run on the blocking pool, asking (see the module docs).
+    /// `op` reads bytes from, and attaches bytes to, the call's [`Bufs`].
     fn host_fn<F>(self: &Arc<Self>, op: F) -> HostFn
     where
         F: Fn(&Vfs, &Value, &mut Bufs) -> Result<Value, FsError> + Copy + Send + Sync + 'static,
@@ -264,16 +275,21 @@ impl Vfs {
         Arc::new(move |msg: Message| {
             let vfs = vfs.clone();
             async move {
-                let task = tokio::task::spawn_blocking(move || {
-                    let args: Value = serde_json::from_str(&msg.json)
-                        .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")))?;
-                    let mut bufs = Bufs::new(msg.bufs);
-                    let value = op(&vfs, &args, &mut bufs)?;
-                    Ok((value, bufs.into_outbound()))
-                });
-                let res = task.await.unwrap_or_else(|e| {
-                    Err(FsError::new("unknown", format!("vfs task failed: {e}")))
-                });
+                let args: Result<Value, FsError> = serde_json::from_str(&msg.json)
+                    .map_err(|e| FsError::invalid(format!("bad host-call arguments: {e}")));
+                let res = match args {
+                    Err(e) => Err(e),
+                    Ok(args) => {
+                        let attempt_vfs = vfs.clone();
+                        let state = (Bufs::new(msg.bufs), args);
+                        let attempt = move |(bufs, args): &mut (Bufs, Value)| {
+                            let value = op(&attempt_vfs, args, bufs)?;
+                            let out = std::mem::replace(bufs, Bufs::new(Vec::new()));
+                            Ok((value, out.into_outbound()))
+                        };
+                        run_asking(&vfs.broker, state, attempt).await
+                    }
+                };
                 Ok(match res {
                     Ok((value, bufs)) => Message {
                         json: json!({ "ok": true, "value": value }).to_string(),
@@ -319,7 +335,9 @@ impl Vfs {
     }
 
     /// `fs:<mount>:<op>` for the path of `r`, through [`Broker::authorize`], for tool call
-    /// `call`, whose leases count.
+    /// `call`, whose leases count. Inside [`asking`] (a host call) it asks instead
+    /// ([`Broker::ask_pass`]): a request of a live call that needs the user files its card and
+    /// fails with [`FsError::ask`] set.
     pub(crate) fn authorize(
         &self,
         r: &Resolved,
@@ -333,10 +351,22 @@ impl Vfs {
             },
         )
         .map_err(|e| FsError::invalid(e.to_string()))?;
-        self.broker
-            .authorize(&req, None, call)
-            .map(|_| ())
-            .map_err(|e| FsError::permission_denied(e.to_string()))
+        if !ASKING.get() {
+            return self
+                .broker
+                .authorize(&req, None, call)
+                .map(|_| ())
+                .map_err(|e| FsError::permission_denied(e.to_string()));
+        }
+        match self.broker.ask_pass(&req, None, call, None) {
+            Ok(_) => Ok(()),
+            Err(AskPass::Refused(e)) => Err(FsError::permission_denied(e.to_string())),
+            Err(AskPass::Wait(id)) => Err(FsError {
+                code: "permission_denied",
+                message: format!("CapabilityRequired: {} {}", req.capability(), r.vfs),
+                ask: Some(id),
+            }),
+        }
     }
 
     /// The whole file at `vfs_path`, at most `max` bytes (a larger one is `invalid` with
@@ -398,6 +428,70 @@ impl Vfs {
 
     pub(crate) fn handles(&self) -> std::sync::MutexGuard<'_, Handles> {
         self.handles.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+thread_local! {
+    /// Whether [`Vfs::authorize`] asks on this thread now ([`asking`]).
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with [`Vfs::authorize`] asking on this thread (a host call's blocking work).
+pub(crate) fn asking<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ASKING.set(self.0);
+        }
+    }
+    let _reset = Reset(ASKING.replace(true));
+    f()
+}
+
+/// Runs `attempt` on `state` on the blocking pool, [`asking`]. When it fails with
+/// [`FsError::ask`] set, waits for that approval's answer ([`Broker::wait_answer`]) and runs it
+/// again: each distinct request once (plan 2c F4: a move may ask for both of its paths), so a
+/// request that asks again (its answer did not allow it) fails `CapabilityRequired`, as does a
+/// wait that ends without an answer. A request is told apart by its error text, which names its
+/// capability and path ([`Vfs::authorize`]).
+pub(crate) async fn run_asking<S, T>(
+    broker: &Broker,
+    state: S,
+    attempt: impl Fn(&mut S) -> Result<T, FsError> + Clone + Send + 'static,
+) -> Result<T, FsError>
+where
+    S: Send + 'static,
+    T: Send + 'static,
+{
+    let mut state = state;
+    let mut asked: Vec<String> = Vec::new();
+    loop {
+        let f = attempt.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let res = asking(|| f(&mut state));
+            (res, state)
+        });
+        let (res, back) = match task.await {
+            Ok(done) => done,
+            Err(e) => return Err(FsError::new("unknown", format!("vfs task failed: {e}"))),
+        };
+        state = back;
+        let (id, request) = match res {
+            Err(FsError {
+                ask: Some(id),
+                message,
+                ..
+            }) => (id, message),
+            res => return res,
+        };
+        if asked.contains(&request) {
+            return Err(FsError::permission_denied(request));
+        }
+        broker
+            .wait_answer(&id)
+            .await
+            .map_err(|e| FsError::permission_denied(e.to_string()))?;
+        asked.push(request);
     }
 }
 

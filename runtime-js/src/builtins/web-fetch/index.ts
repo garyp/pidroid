@@ -226,15 +226,13 @@ const webFetch = defineTool<typeof parameters, JsonValue, Hop>({
       return failed(`Only http and https URLs can be fetched: ${args.url}`);
     }
     const limit = bodyLimit(args.maxBytes);
-    // Durable's nested call ids are `<callId>/<key>`: a nested call never parks on a card (Rust says `required`).
-    const nested = api.callId.includes("/");
     let hop: Hop = api.checkpoint ?? { url: url.href, redirects: 0 };
     let res: Response;
     for (;;) {
       // Hop 0 of a fresh call was gated by `beforeTool` already: the same lease again, no new card.
       const requests = declareWebFetch({ url: hop.url });
       if (requests.length === 0) return failed(`Only http and https URLs can be fetched: ${hop.url}`);
-      const gate = await gateCall(String(api.taskId), "web_fetch", requests, undefined, nested);
+      const gate = await gateCall(String(api.taskId), "web_fetch", requests, undefined);
       if (gate.kind === "ask") {
         return { kind: "sleep", signals: [ApprovalSignal.key(gate.approvalId)], checkpoint: hop };
       }

@@ -582,10 +582,11 @@ async fn broker_check(agent: &Agent, args: Value) -> Value {
     serde_json::from_str(&out.json).unwrap()
 }
 
-/// P5: an invalid declared request is refused as `CapabilityDenied` and creates no approval;
-/// a nested call that would ask gets `required` (B1), also with no approval.
+/// P5: an invalid declared request is refused as `CapabilityDenied` and creates no approval.
+/// A `nested` key (the old rule that a nested call never parks) is refused as an unknown
+/// argument: a nested call asks like any other.
 #[tokio::test]
-async fn broker_check_invalid_and_nested() {
+async fn broker_check_refuses_nested_key() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = start(dir.path(), &server).await;
@@ -597,28 +598,28 @@ async fn broker_check_invalid_and_nested() {
     ] {
         let v = broker_check(
             &agent,
-            json!({"taskId": "t1", "tool": "x", "requests": [core], "nested": false}),
+            json!({"taskId": "t1", "tool": "x", "requests": [core]}),
         )
         .await;
         assert_eq!(v["verdict"], "invalid", "{v}");
     }
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "fs", "mount": "/files", "op": "write", "path": "../a"}], "nested": false}),
+        json!({"taskId": "t1", "tool": "x", "requests": [{"kind": "fs", "mount": "/files", "op": "write", "path": "../a"}]}),
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
     // The card's tool name: no control characters, and cut to 64 characters.
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "wri\nte", "requests": [write], "nested": false}),
+        json!({"taskId": "t1", "tool": "wri\nte", "requests": [write]}),
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
     let long = "w".repeat(1000);
     let v = broker_check(
         &agent,
-        json!({"taskId": "t9", "tool": long, "requests": [write], "nested": false}),
+        json!({"taskId": "t9", "tool": long, "requests": [write]}),
     )
     .await;
     assert_eq!(v["verdict"], "ask", "{v}");
@@ -628,18 +629,20 @@ async fn broker_check_invalid_and_nested() {
         .await
         .unwrap();
 
+    // No `nested` rule: the key is refused, and no approval is filed.
+    for nested in [true, false] {
+        let args = json!({"taskId": "t1", "tool": "write", "requests": [write], "nested": nested});
+        let err = agent
+            .debug_host_call("broker_check", Message::json(args.to_string()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("unknown field `nested`"), "{err}");
+    }
+    assert!(agent.approvals().pending().unwrap().is_empty());
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "write", "requests": [write], "nested": true}),
-    )
-    .await;
-    assert_eq!(
-        v,
-        json!({"verdict": "required", "capability": "fs:/files:write"})
-    );
-    let v = broker_check(
-        &agent,
-        json!({"taskId": "t1", "tool": "write", "requests": [{"kind": "fs", "mount": "/inbox", "op": "write", "path": "/inbox/a"}], "nested": false}),
+        json!({"taskId": "t1", "tool": "write", "requests": [{"kind": "fs", "mount": "/inbox", "op": "write", "path": "/inbox/a"}]}),
     )
     .await;
     assert_eq!(
@@ -650,7 +653,7 @@ async fn broker_check_invalid_and_nested() {
 
     let v = broker_check(
         &agent,
-        json!({"taskId": "t1", "tool": "write", "requests": [write], "nested": false, "agentSays": "please"}),
+        json!({"taskId": "t1", "tool": "write", "requests": [write], "agentSays": "please"}),
     )
     .await;
     assert_eq!(v["verdict"], "ask", "{v}");
@@ -859,7 +862,7 @@ async fn card_text_refuses_format_characters() {
     ] {
         let v = broker_check(
             &agent,
-            json!({"taskId": "t1", "tool": tool, "requests": [req], "nested": false, "agentSays": says}),
+            json!({"taskId": "t1", "tool": tool, "requests": [req], "agentSays": says}),
         )
         .await;
         assert_eq!(v["verdict"], "invalid", "{tool:?} {says:?}: {v}");
@@ -868,7 +871,7 @@ async fn card_text_refuses_format_characters() {
 
     let v = broker_check(
         &agent,
-        json!({"taskId": "t2", "tool": "write", "requests": [write], "nested": false,
+        json!({"taskId": "t2", "tool": "write", "requests": [write],
                "agentSays": "line\nbreak\r\ttab\u{2028}ls\u{2029}ps"}),
     )
     .await;
@@ -910,4 +913,253 @@ async fn request_grant_deny_once() {
         "{results:?}"
     );
     assert!(agent.approvals().pending().unwrap().is_empty());
+}
+
+// ---- Plan 2c Task 4: a call's host calls ask on the card and wait ----
+
+/// The page origin the extension tool fetches, rewritten to a loopback mock.
+const PAGE: &str = "http://page.test";
+
+/// An extension whose one tool, `get_page` (`replay`: `"safe"` or `"unsafe"`), declares
+/// nothing and fetches `PAGE/a`, naming its call with `pidroidContext`.
+fn fetcher(replay: &str) -> pidroid_core::ext::Snapshot {
+    common::inline(
+        "fetcher",
+        &format!(
+            r#"import {{ defineExtension, defineTool }} from "@earendil-works/pi-durable";
+import {{ obj }} from "@earendil-works/pi-schema";
+export const E = defineExtension({{
+  name: "fetcher",
+  tools: [defineTool({{
+    name: "get_page",
+    description: "Fetches the page.",
+    parameters: obj({{}}),
+    replay: "{replay}",
+    execute: async (_args, _api, context) => {{
+      const init = {{ signal: context.abortSignal, pidroidContext: context }};
+      const r = await fetch("{PAGE}/a", init as RequestInit);
+      return {{ output: [{{ type: "text", text: `${{r.status}} ${{await r.text()}}` }}] }};
+    }},
+  }})],
+}});
+"#
+        ),
+    )
+}
+
+/// The model calls `get_page` once, then says hello; the page server answers `/a` once.
+async fn fetcher_servers() -> (ScriptedServer, ScriptedServer) {
+    let model = ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![script(&tool_use("get_page", json!({}))), script(HELLO)],
+    )])
+    .await;
+    let page = vec![
+        Step::Header("content-type", "text/plain".into()),
+        Step::Chunk(b"hello page".to_vec()),
+        Step::End,
+    ];
+    let pages = ScriptedServer::start(vec![("/a", vec![page])]).await;
+    (model, pages)
+}
+
+fn fetcher_config(dir: &Path, model: &ScriptedServer, pages: &ScriptedServer) -> AgentConfig {
+    let mut cfg = test_config(dir, &model.origin());
+    cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
+    cfg
+}
+
+async fn start_with(cfg: AgentConfig) -> Agent {
+    within("start", Agent::start(cfg)).await.unwrap()
+}
+
+/// The first pending card, once one is filed.
+async fn first_card(agent: &Agent) -> PendingApproval {
+    within("a card", async {
+        loop {
+            if let Some(card) = agent.approvals().pending().unwrap().into_iter().next() {
+                return card;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+/// Checks `card` is `get_page`'s card for `GET PAGE/a`.
+fn assert_page_card(card: &PendingApproval) {
+    assert_eq!(card.tool, "get_page");
+    assert_eq!(card.request.capability().to_string(), format!("net:{PAGE}"));
+    assert_eq!(
+        card.request.params(),
+        &Params::Net {
+            method: "GET".into(),
+            url: format!("{PAGE}/a"),
+        }
+    );
+}
+
+/// The rows in the data directory's `approvals` table.
+fn approval_rows(dir: &Path) -> i64 {
+    let db = rusqlite::Connection::open(dir.join("policy/policy.db")).unwrap();
+    db.query_row("SELECT COUNT(*) FROM approvals", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Submits the turn, and once its call's fetch files a card, closes the agent while the
+/// fetch waits on it. Returns the card.
+async fn close_while_waiting(agent: Agent) -> PendingApproval {
+    let card = tokio::select! {
+        r = agent.submit("get it", "r1", None) => panic!("the turn ended while the fetch waits: {r:?}"),
+        card = first_card(&agent) => card,
+    };
+    within("close", agent.close()).await.unwrap();
+    card
+}
+
+/// A tool that declares nothing still gets a lease token from its gate: its fetch asks on the
+/// call's own card and waits, `Allow(Once)` lets it run, and the token's leases end with the
+/// call.
+#[tokio::test]
+async fn undeclared_tool_call_gets_token_and_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let agent = start_with(fetcher_config(dir.path(), &model, &pages)).await;
+
+    let (outcome, card) = tokio::join!(
+        within("submit", agent.submit("get it", "r1", None)),
+        async {
+            let card = first_card(&agent).await;
+            assert!(
+                pages.requests().is_empty(),
+                "nothing fetched before the answer"
+            );
+            agent
+                .approvals()
+                .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+                .await
+                .unwrap();
+            card
+        }
+    );
+    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+    assert_page_card(&card);
+    assert_eq!(pages.requests().len(), 1);
+    let results = tool_results(&agent).await;
+    assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
+    assert_eq!(approval_rows(dir.path()), 1);
+
+    // The call ended: its once lease is gone, so its task id asks again.
+    let request =
+        json!({"kind": "net", "origin": PAGE, "method": "GET", "url": format!("{PAGE}/a")});
+    let v = common::gate(&agent, &card.task_id, json!([request])).await;
+    assert_eq!(v["verdict"], "ask", "{v}");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A replay-safe call stopped while its fetch waits, answered `Allow(Once)` while PiDroid is
+/// stopped: the rerun's identical request proceeds on that answer, with no second card.
+#[tokio::test]
+async fn rerun_reuses_answer_given_while_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let cfg = || fetcher_config(dir.path(), &model, &pages);
+    let card = close_while_waiting(start_with(cfg()).await).await;
+    assert_page_card(&card);
+    assert!(pages.requests().is_empty());
+    {
+        let channel = ApprovalChannel::offline(offline_broker(dir.path()));
+        channel
+            .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+    }
+
+    let agent = restart(dir.path(), cfg).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert_eq!(pages.requests().len(), 1);
+    let results = tool_results(&agent).await;
+    assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
+    assert_eq!(approval_rows(dir.path()), 1, "no second card");
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A replay-safe call stopped while its fetch waits, not answered: the rerun's identical
+/// request waits on the same card, which an answer then releases.
+#[tokio::test]
+async fn rerun_waits_on_same_pending_card() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let cfg = || fetcher_config(dir.path(), &model, &pages);
+    let card = close_while_waiting(start_with(cfg()).await).await;
+
+    let agent = restart(dir.path(), cfg).await;
+    let (wake, ()) = tokio::join!(within("resume", agent.resume()), async {
+        // The rerun's fetch waits: it reaches the card the first run filed.
+        within("the rerun waits", async {
+            while !agent.approvals().waiting_tasks().contains(&card.task_id) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert_eq!(agent.approvals().pending().unwrap(), vec![card.clone()]);
+        assert_eq!(approval_rows(dir.path()), 1);
+        assert!(pages.requests().is_empty());
+        agent
+            .approvals()
+            .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+    });
+    assert!(!wake.unwrap().active);
+    assert_eq!(pages.requests().len(), 1);
+    let results = tool_results(&agent).await;
+    assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
+    assert_eq!(approval_rows(dir.path()), 1);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A replay-unsafe call stopped while its fetch waits is not run again: it ends `interrupted`
+/// and its card is cancelled. An answer given while stopped finds no call to deliver to.
+#[tokio::test]
+async fn unsafe_tool_interrupted_cancels_card() {
+    for answer_while_stopped in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        common::install(dir.path(), &[fetcher("unsafe")]);
+        let (model, pages) = fetcher_servers().await;
+        let cfg = || fetcher_config(dir.path(), &model, &pages);
+        let card = close_while_waiting(start_with(cfg()).await).await;
+        if answer_while_stopped {
+            let channel = ApprovalChannel::offline(offline_broker(dir.path()));
+            channel
+                .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+                .await
+                .unwrap();
+        }
+
+        let agent = restart(dir.path(), cfg).await;
+        let wake = within("resume", agent.resume()).await.unwrap();
+        assert!(!wake.active, "{wake:?}");
+        let results = tool_results(&agent).await;
+        assert!(
+            results
+                .iter()
+                .any(|t| t.contains("Tool get_page was interrupted")),
+            "{results:?}"
+        );
+        assert!(pages.requests().is_empty(), "the call did not run again");
+        assert!(
+            agent.approvals().pending().unwrap().is_empty(),
+            "card cancelled"
+        );
+        assert_eq!(approval_rows(dir.path()), 1);
+        assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
+        within("close", agent.close()).await.unwrap();
+    }
 }

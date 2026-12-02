@@ -46,6 +46,7 @@ export {
   blockedTasks,
   abortBlockedTasks,
   debugTaskStatus,
+  waitingChanged,
 } from "./harness-adapter.ts";
 export { deliverApproval } from "./approvals.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";

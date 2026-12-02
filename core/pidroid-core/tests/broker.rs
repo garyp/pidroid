@@ -9,7 +9,7 @@ use pidroid_core::broker::capability::{
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
     CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
-    MAX_CAPABILITY_NOTICES,
+    ENDED_BEFORE_ANSWER, MAX_CAPABILITY_NOTICES,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
@@ -81,7 +81,7 @@ fn net_url(origin: &str, url: &str) -> CapabilityRequest {
 /// Gates `req` for `task` and answers the approval it creates.
 fn approve(b: &Broker, task: &str, req: &CapabilityRequest, answer: ApprovalAnswer) -> ApprovalId {
     let GateVerdict::Ask { approval_id } = b
-        .gate(task, "write", std::slice::from_ref(req), None, false)
+        .gate(task, "write", std::slice::from_ref(req), None)
         .unwrap()
     else {
         panic!("expected Ask");
@@ -128,7 +128,7 @@ fn allowed(v: GateVerdict) -> String {
 fn lease_with_id(b: &Broker, task: &str, req: &CapabilityRequest) -> (ApprovalId, String) {
     let id = approve(b, task, req, ApprovalAnswer::Allow(GrantScope::Once));
     let token = allowed(
-        b.gate(task, "write", std::slice::from_ref(req), None, false)
+        b.gate(task, "write", std::slice::from_ref(req), None)
             .unwrap(),
     );
     (id, token)
@@ -186,7 +186,7 @@ fn lease_token_is_unguessable_and_task_ids_match_nothing() {
     assert_eq!(b.check(&req, Some("t1")), Mode::Ask);
     // A later gate of the same call returns the same token; another call gets its own.
     let again = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None, false)
+        b.gate("t1", "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     assert_eq!(again, k);
@@ -249,7 +249,7 @@ fn lease_ends_with_its_tool_call() {
     b.cancel_task("t1").unwrap();
     assert!(required(b.authorize(&req, None, Some(&k))));
     let GateVerdict::Ask { approval_id } = b
-        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .gate("t1", "write", std::slice::from_ref(&req), None)
         .unwrap()
     else {
         panic!("expected a new attempt");
@@ -266,14 +266,14 @@ fn lease_expires_after_ten_minutes() {
     // The ten minutes start when the gate lets the call run, not at the answer.
     f.clock.advance_ms(5 * MIN);
     let k = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None, false)
+        b.gate("t1", "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     f.clock.advance_ms(10 * MIN - 1_000);
     b.authorize(&req, None, Some(&k)).unwrap();
     // A later gate for the same call does not extend it.
     allowed(
-        b.gate("t1", "write", std::slice::from_ref(&req), None, false)
+        b.gate("t1", "write", std::slice::from_ref(&req), None)
             .unwrap(),
     );
     f.clock.advance_ms(2_000);
@@ -546,8 +546,8 @@ fn gate_idempotent_and_attempts() {
     let b = &f.broker;
     let req = files_write("/files/a.md");
     let reqs = std::slice::from_ref(&req);
-    let first = b.gate("t1", "write", reqs, None, false).unwrap();
-    let again = b.gate("t1", "write", reqs, None, false).unwrap();
+    let first = b.gate("t1", "write", reqs, None).unwrap();
+    let again = b.gate("t1", "write", reqs, None).unwrap();
     let GateVerdict::Ask { approval_id: id1 } = first else {
         panic!("expected Ask, got {first:?}");
     };
@@ -561,11 +561,10 @@ fn gate_idempotent_and_attempts() {
     assert_eq!(b.pending().unwrap().len(), 1);
     b.answer(&id1, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    let k = allowed(b.gate("t1", "write", reqs, None, false).unwrap());
+    let k = allowed(b.gate("t1", "write", reqs, None).unwrap());
     b.authorize(&req, None, Some(&k)).unwrap();
     b.cancel_task("t1").unwrap();
-    let GateVerdict::Ask { approval_id: id2 } = b.gate("t1", "write", reqs, None, false).unwrap()
-    else {
+    let GateVerdict::Ask { approval_id: id2 } = b.gate("t1", "write", reqs, None).unwrap() else {
         panic!("expected a new Ask");
     };
     assert_ne!(id1, id2);
@@ -580,8 +579,7 @@ fn gate_creates_one_approval_per_unallowed_request() {
         files_write("/files/a.md"),
         files_write("/files/b.md"),
     ];
-    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None, false).unwrap()
-    else {
+    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None).unwrap() else {
         panic!("expected Ask");
     };
     let pending = b.pending().unwrap();
@@ -590,8 +588,7 @@ fn gate_creates_one_approval_per_unallowed_request() {
     assert_eq!(pending[0].request, reqs[1]);
     b.answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    let GateVerdict::Ask { approval_id: next } = b.gate("t1", "write", &reqs, None, false).unwrap()
-    else {
+    let GateVerdict::Ask { approval_id: next } = b.gate("t1", "write", &reqs, None).unwrap() else {
         panic!("expected Ask");
     };
     assert_eq!(next, pending[1].id);
@@ -606,7 +603,7 @@ fn deny_once_blocks_without_reask() {
     assert!(b.admin().list().unwrap().is_empty());
     let reqs = std::slice::from_ref(&req);
     assert_eq!(
-        b.gate("t1", "write", reqs, None, false).unwrap(),
+        b.gate("t1", "write", reqs, None).unwrap(),
         GateVerdict::Deny {
             capability: "fs:/files:write".into(),
             reason: DenyReason::Answer,
@@ -614,7 +611,7 @@ fn deny_once_blocks_without_reask() {
     );
     assert!(b.pending().unwrap().is_empty());
     assert!(matches!(
-        b.gate("t2", "write", reqs, None, false).unwrap(),
+        b.gate("t2", "write", reqs, None).unwrap(),
         GateVerdict::Ask { .. }
     ));
 }
@@ -633,22 +630,170 @@ fn deny_always_mints_deny_grant() {
     assert_eq!(b.check(&files_write("/files/b.md"), None), Mode::Deny);
 }
 
+/// A tool call made from inside another call (a codemode script's call) is gated like any:
+/// it parks on one card, gating it again finds the same card, and no Inbox notice is added.
 #[test]
-fn nested_never_parks() {
+fn nested_call_parks_like_any() {
     let f = fixture();
     let b = &f.broker;
     let reqs = [files_write("/files/a.md")];
+    let mut ids = Vec::new();
     for _ in 0..2 {
-        assert_eq!(
-            b.gate("t1", "write", &reqs, None, true).unwrap(),
-            GateVerdict::Required {
-                capability: "fs:/files:write".into()
-            }
-        );
+        let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &reqs, None).unwrap() else {
+            panic!("expected Ask");
+        };
+        ids.push(approval_id);
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(b.pending().unwrap().len(), 1);
+    assert_eq!(capability_notices(&f.store), 0);
+}
+
+/// A live call's host call that asks files its own card and waits for the answer; an allow
+/// lets it run, and the call's later identical host calls run on that lease.
+#[tokio::test]
+async fn ask_files_card_and_waits() {
+    let f = fixture();
+    let b = f.broker.clone();
+    let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
+        panic!("expected Allow");
+    };
+    let req = files_write("/files/a.md");
+    let mut waiting = b.subscribe_waiting();
+    let asker = {
+        let (b, req, lease) = (b.clone(), req.clone(), lease.clone());
+        tokio::spawn(async move { b.ask(&req, None, Some(&lease), None).await })
+    };
+    waiting
+        .wait_for(|t| t == &["t1".to_string()])
+        .await
+        .unwrap();
+    let pending = b.pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].tool, "write");
+    assert!(!asker.is_finished());
+    b.answer(&pending[0].id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    asker.await.unwrap().unwrap();
+    assert!(b.waiting_tasks().is_empty());
+    assert_eq!(capability_notices(&f.store), 0);
+    // The lease covers the call's next identical host call, without a card.
+    b.ask(&req, None, Some(&lease), None).await.unwrap();
+    assert!(b.pending().unwrap().is_empty());
+
+    // Another call's card, denied: `CapabilityDenied`, still no notice.
+    let GateVerdict::Allow { lease } = b.gate("t2", "write", &[], None).unwrap() else {
+        panic!("expected Allow");
+    };
+    let asker = {
+        let (b, req) = (b.clone(), req.clone());
+        tokio::spawn(async move { b.ask(&req, None, Some(&lease), None).await })
+    };
+    waiting
+        .wait_for(|t| t == &["t2".to_string()])
+        .await
+        .unwrap();
+    let card = b.pending().unwrap().pop().unwrap();
+    assert_eq!(card.task_id, "t2");
+    b.answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+        .unwrap();
+    let err = asker.await.unwrap().unwrap_err();
+    assert!(matches!(err, CapabilityError::Denied(_)), "{err}");
+    assert_eq!(capability_notices(&f.store), 0);
+}
+
+/// With no live call there is no card to ask on: the refusal comes back at once, with a
+/// notice.
+#[tokio::test]
+async fn ask_without_call_refuses_with_notice() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = files_write("/files/a.md");
+    for call in [None, Some("not-a-token")] {
+        let err = b.ask(&req, None, call, None).await.unwrap_err();
+        assert!(matches!(err, CapabilityError::Required(_)), "{err}");
     }
     assert!(b.pending().unwrap().is_empty());
-    // The refusal goes back to the call: no Inbox notice.
+    assert_eq!(capability_notices(&f.store), 1);
+}
+
+/// Past the pending cap a host call is refused `CapabilityRequired` without filing a card or
+/// a notice.
+#[tokio::test]
+async fn ask_past_max_pending_is_required() {
+    let f = fixture();
+    let b = &f.broker;
+    for i in 0..100 {
+        let req = files_write(&format!("/files/{i}.md"));
+        let v = b
+            .gate(&format!("t{i}"), "write", std::slice::from_ref(&req), None)
+            .unwrap();
+        assert!(matches!(v, GateVerdict::Ask { .. }), "{v:?}");
+    }
+    let GateVerdict::Allow { lease } = b.gate("live", "write", &[], None).unwrap() else {
+        panic!("expected Allow");
+    };
+    let err = b
+        .ask(&files_write("/files/x.md"), None, Some(&lease), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CapabilityError::Required(_)), "{err}");
+    assert_eq!(b.pending().unwrap().len(), 100);
     assert_eq!(capability_notices(&f.store), 0);
+    assert!(b.waiting_tasks().is_empty());
+}
+
+/// A waiting host call ends `CapabilityRequired` when its call is stopped (`cancel_task`) or
+/// the runtime closes (`release_waiters`), and stops waiting when its future is dropped (an
+/// abort). Stop cancels the card; abort and close leave it pending for a rerun.
+#[tokio::test]
+async fn waiter_released_on_stop_abort_and_close() {
+    let f = fixture();
+    let b = f.broker.clone();
+    let mut waiting = b.subscribe_waiting();
+    let start = |task: &str, path: &str| {
+        let GateVerdict::Allow { lease } = b.gate(task, "write", &[], None).unwrap() else {
+            panic!("expected Allow");
+        };
+        let (b, req) = (b.clone(), files_write(path));
+        tokio::spawn(async move { b.ask(&req, None, Some(&lease), None).await })
+    };
+    let ended = |r: Result<Authorized, CapabilityError>| match r {
+        Err(CapabilityError::Required(m)) => assert_eq!(m, ENDED_BEFORE_ANSWER),
+        other => panic!("expected the wait to end: {other:?}"),
+    };
+
+    // Stop.
+    let stop = start("stop", "/files/stop.md");
+    waiting
+        .wait_for(|t| t == &["stop".to_string()])
+        .await
+        .unwrap();
+    b.cancel_task("stop").unwrap();
+    ended(stop.await.unwrap());
+    assert!(b.pending().unwrap().is_empty());
+
+    // Abort: the future is dropped.
+    let abort = start("abort", "/files/abort.md");
+    waiting
+        .wait_for(|t| t == &["abort".to_string()])
+        .await
+        .unwrap();
+    abort.abort();
+    assert!(abort.await.unwrap_err().is_cancelled());
+    waiting.wait_for(|t| t.is_empty()).await.unwrap();
+    assert_eq!(b.pending().unwrap().len(), 1);
+
+    // Close.
+    let close = start("close", "/files/close.md");
+    waiting
+        .wait_for(|t| t == &["close".to_string()])
+        .await
+        .unwrap();
+    b.release_waiters();
+    ended(close.await.unwrap());
+    assert!(b.waiting_tasks().is_empty());
+    assert_eq!(b.pending().unwrap().len(), 2);
 }
 
 /// A host call refused for a live tool call (its lease token names a task) adds no notice:
@@ -659,7 +804,7 @@ fn authorize_refusal_in_call_adds_no_notice() {
     let b = &f.broker;
     let surface = CapabilityRequest::new(Capability::Surface, Params::None).unwrap();
     let GateVerdict::Allow { lease } = b
-        .gate("t1", "update_surface_data", &[surface], None, false)
+        .gate("t1", "update_surface_data", &[surface], None)
         .unwrap()
     else {
         panic!("expected Allow");
@@ -712,13 +857,11 @@ fn pending_capped() {
     let b = &f.broker;
     let reqs = [files_write("/files/a.md")];
     for i in 0..100 {
-        let v = b
-            .gate(&format!("t{i}"), "write", &reqs, None, false)
-            .unwrap();
+        let v = b.gate(&format!("t{i}"), "write", &reqs, None).unwrap();
         assert!(matches!(v, GateVerdict::Ask { .. }));
     }
     assert_eq!(
-        b.gate("t100", "write", &reqs, None, false).unwrap(),
+        b.gate("t100", "write", &reqs, None).unwrap(),
         GateVerdict::Required {
             capability: "fs:/files:write".into()
         }
@@ -732,14 +875,8 @@ fn agent_says_is_cut() {
     let f = fixture();
     let b = &f.broker;
     let says = "é".repeat(600);
-    b.gate(
-        "t1",
-        "write",
-        &[files_write("/files/a.md")],
-        Some(says),
-        false,
-    )
-    .unwrap();
+    b.gate("t1", "write", &[files_write("/files/a.md")], Some(says))
+        .unwrap();
     let p = &b.pending().unwrap()[0];
     assert_eq!(p.agent_says.as_ref().unwrap().chars().count(), 500);
     assert_eq!(p.tool, "write");
@@ -753,8 +890,7 @@ fn answers_are_delivered_once_and_not_twice() {
     let f = fixture();
     let b = &f.broker;
     let req = files_write("/files/a.md");
-    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &[req], None, false).unwrap()
-    else {
+    let GateVerdict::Ask { approval_id } = b.gate("t1", "write", &[req], None).unwrap() else {
         panic!("expected Ask");
     };
     let answered = b
@@ -784,7 +920,7 @@ async fn offline_channel_answers() {
     let channel = ApprovalChannel::offline(f.broker.clone());
     let req = files_write("/files/a.md");
     f.broker
-        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .gate("t1", "write", std::slice::from_ref(&req), None)
         .unwrap();
     let pending = channel.pending().unwrap();
     assert_eq!(pending.len(), 1);
@@ -966,7 +1102,7 @@ fn nested_gate_honours_deny_once() {
     let req = files_write("/files/a.md");
     approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Once));
     assert_eq!(
-        b.gate("t1", "write", std::slice::from_ref(&req), None, true)
+        b.gate("t1", "write", std::slice::from_ref(&req), None)
             .unwrap(),
         GateVerdict::Deny {
             capability: "fs:/files:write".into(),
@@ -982,7 +1118,7 @@ fn deny_reasons() {
     let f = fixture();
     let b = &f.broker;
     let gate = |task: &str, req: CapabilityRequest| {
-        b.gate(task, "write", std::slice::from_ref(&req), None, false)
+        b.gate(task, "write", std::slice::from_ref(&req), None)
             .unwrap()
     };
     assert_eq!(
@@ -1034,7 +1170,7 @@ fn gate_deny_is_audited_not_noticed() {
     approve(b, "t1", &req, ApprovalAnswer::Deny(GrantScope::Always));
     for task in ["t1", "t2"] {
         assert!(matches!(
-            b.gate(task, "write", std::slice::from_ref(&req), None, false)
+            b.gate(task, "write", std::slice::from_ref(&req), None)
                 .unwrap(),
             GateVerdict::Deny { .. }
         ));
@@ -1060,7 +1196,7 @@ fn mark_delivered_refuses_unknown_and_unanswered() {
         ))
         .is_err());
     let GateVerdict::Ask { approval_id } = b
-        .gate("t1", "write", &[files_write("/files/a.md")], None, false)
+        .gate("t1", "write", &[files_write("/files/a.md")], None)
         .unwrap()
     else {
         panic!("expected Ask");
@@ -1215,7 +1351,7 @@ fn subscribe_bumps_on_approval_changes() {
     .unwrap();
     let GateVerdict::Ask { approval_id } = f
         .broker
-        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .gate("t1", "write", std::slice::from_ref(&req), None)
         .unwrap()
     else {
         panic!("expected ask")
@@ -1224,7 +1360,7 @@ fn subscribe_bumps_on_approval_changes() {
     rx.borrow_and_update();
     // The same gate again creates nothing.
     f.broker
-        .gate("t1", "write", std::slice::from_ref(&req), None, false)
+        .gate("t1", "write", std::slice::from_ref(&req), None)
         .unwrap();
     assert!(!rx.has_changed().unwrap());
     f.broker
@@ -1232,7 +1368,7 @@ fn subscribe_bumps_on_approval_changes() {
         .unwrap();
     assert!(rx.has_changed().unwrap());
     rx.borrow_and_update();
-    f.broker.gate("t2", "write", &[req], None, false).unwrap();
+    f.broker.gate("t2", "write", &[req], None).unwrap();
     rx.borrow_and_update();
     assert_eq!(f.broker.cancel_task("t2").unwrap(), 1);
     assert!(rx.has_changed().unwrap());
@@ -1364,14 +1500,8 @@ fn allow_site_mints_origin_grant() {
         ApprovalAnswer::AllowSite(GrantScope::OneHour),
     );
     assert!(matches!(
-        b.gate(
-            "t2",
-            "write",
-            &[net_url(o, "https://a.example/b")],
-            None,
-            false
-        )
-        .unwrap(),
+        b.gate("t2", "write", &[net_url(o, "https://a.example/b")], None,)
+            .unwrap(),
         GateVerdict::Allow { .. }
     ));
     let grants = b.admin().list().unwrap();
@@ -1391,7 +1521,7 @@ fn allow_site_once_lease_covers_origin() {
     let a = net_url(o, "https://a.example/a");
     approve(b, "t1", &a, ApprovalAnswer::AllowSite(GrantScope::Once));
     let k = allowed(
-        b.gate("t1", "write", std::slice::from_ref(&a), None, false)
+        b.gate("t1", "write", std::slice::from_ref(&a), None)
             .unwrap(),
     );
     let other_page = net_url(o, "https://a.example/b");
@@ -1429,7 +1559,7 @@ fn allow_site_refused_for_non_page_request() {
     for (i, req) in reqs.iter().enumerate() {
         let task = format!("t{i}");
         let GateVerdict::Ask { approval_id } = b
-            .gate(&task, "write", std::slice::from_ref(req), None, false)
+            .gate(&task, "write", std::slice::from_ref(req), None)
             .unwrap()
         else {
             panic!("expected Ask");
@@ -1457,13 +1587,7 @@ fn allow_site_once_refused_on_request_grant() {
     let b = &f.broker;
     let req = net_url("https://a.example", "https://a.example/a");
     let GateVerdict::Ask { approval_id } = b
-        .gate(
-            "t1",
-            "request_grant",
-            std::slice::from_ref(&req),
-            None,
-            false,
-        )
+        .gate("t1", "request_grant", std::slice::from_ref(&req), None)
         .unwrap()
     else {
         panic!("expected Ask");
@@ -1487,14 +1611,8 @@ fn pending_marks_page_requests() {
         files_write("/files/a.md"),
     ];
     for (i, req) in reqs.iter().enumerate() {
-        b.gate(
-            &format!("t{i}"),
-            "write",
-            std::slice::from_ref(req),
-            None,
-            false,
-        )
-        .unwrap();
+        b.gate(&format!("t{i}"), "write", std::slice::from_ref(req), None)
+            .unwrap();
     }
     let marks: Vec<bool> = b
         .pending()

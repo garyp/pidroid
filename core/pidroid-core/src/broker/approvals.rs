@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -12,7 +12,7 @@ use super::capability::{
     card_description, card_unsafe, Capability, CapabilityRequest, DeviceOp, Mode, Params,
 };
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
-use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, Target, LEASE_MS};
+use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, StoredPin, Target, LEASE_MS};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 
@@ -127,10 +127,65 @@ pub enum GateVerdict {
     Ask {
         approval_id: ApprovalId,
     },
-    /// Fail with `CapabilityRequired`; never park (nested calls, the pending cap).
+    /// Fail with `CapabilityRequired`: [`MAX_PENDING`] approvals are pending already.
     Required {
         capability: String,
     },
+}
+
+/// Opens the `once` leases of tool call `task_id` that are not opened yet: their
+/// [`LEASE_MS`] start at `now`.
+fn open_task_leases(tx: &Connection, task_id: &str, now: u64) -> Result<(), PolicyError> {
+    tx.execute(
+        "UPDATE grants SET expires_ms = ?2 WHERE scope = 'once' \
+         AND expires_ms IS NULL AND consumed = 0 \
+         AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
+        params![task_id, (now + LEASE_MS) as i64],
+    )?;
+    Ok(())
+}
+
+/// How many approvals wait for the user.
+fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
+    Ok(tx.query_row(
+        "SELECT COUNT(*) FROM approvals WHERE answer IS NULL",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Files the approval of attempt `attempt` of tool call `task_id` (of `tool`) for `req`,
+/// storing `pin`: whether it is a local-network card, and the address it connects to.
+#[allow(clippy::too_many_arguments)]
+fn insert_approval(
+    tx: &Connection,
+    task_id: &str,
+    tool: &str,
+    req: &CapabilityRequest,
+    attempt: i64,
+    pin: Option<HopPin>,
+    agent_says: Option<&str>,
+    now: u64,
+) -> Result<ApprovalId, PolicyError> {
+    let rj = request_json(req);
+    let id = approval_id(task_id, &rj, attempt);
+    tx.execute(
+        "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
+         created_ms, agent_says, local_network, pinned_ip) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            id.0,
+            task_id,
+            tool,
+            rj,
+            attempt,
+            now as i64,
+            agent_says,
+            pin.is_some_and(|p| p.local),
+            pin.map(|p| p.ip.to_string())
+        ],
+    )?;
+    Ok(id)
 }
 
 fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
@@ -141,15 +196,32 @@ fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
     ApprovalId(format!("apr_{hex}"))
 }
 
-/// A request of a gate that asks: the request, its JSON, its capability, a pinned hop's pin,
-/// and its pending approval or the attempt to create.
-type Plan<'a> = (
-    &'a CapabilityRequest,
-    String,
-    String,
-    Option<super::HopAddr>,
-    Result<ApprovalId, i64>,
-);
+/// What one request of a tool call needs ([`Broker::file_approval`] before its insert).
+enum Planned {
+    /// Allowed now, counting every lease of the call (opened or not).
+    Runs,
+    Denied(DenyReason),
+    /// It asks, on this pending approval.
+    Existing(ApprovalId),
+    /// It asks, on a new approval with this attempt, storing this pin.
+    New {
+        attempt: i64,
+        pin: Option<HopPin>,
+    },
+}
+
+/// What [`Broker::file_approval`] did for one request of a live tool call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Filed {
+    /// Allowed now: the call's leases were opened, so a host call of it is authorized.
+    Runs,
+    Denied(DenyReason),
+    /// It waits for the user on this approval; `created` when this call filed it (the
+    /// approval list changed and the request is audited as `ApprovalRequested`).
+    Pending { id: ApprovalId, created: bool },
+    /// It asks, but [`MAX_PENDING`] approvals are pending already: no approval was filed.
+    Full,
+}
 
 /// What a gate decided inside its transaction; side effects that take the store's lock
 /// (audit, notices) happen after it commits.
@@ -168,128 +240,64 @@ enum Outcome {
 }
 
 impl Broker {
-    /// The `beforeTool` gate for one tool call declaring `reqs`.
+    /// The `beforeTool` gate for one tool call of `tool` declaring `reqs` (none for a tool
+    /// that declares nothing: its call still gets its lease token).
     ///
     /// - `Allow` when every request is allowed now, counting this task's leases (ruling O9),
     ///   whose [`LEASE_MS`] start then: the tool call runs, named by the returned lease token.
     /// - `Deny` when one is denied, by a grant, a default or a deny answer to this task's
-    ///   approval (nested or not), with the [`DenyReason`]. It is audited like an `authorize`
-    ///   refusal.
-    /// - With `nested`, the first request that asks gives `Required`; no approval is created.
+    ///   approval, with the [`DenyReason`]. It is audited like an `authorize` refusal.
     /// - Otherwise each request that asks gets an approval (idempotent per task, request and
     ///   attempt), and the first is returned to park on. An approval answered allow whose
-    ///   grant no longer covers the request is followed by a new attempt.
-    /// - At [`MAX_PENDING`] pending approvals, `Required` instead.
-    /// - A redirect hop egress pinned as local ([`Broker::pin_hop`]) is
-    ///   allowed only by this task's local-network approval for it, answered `Allow(Once)`,
-    ///   while its lease lives: no other grant or lease covers it, so it asks on a card marked
-    ///   `local_network` (a deny still wins). The approval stores the pinned address (also of
-    ///   a same-origin hop inside a pinned device, which otherwise follows the normal rules),
-    ///   so after a restart the hop is still pinned; one with no valid stored address is
-    ///   denied.
+    ///   grant no longer covers the request is followed by a new attempt. A nested call (a
+    ///   codemode script's) asks like any call.
+    /// - At [`MAX_PENDING`] pending approvals, `Required` instead: the only `Required`.
+    /// - A redirect hop pinned as local (a local-network hop, [`Broker::pin_hop`], or stored on
+    ///   this task's approval) is allowed only by this task's local-network approval for it,
+    ///   answered `Allow(Once)`, while its lease lives: no other grant or lease covers it, so it
+    ///   asks on a card marked `local_network` (a deny still wins). The approval stores the
+    ///   pinned address (also of a same-origin hop inside a pinned device, which otherwise
+    ///   follows the normal rules), so after a restart the hop is still pinned; one with no
+    ///   valid stored address is denied.
     ///
-    /// The gate never adds an Inbox notice: every refusal goes back to the call.
+    /// Each request is planned as [`Broker::file_approval`] plans it, but nothing is filed
+    /// unless no request is denied, and the pending cap counts the call's new approvals
+    /// together. The gate never adds an Inbox notice: every refusal goes back to the call.
     pub fn gate(
         &self,
         task_id: &str,
         tool: &str,
         reqs: &[CapabilityRequest],
         agent_says: Option<String>,
-        nested: bool,
     ) -> Result<GateVerdict, PolicyError> {
         let agent_says = agent_says.map(|s| s.chars().take(MAX_AGENT_SAYS).collect::<String>());
         let now = self.clock.now_ms();
         let outcome = self.policy.with_tx(|tx| {
-            // (request, its JSON, capability, local network, existing pending approval or the
-            // attempt to create)
-            let mut plans: Vec<Plan<'_>> = Vec::new();
+            // The requests that ask: an existing pending approval, or the attempt to create.
+            let mut plans: Vec<(&CapabilityRequest, Planned)> = Vec::new();
             for req in reqs {
-                let capability = req.capability().to_string();
-                let denied = |reason| Outcome::Refused {
-                    request: req.clone(),
-                    denied: Some(reason),
-                };
-                // A local hop (pinned in memory, or on this task's approval after a restart)
-                // counts no grant or lease but its own card's (below), so a deny answer to
-                // its card is found before any grant could allow it.
-                // A same-origin hop inside a pinned device keeps its pin but follows the
-                // normal rules.
-                let pin = match self.hop_pin(tx, task_id, req)? {
-                    HopPin::Public => None,
-                    HopPin::Pinned(pin) => Some(pin),
-                    HopPin::Unpinned => return Ok(denied(DenyReason::Default)),
-                };
-                let local = pin.is_some_and(|p| p.local);
-                let leases = if local {
-                    Leases::None
-                } else {
-                    Leases::OfCall(task_id)
-                };
-                match self.evaluate(tx, req, leases)? {
-                    (Mode::Allow, _) if !local => continue,
-                    (Mode::Deny, None) => return Ok(denied(DenyReason::Default)),
-                    (Mode::Deny, Some(_)) => return Ok(denied(DenyReason::Grant)),
-                    _ => {}
-                }
-                let rj = request_json(req);
-                let newest: Option<(String, i64, Option<String>, bool)> = tx
-                    .query_row(
-                        "SELECT id, attempt, answer, local_network FROM approvals \
-                         WHERE task_id = ?1 AND request_json = ?2 \
-                         ORDER BY attempt DESC LIMIT 1",
-                        params![task_id, rj],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                // A deny answer to this task's approval holds for nested calls too.
-                if matches!(&newest, Some((_, _, Some(a), _)) if a == "deny") {
-                    return Ok(denied(DenyReason::Answer));
-                }
-                // A local hop runs on its own card's `Allow(Once)` while that lease lives.
-                if let Some((id, _, Some(_), true)) = &newest {
-                    let live: bool = local
-                        && tx.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM grants WHERE approval = ?1 \
-                             AND scope = 'once' AND consumed = 0 \
-                             AND (expires_ms IS NULL OR expires_ms > ?2))",
-                            params![id, now as i64],
-                            |r| r.get(0),
-                        )?;
-                    if live {
-                        continue;
+                match self.plan_request(tx, task_id, req, None)? {
+                    Planned::Runs => {}
+                    Planned::Denied(reason) => {
+                        return Ok(Outcome::Refused {
+                            request: req.clone(),
+                            denied: Some(reason),
+                        })
                     }
+                    plan => plans.push((req, plan)),
                 }
-                if nested {
-                    return Ok(Outcome::Refused {
-                        request: req.clone(),
-                        denied: None,
-                    });
-                }
-                let plan = match newest {
-                    None => Err(0),
-                    Some((id, _, None, _)) => Ok(ApprovalId(id)),
-                    Some((_, attempt, Some(_), _)) => Err(attempt + 1),
-                };
-                plans.push((req, rj, capability, pin, plan));
             }
             let Some(first) = plans.first().map(|p| p.0.clone()) else {
                 // The call runs: its leases' ten minutes start now (a later gate of the same
                 // call does not extend them).
-                tx.execute(
-                    "UPDATE grants SET expires_ms = ?2 WHERE scope = 'once' \
-                     AND expires_ms IS NULL AND consumed = 0 \
-                     AND approval IN (SELECT id FROM approvals WHERE task_id = ?1)",
-                    params![task_id, (now + LEASE_MS) as i64],
-                )?;
+                open_task_leases(tx, task_id, now)?;
                 return Ok(Outcome::Runs);
             };
-            let new = plans.iter().filter(|p| p.4.is_err()).count() as i64;
-            let pending: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM approvals WHERE answer IS NULL",
-                [],
-                |r| r.get(0),
-            )?;
-            if new > 0 && pending + new > MAX_PENDING {
+            let new = plans
+                .iter()
+                .filter(|p| matches!(p.1, Planned::New { .. }))
+                .count() as i64;
+            if new > 0 && pending_count(tx)? + new > MAX_PENDING {
                 return Ok(Outcome::Refused {
                     request: first,
                     denied: None,
@@ -297,30 +305,24 @@ impl Broker {
             }
             let mut ids = Vec::new();
             let mut created = Vec::new();
-            for (_, rj, capability, pin, plan) in plans {
+            for (req, plan) in plans {
                 let id = match plan {
-                    Ok(id) => id,
-                    Err(attempt) => {
-                        let id = approval_id(task_id, &rj, attempt);
-                        tx.execute(
-                            "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-                             created_ms, agent_says, local_network, pinned_ip) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                            params![
-                                id.0,
-                                task_id,
-                                tool,
-                                rj,
-                                attempt,
-                                now as i64,
-                                agent_says,
-                                pin.is_some_and(|p| p.local),
-                                pin.map(|p| p.ip.to_string())
-                            ],
+                    Planned::Existing(id) => id,
+                    Planned::New { attempt, pin } => {
+                        let id = insert_approval(
+                            tx,
+                            task_id,
+                            tool,
+                            req,
+                            attempt,
+                            pin,
+                            agent_says.as_deref(),
+                            now,
                         )?;
-                        created.push((id.clone(), capability));
+                        created.push((id.clone(), req.capability().to_string()));
                         id
                     }
+                    Planned::Runs | Planned::Denied(_) => unreachable!("not kept"),
                 };
                 ids.push(id);
             }
@@ -331,7 +333,7 @@ impl Broker {
         })?;
         Ok(match outcome {
             Outcome::Runs => GateVerdict::Allow {
-                lease: self.lease_token(task_id)?,
+                lease: self.lease_token(task_id, tool)?,
             },
             Outcome::Refused { request, denied } => {
                 self.refused(&request, denied.is_some(), None, false);
@@ -342,20 +344,134 @@ impl Broker {
                 }
             }
             Outcome::Asked { first, created } => {
-                if !created.is_empty() {
-                    self.changed();
-                }
-                for (id, capability) in created {
-                    self.policy.record(AuditEvent {
-                        ext: None,
-                        kind: AuditKind::ApprovalRequested {
-                            id: id.0,
-                            capability,
-                        },
-                    });
-                }
+                self.filed(created);
                 GateVerdict::Ask { approval_id: first }
             }
+        })
+    }
+
+    /// After a commit that filed `created` approvals: the approval list changed, and each is
+    /// audited as `ApprovalRequested`.
+    pub(super) fn filed(&self, created: Vec<(ApprovalId, String)>) {
+        if created.is_empty() {
+            return;
+        }
+        self.changed();
+        for (id, capability) in created {
+            self.policy.record(AuditEvent {
+                ext: None,
+                kind: AuditKind::ApprovalRequested {
+                    id: id.0,
+                    capability,
+                },
+            });
+        }
+    }
+
+    /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
+    /// found it; `None` takes the call's own ([`Broker::hop_pin`]: in memory, or stored on
+    /// this task's approval for `req`).
+    fn plan_request(
+        &self,
+        tx: &Connection,
+        task_id: &str,
+        req: &CapabilityRequest,
+        pin: Option<HopPin>,
+    ) -> Result<Planned, PolicyError> {
+        let now = self.clock.now_ms();
+        // A local hop counts no grant or lease but its own card's (below), so a deny answer
+        // to its card is found before any grant could allow it. A same-origin hop inside a
+        // pinned device keeps its pin but follows the normal rules.
+        let pin = match pin {
+            Some(pin) => Some(pin),
+            None => match self.hop_pin(tx, task_id, req)? {
+                StoredPin::Public => None,
+                StoredPin::Pinned(pin) => Some(pin),
+                StoredPin::Unpinned => return Ok(Planned::Denied(DenyReason::Default)),
+            },
+        };
+        let local = pin.is_some_and(|p| p.local);
+        let leases = if local {
+            Leases::None
+        } else {
+            Leases::OfCall(task_id)
+        };
+        match self.evaluate(tx, req, leases)? {
+            (Mode::Allow, _) if !local => return Ok(Planned::Runs),
+            (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
+            (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),
+            _ => {}
+        }
+        let newest: Option<(String, i64, Option<String>, bool)> = tx
+            .query_row(
+                "SELECT id, attempt, answer, local_network FROM approvals \
+                 WHERE task_id = ?1 AND request_json = ?2 \
+                 ORDER BY attempt DESC LIMIT 1",
+                params![task_id, request_json(req)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        // A deny answer to this task's approval holds for nested calls too.
+        if matches!(&newest, Some((_, _, Some(a), _)) if a == "deny") {
+            return Ok(Planned::Denied(DenyReason::Answer));
+        }
+        // A local hop runs on its own card's `Allow(Once)` while that lease lives.
+        if let Some((id, _, Some(_), true)) = &newest {
+            let live: bool = local
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM grants WHERE approval = ?1 \
+                     AND scope = 'once' AND consumed = 0 \
+                     AND (expires_ms IS NULL OR expires_ms > ?2))",
+                    params![id, now as i64],
+                    |r| r.get(0),
+                )?;
+            if live {
+                return Ok(Planned::Runs);
+            }
+        }
+        Ok(match newest {
+            None => Planned::New { attempt: 0, pin },
+            Some((id, _, None, _)) => Planned::Existing(ApprovalId(id)),
+            Some((_, attempt, Some(_), _)) => Planned::New {
+                attempt: attempt + 1,
+                pin,
+            },
+        })
+    }
+
+    /// One request `req` of live tool call `task_id` (of `tool`) that needs the user, in `tx`:
+    /// the gate's per-request planning and insert, for a host call that asks while its call
+    /// runs ([`Broker::ask`], the VFS).
+    /// - [`Filed::Runs`] when it is allowed now, counting the call's unopened leases too (an
+    ///   answer given while PiDroid was stopped); those leases are opened, as the gate opens
+    ///   them when a call runs.
+    /// - [`Filed::Denied`] for a deny (default, grant, or an answer to this task's approval).
+    /// - [`Filed::Pending`] with this task's pending approval for exactly `req`, or a new one
+    ///   (attempt after the newest answered one), which stores `pin`: the local-network card
+    ///   for a local hop.
+    /// - [`Filed::Full`] when a new one would pass [`MAX_PENDING`].
+    pub(crate) fn file_approval(
+        &self,
+        tx: &Connection,
+        task_id: &str,
+        tool: &str,
+        req: &CapabilityRequest,
+        pin: Option<HopPin>,
+        agent_says: Option<&str>,
+    ) -> Result<Filed, PolicyError> {
+        let now = self.clock.now_ms();
+        Ok(match self.plan_request(tx, task_id, req, pin)? {
+            Planned::Runs => {
+                open_task_leases(tx, task_id, now)?;
+                Filed::Runs
+            }
+            Planned::Denied(reason) => Filed::Denied(reason),
+            Planned::Existing(id) => Filed::Pending { id, created: false },
+            Planned::New { .. } if pending_count(tx)? + 1 > MAX_PENDING => Filed::Full,
+            Planned::New { attempt, pin } => Filed::Pending {
+                id: insert_approval(tx, task_id, tool, req, attempt, pin, agent_says, now)?,
+                created: true,
+            },
         })
     }
 
@@ -445,6 +561,7 @@ impl Broker {
             }))
         })??;
         self.changed();
+        self.answered(id);
         self.policy.record(AuditEvent {
             ext: None,
             kind: AuditKind::ApprovalAnswered {
@@ -574,6 +691,11 @@ impl ApprovalChannel {
         self.broker.pending()
     }
 
+    /// The tool calls with a host call waiting on a card ([`Broker::waiting_tasks`]).
+    pub fn waiting_tasks(&self) -> Vec<String> {
+        self.broker.waiting_tasks()
+    }
+
     /// Records the answer, then delivers it when this channel has a live runtime. A failed
     /// delivery is retried at the next boot.
     pub async fn answer(&self, id: &ApprovalId, a: ApprovalAnswer) -> Result<(), BrokerError> {
@@ -621,16 +743,14 @@ fn normalize_agent_says(s: &str) -> Option<String> {
     card_safe(&s).then_some(s)
 }
 
-/// `broker_check` arguments, from the runtime's `beforeTool` gate.
+/// `broker_check` arguments, from the runtime's `beforeTool` gate. Any other key is refused.
 #[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CheckArgs {
     task_id: String,
     tool: String,
     requests: Vec<Value>,
     agent_says: Option<String>,
-    #[serde(default)]
-    nested: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -640,9 +760,9 @@ struct TaskEndedArgs {
 }
 
 impl Broker {
-    /// The lease token of task `task_id`: its existing one, or a new one (128 random bits, 32
-    /// hex digits).
-    fn lease_token(&self, task_id: &str) -> Result<String, PolicyError> {
+    /// The lease token of task `task_id`, a call of `tool`: its existing one (with the tool
+    /// recorded first), or a new one (128 random bits, 32 hex digits).
+    fn lease_token(&self, task_id: &str, tool: &str) -> Result<String, PolicyError> {
         let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(token) = tokens.by_task.get(task_id) {
             return Ok(token.clone());
@@ -652,19 +772,32 @@ impl Broker {
             .map_err(|e| PolicyError::Corrupt(format!("no randomness for a lease token: {e}")))?;
         let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
         tokens.by_task.insert(task_id.to_owned(), token.clone());
-        tokens.by_token.insert(token.clone(), task_id.to_owned());
+        tokens.by_token.insert(
+            token.clone(),
+            super::LiveCall {
+                task: task_id.to_owned(),
+                tool: tool.to_owned(),
+            },
+        );
         Ok(token)
     }
 
     /// The task a live lease token names; `None` for an unknown or ended token.
     pub fn lease_task(&self, token: &str) -> Option<String> {
+        self.lease_call(token).map(|c| c.task)
+    }
+
+    /// The tool call a live lease token names: its task and tool.
+    pub(super) fn lease_call(&self, token: &str) -> Option<super::LiveCall> {
         let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         tokens.by_token.get(token).cloned()
     }
 
     /// Ends task `task_id` (its tool call ended): its lease token, its leases (ruling O9) and
-    /// its pinned redirect hops end, and its pending approvals are cancelled, so they leave the pending list (and its
-    /// cap) and are never delivered. Returns how many approvals it cancelled.
+    /// its pinned redirect hops end, and its pending approvals are cancelled, so they leave the
+    /// pending list (and its cap) and are never delivered. A host call of it still waiting on a
+    /// card ends `CapabilityRequired` ([`Broker::ask`]). Returns how many approvals it
+    /// cancelled.
     pub fn cancel_task(&self, task_id: &str) -> Result<usize, PolicyError> {
         {
             let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
@@ -673,6 +806,7 @@ impl Broker {
             }
             tokens.local_hops.remove(task_id);
         }
+        self.end_waiters(|w| w.task == task_id);
         let now = self.clock.now_ms();
         let cancelled = self.policy.with_tx(|tx| {
             tx.execute(
@@ -736,13 +870,7 @@ impl Broker {
             }
         }
         let verdict = self
-            .gate(
-                &args.task_id,
-                &args.tool,
-                &reqs,
-                args.agent_says,
-                args.nested,
-            )
+            .gate(&args.task_id, &args.tool, &reqs, args.agent_says)
             .map_err(|e| format!("CapabilityDenied: {e}"))?;
         Ok(match verdict {
             GateVerdict::Allow { lease } => json!({ "verdict": "allow", "lease": lease }),

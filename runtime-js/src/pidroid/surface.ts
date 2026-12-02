@@ -7,7 +7,7 @@
 // surface. Each built-in imports its own instance (build-plugin.mjs).
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
-import { hostCall } from "../host.ts";
+import { hostCallUntil } from "../host.ts";
 
 export function bind(ext: string): {
   /** The extension this instance is bound to. */
@@ -32,14 +32,19 @@ export function bind(ext: string): {
       if (value === undefined) throw new Error("invalid: value is undefined");
       const call = context === undefined ? undefined : callOf(context);
       const conversationId = opts?.conversationId;
-      return hostCall<{ updated: number }>("surface_update", {
-        ext,
-        ...(call === undefined ? {} : { call }),
-        ...(conversationId === undefined ? {} : { conversationId }),
-        surfaceId,
-        path,
-        value,
-      });
+      // A request that asks on the call's card waits for the answer; aborting the call stops waiting.
+      return hostCallUntil<{ updated: number }>(
+        "surface_update",
+        {
+          ext,
+          ...(call === undefined ? {} : { call }),
+          ...(conversationId === undefined ? {} : { conversationId }),
+          surfaceId,
+          path,
+          value,
+        },
+        context?.abortSignal,
+      );
     },
   };
 }

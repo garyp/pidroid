@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{test_config, tool_details};
+use common::{inline, install, test_config, tool_details};
 use pidroid_core::agent::{Agent, AgentConfig, AgentError, SubmitOutcome};
 use pidroid_core::broker::capability::card_fields;
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::device::RecordingDevice;
-use pidroid_core::ext::{read_draft, ExtensionStore, ExtensionVersion, Snapshot};
+use pidroid_core::ext::{read_draft, ExtensionVersion, Snapshot};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
@@ -46,30 +46,6 @@ fn shipped_example(name: &str) -> Snapshot {
     .unwrap()
 }
 
-/// An extension `name` 1.0.0 whose one entry is `index_ts`.
-fn inline(name: &str, index_ts: &str) -> Snapshot {
-    let pkg = json!({
-        "name": name,
-        "version": "1.0.0",
-        "pidroid": {"extensions": ["./index.ts"], "test": "./test.ts"},
-    });
-    Snapshot {
-        files: [
-            (
-                "package.json".to_string(),
-                serde_json::to_vec(&pkg).unwrap(),
-            ),
-            ("index.ts".to_string(), index_ts.as_bytes().to_vec()),
-            (
-                "test.ts".to_string(),
-                b"export function run(): void {}\n".to_vec(),
-            ),
-        ]
-        .into_iter()
-        .collect(),
-    }
-}
-
 /// An extension `name` whose entry defines one tool, `tool`, after `prelude` runs.
 fn with_tool(name: &str, tool: &str, prelude: &str) -> Snapshot {
     inline(
@@ -85,21 +61,6 @@ export const E = defineExtension({{
 "#
         ),
     )
-}
-
-/// Installs and activates each of `snaps` in the data directory `dir` (no agent running), as
-/// the trusted install flow does.
-fn install(dir: &Path, snaps: &[Snapshot]) {
-    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
-    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
-    let store = ExtensionStore::new(data, policy).unwrap();
-    for snap in snaps {
-        let id = store
-            .stage(snap, "{}", pidroid_core::ext::api_stamp())
-            .unwrap();
-        let v = store.install(&id).unwrap();
-        store.set_active(&v.name, Some(&v.version)).unwrap();
-    }
 }
 
 /// A fixture as one `Chunk` per SSE event, then `End`.
@@ -297,13 +258,32 @@ async fn pidroid_instance_carries_the_rust_name() {
     let mut cfg = test_config(dir.path(), &model.origin());
     cfg.device = Some(device.clone());
     let agent = start(cfg).await;
-    let outcome = within("submit", agent.submit("remind me", "r1", None))
-        .await
-        .unwrap();
-    assert_eq!(outcome, SubmitOutcome::Answered);
+    // `open` asks on the call's card (plan 2c Task 4) and waits; the user denies it.
+    let deny = async {
+        let card = within("the open card", async {
+            loop {
+                if let Some(card) = agent.approvals().pending().unwrap().pop() {
+                    return card;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(card.tool, "notify_user");
+        agent
+            .approvals()
+            .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+            .await
+            .unwrap();
+    };
+    let (outcome, ()) = tokio::join!(
+        within("submit", agent.submit("remind me", "r1", None)),
+        deny
+    );
+    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
     assert_eq!(
         tool_results(&agent).await.last().unwrap(),
-        "notified (activity), open: CapabilityRequired"
+        "notified (activity), open: CapabilityDenied"
     );
     assert_eq!(device.calls.lock().unwrap().len(), 1);
 
@@ -348,10 +328,10 @@ async fn pidroid_instance_carries_the_rust_name() {
     let data = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
     let policy = PolicyStore::in_data_dir(data).unwrap();
     let rows = policy.audit_tail(200).unwrap();
-    // The refused `open` is audited under the name Rust bound the instance to.
+    // The denied `open` is audited under the name Rust bound the instance to.
     let refused: Vec<_> = rows
         .iter()
-        .filter(|r| r.kind == "CapabilityRequired")
+        .filter(|r| r.kind == "CapabilityDenied")
         .collect();
     assert_eq!(refused.len(), 1, "{rows:?}");
     assert_eq!(refused[0].ext.as_deref(), Some("notifier"), "{rows:?}");

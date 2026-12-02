@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use common::{grant, granted_broker, net, test_config};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
-use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, Target};
+use pidroid_core::broker::{
+    ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, PendingApproval, Target,
+};
 use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
@@ -121,14 +123,13 @@ fn assert_refused(v: &Value, code: &str) {
 /// call's lease token as a JS string literal.
 fn lease_net(broker: &Broker, task: &str, origin: &str) -> String {
     let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
-    let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None, false).unwrap()
-    else {
+    let GateVerdict::Ask { approval_id } = broker.gate(task, "fetch", &req, None).unwrap() else {
         panic!("expected Ask");
     };
     broker
         .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    match broker.gate(task, "fetch", &req, None, false).unwrap() {
+    match broker.gate(task, "fetch", &req, None).unwrap() {
         GateVerdict::Allow { lease } => json!(lease).to_string(),
         v => panic!("expected Allow, got {v:?}"),
     }
@@ -1098,34 +1099,385 @@ fn ok_routes(path: &'static str, n: usize) -> (&'static str, Vec<Vec<Step>>) {
     (path, scripts)
 }
 
+/// JS `get(url, call, init)`: `fetch(url, init)` naming tool call lease token `call` through
+/// `pidroidContext` (the lookup set here, as the bundle sets it), and `{url, status, text}` of
+/// its response, or the refusal text.
+const FOLLOW: &str = r#"globalThis.__pidroidSetCallLookup((c) => c.call);
+  async function get(url, call, init = {}) {
+    try {
+      const res = await fetch(url, { ...init, pidroidContext: { call } });
+      return { url: res.url, status: res.status, text: await res.text() };
+    } catch (e) { return String(e.message); }
+  }"#;
+
+/// The lease token of a live tool call `task` that declared nothing, as a JS string literal.
+fn live_call(broker: &Broker, task: &str) -> String {
+    match broker.gate(task, "fetch", &[], None).unwrap() {
+        GateVerdict::Allow { lease } => json!(lease).to_string(),
+        v => panic!("expected Allow, got {v:?}"),
+    }
+}
+
+/// Answers the next `n` cards `broker` files with `answer`, in order, and returns them; calls
+/// `before` with each card first.
+async fn answer_cards(
+    broker: &Broker,
+    n: usize,
+    answer: ApprovalAnswer,
+    before: impl Fn(&PendingApproval),
+) -> Vec<PendingApproval> {
+    let mut cards = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cards.len() < n {
+            match broker.pending().unwrap().into_iter().next() {
+                Some(card) => {
+                    before(&card);
+                    broker.answer(&card.id, answer).unwrap();
+                    cards.push(card);
+                }
+                None => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("only {} of {n} cards filed", cards.len()));
+    cards
+}
+
+/// Plan 2c Task 4: a followed redirect into another origin asks on the call's card and waits;
+/// each new origin asks its own card. (Origins are rewritten to the mocks, so no hop is a
+/// local-network one.)
 #[tokio::test]
-async fn lease_does_not_cover_other_origin() {
-    let second = ScriptedServer::start(vec![ok_route("/b")]).await;
-    let b = second.origin();
-    let first = ScriptedServer::start(vec![(
-        "/start",
-        vec![vec![Step::Redirect(302, format!("{b}/b"))]],
+async fn follow_hop_asks_per_origin() {
+    let third = ScriptedServer::start(vec![ok_route("/c")]).await;
+    let second = ScriptedServer::start(vec![(
+        "/b",
+        vec![vec![Step::Redirect(302, "http://c.test/c".into())]],
     )])
     .await;
-    let a = first.origin();
-    let broker = granted_broker(&[]);
-    let k = lease_net(&broker, "t1", &a);
+    let first = ScriptedServer::start(vec![(
+        "/start",
+        vec![vec![Step::Redirect(302, "http://b.test/b".into())]],
+    )])
+    .await;
+    let rewrites = vec![
+        ("http://a.test".to_string(), first.origin()),
+        ("http://b.test".to_string(), second.origin()),
+        ("http://c.test".to_string(), third.origin()),
+    ];
+    let broker = granted_broker(&["http://a.test"]);
+    let k = live_call(&broker, "t1");
+    let src = format!(r#"{FOLLOW} return await get("http://a.test/start", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(
+            host_broker(broker.clone(), vec![], rewrites),
+            "http://a.test",
+            &src,
+        ),
+        answer_cards(&broker, 2, ApprovalAnswer::Allow(GrantScope::Once), |_| {
+            assert!(
+                third.requests().is_empty(),
+                "nothing sent before the answer"
+            );
+        }),
+    );
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    assert_eq!(v["url"], json!("http://c.test/c"), "{v}");
+    let asked: Vec<(String, Params)> = cards
+        .iter()
+        .map(|c| {
+            (
+                c.request.capability().to_string(),
+                c.request.params().clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        vec![
+            (
+                "net:http://b.test".to_string(),
+                Params::Net {
+                    method: "GET".into(),
+                    url: "http://b.test/b".into()
+                }
+            ),
+            (
+                "net:http://c.test".to_string(),
+                Params::Net {
+                    method: "GET".into(),
+                    url: "http://c.test/c".into()
+                }
+            ),
+        ]
+    );
+    for c in &cards {
+        assert_eq!((c.task_id.as_str(), c.tool.as_str()), ("t1", "fetch"));
+        assert!(!c.local_network && c.site_allowed, "{c:?}");
+    }
+    assert_eq!(
+        (
+            first.requests().len(),
+            second.requests().len(),
+            third.requests().len()
+        ),
+        (1, 1, 1)
+    );
+}
+
+/// Owner answer 1 in `follow` mode: a hop from another origin into a private address asks a
+/// local-network card (no site option, `Once` only) and, once allowed, connects to the address
+/// pinned when the 3xx came back, though the name now resolves elsewhere.
+#[tokio::test]
+async fn follow_hop_to_private_asks_local_network_card() {
+    let local = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let target = format!("http://lan.test:{}/x", port(&local.origin()));
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone())]],
+    )])
+    .await;
+    let o = page.origin();
+    let broker = granted_broker(&[&o]);
+    // A site grant for the device does not cover a local-network hop.
+    let lan = format!("http://lan.test:{}", port(&local.origin()));
+    grant(&broker, net(&lan), Mode::Allow, GrantScope::Always);
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("lan.test", "127.0.0.1")]);
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.clone().host_fns(), &o, &src),
+        answer_cards(
+            &broker,
+            1,
+            ApprovalAnswer::Allow(GrantScope::Once),
+            |card| {
+                assert!(local.requests().is_empty(), "no connect before the card");
+                assert!(
+                    card.local_network && !card.site_allowed && card.once_allowed,
+                    "{card:?}"
+                );
+                assert!(
+                    card.description.starts_with(
+                        "This redirect goes to a device on your local network (lan.test). "
+                    ),
+                    "{}",
+                    card.description
+                );
+                // The name now resolves to a public address: the hop keeps its pin.
+                egress.debug_set_dns("lan.test", vec!["1.2.3.4".parse().unwrap()]);
+            }
+        ),
+    );
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    assert_eq!(cards[0].request, hop_request(&target));
+    assert_eq!(local.requests().len(), 1);
+}
+
+/// Controller ruling 4 in `follow` mode: a same-origin hop inside a pinned private device is
+/// not a local-network hop. It follows the normal grant rules (here a site grant covers it, so
+/// no second card) and stays pinned to the device's address.
+#[tokio::test]
+async fn follow_same_origin_hop_in_pinned_device_normal_rules() {
+    let local = ScriptedServer::start(vec![
+        ("/x", vec![vec![Step::Redirect(302, "/y".into())]]),
+        ok_route("/y"),
+    ])
+    .await;
+    let lan = format!("http://lan.test:{}", port(&local.origin()));
+    let target = format!("{lan}/x");
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone())]],
+    )])
+    .await;
+    let o = page.origin();
+    let broker = granted_broker(&[&o]);
+    grant(&broker, net(&lan), Mode::Allow, GrantScope::Always);
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("lan.test", "127.0.0.1")]);
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.clone().host_fns(), &o, &src),
+        answer_cards(&broker, 1, ApprovalAnswer::Allow(GrantScope::Once), |_| {
+            // The device's own hop must not re-resolve the name.
+            egress.debug_set_dns("lan.test", vec!["1.2.3.4".parse().unwrap()]);
+        }),
+    );
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    assert!(cards[0].local_network, "{:?}", cards[0]);
+    assert!(broker.pending().unwrap().is_empty(), "one card only");
+    let paths: Vec<String> = local.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/x", "/y"]);
+}
+
+/// `redirect: "manual"` in a live call returns the 3xx only: nothing is followed and nothing
+/// asks for its `Location`.
+#[tokio::test]
+async fn manual_returns_3xx_only() {
+    let other = ScriptedServer::start(vec![ok_route("/b")]).await;
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, format!("{}/b", other.origin()))]],
+    )])
+    .await;
+    let o = page.origin();
+    let broker = granted_broker(&[&o]);
+    let k = live_call(&broker, "t1");
     let v = run(
-        host_broker(broker, vec![], vec![]),
-        &a,
-        &format!(r#"{RAW_OPEN} return {{ message: await refusal(open("/start", {k})) }};"#),
+        host_broker(broker.clone(), vec![], vec![]),
+        &o,
+        &format!(
+            r#"{FOLLOW}
+               const res = await fetch(origin + "/a", {{ redirect: "manual", pidroidContext: {{ call: {k} }} }});
+               await res.body?.cancel();
+               return {{ status: res.status, location: res.headers.get("location") }};"#
+        ),
     )
     .await;
-    assert_refused(&v, "CapabilityRequired");
-    assert!(
-        v["message"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("CapabilityRequired: net:{b} ")),
-        "{v}"
+    assert_eq!(
+        v,
+        json!({"status": 302, "location": format!("{}/b", other.origin())})
     );
-    assert_eq!(first.requests().len(), 1);
-    assert!(second.requests().is_empty());
+    assert!(broker.pending().unwrap().is_empty());
+    assert!(other.requests().is_empty());
+}
+
+/// A followed 303 into another origin asks for a `GET` and drops the body; a 307 asks for the
+/// same `POST` and keeps it.
+#[tokio::test]
+async fn follow_303_drops_body_307_keeps_it() {
+    let land = ScriptedServer::start(vec![ok_route("/see"), ok_route("/temp")]).await;
+    let page = ScriptedServer::start(vec![
+        (
+            "/see-other",
+            vec![vec![Step::Redirect(303, "http://land.test/see".into())]],
+        ),
+        (
+            "/temp",
+            vec![vec![Step::Redirect(307, "http://land.test/temp".into())]],
+        ),
+    ])
+    .await;
+    let rewrites = vec![
+        ("http://page.test".to_string(), page.origin()),
+        ("http://land.test".to_string(), land.origin()),
+    ];
+    let broker = granted_broker(&["http://page.test"]);
+    let k = live_call(&broker, "t1");
+    let src = format!(
+        r#"{FOLLOW}
+           const init = {{ method: "POST", body: "data" }};
+           return [await get(origin + "/see-other", {k}, init), await get(origin + "/temp", {k}, init)];"#
+    );
+    let (v, cards) = tokio::join!(
+        run(
+            host_broker(broker.clone(), vec![], rewrites),
+            "http://page.test",
+            &src,
+        ),
+        answer_cards(&broker, 2, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
+    );
+    assert_eq!(v[0]["text"], json!("ok"), "{v}");
+    assert_eq!(v[1]["text"], json!("ok"), "{v}");
+    let methods: Vec<Params> = cards.iter().map(|c| c.request.params().clone()).collect();
+    assert_eq!(
+        methods,
+        vec![
+            Params::Net {
+                method: "GET".into(),
+                url: "http://land.test/see".into()
+            },
+            Params::Net {
+                method: "POST".into(),
+                url: "http://land.test/temp".into()
+            },
+        ]
+    );
+    let landed: Vec<(String, Vec<u8>)> = land
+        .requests()
+        .into_iter()
+        .map(|r| (r.method, r.body))
+        .collect();
+    assert_eq!(
+        landed,
+        vec![
+            ("GET".to_string(), vec![]),
+            ("POST".to_string(), b"data".to_vec()),
+        ]
+    );
+}
+
+/// Preflight F15: a rerun after a restart (a new broker over the same `policy.db`, nothing in
+/// memory) of a call whose followed hop into a private address asked a local-network card
+/// connects to the address stored on that card's approval, not to what the name resolves to
+/// now. The answer was given while stopped.
+#[tokio::test]
+async fn follow_local_hop_rerun_uses_stored_pin() {
+    let local = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let target = format!("http://lan.test:{}/x", port(&local.origin()));
+    let redirect = || vec![Step::Redirect(302, target.clone())];
+    let page = ScriptedServer::start(vec![("/a", vec![redirect(), redirect()])]).await;
+    let o = page.origin();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("policy.db");
+    let open = || {
+        let broker = Broker::new(
+            pidroid_core::policy::PolicyStore::open(&db).unwrap(),
+            pidroid_core::broker::capability::Defaults {
+                model_providers: vec!["anthropic".into()],
+                ..Default::default()
+            },
+            Arc::new(pidroid_core::broker::SystemClock),
+        );
+        grant(&broker, net(&o), Mode::Allow, GrantScope::Always);
+        broker
+    };
+
+    // The first run asks the local-network card; PiDroid stops while it waits.
+    let broker = open();
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("lan.test", "127.0.0.1")]);
+    let stop = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while broker.waiting_tasks().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        broker.release_waiters();
+    };
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, ()) = tokio::join!(run(egress.host_fns(), &o, &src), stop);
+    assert_eq!(
+        v,
+        json!(format!(
+            "CapabilityRequired: {}",
+            pidroid_core::broker::ENDED_BEFORE_ANSWER
+        ))
+    );
+    let card = broker.pending().unwrap().pop().unwrap();
+    assert!(card.local_network, "{card:?}");
+    drop(broker);
+
+    // Answered while stopped; the rerun runs on a fresh broker, and the name now resolves to a
+    // public address.
+    let broker = open();
+    broker
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("lan.test", "1.2.3.4")]);
+    let v = run(
+        egress.host_fns(),
+        &o,
+        &format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#),
+    )
+    .await;
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    assert!(broker.pending().unwrap().is_empty(), "no second card");
+    assert_eq!(local.requests().len(), 1);
 }
 
 #[tokio::test]
@@ -1524,8 +1876,7 @@ async fn manual_redirect_to_private_literal_pinned() {
     );
     assert!(local.requests().is_empty(), "no connect before the card");
     let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } =
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap()
+    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
     else {
         panic!("expected Ask");
     };
@@ -1553,8 +1904,7 @@ async fn manual_redirect_to_private_literal_pinned() {
     broker
         .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
-    let GateVerdict::Allow { lease } = broker.gate("t1", "web_fetch", &req, None, false).unwrap()
-    else {
+    let GateVerdict::Allow { lease } = broker.gate("t1", "web_fetch", &req, None).unwrap() else {
         panic!("expected Allow");
     };
     assert_eq!(json!(lease).to_string(), k);
@@ -1597,8 +1947,7 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
     .await;
     assert_eq!(v, json!({"status": 302, "location": target}));
     let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } =
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap()
+    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
     else {
         panic!("expected Ask");
     };
@@ -1606,7 +1955,7 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
         .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
     assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        broker.gate("t1", "web_fetch", &req, None).unwrap(),
         GateVerdict::Allow { .. }
     ));
     // The device's own redirect stays inside it: pinned to the same address, not local.
@@ -1619,7 +1968,7 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
     assert_eq!(v, json!({"status": 302, "location": next}));
     let req = [hop_request(&next)];
     assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        broker.gate("t1", "web_fetch", &req, None).unwrap(),
         GateVerdict::Ask { .. }
     ));
     let card = broker.pending().unwrap().pop().unwrap();
@@ -1636,7 +1985,7 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
     // A page that is not pinned keeps its plain description.
     let plain = [hop_request(&format!("{o}/a"))];
     assert!(matches!(
-        broker.gate("t2", "web_fetch", &plain, None, false).unwrap(),
+        broker.gate("t2", "web_fetch", &plain, None).unwrap(),
         GateVerdict::Ask { .. }
     ));
     let card = broker
@@ -1720,8 +2069,7 @@ async fn manual_redirect_rebinding_uses_pinned_address() {
     // The name now resolves to a public address.
     egress.debug_set_dns("lan.test", vec!["1.2.3.4".parse().unwrap()]);
     let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } =
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap()
+    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
     else {
         panic!("expected Ask");
     };
@@ -1737,7 +2085,7 @@ async fn manual_redirect_rebinding_uses_pinned_address() {
         .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
         .unwrap();
     assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        broker.gate("t1", "web_fetch", &req, None).unwrap(),
         GateVerdict::Allow { .. }
     ));
     let v = tokio::time::timeout(
@@ -1777,7 +2125,7 @@ async fn manual_redirect_public_not_pinned() {
     // The site grant covers the (unpinned) hop: no card.
     let req = [hop_request("http://public.test/x")];
     assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        broker.gate("t1", "web_fetch", &req, None).unwrap(),
         GateVerdict::Allow { .. }
     ));
     assert!(broker.pending().unwrap().is_empty());

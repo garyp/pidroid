@@ -159,6 +159,23 @@ const RESTART_LIMIT = 10;
 const GRACE_MS = 120_000;
 /** The timer armed for the latest `onWake` value's `at`. */
 let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * The tool tasks with a host call waiting on an approval card in Rust (`Broker::waiting_tasks`, plan 2c Task 4), as
+ * Rust last pushed them with `waitingChanged`. Tasks 6 and 7 read it (`waitingOnCard`).
+ */
+let waitingTasks: ReadonlySet<string> = new Set();
+
+/** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */
+export function waitingChanged(taskIds: unknown): void {
+  waitingTasks = new Set(Array.isArray(taskIds) ? taskIds.filter((t): t is string => typeof t === "string") : []);
+}
+
+/** The tool tasks with a host call waiting on an approval card (`waitingChanged`). */
+export function waitingOnCard(): ReadonlySet<string> {
+  return waitingTasks;
+}
+
 /** Set by the awake cap's pause (`setPaused`): no wake timer, and `resume` enables no scheduling. */
 let schedulingPaused = false;
 /** Called with every `onWake` value, after the timer is armed. */
@@ -1019,6 +1036,8 @@ export async function close(): Promise<void> {
   feedWindow = undefined;
   bindHarness(undefined);
   armWakeTimer(undefined);
+  // Rust releases every waiting host call as the runtime closes.
+  waitingTasks = new Set();
   const tel = telemetry;
   telemetry = undefined;
   settings = undefined;

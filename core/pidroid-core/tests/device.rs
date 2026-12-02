@@ -405,3 +405,49 @@ async fn reask_mints_new_approval_id() {
     assert_eq!(calls(&device).len(), 1);
     within("close", agent.close()).await.unwrap();
 }
+
+/// Preflight F2 (plan 2c Task 4): a device action of a live call that declared nothing asks on
+/// the call's card and waits; once allowed it runs. Nothing runs before the answer.
+#[tokio::test]
+async fn device_share_asks_then_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedServer::start(vec![]).await;
+    let (cfg, device) = config(dir.path(), &model);
+    let agent = start(cfg).await;
+    let live = gate(&agent, "t1", json!([])).await;
+    assert_eq!(live["verdict"], "allow", "{live}");
+    let shared = json!({"call": live["lease"], "op": "share", "args": {"text": "hi"}});
+    let answer = async {
+        let card = within("a card", async {
+            loop {
+                if let Some(card) = agent.approvals().pending().unwrap().pop() {
+                    return card;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            calls(&device).is_empty(),
+            "nothing shared before the answer"
+        );
+        agent
+            .approvals()
+            .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+        card
+    };
+    let (out, card) = tokio::join!(within("share", device_call(&agent, shared)), answer);
+    out.unwrap();
+    assert_eq!((card.task_id.as_str(), card.tool.as_str()), ("t1", "write"));
+    assert_eq!(
+        card_fields(&card.request),
+        vec![("op", "share".to_string()), ("text", "hi".to_string())]
+    );
+    let recorded = calls(&device);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert_eq!(recorded[0].0, "share");
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}

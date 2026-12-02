@@ -99,17 +99,18 @@ struct WriteArgs {
 }
 
 /// The whole content of one `writeFile`/`appendFile` (at most `MAX_CALL_BYTES`, the bridge's
-/// cap), written under one authorization.
+/// cap), written under one authorization. The buffer is read, not taken: a write that asks runs
+/// again once answered ([`Vfs::host_fns`]).
 pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, FsError> {
     let data = args
         .get("data")
-        .and_then(|v| bufs.take(v))
+        .and_then(|v| bufs.get(v))
         .ok_or_else(|| FsError::invalid("data must be an attached buffer"))?;
     let WriteArgs { at, append } = parse_args(args)?;
     let call = at.call.as_deref();
     let r = vfs.resolve_unchecked(&at.path)?;
     if r.shared().is_some() {
-        return shared::write(vfs, &r, &data, append, call);
+        return shared::write(vfs, &r, data, append, call);
     }
     vfs.authorize(&r, FsOp::Write, call)?;
     let disk = r.disk()?;
@@ -124,7 +125,7 @@ pub(super) fn write(vfs: &Vfs, args: &Value, bufs: &mut Bufs) -> Result<Value, F
         opts.write(true).truncate(true);
     }
     let mut file = open_nofollow(&mut opts, disk, &r.vfs)?;
-    file.write_all(&data).map_err(|e| FsError::io(&r.vfs, &e))?;
+    file.write_all(data).map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
 

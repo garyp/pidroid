@@ -10,6 +10,8 @@ use pidroid_core::broker::capability::{Capability, Defaults, Mode};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, GrantScope, GrantSpec, SystemClock, Target,
 };
+use pidroid_core::datadir::DataDir;
+use pidroid_core::ext::{ExtensionStore, Snapshot};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
 use pidroid_core::secrets::{FileKeyCipher, PlainKey, SecretCipher};
@@ -137,4 +139,43 @@ pub async fn tool_details(agent: &Agent) -> Vec<Value> {
         .await
         .unwrap();
     serde_json::from_str(&out).unwrap()
+}
+
+/// An extension `name` 1.0.0 whose one entry is `index_ts`.
+pub fn inline(name: &str, index_ts: &str) -> Snapshot {
+    let pkg = json!({
+        "name": name,
+        "version": "1.0.0",
+        "pidroid": {"extensions": ["./index.ts"], "test": "./test.ts"},
+    });
+    Snapshot {
+        files: [
+            (
+                "package.json".to_string(),
+                serde_json::to_vec(&pkg).unwrap(),
+            ),
+            ("index.ts".to_string(), index_ts.as_bytes().to_vec()),
+            (
+                "test.ts".to_string(),
+                b"export function run(): void {}\n".to_vec(),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    }
+}
+
+/// Installs and activates each of `snaps` in the data directory `dir` (no agent running), as
+/// the trusted install flow does.
+pub fn install(dir: &Path, snaps: &[Snapshot]) {
+    let data = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(data.clone()).unwrap();
+    let store = ExtensionStore::new(data, policy).unwrap();
+    for snap in snaps {
+        let id = store
+            .stage(snap, "{}", pidroid_core::ext::api_stamp())
+            .unwrap();
+        let v = store.install(&id).unwrap();
+        store.set_active(&v.name, Some(&v.version)).unwrap();
+    }
 }

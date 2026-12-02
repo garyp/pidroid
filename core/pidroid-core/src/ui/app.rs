@@ -1013,7 +1013,7 @@ impl App {
         let opened = if answered.allow {
             // The gate opens the `Once` lease (ruling O9); the host call is then authorized
             // under it, as for a tool call.
-            match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&link.request), None, false)? {
+            match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&link.request), None)? {
                 GateVerdict::Allow { lease } => {
                     let res = broker
                         .authorize(&link.request, None, Some(&lease))
@@ -1096,7 +1096,7 @@ impl App {
         if let Some(old) = previous {
             broker.cancel_task(&old)?;
         }
-        match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&req), None, false)? {
+        match broker.gate(&task, LINK_TOOL, std::slice::from_ref(&req), None)? {
             GateVerdict::Ask { approval_id } => Ok(status("ask", Some(approval_id.0))),
             GateVerdict::Deny { .. } => Ok(status("denied", None)),
             GateVerdict::Required { capability } => Err(AppError::LimitExceeded(format!(

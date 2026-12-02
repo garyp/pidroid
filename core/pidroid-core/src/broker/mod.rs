@@ -3,6 +3,14 @@
 //! Rust is the only security boundary. [`Broker::authorize`] matches every host call against
 //! the grants stored in `policy.db`; [`Broker::gate`] is flow control for the runtime's
 //! `beforeTool` hook and never authorizes a host call by itself.
+//!
+//! **A live call's host calls ask** (plan 2c, owner answer 4). [`Broker::ask`] authorizes a
+//! host call; when that needs the user and the call it names is live, it files the call's
+//! approval itself ([`Broker::file_approval`], the same card the gate files) and waits for the
+//! answer, then authorizes again. The waiter ends `CapabilityRequired` when the call ends
+//! ([`Broker::cancel_task`]) or the runtime closes ([`Broker::release_waiters`]); the approval
+//! is kept for a rerun then, unless the call ended. A host call of no call is refused with a
+//! notice, as by `authorize`.
 
 mod approvals;
 pub mod capability;
@@ -16,9 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
-pub(crate) use approvals::Deliver;
+pub(crate) use approvals::{Deliver, Filed};
 pub use approvals::{
     Answered, ApprovalAnswer, ApprovalChannel, ApprovalId, DenyReason, GateVerdict,
     PendingApproval, REQUEST_GRANT,
@@ -73,6 +81,10 @@ pub enum BrokerError {
 /// call run: 10 minutes.
 pub const LEASE_MS: u64 = 600_000;
 
+/// Why a host call waiting on a card ([`Broker::ask`]) got no answer: its call ended, or the
+/// runtime closed.
+pub const ENDED_BEFORE_ANSWER: &str = "the call ended before the user answered";
+
 /// Most `CapabilityRequired` notices a local day; one `CapabilityOverflow` notice stands for
 /// the rest.
 pub const MAX_CAPABILITY_NOTICES: usize = 50;
@@ -95,16 +107,73 @@ pub struct Broker {
     /// The live lease tokens ([`GateVerdict::Allow`]), in memory only: a token names its task
     /// until [`Broker::cancel_task`].
     leases: Mutex<LeaseTokens>,
+    /// Host calls waiting on a card ([`Broker::ask`]), in memory only.
+    waiters: Mutex<Waiters>,
+    /// The tasks of [`Broker::waiters`], sorted ([`Broker::waiting_tasks`]).
+    waiting: watch::Sender<Vec<String>>,
 }
 
-/// Lease token → task, and the reverse index for [`Broker::cancel_task`].
+/// The tool call a lease token names: its task, and the tool it calls (the card's).
+#[derive(Debug, Clone)]
+pub(crate) struct LiveCall {
+    pub task: String,
+    pub tool: String,
+}
+
+/// Lease token → call, and the reverse index for [`Broker::cancel_task`].
 #[derive(Default)]
 struct LeaseTokens {
-    by_token: HashMap<String, String>,
+    by_token: HashMap<String, LiveCall>,
     by_task: HashMap<String, String>,
     /// Task → redirect hop URL → the private address it was pinned to
     /// ([`Broker::pin_hop`]), until [`Broker::cancel_task`].
-    local_hops: HashMap<String, HashMap<String, HopAddr>>,
+    local_hops: HashMap<String, HashMap<String, HopPin>>,
+}
+
+/// The host calls waiting on a card, by a key of their own.
+#[derive(Default)]
+struct Waiters {
+    next: u64,
+    by_key: HashMap<u64, Waiter>,
+}
+
+/// One host call waiting on approval `approval` of task `task`.
+struct Waiter {
+    task: String,
+    approval: ApprovalId,
+    wake: oneshot::Sender<Woken>,
+}
+
+/// Why a waiter woke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Woken {
+    /// Its approval was answered.
+    Answered,
+    /// Its call ended, or the runtime closed.
+    Ended,
+}
+
+/// Removes its waiter when the waiting future is dropped (an abort).
+struct WaitGuard<'a> {
+    broker: &'a Broker,
+    key: u64,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let removed = self.broker.lock_waiters().by_key.remove(&self.key);
+        if removed.is_some() {
+            self.broker.waiting_changed();
+        }
+    }
+}
+
+/// One synchronous pass of [`Broker::ask`].
+pub(crate) enum AskPass {
+    /// Refused: no wait helps.
+    Refused(CapabilityError),
+    /// Wait for the answer to this approval, then authorize again.
+    Wait(ApprovalId),
 }
 
 impl Broker {
@@ -115,6 +184,8 @@ impl Broker {
             clock,
             changes: watch::Sender::new(0),
             leases: Mutex::default(),
+            waiters: Mutex::default(),
+            waiting: watch::Sender::new(Vec::new()),
         })
     }
 
@@ -157,20 +228,275 @@ impl Broker {
         call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
         let task = call.and_then(|t| self.lease_task(t));
-        let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
+        match self.decide(req, task.as_deref(), false) {
+            Ok(auth) => Ok(auth),
+            Err(mode) => Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none())),
+        }
+    }
+
+    /// The decision on host call `req` of task `task` (its opened leases count), with no side
+    /// effect: `Ok` when allowed, else the mode (`Ask` or `Deny`; a storage error is `Deny`).
+    /// `local`: `req` is a local-network hop, allowed only by the opened lease that an
+    /// `Allow(Once)` answer to this task's local-network card for exactly `req` minted; no
+    /// other grant or lease counts, and a deny still wins.
+    fn decide(
+        &self,
+        req: &CapabilityRequest,
+        task: Option<&str>,
+        local: bool,
+    ) -> Result<Authorized, Mode> {
+        let now = self.clock.now_ms() as i64;
         let decided = self.policy.with_tx(|tx| {
-            let (mode, grant) = self.evaluate(tx, req, leases)?;
-            Ok((mode, grant.map(|g| g.id)))
+            if !local {
+                let leases = task.map_or(Leases::None, Leases::Opened);
+                let (mode, grant) = self.evaluate(tx, req, leases)?;
+                return Ok((mode, grant.map(|g| g.id)));
+            }
+            if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
+                return Ok((Mode::Deny, None));
+            }
+            let Some(task) = task else {
+                return Ok((Mode::Ask, None));
+            };
+            let lease: Option<i64> = tx
+                .query_row(
+                    "SELECT g.id FROM grants g JOIN approvals a ON g.approval = a.id \
+                     WHERE a.task_id = ?1 AND a.request_json = ?2 AND a.local_network = 1 \
+                     AND a.answer = 'allow' AND g.scope = 'once' AND g.consumed = 0 \
+                     AND g.expires_ms IS NOT NULL AND g.expires_ms > ?3 \
+                     ORDER BY g.id DESC LIMIT 1",
+                    rusqlite::params![task, request_json(req), now],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(match lease {
+                Some(id) => (Mode::Allow, Some(id)),
+                None => (Mode::Ask, None),
+            })
         });
-        let mode = match decided {
-            Ok((Mode::Allow, grant_id)) => return Ok(Authorized { grant_id }),
-            Ok((mode, _)) => mode,
+        match decided {
+            Ok((Mode::Allow, grant_id)) => Ok(Authorized { grant_id }),
+            Ok((mode, _)) => Err(mode),
             Err(e) => {
                 log::error!(target: "pidroid::broker", "authorize failed closed: {e}");
-                Mode::Deny
+                Err(Mode::Deny)
             }
+        }
+    }
+
+    /// [`Broker::authorize`] that asks (owner answer 4): a host call of the tool call lease
+    /// token `call` names that would be refused without a deny files that call's approval for
+    /// exactly `req` ([`Broker::file_approval`], under the tool recorded with the token), waits
+    /// for the user's answer, and authorizes again: an `Allow` answer's `once` lease is opened
+    /// then, so its [`LEASE_MS`] start when the request proceeds.
+    /// - A deny (an answer, a grant or a default) is `CapabilityDenied`.
+    /// - [`Filed::Full`], or no live call, is `CapabilityRequired`; only the no-call refusal adds
+    ///   an Inbox notice, as `authorize`.
+    /// - A second card for the same request in one `ask` (its answer did not allow it) is
+    ///   `CapabilityRequired`.
+    /// - The wait ends `CapabilityRequired: `[`ENDED_BEFORE_ANSWER`] on [`Broker::cancel_task`]
+    ///   and [`Broker::release_waiters`]. Dropping the future (an abort) ends the wait; the
+    ///   approval stays pending for a rerun of the call, whose identical request finds it.
+    ///
+    /// `pin`: the redirect hop's pin, as egress found it (see [`Broker::gate`] for local hops);
+    /// a new approval stores it.
+    pub async fn ask(
+        &self,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: Option<&str>,
+        pin: Option<HopPin>,
+    ) -> Result<Authorized, CapabilityError> {
+        let mut waited = false;
+        loop {
+            match self.ask_pass(req, ext, call, pin) {
+                Ok(auth) => return Ok(auth),
+                Err(AskPass::Refused(e)) => return Err(e),
+                Err(AskPass::Wait(_)) if waited => {
+                    return Err(CapabilityError::Required(describe(req)));
+                }
+                Err(AskPass::Wait(id)) => {
+                    self.wait_answer(&id).await?;
+                    waited = true;
+                }
+            }
+        }
+    }
+
+    /// One pass of [`Broker::ask`], with no wait: authorized, refused, or the approval to wait
+    /// on (filed now, or already pending). For the VFS, which checks inside blocking work.
+    pub(crate) fn ask_pass(
+        &self,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: Option<&str>,
+        pin: Option<HopPin>,
+    ) -> Result<Authorized, AskPass> {
+        let live = call.and_then(|t| self.lease_call(t));
+        let local = pin.is_some_and(|p| p.local);
+        let refused = |denied: bool, notice: bool| {
+            AskPass::Refused(self.refusal(req, denied, ext, notice))
         };
-        Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none()))
+        let task = live.as_ref().map(|c| c.task.as_str());
+        match self.decide(req, task, local) {
+            Ok(auth) => return Ok(auth),
+            Err(Mode::Deny) => return Err(refused(true, task.is_none())),
+            Err(_) => {}
+        }
+        let Some(live) = live else {
+            return Err(refused(false, true));
+        };
+        let task = Some(live.task.as_str());
+        let filed = self
+            .policy
+            .with_tx(|tx| self.file_approval(tx, &live.task, &live.tool, req, pin, None));
+        match filed {
+            Ok(Filed::Runs) => self
+                .decide(req, task, local)
+                .map_err(|mode| refused(mode == Mode::Deny, false)),
+            Ok(Filed::Denied(_)) => Err(refused(true, false)),
+            Ok(Filed::Full) => Err(refused(false, false)),
+            Ok(Filed::Pending { id, created }) => {
+                if created {
+                    self.filed(vec![(id.clone(), req.capability().to_string())]);
+                }
+                Err(AskPass::Wait(id))
+            }
+            Err(e) => {
+                log::error!(target: "pidroid::broker", "filing an approval failed closed: {e}");
+                Err(refused(true, false))
+            }
+        }
+    }
+
+    /// Waits for the answer to approval `id` (one of a live call's, filed by
+    /// [`Broker::ask_pass`]), then opens the `once` lease an allow minted: `Ok` once it is
+    /// answered (allow or deny; authorizing again decides), `CapabilityRequired:
+    /// `[`ENDED_BEFORE_ANSWER`] when its call ended, it was cancelled, or the runtime closed.
+    /// Counted in [`Broker::waiting_tasks`] while it waits; dropping the future stops waiting.
+    pub(crate) async fn wait_answer(&self, id: &ApprovalId) -> Result<(), CapabilityError> {
+        let ended = || CapabilityError::Required(ENDED_BEFORE_ANSWER.into());
+        let row = |tx: &Connection| -> Result<Option<(String, Option<String>)>, PolicyError> {
+            Ok(tx
+                .query_row(
+                    "SELECT task_id, answer FROM approvals WHERE id = ?1",
+                    [&id.0],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?)
+        };
+        let Some((task, _)) = self.policy.with_tx(|tx| row(tx)).map_err(|_| ended())? else {
+            return Err(ended());
+        };
+        // Registered before the answer is read, so an answer stored in between wakes it.
+        let (tx, rx) = oneshot::channel();
+        let key = {
+            let mut w = self.lock_waiters();
+            w.next += 1;
+            let key = w.next;
+            w.by_key.insert(
+                key,
+                Waiter {
+                    task,
+                    approval: id.clone(),
+                    wake: tx,
+                },
+            );
+            key
+        };
+        let guard = WaitGuard { broker: self, key };
+        self.waiting_changed();
+        let answer = self
+            .policy
+            .with_tx(|tx| row(tx))
+            .map_err(|_| ended())?
+            .and_then(|r| r.1);
+        let woken = match answer.as_deref() {
+            Some("allow" | "deny") => Woken::Answered,
+            Some(_) => Woken::Ended,
+            None => rx.await.unwrap_or(Woken::Ended),
+        };
+        drop(guard);
+        if woken == Woken::Ended {
+            return Err(ended());
+        }
+        let now = self.clock.now_ms();
+        self.policy
+            .with_tx(|tx| {
+                tx.execute(
+                    "UPDATE grants SET expires_ms = ?2 WHERE approval = ?1 AND scope = 'once' \
+                     AND expires_ms IS NULL AND consumed = 0",
+                    rusqlite::params![id.0, (now + LEASE_MS) as i64],
+                )?;
+                Ok(())
+            })
+            .map_err(|e| CapabilityError::Denied(format!("{}: {e}", id.0)))
+    }
+
+    /// Wakes the host calls waiting on approval `id`: it was just answered (stored).
+    pub fn answered(&self, id: &ApprovalId) {
+        self.wake(|w| w.approval == *id, Woken::Answered);
+    }
+
+    /// Ends every host call waiting on a card ([`Broker::ask`]) with `CapabilityRequired`: the
+    /// runtime is closing. Their approvals stay pending, for the calls' reruns.
+    pub fn release_waiters(&self) {
+        self.end_waiters(|_| true);
+    }
+
+    /// Ends the waiters `which` selects ([`Woken::Ended`]).
+    fn end_waiters(&self, which: impl Fn(&Waiter) -> bool) {
+        self.wake(which, Woken::Ended);
+    }
+
+    fn wake(&self, which: impl Fn(&Waiter) -> bool, woken: Woken) {
+        let gone: Vec<Waiter> = {
+            let mut w = self.lock_waiters();
+            let keys: Vec<u64> = w
+                .by_key
+                .iter()
+                .filter(|(_, v)| which(v))
+                .map(|(k, _)| *k)
+                .collect();
+            keys.iter().filter_map(|k| w.by_key.remove(k)).collect()
+        };
+        if gone.is_empty() {
+            return;
+        }
+        for w in gone {
+            let _ = w.wake.send(woken);
+        }
+        self.waiting_changed();
+    }
+
+    /// The tasks with a host call waiting on a card ([`Broker::ask`]), sorted.
+    pub fn waiting_tasks(&self) -> Vec<String> {
+        self.waiting.borrow().clone()
+    }
+
+    /// The [`Broker::waiting_tasks`] as they change.
+    pub fn subscribe_waiting(&self) -> watch::Receiver<Vec<String>> {
+        self.waiting.subscribe()
+    }
+
+    fn waiting_changed(&self) {
+        let mut tasks: Vec<String> = self
+            .lock_waiters()
+            .by_key
+            .values()
+            .map(|w| w.task.clone())
+            .collect();
+        tasks.sort();
+        tasks.dedup();
+        self.waiting.send_if_modified(|cur| {
+            let changed = *cur != tasks;
+            *cur = tasks;
+            changed
+        });
+    }
+
+    fn lock_waiters(&self) -> std::sync::MutexGuard<'_, Waiters> {
+        self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// [`Broker::refused`], and the error for it.
@@ -206,7 +532,7 @@ impl Broker {
     /// ([`Broker::hop_address`]).
     pub(crate) fn pin_hop(&self, call: &str, url: &str, ip: IpAddr, local: bool) -> bool {
         let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(task) = tokens.by_token.get(call).cloned() else {
+        let Some(task) = tokens.by_token.get(call).map(|c| c.task.clone()) else {
             return false;
         };
         let pin = tokens
@@ -214,7 +540,7 @@ impl Broker {
             .entry(task)
             .or_default()
             .entry(url.to_owned())
-            .or_insert(HopAddr { ip, local });
+            .or_insert(HopPin { ip, local });
         pin.local |= local;
         true
     }
@@ -228,10 +554,10 @@ impl Broker {
         &self,
         call: &str,
         url: &str,
-    ) -> Result<Option<HopAddr>, EgressError> {
+    ) -> Result<Option<HopPin>, EgressError> {
         let task = {
             let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tokens.by_token.get(call).cloned() else {
+            let Some(task) = tokens.by_token.get(call).map(|c| c.task.clone()) else {
                 return Ok(None);
             };
             if let Some(pin) = tokens.local_hops.get(&task).and_then(|h| h.get(url)) {
@@ -255,15 +581,42 @@ impl Broker {
         let unpinned =
             || EgressError::CapabilityDenied(format!("{}: no pinned address", describe(&req)));
         match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(&req))) {
-            Ok(HopPin::Public) => Ok(None),
-            Ok(HopPin::Pinned(pin)) => {
+            Ok(StoredPin::Public) => Ok(None),
+            Ok(StoredPin::Pinned(pin)) => {
                 let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
                 let hops = tokens.local_hops.entry(task).or_default();
                 Ok(Some(*hops.entry(url.to_owned()).or_insert(pin)))
             }
-            Ok(HopPin::Unpinned) => Err(unpinned()),
+            Ok(StoredPin::Unpinned) => Err(unpinned()),
             Err(e) => {
                 log::error!(target: "pidroid::broker", "local hop lookup failed closed: {e}");
+                Err(EgressError::Storage(e.to_string()))
+            }
+        }
+    }
+
+    /// The pin stored on the approval of the tool call lease token `call` names for exactly
+    /// `req` (a redirect hop of `follow` mode, after a restart): egress connects to that
+    /// address, never to a fresh DNS answer (plan 2c F15). `None` when `call` names no live
+    /// call or nothing is stored; a stored pin with no valid address is refused
+    /// `CapabilityDenied`, and a storage error as [`EgressError::Storage`].
+    pub(crate) fn stored_hop_pin(
+        &self,
+        call: &str,
+        req: &CapabilityRequest,
+    ) -> Result<Option<HopPin>, EgressError> {
+        let Some(task) = self.lease_task(call) else {
+            return Ok(None);
+        };
+        match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(req))) {
+            Ok(StoredPin::Public) => Ok(None),
+            Ok(StoredPin::Pinned(pin)) => Ok(Some(pin)),
+            Ok(StoredPin::Unpinned) => Err(EgressError::CapabilityDenied(format!(
+                "{}: no pinned address",
+                describe(req)
+            ))),
+            Err(e) => {
+                log::error!(target: "pidroid::broker", "stored hop pin lookup failed closed: {e}");
                 Err(EgressError::Storage(e.to_string()))
             }
         }
@@ -277,18 +630,30 @@ impl Broker {
         c: &Connection,
         task_id: &str,
         req: &CapabilityRequest,
-    ) -> Result<HopPin, PolicyError> {
+    ) -> Result<StoredPin, PolicyError> {
         let Params::Net { url, .. } = req.params() else {
-            return Ok(HopPin::Public);
+            return Ok(StoredPin::Public);
         };
         let memory = {
             let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
             tokens.local_hops.get(task_id).and_then(|h| h.get(url)).copied()
         };
         match memory {
-            Some(pin) => Ok(HopPin::Pinned(pin)),
+            Some(pin) => Ok(StoredPin::Pinned(pin)),
             None => stored_pin(c, task_id, &request_json(req)),
         }
+    }
+
+    /// Whether `url` is a redirect hop handed to `manual` mode's JS in the tool call lease
+    /// token `call` names ([`Broker::pin_hop`], in memory; [`Broker::hop_address`] pins a stored
+    /// one again): its JS gates it, so egress authorizes it without asking.
+    pub(crate) fn is_manual_hop(&self, call: &str, url: &str) -> bool {
+        let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        tokens
+            .by_token
+            .get(call)
+            .and_then(|c| tokens.local_hops.get(&c.task))
+            .is_some_and(|h| h.contains_key(url))
     }
 
     /// [`Broker::authorize`] for a local-network redirect hop ([`Broker::pin_hop`]): allowed
@@ -301,39 +666,10 @@ impl Broker {
         call: &str,
     ) -> Result<Authorized, CapabilityError> {
         let task = self.lease_task(call);
-        let now = self.clock.now_ms() as i64;
-        let decided = self.policy.with_tx(|tx| {
-            if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
-                return Ok((Mode::Deny, None));
-            }
-            let Some(task) = task.as_deref() else {
-                return Ok((Mode::Ask, None));
-            };
-            let lease: Option<i64> = tx
-                .query_row(
-                    "SELECT g.id FROM grants g JOIN approvals a ON g.approval = a.id \
-                     WHERE a.task_id = ?1 AND a.request_json = ?2 AND a.local_network = 1 \
-                     AND a.answer = 'allow' AND g.scope = 'once' AND g.consumed = 0 \
-                     AND g.expires_ms IS NOT NULL AND g.expires_ms > ?3 \
-                     ORDER BY g.id DESC LIMIT 1",
-                    rusqlite::params![task, request_json(req), now],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok(match lease {
-                Some(id) => (Mode::Allow, Some(id)),
-                None => (Mode::Ask, None),
-            })
-        });
-        let mode = match decided {
-            Ok((Mode::Allow, grant_id)) => return Ok(Authorized { grant_id }),
-            Ok((mode, _)) => mode,
-            Err(e) => {
-                log::error!(target: "pidroid::broker", "authorize failed closed: {e}");
-                Mode::Deny
-            }
-        };
-        Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none()))
+        match self.decide(req, task.as_deref(), true) {
+            Ok(auth) => Ok(auth),
+            Err(mode) => Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none())),
+        }
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
@@ -525,28 +861,28 @@ impl Broker {
     }
 }
 
-/// A redirect hop's pin ([`Broker::pin_hop`]): the address egress connects to, and whether
-/// the hop is a local-network hop (its own card, Once only).
+/// A redirect hop's pin ([`Broker::pin_hop`], or egress's `follow` loop): the address egress
+/// connects to, and whether the hop is a local-network hop (its own card, Once only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HopAddr {
+pub struct HopPin {
     pub ip: IpAddr,
     pub local: bool,
 }
 
-/// Whether a request is a pinned redirect hop ([`Broker::pin_hop`]).
+/// Whether a request is a pinned redirect hop ([`Broker::pin_hop`], or stored on an approval).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HopPin {
+enum StoredPin {
     /// Not pinned.
     Public,
     /// Pinned.
-    Pinned(HopAddr),
+    Pinned(HopPin),
     /// A pinned hop whose stored address is missing or invalid: refused.
     Unpinned,
 }
 
 /// The pin stored on task `task_id`'s approvals for request JSON `rj`: a local-network one
 /// first, else the newest with a pinned address.
-fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<HopPin, PolicyError> {
+fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<StoredPin, PolicyError> {
     let stored: Option<(bool, Option<String>)> = c
         .query_row(
             "SELECT local_network, pinned_ip FROM approvals \
@@ -558,10 +894,10 @@ fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<HopPin, PolicyE
         )
         .optional()?;
     Ok(match stored {
-        None => HopPin::Public,
+        None => StoredPin::Public,
         Some((local, ip)) => match ip.and_then(|ip| ip.parse::<IpAddr>().ok()) {
-            Some(ip) => HopPin::Pinned(HopAddr { ip, local }),
-            None => HopPin::Unpinned,
+            Some(ip) => StoredPin::Pinned(HopPin { ip, local }),
+            None => StoredPin::Unpinned,
         },
     })
 }

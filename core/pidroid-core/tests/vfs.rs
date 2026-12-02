@@ -10,7 +10,7 @@ use common::{end_task, lease, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::boundary::Bufs;
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount, Params};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
 use pidroid_core::runtime::{Message, MAX_CALL_BYTES};
 use pidroid_core::vfs::{
     DirSharedFs, FsError, SharedEntry, SharedFs, SharedStat, MAX_SHARED_READER_BYTES,
@@ -1955,4 +1955,124 @@ async fn shared_grep_reserves_while_reading() {
     // The grep gave its bytes back: a 32 MiB reader fits again.
     let a = spawn_open(&open_fn, "a").await.unwrap();
     assert_eq!(a["ok"], json!(true), "{a}");
+}
+
+// ---- Plan 2c Task 4: a live call's fs host calls ask on its card and wait ----
+
+/// The lease token of a live tool call `task` (of tool `write`) that declared nothing.
+async fn live_call(agent: &Agent, task: &str) -> String {
+    let v = common::gate(agent, task, json!([])).await;
+    assert_eq!(v["verdict"], "allow", "{v}");
+    v["lease"].as_str().unwrap().to_string()
+}
+
+/// Answers the next `n` cards with `answer`, in order, and returns them; calls `before` with
+/// each card first.
+async fn answer_cards(
+    agent: &Agent,
+    n: usize,
+    answer: ApprovalAnswer,
+    before: impl Fn(&PendingApproval),
+) -> Vec<PendingApproval> {
+    let mut cards = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while cards.len() < n {
+            match agent.approvals().pending().unwrap().into_iter().next() {
+                Some(card) => {
+                    before(&card);
+                    agent.approvals().answer(&card.id, answer).await.unwrap();
+                    cards.push(card);
+                }
+                None => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("only {} of {n} cards filed", cards.len()));
+    cards
+}
+
+fn files_write_path(card: &PendingApproval) -> String {
+    assert_eq!(card.request.capability().to_string(), "fs:/files:write");
+    match card.request.params() {
+        Params::Fs { path } => path.clone(),
+        p => panic!("not an fs request: {p:?}"),
+    }
+}
+
+/// A write of a live call that needs `fs:/files:write` files the call's card and waits; once
+/// allowed it writes. No Inbox notice: the call asked.
+#[tokio::test]
+async fn fs_write_asks_then_writes() {
+    let f = Fixture::new().await;
+    let k = live_call(&f.agent, "t1").await;
+    let args = json!({"path": "/files/a", "data": {"$buf": 0}, "append": false, "call": k});
+    let (written, cards) = tokio::join!(
+        f.call_bufs("vfs_write", args, vec![b"asked".to_vec()]),
+        answer_cards(&f.agent, 1, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
+    );
+    written.unwrap();
+    assert_eq!(files_write_path(&cards[0]), "/files/a");
+    assert_eq!(
+        (cards[0].task_id.as_str(), cards[0].tool.as_str()),
+        ("t1", "write")
+    );
+    assert_eq!(
+        std::fs::read(f.vfs_dir().join("files/a")).unwrap(),
+        b"asked"
+    );
+    // The call's next identical write runs on the lease, with no card.
+    let args = json!({"path": "/files/a", "data": {"$buf": 0}, "append": true, "call": k});
+    f.call_bufs("vfs_write", args, vec![b"!".to_vec()])
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(f.vfs_dir().join("files/a")).unwrap(),
+        b"asked!"
+    );
+    assert!(f.agent.approvals().pending().unwrap().is_empty());
+    assert!(f.agent.notices().unwrap().is_empty());
+}
+
+/// Nothing is written while the card waits, and a deny leaves the file as it was.
+#[tokio::test]
+async fn fs_ask_has_no_effect_before_answer() {
+    let f = Fixture::new().await;
+    let file = f.vfs_dir().join("files/a");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"old").unwrap();
+    let k = live_call(&f.agent, "t1").await;
+    let args = json!({"path": "/files/a", "data": {"$buf": 0}, "append": false, "call": k});
+    let (written, _) = tokio::join!(
+        f.call_bufs("vfs_write", args, vec![b"new".to_vec()]),
+        answer_cards(&f.agent, 1, ApprovalAnswer::Deny(GrantScope::Once), |_| {
+            assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        }),
+    );
+    assert_err(
+        written,
+        "permission_denied",
+        "CapabilityDenied: fs:/files:write",
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"old");
+}
+
+/// Preflight F4: a move between two paths no grant covers asks once for each path, in one
+/// host call, and then moves.
+#[tokio::test]
+async fn fs_move_asks_for_both_paths() {
+    let f = Fixture::new().await;
+    std::fs::create_dir_all(f.vfs_dir().join("files")).unwrap();
+    std::fs::write(f.vfs_dir().join("files/a"), b"a").unwrap();
+    let k = live_call(&f.agent, "t1").await;
+    let args = json!({"from": "/files/a", "to": "/files/b", "call": k});
+    let (moved, cards) = tokio::join!(
+        f.call("vfs_rename", args),
+        answer_cards(&f.agent, 2, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
+    );
+    moved.unwrap();
+    let paths: Vec<String> = cards.iter().map(files_write_path).collect();
+    assert_eq!(paths, vec!["/files/b", "/files/a"]);
+    assert!(!f.vfs_dir().join("files/a").exists());
+    assert_eq!(std::fs::read(f.vfs_dir().join("files/b")).unwrap(), b"a");
 }

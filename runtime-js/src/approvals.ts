@@ -104,7 +104,7 @@ declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
  * `vfsEnv`, the `pidroid:*` modules and the global `fetch` (through `pidroidContext`) read it: every host call of the
  * call names it, and Rust lets that call's leases cover them. A task id names nothing in Rust, so code that knows only
  * the task id gets no lease. Parallel calls have their own contexts; nothing global is shared. A re-run that skips
- * `beforeTool` has no binding, so its host calls get no lease and fail closed.
+ * `beforeTool` is bound by `ensureBound` when its `execute` starts.
  */
 const calls = new WeakMap<Context, string>();
 
@@ -116,6 +116,43 @@ export function bindCall(context: Context, lease: string): void {
 /** The lease token of the tool call `context` is bound to, if any. */
 export function callOf(context: Context): string | undefined {
   return calls.get(context);
+}
+
+/**
+ * Each live tool call's lease token, by its task id: every call gets one from its gate (`broker_check`, also with no
+ * declared request), kept until its `afterTool` (`forgetLease`). Plan 2c Task 5 names a call's requests by it.
+ */
+const leases = new Map<string, string>();
+
+/** Records `lease` as the token of tool call `taskId`. */
+export function holdLease(taskId: string, lease: string): void {
+  leases.set(taskId, lease);
+}
+
+/** Forgets tool call `taskId`'s token: the call ended. */
+export function forgetLease(taskId: string): void {
+  leases.delete(taskId);
+}
+
+/** The lease token of live tool call `taskId`, if its gate let it run in this runtime. */
+export function leaseOf(taskId: string): string | undefined {
+  return leases.get(taskId);
+}
+
+/**
+ * Binds `context` to tool call `taskId` (of `tool`) when nothing bound it: a rerun after a restart (pi-durable 1.7.0
+ * `dist/harness/tool.js`, the `execute` recovery phase) and a wake from a tool park run `execute()` without
+ * `beforeTool`, so the call gets its token here, from the same gate pass with nothing declared: it opens the call's
+ * leases, among them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds
+ * on it. Rust still authorizes every host call.
+ */
+export async function ensureBound(taskId: string, tool: string, context: Context): Promise<void> {
+  if (callOf(context) !== undefined) return;
+  // A gate that cannot answer leaves the call unbound: its requests then name no call, and Rust refuses them.
+  const gate = await gateCall(taskId, tool, [], undefined).catch(() => undefined);
+  if (gate?.kind !== "run") return;
+  bindCall(context, gate.lease);
+  holdLease(taskId, gate.lease);
 }
 
 // The fetch shim (core/pidroid-core/src/shims/globals.js) names a fetch's call by its `init.pidroidContext`, through
@@ -149,13 +186,13 @@ export type GateOutcome =
 
 /**
  * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), shared by the `beforeTool`
- * gate (builtins/approvals) and a tool that gates its own later steps (`web_fetch`'s redirect hops):
+ * gate (builtins/approvals) and a tool that gates its own later steps (`web_fetch`'s redirect hops). A nested call
+ * (a codemode script's) asks like any call (plan 2c).
  * - `allow` runs the call under the lease token Rust returned (the caller binds it with `bindCall`);
  * - `ask` parks it on `ApprovalSignal` under the approval's id; every wake asks Rust again, so an answer never runs a
  *   call by itself;
  * - `deny` and `invalid` refuse it with `CapabilityDenied` (the `deny` text says what decided it: the user's answer, a
- *   permission setting, or the default); `required` (a nested call, or the pending-approval cap) with
- *   `CapabilityRequired`.
+ *   permission setting, or the default); `required` (the pending-approval cap) with `CapabilityRequired`.
  * Anything else (an unknown verdict or deny reason) refuses it: the gate fails closed.
  */
 export async function gateCall(
@@ -163,9 +200,8 @@ export async function gateCall(
   tool: string,
   requests: CapabilityRequestJson[],
   agentSays: string | undefined,
-  nested: boolean,
 ): Promise<GateOutcome> {
-  const v = await hostCall<Verdict>("broker_check", { taskId, tool, requests, agentSays, nested });
+  const v = await hostCall<Verdict>("broker_check", { taskId, tool, requests, agentSays });
   const unknown: GateOutcome = { kind: "refused", text: "CapabilityDenied: unknown gate verdict" };
   switch (v.verdict) {
     case "allow":
