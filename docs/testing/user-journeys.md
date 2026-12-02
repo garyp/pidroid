@@ -94,7 +94,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Expected:** the notification "PiDroid asks: write" appears only in the background; Allow once
   runs the write and the turn finishes while the app is in the background; Deny ends the call with
   an error; a web page request also offers **Allow site for 1 hour** (owner answers A3 and
-  2026-12-02, the card's site default), which lets the fetch and its same-site redirect through; tapping the notification opens the Inbox (the app bar
+  2026-12-02, the card's site default), which lets the fetch and its same-site redirect through
+  (the test revokes that grant at the end); tapping the notification opens the Inbox (the app bar
   reads `Inbox`, the drawer marks it) with the card, where Allow answers it.
 - **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
@@ -344,9 +345,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 11): `ui` 32 of
-32 pass in one run, every drive OK (J8b with the hop's card and the local-network card; J4 with
-"Allow site for 1 hour"); `notify` 5 of 5 pass. Before, after the UX batch: `ui` 32 of 32, `all`
+Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 11 and its fix
+round): `ui` 32 of 32 pass in one run, all 17 drives OK (J8b with the hop's card and the
+local-network card; J4 with "Allow site for 1 hour", its actions by `press`); `notify` 5 of 5
+pass. Before, after the UX batch: `ui` 32 of 32, `all`
 41 of 41; 2026-11-28, `ui` 25 of 25, `all` 38 of 38.
 
 | Journey | Before | After (test) |
@@ -385,13 +387,17 @@ Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 1
 - A drive that waits while the app is in the background can meet Android's cached-app freezer
   (`ActivityManager: freezing … app.pidroid.debug`); an approval notification was once missing
   from the shade that way. A rerun passed.
-- A notification action tapped right after the shade opened once landed on the wrong button
-  ("Deny" answered as "Allow once" while the shade and the heads-up still moved, 2026-12-02): the
-  script's `tap` now waits until the node's center holds still for 2 s and reads it again just
-  before tapping.
-- One `ui` run (2026-12-02) stalled in `shared_folder` after the folder picker's ALLOW: the app
-  logged nothing more and run.cloud ended the idle session after 10 minutes. The runs before and
-  after passed it; not reproduced.
+- A notification action tap landed on the wrong button twice ("Deny" answered as "Allow once",
+  2026-12-02), the second time even with the tap waiting for a still center and re-reading it.
+  The shade's actions are now driven by `press`: Tab until the accessibility focus is on the node
+  with that label, then Enter, so no coordinate is involved.
+- Picker taps were lost a few times (2026-12-02: the folder picker's ALLOW and SAVE, the photo
+  picker's Done, a DocumentsUI file): the app logged nothing more and run.cloud ended the idle
+  session after 10 minutes. Picker buttons now use `press` too; a picked file uses `pick`, which
+  checks that the picker's node went away and aims again from a fresh read if not (at most 3 taps).
+- A log follower once stalled without ending (no line for 23 minutes after a re-follow). The script
+  now restarts a follower that wrote nothing for 45 s, and every re-follow takes `--tail 1000` so
+  nothing logged in between is lost.
 - The restore screen's passphrase was once never accepted (2026-12-02, all three tries): a
   password field focused by Tab can keep its cursor at the start, so the 30 Backspaces deleted
   nothing and the retyped passphrase joined the old text. `passphrase` now empties the field with
@@ -399,9 +405,9 @@ Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 1
 - A system "Application Error: com.google.android.bluetooth" dialog once held the focus, and the
   Back meant to close the app's drawer closed it instead (`conversations_manage`, 2026-12-02). The
   script now closes such a dialog of another app ("… keeps stopping", "… isn't responding": Close
-  app, else Wait) before each drive command that sends input, and logs it.
-- The shade's "Deny" landing on "Allow once" did not recur in the two `ui` runs of 2026-12-02
-  (Task 11) that reached it, with the settle-and-re-read tap.
+  app, else Wait) before each drive command that sends input, and logs it. A dialog naming
+  PiDroid (its own crash or ANR) is never closed: the drive fails with `DRIVE-FAIL <n>: PiDroid's
+  own error dialog is showing: …`.
 
 ### Not automated on run.cloud (owner's Pixel checklist, `ui/android/README.md`)
 

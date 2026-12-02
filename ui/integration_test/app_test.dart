@@ -1515,7 +1515,9 @@ void journeys() {
     });
     await cardWith(tester, allowed);
     var away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap Allow once ; sleep 2 ; back ; launch');
+    drive(
+      'home ; sleep 3 ; shade ; press Allow once ; sleep 2 ; back ; launch',
+    );
     await waitOffscreen(
       () =>
           _answers().length > before &&
@@ -1532,7 +1534,7 @@ void journeys() {
     before = await callTool(tester, 'write', {'path': denied, 'content': 'no'});
     await cardWith(tester, denied);
     away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap Deny ; sleep 2 ; back ; launch');
+    drive('home ; sleep 3 ; shade ; press Deny ; sleep 2 ; back ; launch');
     await waitOffscreen(
       () =>
           _answers().length > before && _answers().last.contains('Tool error:'),
@@ -1557,7 +1559,7 @@ void journeys() {
     await cardWith(tester, 'http://page.test');
     away = _lifecycle.away;
     drive(
-      'home ; sleep 3 ; shade ; tap Allow site for 1 hour ; sleep 2 ; back ; launch',
+      'home ; sleep 3 ; shade ; press Allow site for 1 hour ; sleep 2 ; back ; launch',
     );
     await waitOffscreen(
       () => _answers().length > before && _answers().last.contains('heron'),
@@ -1601,6 +1603,9 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
     await goTo(tester, 'Chat');
     await waitAnswer(tester, before, 'Successfully wrote to $opened');
+
+    // The shade's site answer left a 1-hour grant for page.test: later tests start clean.
+    await revokePageTestGrants(tester);
   });
 
   pidroidTest('notify_opens_conversation', (tester) async {
@@ -1699,7 +1704,7 @@ void journeys() {
     await waitFor(tester, find.text('No folders added.'));
     final away = _lifecycle.away;
     drive(
-      'tap Show roots ; tap PiDroid test docs ; tap USE THIS FOLDER ; tap ALLOW',
+      'tap Show roots ; tap PiDroid test docs ; press USE THIS FOLDER ; press ALLOW',
     );
     await tapAway(tester, find.text('Add folder'));
     await awayAndBack(tester, away);
@@ -1785,17 +1790,17 @@ void journeys() {
 
     await pick(
       'Photos and videos',
-      'sleep 2 ; tap ~Photo taken on ; tap Done',
+      'sleep 2 ; tap ~Photo taken on ; press Done',
       1,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; tap photo-12mp.heic',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick photo-12mp.heic',
       2,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; tap plan.txt',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick plan.txt',
       3,
     );
     await waitUntil(
@@ -1849,7 +1854,7 @@ void journeys() {
     await startApp(tester);
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
-    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; tap SAVE');
+    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
     await tapAway(tester, find.text('Export…'));
     await awayAndBack(tester, away);
     final fields = find.descendant(
@@ -1887,7 +1892,7 @@ void journeys() {
     away = _lifecycle.away;
     drive(
       // The restore screen by keyboard: its window reports bounds under its action bar.
-      'sleep 3 ; tap Show roots ; tap PiDroid test docs ; tap pidroid-backup.age ; sleep 3 ; '
+      'sleep 3 ; tap Show roots ; tap PiDroid test docs ; pick pidroid-backup.age ; sleep 3 ; '
       'passphrase $_backupPass ; focus Replace all data ; key enter',
     );
     await tap(tester, find.text('Backup'));

@@ -32,10 +32,13 @@
 # top; `tap` taps it once its center holds still for 2 s and is still there just before the
 # tap), `tap? <label>` (the same, but nothing happens when none shows within 6 s),
 # `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
-# or role `#<role>`, has the focus), `passphrase <text>` (the native restore screen: types it and
+# or role `#<role>`, has the focus), `press <label>` (Tab until that node has the focus, then
+# Enter: for buttons whose neighbour a tap could hit, like a notification's actions),
+# `pick <label>` (a `tap` on a picker's item that must then go away, aimed again if it stays), `passphrase <text>` (the native restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
 # `open <url>` and `sleep <s>`. Before each command that sends input, a system error dialog of
-# another app ("… keeps stopping") is closed first (`close_error_dialog`).
+# another app ("… keeps stopping") is closed first; PiDroid's own crash or ANR dialog fails the
+# drive instead (`close_error_dialog`).
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
@@ -174,6 +177,25 @@ find_node() {
   ' "$1" "${DISPLAY_SIZE:-}"
 }
 
+# The package of the (last) accessibility node labelled $1 (as `find_node` picks it), or `$2`
+# set: whether such a node of package $2 shows (exit 0 or 1).
+node_package() {
+  "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
+    const [want, pkg] = [process.argv[1].toLowerCase(), process.argv[2]];
+    let tree;
+    try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+    const texts = n => [n.label, n.value, n.native?.contentDescription, n.native?.hint, n.native?.text]
+      .filter(t => typeof t === "string").map(t => t.trim().toLowerCase());
+    const found = [];
+    const walk = n => { if (texts(n).includes(want)) found.push(n); (n.children ?? []).forEach(walk); };
+    (tree.roots ?? []).forEach(walk);
+    if (pkg) process.exit(found.some(n => n.native?.packageName === pkg) ? 0 : 1);
+    const n = found.filter(n => n.states?.enabled !== false && n.bounds.width > 0).pop() ?? found.pop();
+    if (!n?.native?.packageName) process.exit(1);
+    console.log(n.native.packageName);
+  ' "$1" "${2:-}"
+}
+
 # Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in three
 # reads a second apart, so a dialog, the notification shade or a heads-up notification still
 # moving is not tapped); prints its center.
@@ -202,21 +224,29 @@ wait_node() {
   return 1
 }
 
-# Tabs until the focused node is $1 (a label, or `#<role>`): at most 8 presses. Some windows
-# report bounds relative to their content, under an action bar, so a tap would miss.
+# Tabs until the focused node is $1 (a label, or `#<role>`): at most $2 presses (default 8).
+# Some windows report bounds relative to their content, under an action bar, so a tap would
+# miss.
 focus_node() {
   local k
-  for k in 1 2 3 4 5 6 7 8; do
+  for k in $(seq 1 "${2:-8}"); do
     if "$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
         const want = process.argv[1].toLowerCase();
         const t = JSON.parse(require("fs").readFileSync(0, "utf8"));
-        let hit = false;
-        const w = n => {
-          const own = [n.label, n.value].filter(x => typeof x === "string").map(x => x.trim().toLowerCase());
-          if (n.states?.focused && (want.startsWith("#") ? n.role === want.slice(1) : own.includes(want))) hit = true;
-          (n.children ?? []).forEach(w);
-        };
+        const all = [];
+        const w = n => { all.push(n); (n.children ?? []).forEach(w); };
         (t.roots ?? []).forEach(w);
+        const own = n => [n.label, n.value].filter(x => typeof x === "string").map(x => x.trim().toLowerCase()).filter(Boolean);
+        const inside = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+        const hit = all.filter(n => n.states?.focused).some(f => {
+          if (want.startsWith("#")) return f.role === want.slice(1);
+          if (own(f).includes(want)) return true;
+          // An unlabelled focusable (a Compose button) whose label is a text node drawn inside
+          // it, the only label there.
+          if (own(f).length > 0) return false;
+          const labels = all.filter(n => n !== f && own(n).length > 0 && inside(n.bounds, f.bounds));
+          return labels.length > 0 && labels.every(n => own(n).includes(want));
+        });
         process.exit(hit ? 0 : 1);' "$1"; then
       return 0
     fi
@@ -226,33 +256,48 @@ focus_node() {
   return 1
 }
 
-# Closes a system error dialog ("<app> keeps stopping", "<app> isn't responding") of another
-# app, which takes the focus and would swallow the drive's next key or tap: on 2026-12-02 a
-# Back meant for the app's drawer closed "Application Error: com.google.android.bluetooth"
-# instead. Taps its "Close app" (else "Wait") and logs it; does nothing without one.
+# What to do about a system error dialog ("<app> keeps stopping", "<app> isn't responding") in
+# the accessibility tree on stdin (argv[1]: $DISPLAY_SIZE): prints `ours <text>` when the
+# dialog names PiDroid (its own crash or ANR: never dismissed), `close <x> <y> <text>` for
+# another app's dialog (its "Close app", else "Wait"), nothing (exit 1) without one.
+ERROR_DIALOG_JS='
+  let tree;
+  try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+  const fixed = (process.argv[1] || "").split("x").map(Number);
+  const [width, height] = fixed[0] > 0 ? fixed : [tree.screen.width, tree.screen.height];
+  const all = [];
+  const walk = n => { all.push(n); (n.children ?? []).forEach(walk); };
+  (tree.roots ?? []).forEach(walk);
+  const text = n => [n.label, n.value, n.native?.text].filter(t => typeof t === "string").join(" ").trim();
+  const errors = all.filter(n => /keeps stopping|isn.t responding|has stopped/i.test(text(n)));
+  if (errors.length === 0) process.exit(1);
+  const ours = errors.find(n => /pidroid/i.test(text(n)) || /^app\.pidroid/.test(n.native?.packageName ?? ""));
+  if (ours) { console.log("ours " + text(ours).replace(/\s+/g, " ")); process.exit(0); }
+  const button = ["close app", "wait"].map(l => all.find(n => text(n).toLowerCase() === l)).find(Boolean);
+  if (!button) process.exit(1);
+  const b = button.bounds;
+  console.log("close",
+    ((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4),
+    text(errors[0]).replace(/\s+/g, " "));
+'
+
+# Before a drive command that sends input ($1: the drive's number): closes another app's system
+# error dialog, which takes the focus and would swallow the key or tap (on 2026-12-02 a Back
+# meant for the app's drawer closed "Application Error: com.google.android.bluetooth" instead),
+# and logs it. PiDroid's own error dialog (a crash or ANR) is left showing and fails the drive.
 close_error_dialog() {
-  local xy
-  xy="$("$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
-    let tree;
-    try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
-    const fixed = (process.argv[1] || "").split("x").map(Number);
-    const [width, height] = fixed[0] > 0 ? fixed : [tree.screen.width, tree.screen.height];
-    const all = [];
-    const walk = n => { all.push(n); (n.children ?? []).forEach(walk); };
-    (tree.roots ?? []).forEach(walk);
-    const text = n => [n.label, n.value, n.native?.text].filter(t => typeof t === "string").join(" ");
-    const error = all.find(n => /keeps stopping|isn.t responding|has stopped/i.test(text(n)));
-    if (!error) process.exit(1);
-    const button = ["close app", "wait"].map(l => all.find(n => text(n).trim().toLowerCase() === l)).find(Boolean);
-    if (!button) process.exit(1);
-    const b = button.bounds;
-    console.error("closing a system error dialog: " + text(error).trim());
-    console.log(((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4));
-  ' "${DISPLAY_SIZE:-}")" || return 0
-  echo "drive: closed a system error dialog (tap at $xy)" >&2
-  # shellcheck disable=SC2086
-  "$RC" android tap "$EMU" $xy >/dev/null
-  sleep 1
+  local out x y
+  out="$("$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e "$ERROR_DIALOG_JS" "${DISPLAY_SIZE:-}")" || return 0
+  case "$out" in
+    "ours "*)
+      echo "DRIVE-FAIL $1: PiDroid's own error dialog is showing: ${out#ours }" | tee -a "$DRIVE_LOG" >&2
+      return 1 ;;
+    "close "*)
+      read -r _ x y _ <<<"$out"
+      echo "drive $1: closing another app's error dialog: ${out#close * * }" >&2
+      "$RC" android tap "$EMU" "$x" "$y" >/dev/null
+      sleep 1 ;;
+  esac
 }
 
 DRIVE_LOG="$(mktemp)"
@@ -267,7 +312,7 @@ drive() {
     [ "$arg" = "$cmd" ] && arg=""
     echo "$(date +%T) drive $n: $cmd" >&2
     case "${cmd%% *}" in
-      home|back|shade|tap|expect|'tap?'|type|key|focus|passphrase) close_error_dialog ;;
+      home|back|shade|tap|expect|'tap?'|type|key|focus|press|pick|passphrase) close_error_dialog "$n" || return 1 ;;
     esac
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
@@ -297,6 +342,42 @@ drive() {
           # shellcheck disable=SC2086
           "$RC" android tap "$EMU" $xy >/dev/null
         fi ;;
+      pick)
+        # A picker's item or button that closes the picker: tapped as `tap` does, then it must
+        # go away within 8 s. A tap that changed nothing (the list re-laid out under it: two
+        # DocumentsUI taps were lost so on 2026-12-02) is aimed again from a fresh read, at most
+        # twice; a node still there after that fails the drive.
+        # Only the picker's own node counts (the app may show the picked name at once).
+        local try gone pkg=""
+        for try in 1 2 3; do
+          if ! xy="$(wait_node "$arg")"; then
+            [ "$try" -gt 1 ] && break # gone between the checks
+            echo "DRIVE-FAIL $n: no node \"$arg\" within 20 s" | tee -a "$DRIVE_LOG" >&2
+            return 1
+          fi
+          [ -n "$pkg" ] || pkg="$(node_package "$arg" || true)"
+          if [ "$try" -gt 1 ] && [ -n "$pkg" ] && ! node_package "$arg" "$pkg"; then
+            gone=1
+            break
+          fi
+          echo "drive $n: pick at $xy in $pkg (try $try)" >&2
+          # shellcheck disable=SC2086
+          "$RC" android tap "$EMU" $xy >/dev/null
+          gone=""
+          for k in 1 2 3 4; do
+            sleep 2
+            if [ -n "$pkg" ]; then
+              node_package "$arg" "$pkg" || { gone=1; break; }
+            else
+              find_node "$arg" >/dev/null || { gone=1; break; }
+            fi
+          done
+          [ -n "$gone" ] && break
+        done
+        if [ -z "$gone" ]; then
+          echo "DRIVE-FAIL $n: \"$arg\" still shows after 3 taps" | tee -a "$DRIVE_LOG" >&2
+          return 1
+        fi ;;
       'tap?')
         # An optional tap: nothing to do when no node matches within 6 s.
         if xy="$(wait_node "$arg" 6)"; then
@@ -309,6 +390,20 @@ drive() {
           echo "DRIVE-FAIL $n: could not focus \"$arg\"" | tee -a "$DRIVE_LOG" >&2
           return 1
         } ;;
+      press)
+        # The node labelled <label> gets the keyboard focus (Tab, at most 30 presses), then
+        # Enter: the accessibility focus names the button, so no coordinate can land on its
+        # neighbour (a shade "Deny" tapped as "Allow once" twice on 2026-12-02).
+        wait_node "$arg" >/dev/null || {
+          echo "DRIVE-FAIL $n: no node \"$arg\" within 20 s" | tee -a "$DRIVE_LOG" >&2
+          return 1
+        }
+        focus_node "$arg" 30 || {
+          echo "DRIVE-FAIL $n: could not focus \"$arg\"" | tee -a "$DRIVE_LOG" >&2
+          "$RC" android accessibility-tree "$EMU" 2>/dev/null | grep -v '^ *\(group\|other\) @' | head -80 >&2 || true
+          return 1
+        }
+        "$RC" android press-key "$EMU" enter >/dev/null ;;
       passphrase)
         # The restore screen's passphrase, then Check backup, until Replace all data is
         # enabled (the keyboard sometimes drops the first characters): at most 3 tries. Each
@@ -362,6 +457,8 @@ drive() {
 RAW="$(mktemp)"
 "$RC" android logs "$EMU" -f --json >"$RAW" 2>&1 &
 LOGS_PID=$!
+RAW_SIZE=0
+RAW_GREW=$SECONDS
 
 launch
 # The display size for the drives' taps (find_node), from the app's own full-screen window.
@@ -441,15 +538,29 @@ while :; do
     kill "$LOGS_PID" 2>/dev/null || true
     exit 1
   fi
+  # The emulator's logcat is never quiet for long (the system logs every few seconds): a
+  # follower that wrote nothing for 45 s has stalled without ending (seen 2026-12-02: no line
+  # for 23 minutes after a re-follow). Stop it and follow again like an ended one.
+  size=$(wc -c <"$RAW")
+  if [ "$size" -ne "$RAW_SIZE" ]; then
+    RAW_SIZE=$size
+    RAW_GREW=$SECONDS
+  elif [ $((SECONDS - RAW_GREW)) -ge 45 ] && kill -0 "$LOGS_PID" 2>/dev/null; then
+    echo "$(date +%T) the log stream wrote nothing for 45 s; stopping it" >&2
+    kill "$LOGS_PID" 2>/dev/null || true
+    wait "$LOGS_PID" 2>/dev/null || true
+    RAW_GREW=$SECONDS
+  fi
   if ! kill -0 "$LOGS_PID" 2>/dev/null; then
     # The follower can end while the session goes on (seen: "terminated" mid-run): follow
-    # again, unless the session itself ended.
-    if [ "$FOLLOWS" -lt 5 ] && ! "$RC" android get "$EMU" --json | node -e '
+    # again, unless the session itself ended. `--tail` brings back what was logged in between
+    # (lines already seen come again: drives run once, by number).
+    if [ "$FOLLOWS" -lt 10 ] && ! "$RC" android get "$EMU" --json | node -e '
         const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
         process.exit(j.releasedAt ? 0 : 1);'; then
       FOLLOWS=$((FOLLOWS + 1))
       echo "$(date +%T) the log stream ended; following again ($FOLLOWS)" >&2
-      "$RC" android logs "$EMU" -f --json >>"$RAW" 2>&1 &
+      "$RC" android logs "$EMU" -f --tail 1000 --json >>"$RAW" 2>&1 &
       LOGS_PID=$!
       continue
     fi
