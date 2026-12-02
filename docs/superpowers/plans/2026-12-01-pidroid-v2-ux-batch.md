@@ -112,7 +112,7 @@ Each was checked with widget probes on Flutter 3.50.1 against a scratch copy of 
 | Stats line | `<model name> · thinking <level> · <used> / <window>`; unknown used: `–`. Tokens: under 1,000 as is; then one decimal with `k` or `M`, and a `.0` dropped (`999`, `1k`, `12.3k`, `1M`, `1.5M`) |
 | Picker sheet | title `Model`; section `Thinking`; each level shown by its id |
 | Card buttons, page request (`site_allowed`) | `Deny`, `Allow this page`, `Allow this site` |
-| Site card coverage line (Task 4, carry-over: a site grant covers every method) | `"Allow this site" covers any request to <origin>, not just this page.` |
+| Site card coverage line (Task 4, carry-over: a site grant covers every method) | `"Allow this site" covers any request to <origin> <duration>, not just this page.`, `<duration>` the site answer's: `for 1 hour` (its default, owner 2026-12-02), or what the user picked: `for this call only`, `until you revoke it` (final fix #3; was without `<duration>`) |
 | Card buttons, other requests | `Deny`, `Allow` (unchanged) |
 | `request_grant` view | displayName `Permission request`, icon `key`, summary `{args.reason}`, components: one `Text` bound to `/details/asked` (`Asked for <capability>`; final fix #4, was `/details/capability`) |
 | `request_grant` result (final fix #4, was `Granted <capability>. Retry the original call.`) | `The user answered. Retry the original call.`, and for `net` with a URL ` If they allowed only that page, other URLs still need approval.` |

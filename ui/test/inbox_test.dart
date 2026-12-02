@@ -139,7 +139,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Allow this site'));
     await tester.pumpAndSettle();
     expect(gateway.calls, [
-      'answerApproval(apr_net, allow: true, scope: once, site: true)',
+      'answerApproval(apr_net, allow: true, scope: oneHour, site: true)',
     ]);
   });
 

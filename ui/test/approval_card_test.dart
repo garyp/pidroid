@@ -246,9 +246,15 @@ void main() {
       ),
       findsOneWidget,
     );
-    // Says what a site grant covers: every request to the origin, not only reads.
+    // Says what a site grant covers: every request to the origin, not only reads, and for
+    // how long (1 hour unless the user picks another duration; owner, 2026-12-02).
     expect(
-      inCard(find.textContaining('any request to $evilOrigin')),
+      inCard(
+        find.text(
+          '"Allow this site" covers any request to $evilOrigin for 1 hour, '
+          'not just this page.',
+        ),
+      ),
       findsOneWidget,
     );
     Future<void> tapAndReset(String label) async {
@@ -270,10 +276,47 @@ void main() {
     await tapAndReset('Allow this page');
     await tapAndReset('Deny');
     expect(answers, [
-      (true, UiScope.once, true),
+      (true, UiScope.oneHour, true),
       (true, UiScope.once, false),
       (false, UiScope.once, false),
     ]);
+  });
+
+  // Owner, 2026-12-02: "Allow this site" defaults to 1 hour; a duration the user picks on the
+  // card wins, and the coverage line says which applies.
+  testWidgets('site_defaults_to_one_hour_unless_picked', (tester) async {
+    for (final (pick, scope, says) in [
+      ('Once', UiScope.once, 'for this call only'),
+      ('1 hour', UiScope.oneHour, 'for 1 hour'),
+      ('Always', UiScope.always, 'until you revoke it'),
+    ]) {
+      final answers = <(bool, UiScope, bool)>[];
+      await pumpCard(tester, fsApproval());
+      await pumpCard(
+        tester,
+        netApproval(),
+        onAnswer: (allow, scope, site) async =>
+            answers.add((allow, scope, site)),
+        size: const Size(400, 3000),
+      );
+      // Once is already selected (the page default): picking it means choosing another
+      // duration first (a selected segment's tap changes nothing).
+      if (pick == 'Once') {
+        await tester.tap(find.text('1 hour'));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.text(pick));
+      await tester.pumpAndSettle();
+      expect(
+        inCard(find.textContaining('any request to $evilOrigin $says,')),
+        findsOneWidget,
+        reason: pick,
+      );
+      await tester.ensureVisible(find.text('Allow this site'));
+      await tester.tap(find.text('Allow this site'));
+      await tester.pumpAndSettle();
+      expect(answers, [(true, scope, true)], reason: pick);
+    }
   });
 
   testWidgets('other_requests_offer_allow', (tester) async {

@@ -147,8 +147,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   on `article.html`, the redirect's target, in Settings → Permissions).
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
   to `/page/article.html`); the card shows `"Allow this site" covers any request to
-  http://page.test, not just this page.`; **Allow this page** (Once, the default). Then the same
-  fetch: pick **1 hour**, then **Allow this site**.
+  http://page.test for 1 hour, not just this page.` (the site answer's default duration);
+  **Allow this page** (Once, the default). Then the same fetch: pick **1 hour**, then **Allow
+  this site**.
 - **Expected:** with the page answer the redirect's target is refused, `CapabilityRequired:
   net:http://page.test`, with no second card (by design: a page grant covers that one URL, and
   a hop is never asked about, `runtime-js/src/builtins/web-fetch`); the Inbox lists the refused

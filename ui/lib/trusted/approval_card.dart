@@ -30,6 +30,12 @@ class ApprovalCard extends StatefulWidget {
 class _ApprovalCardState extends State<ApprovalCard> {
   late UiScope _scope;
 
+  /// The user picked [_scope] on this card. Until then "Allow this site" answers 1 hour
+  /// (owner, 2026-12-02), whatever the page default.
+  bool _scopePicked = false;
+
+  UiScope get _siteScope => _scopePicked ? _scope : UiScope.oneHour;
+
   /// An answer is in flight or has been given; both buttons stay disabled.
   bool _busy = false;
   String? _error;
@@ -38,6 +44,12 @@ class _ApprovalCardState extends State<ApprovalCard> {
   static String _origin(UiApproval a) =>
       a.fields.where((f) => f.name == 'origin').firstOrNull?.value ??
       a.capability;
+
+  static String _duration(UiScope s) => switch (s) {
+    UiScope.once => 'for this call only',
+    UiScope.oneHour => 'for 1 hour',
+    UiScope.always => 'until you revoke it',
+  };
 
   static UiScope _defaultScope(UiApproval a) =>
       a.onceAllowed ? UiScope.once : UiScope.oneHour;
@@ -53,6 +65,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     super.didUpdateWidget(old);
     if (old.approval.id != widget.approval.id) {
       _scope = _defaultScope(widget.approval);
+      _scopePicked = false;
       _busy = false;
       _error = null;
     } else if (!widget.approval.onceAllowed && _scope == UiScope.once) {
@@ -67,7 +80,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
       _error = null;
     });
     try {
-      await widget.onAnswer(allow, _scope, site);
+      await widget.onAnswer(allow, site ? _siteScope : _scope, site);
       // Answered: the card leaves when the approval leaves the pending list.
     } on UiError catch (e) {
       if (e.code == 'already_answered' || !mounted) return;
@@ -167,7 +180,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
             showSelectedIcon: false,
             onSelectionChanged: _busy
                 ? null
-                : (s) => setState(() => _scope = s.single),
+                : (s) => setState(() {
+                    _scope = s.single;
+                    _scopePicked = true;
+                  }),
           ),
           if (_error case final error?) ...[
             const SizedBox(height: 8),
@@ -175,10 +191,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
           ],
           if (a.siteAllowed) ...[
             const SizedBox(height: 12),
-            // A site grant is `net:<origin>` for any target: every page and every method.
+            // A site grant is `net:<origin>` for any target: every page and every method,
+            // for the duration "Allow this site" answers.
             Text(
-              '"Allow this site" covers any request to ${_origin(a)}, '
-              'not just this page.',
+              '"Allow this site" covers any request to ${_origin(a)} '
+              '${_duration(_siteScope)}, not just this page.',
               style: label,
             ),
           ],
