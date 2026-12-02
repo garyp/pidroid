@@ -454,11 +454,15 @@ impl App {
     /// The model and level new conversations start from (Settings; owner answer A1), and
     /// whether pi-ai lists the model ([`App::models`]): `false` after an update dropped it, when
     /// [`App::new_conversation`] is [`AppError::ModelUnavailable`] until the user picks another.
-    /// Needs the running agent, as [`App::set_default_agent`] does.
+    /// An unreadable stored default is `("", "off", false)`. Needs the running agent, as
+    /// [`App::set_default_agent`] does.
     pub async fn default_agent(&self) -> Result<(String, String, bool), AppError> {
         let slot = self.agent.read().await;
         let agent = self.running(&slot)?;
-        let (model_id, level) = agent.default_agent();
+        // An unreadable stored default is no default: unavailable, as a dropped model is.
+        let Some((model_id, level)) = agent.default_agent() else {
+            return Ok((String::new(), "off".into(), false));
+        };
         let available = agent.models().await?.iter().any(|m| m.id == model_id);
         Ok((model_id, level, available))
     }

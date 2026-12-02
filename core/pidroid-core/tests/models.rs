@@ -353,6 +353,52 @@ async fn unavailable_default_needs_a_pick() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A stored default row that cannot be read is no default at all: as for an unavailable model,
+/// boot and `new_conversation` create nothing until the user picks one (owner: no silent
+/// fallback to the built-in model; final review #6).
+#[tokio::test]
+async fn unreadable_default_needs_a_pick() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+    let policy = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
+    policy
+        .execute_for_test(
+            "INSERT INTO settings(key, value_json) VALUES ('agent.default', '{\"modelId\":1}')",
+        )
+        .unwrap();
+    drop(policy);
+    drop_harness_db(dir.path());
+
+    let app = running(dir.path(), &server).await;
+    assert!(!app.default_agent().await.unwrap().2);
+    assert!(
+        app.watch_conversations().borrow().is_empty(),
+        "boot created a conversation without a readable default"
+    );
+    let ui = pidroid_core::ui::api::UiError::from(app.new_conversation().await.unwrap_err());
+    assert_eq!(ui.code, "model_unavailable");
+    assert_eq!(
+        ui.message,
+        "The default model is no longer available; choose another"
+    );
+    assert!(bodies(&server).is_empty());
+
+    within("pick", app.set_default_agent(HAIKU, "off"))
+        .await
+        .unwrap();
+    within("new", app.new_conversation()).await.unwrap();
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let b = bodies(&server);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].contains(r#""model":"claude-haiku-5-5""#), "{}", b[0]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// A conversation whose model pi-ai no longer lists refuses input before it is admitted, until
 /// the user configures another.
 #[tokio::test]

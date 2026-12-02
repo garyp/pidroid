@@ -437,6 +437,10 @@ pub enum AgentError {
     DataDirLocked,
     #[error("io: {0}")]
     Io(String),
+    /// The stored default model row cannot be read: no conversation is created until the user
+    /// picks a default (no silent fallback).
+    #[error("the stored default model cannot be read")]
+    DefaultUnreadable,
     /// `policy.db` could not be opened.
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -1365,11 +1369,11 @@ impl Agent {
     /// A new ownerless conversation with the default model and level ([`Agent::default_agent`],
     /// read on each call) and the configured working directory, listed at once (it is not
     /// selected); its id. A default model pi-ai does not list is a runtime
-    /// `ModelUnavailable: <id>` error.
+    /// `ModelUnavailable: <id>` error; an unreadable stored default is
+    /// [`AgentError::DefaultUnreadable`].
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
-        let v = self
-            .call("createConversation", json!([self.default_choice()]))
-            .await?;
+        let choice = self.default_choice().ok_or(AgentError::DefaultUnreadable)?;
+        let v = self.call("createConversation", json!([choice])).await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
             _ => Err(AgentError::BadResult(format!("createConversation: {v}"))),
@@ -1402,11 +1406,10 @@ impl Agent {
         applied("configureConversation", v)
     }
 
-    /// The model and level new conversations start from: the stored default, else the
-    /// provider's model with level `off`.
-    pub fn default_agent(&self) -> (String, String) {
-        let c = self.default_choice();
-        (c.model_id, c.thinking_level)
+    /// The model and level new conversations start from: the stored default, else (none
+    /// stored) the provider's model with level `off`; `None` when the stored row is unreadable.
+    pub fn default_agent(&self) -> Option<(String, String)> {
+        self.default_choice().map(|c| (c.model_id, c.thinking_level))
     }
 
     /// Stores the default new conversations start from, as [`Agent::configure_conversation`]
@@ -1431,7 +1434,7 @@ impl Agent {
         Ok((model_id, thinking_level))
     }
 
-    fn default_choice(&self) -> AgentChoice {
+    fn default_choice(&self) -> Option<AgentChoice> {
         read_default(&self.settings.policy, &self.settings.provider.model_id)
     }
 
@@ -1992,8 +1995,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.provider.clone();
     // A conversation boot creates (none listed) starts from the stored default; while pi-ai does
-    // not list its model, boot creates none and its options carry the built-in model.
-    let default = read_default(&settings.policy, &provider.model_id);
+    // not list its model, boot creates none and its options carry the built-in model. An
+    // unreadable default is an empty id, which pi-ai never lists.
+    let default = read_default(&settings.policy, &provider.model_id).unwrap_or(AgentChoice {
+        model_id: String::new(),
+        thinking_level: "off".into(),
+    });
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let debug_tools = settings.debug_tools;

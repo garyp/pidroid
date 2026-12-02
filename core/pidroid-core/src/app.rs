@@ -210,7 +210,8 @@ pub(crate) fn unavailable_model(m: &str) -> Option<&str> {
 }
 
 /// A runtime `ModelUnavailable: <id>` as [`AppError::ModelUnavailable`] (`default`: the stored
-/// default's model, else the conversation's); anything else unchanged.
+/// default's model, else the conversation's), and an unreadable stored default as one with an
+/// empty `model_id`; anything else unchanged.
 pub(crate) fn model_unavailable(e: AgentError, default: bool) -> AppError {
     match e {
         AgentError::Runtime(RuntimeError::Js(m)) => match unavailable_model(&m) {
@@ -219,6 +220,10 @@ pub(crate) fn model_unavailable(e: AgentError, default: bool) -> AppError {
                 default,
             },
             None => AgentError::Runtime(RuntimeError::Js(m)).into(),
+        },
+        AgentError::DefaultUnreadable => AppError::ModelUnavailable {
+            model_id: String::new(),
+            default: true,
         },
         e => e.into(),
     }
