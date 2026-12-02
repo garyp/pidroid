@@ -371,6 +371,7 @@ class _PidroidShellState extends State<PidroidShell> {
       gateway: _gateway,
       host: widget.host,
       running: _status.status == 'running',
+      shown: _tab == ShellTab.settings,
     ),
   };
 

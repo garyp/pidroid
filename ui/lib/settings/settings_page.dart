@@ -31,6 +31,7 @@ class SettingsPage extends StatelessWidget {
     required this.gateway,
     required this.host,
     required this.running,
+    this.shown = true,
   });
 
   final Gateway gateway;
@@ -38,6 +39,9 @@ class SettingsPage extends StatelessWidget {
 
   /// The runtime is running: the default model rows need it (pi-ai's models).
   final bool running;
+
+  /// The Settings tab is the one shown (the shell keeps hidden tabs built).
+  final bool shown;
 
   @override
   Widget build(BuildContext context) {
@@ -105,7 +109,7 @@ class SettingsPage extends StatelessWidget {
     ];
     return ListView(
       children: [
-        DefaultAgentTiles(gateway: gateway, running: running),
+        DefaultAgentTiles(gateway: gateway, running: running, shown: shown),
         for (final (icon, title, subtitle, builder) in tiles)
           ListTile(
             leading: Icon(icon),
@@ -123,7 +127,8 @@ class SettingsPage extends StatelessWidget {
 
 /// `Default model` and `Default thinking level` (owner answer A1): the default new
 /// conversations start from ([Gateway.defaultAgent]); either row opens the picker
-/// ([showDefaultModelPicker]), and the rows read the default again when it closes. A default
+/// ([showDefaultModelPicker]), and the rows read the default again when it closes and each time
+/// the tab is shown (the required picker can set it from a new conversation). A default
 /// pi-ai no longer lists is flagged; a new conversation then asks for a pick too. Disabled
 /// while the runtime is not running (preflight Q10). The model's name is pi-ai's (runtime)
 /// text, so it sits in an [AgentContentFrame].
@@ -132,10 +137,14 @@ class DefaultAgentTiles extends StatefulWidget {
     super.key,
     required this.gateway,
     required this.running,
+    this.shown = true,
   });
 
   final Gateway gateway;
   final bool running;
+
+  /// The rows are on screen: becoming shown reads the default again.
+  final bool shown;
 
   @override
   State<DefaultAgentTiles> createState() => _DefaultAgentTilesState();
@@ -155,7 +164,7 @@ class _DefaultAgentTilesState extends State<DefaultAgentTiles> {
   @override
   void didUpdateWidget(DefaultAgentTiles old) {
     super.didUpdateWidget(old);
-    if (widget.running && !old.running) _load();
+    if (widget.running && widget.shown && !(old.running && old.shown)) _load();
   }
 
   Future<void> _load() async {

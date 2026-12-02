@@ -571,6 +571,50 @@ void main() {
     expect(find.text('high'), findsOneWidget);
   });
 
+  // Final review #5: the tab stays built while hidden (the shell's IndexedStack), so a default
+  // set elsewhere (the required picker on a new conversation) shows when the tab is shown.
+  testWidgets('default_agent_rows_reload_when_shown', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..nextDefaultAgent = const UiAgentChoice(
+        modelId: 'claude-gone',
+        thinkingLevel: 'high',
+        available: false,
+      );
+    var shown = true;
+    late StateSetter setShown;
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) {
+            setShown = setState;
+            return SettingsPage(
+              gateway: gateway,
+              host: FakeHost(),
+              running: true,
+              shown: shown,
+            );
+          },
+        ),
+      ),
+    );
+    const unavailable =
+        'The default model is no longer available; choose another';
+    expect(find.text(unavailable), findsOneWidget);
+    setShown(() => shown = false);
+    await tester.pumpAndSettle();
+    gateway.nextDefaultAgent = const UiAgentChoice(
+      modelId: 'claude-sonnet-5-5',
+      thinkingLevel: 'high',
+      available: true,
+    );
+    setShown(() => shown = true);
+    await tester.pumpAndSettle();
+    expect(find.text(unavailable), findsNothing);
+    expect(find.text('Claude Sonnet 5.5'), findsOneWidget);
+  });
+
   testWidgets('default_agent_unavailable_flagged', (tester) async {
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
