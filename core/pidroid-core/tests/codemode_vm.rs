@@ -18,7 +18,7 @@ use pidroid_core::runtime::codemode_vm::{
     fingerprint, prelude_hash, spawn_vm, Deterministic, VmCallTarget, VmDuring, VmGlobal, VmLimits,
     VmMessage, VmOutputItem, VmReply, VmSession, VmStart, VmTool, CODEMODE_HEAP_BYTES,
     CODEMODE_INTERRUPT_BUDGET, CODEMODE_STACK_BYTES, MAX_CODEMODE_CALL_BYTES_PER_RUN,
-    MAX_CODEMODE_MESSAGE_BYTES, PIDROID_DETERMINISTIC_VERSION,
+    MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_WRITES_BYTES, PIDROID_DETERMINISTIC_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -1377,6 +1377,36 @@ fn one_message_is_capped() {
     assert_eq!(fits.value(), json!(at));
     let returned = run(&format!("return 'x'.repeat({at})"));
     assert_eq!(returned.value().as_str().map(str::len), Some(at));
+}
+
+/// The store's writes are capped too: upstream counts neither deletions nor key length, so
+/// deleting long keys grows them without bound. A full store the prelude allows still passes.
+#[test]
+fn store_writes_are_capped() {
+    // Nine deletions of 1 MiB keys: about 9 MiB of writes, none of it counted by the prelude.
+    let code = "const k = 'k'.repeat(1 << 20); for (let i = 0; i < 9; i++) store(k + i, undefined); return 1";
+    let first = run(code);
+    let message = crash_text(&first);
+    println!("{message}");
+    assert!(
+        message.starts_with("RangeError: the script sent the host too much: its store writes are")
+            && message.contains(&format!(
+                "more than the limit of {MAX_CODEMODE_WRITES_BYTES}"
+            )),
+        "{message}"
+    );
+    assert_eq!(crash_text(&run(code)), message);
+
+    // Four values of 262,000 three-byte characters: the prelude's store is nearly full, about
+    // 3 MiB of writes.
+    let full =
+        run("for (let i = 0; i < 4; i++) store('v' + i, '\\u20ac'.repeat(262000)); return 1");
+    assert_eq!(full.value(), json!(1));
+    let writes = match &full.terminal {
+        Some(VmMessage::Done { writes, .. }) => writes.clone().expect("writes"),
+        other => panic!("{other:?}"),
+    };
+    assert!(writes.len() > 3_000_000 && writes.len() <= MAX_CODEMODE_WRITES_BYTES);
 }
 
 /// Output under the prelude's own cap (prelude L295–309) is not touched by the bridge's caps.

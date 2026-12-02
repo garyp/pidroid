@@ -77,6 +77,14 @@ pub const MAX_CODEMODE_REPLY_BYTES: usize = 4 << 20;
 pub const MAX_CODEMODE_MESSAGE_BYTES: usize = 1 << 20;
 /// Most UTF-8 bytes of call arguments (tools and globals) one run hands the host in total.
 pub const MAX_CODEMODE_CALL_BYTES_PER_RUN: usize = 16 << 20;
+/// Most UTF-8 bytes of the store writes a finished run hands the host. Upstream bounds the live
+/// store at 1,048,576 characters of keys and JSON (prelude L265–271). As writes JSON that is at
+/// most 7.5 bytes per character, plus a few bytes for the brackets and the one empty key: the
+/// worst entry is a one-character control-code key with JSON `0`, `["\u0001","0"],`, 15 bytes for
+/// 2 characters. So 8 MiB holds every set of writes the prelude allows. Deletions are not
+/// counted by upstream (prelude L245–248) and keys have no length limit (L237–239); this cap
+/// bounds them.
+pub const MAX_CODEMODE_WRITES_BYTES: usize = 8 << 20;
 /// Promise jobs run between two interrupt polls while draining (`vm.js` L118).
 pub const JOBS_PER_POLL: u64 = 50;
 
@@ -562,6 +570,12 @@ fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> 
 /// measured before anything is copied out of the VM: `JS_ToCStringLen` points into an ASCII
 /// string, and builds any other in the VM's own capped heap. So the count is the same on
 /// every run of the same script.
+///
+/// The measured `CString` is used for its length only, never `CString::as_str`: that is
+/// `from_utf8_unchecked` (rquickjs-core 0.14.0 `value/string.rs` L90–95), and quickjs-ng keeps a
+/// lone surrogate as a 3-byte sequence that is not UTF-8. The copy is made by
+/// `String::to_string`, which checks the bytes with `str::from_utf8` and fails on such a
+/// string. The prelude passes only `JSON.stringify` output, which escapes lone surrogates.
 fn bounded_text<'js>(
     ctx: &Ctx<'js>,
     value: &Value<'js>,
@@ -576,11 +590,13 @@ fn bounded_text<'js>(
             Ok(text)
         });
     };
-    let c = string.clone().to_cstring()?;
-    if c.len() > cap {
-        return Ok(Err(c.len()));
+    let bytes = string.clone().to_cstring()?.len();
+    if bytes > cap {
+        return Ok(Err(bytes));
     }
-    Ok(Ok(c.as_str().to_owned()))
+    let text = string.to_string()?;
+    debug_assert_eq!(text.len(), bytes);
+    Ok(Ok(text))
 }
 
 /// The crash that ends a run whose messages to the host went past a cap.
@@ -694,10 +710,25 @@ fn bridge<'js>(
                         }
                     };
                     if ok {
+                        // The store's writes (`serializeWrites`, prelude L283–287), measured
+                        // like the value before they are copied out.
+                        let writes = if c.is_undefined() {
+                            text_of(&ctx, &c)?
+                        } else {
+                            match bounded_text(&ctx, &c, MAX_CODEMODE_WRITES_BYTES)? {
+                                Ok(writes) => writes,
+                                Err(bytes) => {
+                                    post(&poster, over_cap(format!(
+                                        "its store writes are {bytes} bytes, more than the limit of {MAX_CODEMODE_WRITES_BYTES}"
+                                    )));
+                                    return Ok(());
+                                }
+                            }
+                        };
                         VmMessage::Done {
                             ok: true,
                             value: text,
-                            writes: Some(text_of(&ctx, &c)?),
+                            writes: Some(writes),
                             error: None,
                             during,
                         }
