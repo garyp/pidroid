@@ -44,12 +44,16 @@
 //! **Hops to the local network** (owner, 2026-12-02). In `manual` mode, for a fetch that names
 //! a live tool call, Rust resolves the `Location` host (an IP literal, or DNS) when it returns
 //! the 3xx. If every address is in a blocked range ([`is_blocked`]), it pins the first for that
-//! hop URL in that call ([`Broker::pin_local_hop`]). The gate then asks for the hop on a
+//! hop URL in that call ([`Broker::pin_hop`], local). The gate then asks for the hop on a
 //! local-network card that no grant covers, and the hop's `fetch_open` is authorized only by
 //! that card's `Allow(Once)` ([`Broker::authorize_local_hop`]) and connects to exactly the
 //! pinned address, past the SSRF filter, never resolving the name again (no DNS rebinding).
 //! A hop whose name resolved to a public address is not pinned: the SSRF filter still blocks
 //! it at connect if it resolves to a private one then. Direct requests are not pinned.
+//!
+//! A redirect to the same origin as the URL that returned it (inside a device the user already
+//! reached) is not a local-network hop (owner ruling, 2026-12-02): it follows the normal page
+//! and site rules. If that URL was pinned, the hop is pinned, not local, to the same address.
 //!
 //! Host functions (see [`Egress::host_fns`]):
 //!
@@ -107,7 +111,7 @@ pub use ssrf::{is_blocked, SsrfBlockedError};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, Params};
-use crate::broker::{Authorized, Broker, CapabilityError};
+use crate::broker::{Authorized, Broker, CapabilityError, HopAddr};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
@@ -279,8 +283,7 @@ impl EgressSecrets {
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
 /// `send` is reached for authorized origins only. `.1`: a provider's origin, metered by the
-/// model budget. `.2`: the private address a local-network hop connects to (see the module
-/// docs).
+/// model budget. `.2`: the private address a pinned hop connects to (see the module docs).
 struct HopOrigin(String, bool, Option<IpAddr>);
 
 /// The checked, immutable policy plus the client and open bodies.
@@ -722,14 +725,13 @@ impl Inner {
     /// bound to its origin, applies the placeholder rule with the current secrets, then the
     /// origin rule, then authorizes `secret:<name>:inject` for each secret substituted. `auths`
     /// holds the [`Authorized`] values of this `fetch_open`'s earlier hops; `who.call` is the
-    /// tool call it names, whose leases count. `pin`: the hop is a pinned local-network hop
-    /// (see the module docs).
+    /// tool call it names, whose leases count. `pin`: the hop's pin (see the module docs).
     fn prepare_hop(
         &self,
         req: &mut PreparedRequest,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
-        pin: Option<IpAddr>,
+        pin: Option<HopAddr>,
     ) -> Result<HopOrigin, EgressError> {
         let Some(origin) = origin_of(&req.url) else {
             return Err(EgressError::OriginNotAllowed(format!(
@@ -773,7 +775,8 @@ impl Inner {
     }
 
     /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`. A
-    /// pinned local-network hop (`pin`) is authorized only by its own card's lease.
+    /// pinned local-network hop (`pin`) is authorized only by its own card's lease; a pinned
+    /// same-origin hop by the `net:` rule, and either connects to its pinned address.
     fn authorize_hop(
         &self,
         req: &PreparedRequest,
@@ -781,7 +784,7 @@ impl Inner {
         set: &SecretSet,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
-        pin: Option<IpAddr>,
+        pin: Option<HopAddr>,
     ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
@@ -789,7 +792,7 @@ impl Inner {
         };
         // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
-        if let (Some(ip), Some(call)) = (pin, who.call) {
+        if let (Some(HopAddr { ip, local: true }), Some(call)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
                     origin: origin.clone(),
@@ -803,7 +806,7 @@ impl Inner {
             auths.push(self.broker.authorize_local_hop(&net, who.ext, call)?);
             return Ok(HopOrigin(origin, metered, Some(ip)));
         }
-        let provider = (self.model_origin.as_deref() == Some(origin.as_str()))
+        let provider = (pin.is_none() && self.model_origin.as_deref() == Some(origin.as_str()))
             .then(|| set.provider_of(&origin))
             .flatten();
         if let Some(provider) = provider {
@@ -830,7 +833,7 @@ impl Inner {
         if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
             auths.push(self.broker.authorize(&net, who.ext, who.call)?);
         }
-        Ok(HopOrigin(origin, metered, None))
+        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip)))
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -902,7 +905,7 @@ impl Inner {
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
         // A local-network hop this call was handed in `manual` mode (see the module docs).
         let pin = match who.call {
-            Some(c) => self.broker.local_hop(c, url.as_str())?,
+            Some(c) => self.broker.hop_address(c, url.as_str())?,
             None => None,
         };
         let mut headers = Vec::new();
@@ -1001,9 +1004,10 @@ impl Inner {
 
     /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked
     /// as a hop target and made absolute: the placeholder rule (audited), ASCII, and http(s)
-    /// (else `OriginNotAllowed`). For a fetch that names a live tool call, a target whose
-    /// host resolves only to blocked addresses is pinned to the first of them
-    /// ([`Broker::pin_local_hop`]; see the module docs). Nothing is connected to.
+    /// (else `OriginNotAllowed`). For a fetch that names a live tool call, a target on another
+    /// origin whose host resolves only to blocked addresses is pinned, local, to the first of
+    /// them; a target on the same origin as a pinned `base` is pinned, not local, to its
+    /// address ([`Broker::pin_hop`]; see the module docs). Nothing is connected to.
     async fn manual_location(
         &self,
         base: &Url,
@@ -1027,8 +1031,12 @@ impl Inner {
         };
         // A test-only rewrite stands for a public origin: never resolved, never pinned.
         if let (Some(call), false) = (who.call, self.rewrites.contains_key(&next_origin)) {
-            if let Some(ip) = self.local_address(&next).await {
-                self.broker.pin_local_hop(call, next.as_str(), ip);
+            if next_origin == origin.0 {
+                if let Some(ip) = origin.2 {
+                    self.broker.pin_hop(call, next.as_str(), ip, false);
+                }
+            } else if let Some(ip) = self.local_address(&next).await {
+                self.broker.pin_hop(call, next.as_str(), ip, true);
             }
         }
         Ok(next)
@@ -1124,7 +1132,7 @@ impl Inner {
         let method = Method::from_bytes(req.method.as_bytes())
             .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
         let mut rb = match origin.2 {
-            // A local-network hop the user allowed: exactly the pinned address, no rewrite.
+            // A pinned hop, authorized: exactly the pinned address, no rewrite.
             Some(ip) => {
                 let pin = match req.url.host() {
                     Some(url::Host::Domain(d)) => Some((d, ip)),
@@ -1132,7 +1140,7 @@ impl Inner {
                     Some(url::Host::Ipv6(a)) if IpAddr::from(a) == ip => None,
                     _ => {
                         return Err(EgressError::Network(
-                            "local hop does not match its pinned address".into(),
+                            "hop does not match its pinned address".into(),
                         ))
                     }
                 };

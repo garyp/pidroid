@@ -102,8 +102,8 @@ struct LeaseTokens {
     by_token: HashMap<String, String>,
     by_task: HashMap<String, String>,
     /// Task → redirect hop URL → the private address it was pinned to
-    /// ([`Broker::pin_local_hop`]), until [`Broker::cancel_task`].
-    local_hops: HashMap<String, HashMap<String, IpAddr>>,
+    /// ([`Broker::pin_hop`]), until [`Broker::cancel_task`].
+    local_hops: HashMap<String, HashMap<String, HopAddr>>,
 }
 
 impl Broker {
@@ -190,40 +190,50 @@ impl Broker {
     }
 
     /// Pins redirect hop `url` (a `Location` egress returned to tool call `call`, in `manual`
-    /// mode) to `ip`, the private address egress resolved it to: from then on, in that call,
-    /// [`Broker::gate`] asks for `url` on a local-network card that no grant, site grant or
-    /// other lease covers, and egress connects to exactly `ip` once that card is allowed
-    /// ([`Broker::authorize_local_hop`]). A URL already pinned keeps its first address.
-    /// Returns `false` (nothing pinned) when `call` names no live task. The key is the exact
-    /// URL, so any later fetch of that URL in the call (not only the hop's) is the pinned hop.
-    /// The gate stores the pin on the hop's approval row, so it outlives a restart
-    /// ([`Broker::local_hop`]).
-    pub(crate) fn pin_local_hop(&self, call: &str, url: &str, ip: IpAddr) -> bool {
+    /// mode) to `ip`, the private address egress connects to for it.
+    /// - `local` (a hop from another origin into a private address): from then on, in that
+    ///   call, [`Broker::gate`] asks for `url` on a local-network card that no grant, site grant
+    ///   or other lease covers, and egress connects to exactly `ip` once that card is allowed
+    ///   ([`Broker::authorize_local_hop`]).
+    /// - not `local` (a same-origin redirect inside a pinned device): the hop follows the
+    ///   normal page and site rules, and egress connects to `ip`, the earlier hop's address.
+    ///
+    /// A URL already pinned keeps its first address (a non-local pin becomes local, never the
+    /// reverse). Returns `false` (nothing pinned) when `call` names no live task. The key is
+    /// the exact URL, so any later fetch of that URL in the call (not only the hop's) is the
+    /// pinned hop. The gate stores the pin on the hop's approval row, so it outlives a restart
+    /// ([`Broker::hop_address`]).
+    pub(crate) fn pin_hop(&self, call: &str, url: &str, ip: IpAddr, local: bool) -> bool {
         let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         let Some(task) = tokens.by_token.get(call).cloned() else {
             return false;
         };
-        tokens
+        let pin = tokens
             .local_hops
             .entry(task)
             .or_default()
             .entry(url.to_owned())
-            .or_insert(ip);
+            .or_insert(HopAddr { ip, local });
+        pin.local |= local;
         true
     }
 
-    /// The address redirect hop `url` of the tool call lease token `call` names is pinned to:
-    /// the in-memory pin, else (after a restart) the one stored on this call's local-network
-    /// approval for a GET of `url`, which is pinned again in memory. A local hop with no valid
-    /// stored address, or a storage error, is refused (fail closed).
-    pub(crate) fn local_hop(&self, call: &str, url: &str) -> Result<Option<IpAddr>, CapabilityError> {
+    /// The pin of redirect hop `url` of the tool call lease token `call` names: the in-memory
+    /// pin, else (after a restart) the one stored on this call's approval for a GET of `url`,
+    /// which is pinned again in memory. A pinned hop with no valid stored address, or a storage
+    /// error, is refused (fail closed).
+    pub(crate) fn hop_address(
+        &self,
+        call: &str,
+        url: &str,
+    ) -> Result<Option<HopAddr>, CapabilityError> {
         let task = {
             let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
             let Some(task) = tokens.by_token.get(call).cloned() else {
                 return Ok(None);
             };
-            if let Some(ip) = tokens.local_hops.get(&task).and_then(|h| h.get(url)) {
-                return Ok(Some(*ip));
+            if let Some(pin) = tokens.local_hops.get(&task).and_then(|h| h.get(url)) {
+                return Ok(Some(*pin));
             }
             task
         };
@@ -243,10 +253,10 @@ impl Broker {
         let unpinned = || CapabilityError::Denied(format!("{}: no pinned address", describe(&req)));
         match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(&req))) {
             Ok(HopPin::Public) => Ok(None),
-            Ok(HopPin::Pinned(ip)) => {
+            Ok(HopPin::Pinned(pin)) => {
                 let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
                 let hops = tokens.local_hops.entry(task).or_default();
-                Ok(Some(*hops.entry(url.to_owned()).or_insert(ip)))
+                Ok(Some(*hops.entry(url.to_owned()).or_insert(pin)))
             }
             Ok(HopPin::Unpinned) => Err(unpinned()),
             Err(e) => {
@@ -256,9 +266,9 @@ impl Broker {
         }
     }
 
-    /// Whether `req` is a local-network redirect hop of task `task_id`, and its address: the
-    /// in-memory pin ([`Broker::pin_local_hop`]), else the one stored on this task's
-    /// local-network approval for exactly `req` (a restart), read in `c`.
+    /// Whether `req` is a pinned redirect hop of task `task_id`, and its pin: the in-memory one
+    /// ([`Broker::pin_hop`]), else the one stored on this task's approval for exactly `req` (a
+    /// restart), read in `c`.
     fn hop_pin(
         &self,
         c: &Connection,
@@ -273,12 +283,12 @@ impl Broker {
             tokens.local_hops.get(task_id).and_then(|h| h.get(url)).copied()
         };
         match memory {
-            Some(ip) => Ok(HopPin::Pinned(ip)),
+            Some(pin) => Ok(HopPin::Pinned(pin)),
             None => stored_pin(c, task_id, &request_json(req)),
         }
     }
 
-    /// [`Broker::authorize`] for a pinned redirect hop ([`Broker::pin_local_hop`]): allowed
+    /// [`Broker::authorize`] for a local-network redirect hop ([`Broker::pin_hop`]): allowed
     /// only by the opened lease that an `Allow(Once)` answer to this call's local-network card
     /// for exactly `req` minted. No other grant or lease counts; a deny still wins.
     pub(crate) fn authorize_local_hop(
@@ -512,31 +522,42 @@ impl Broker {
     }
 }
 
-/// Whether a request is a local-network redirect hop ([`Broker::pin_local_hop`]).
+/// A redirect hop's pin ([`Broker::pin_hop`]): the address egress connects to, and whether
+/// the hop is a local-network hop (its own card, Once only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HopAddr {
+    pub ip: IpAddr,
+    pub local: bool,
+}
+
+/// Whether a request is a pinned redirect hop ([`Broker::pin_hop`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HopPin {
-    /// Not a local hop.
+    /// Not pinned.
     Public,
-    /// A local hop pinned to this address.
-    Pinned(IpAddr),
-    /// A local hop whose stored address is missing or invalid: refused.
+    /// Pinned.
+    Pinned(HopAddr),
+    /// A pinned hop whose stored address is missing or invalid: refused.
     Unpinned,
 }
 
-/// The pin stored on task `task_id`'s newest local-network approval for request JSON `rj`.
+/// The pin stored on task `task_id`'s approvals for request JSON `rj`: a local-network one
+/// first, else the newest with a pinned address.
 fn stored_pin(c: &Connection, task_id: &str, rj: &str) -> Result<HopPin, PolicyError> {
-    let stored: Option<Option<String>> = c
+    let stored: Option<(bool, Option<String>)> = c
         .query_row(
-            "SELECT pinned_ip FROM approvals WHERE task_id = ?1 AND request_json = ?2 \
-             AND local_network = 1 ORDER BY attempt DESC LIMIT 1",
+            "SELECT local_network, pinned_ip FROM approvals \
+             WHERE task_id = ?1 AND request_json = ?2 \
+             AND (local_network = 1 OR pinned_ip IS NOT NULL) \
+             ORDER BY local_network DESC, attempt DESC LIMIT 1",
             rusqlite::params![task_id, rj],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     Ok(match stored {
         None => HopPin::Public,
-        Some(ip) => match ip.and_then(|ip| ip.parse::<IpAddr>().ok()) {
-            Some(ip) => HopPin::Pinned(ip),
+        Some((local, ip)) => match ip.and_then(|ip| ip.parse::<IpAddr>().ok()) {
+            Some(ip) => HopPin::Pinned(HopAddr { ip, local }),
             None => HopPin::Unpinned,
         },
     })

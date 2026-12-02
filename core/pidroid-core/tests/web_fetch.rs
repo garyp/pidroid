@@ -961,3 +961,84 @@ async fn local_hostname_allow_after_restart_uses_pin() {
     assert_eq!(local.requests().len(), 1);
     within("close", agent.close()).await.unwrap();
 }
+
+/// Fix round 2 (owner ruling): a redirect inside a private origin the user already granted
+/// (same origin as the URL that returned it) is not a local-network hop: the grant covers it,
+/// with no card.
+#[tokio::test]
+async fn same_origin_redirect_inside_private_origin_no_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = ScriptedServer::start(vec![
+        (
+            "/a",
+            vec![vec![Step::Redirect(302, "/b".into()), Step::End]],
+        ),
+        ("/b", vec![page("text/plain", b"b".to_vec())]),
+    ])
+    .await;
+    let model = model(&[fetch_call(&format!("{}/a", local.origin()))]).await;
+    let pages = ScriptedServer::start(vec![]).await;
+    let agent = start(config(dir.path(), &model, &pages)).await;
+    allow_always(&agent, &local.origin());
+    let results = answered(&agent, 1, Duration::from_secs(30)).await;
+    assert_eq!(
+        results[0],
+        format!("HTTP 200 {}/b (text/plain)\nb", local.origin())
+    );
+    let paths: Vec<String> = local.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/a", "/b"]);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Fix round 2: a public page redirecting into a private hostname asks on the local-network
+/// card even though that origin is granted. After `Allow(Once)`, a redirect inside the device
+/// (same origin) follows the normal rules (the grant covers it, no card) and connects to the
+/// address pinned for the earlier hop: the SSRF resolver, which would refuse the name, is not
+/// asked.
+#[tokio::test]
+async fn local_hop_then_same_origin_redirect_keeps_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = ScriptedServer::start(vec![
+        (
+            "/x",
+            vec![vec![Step::Redirect(302, "/y".into()), Step::End]],
+        ),
+        ("/y", vec![page("text/plain", b"nas".to_vec())]),
+    ])
+    .await;
+    let port = local.origin().rsplit(':').next().unwrap().to_string();
+    let nas = format!("http://nas.test:{port}");
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, format!("{nas}/x")), Step::End]],
+    )])
+    .await;
+    let mut cfg = config(dir.path(), &model, &pages);
+    cfg.debug_dns_overrides = vec![("nas.test".into(), "127.0.0.1".parse().unwrap())];
+    let agent = start(cfg).await;
+    allow_always(&agent, PAGE);
+    allow_always(&agent, &nas);
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent);
+    assert!(card.local_network && !card.site_allowed, "{card:?}");
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(&nas, &format!("{nas}/x"))
+    );
+    answer_and_resume(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        &format!("HTTP 200 {nas}/y (text/plain)\nnas")
+    );
+    let paths: Vec<String> = local.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/x", "/y"]);
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}

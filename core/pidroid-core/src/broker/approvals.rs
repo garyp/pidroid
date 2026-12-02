@@ -46,7 +46,7 @@ pub struct PendingApproval {
     /// page request (`net` with [`Params::Net`], method `GET`) and not `local_network`.
     pub site_allowed: bool,
     /// A redirect hop to a device on the user's local network (a private, loopback or
-    /// link-local address; see [`Broker::pin_local_hop`]): the card takes only
+    /// link-local address, from another origin; see [`Broker::pin_hop`]): the card takes only
     /// `Allow(Once)` and `Deny(Once)`, and its description says where the hop goes.
     pub local_network: bool,
 }
@@ -140,13 +140,13 @@ fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
     ApprovalId(format!("apr_{hex}"))
 }
 
-/// A request of a gate that asks: the request, its JSON, its capability, a local hop's pinned
-/// address, and its pending approval or the attempt to create.
+/// A request of a gate that asks: the request, its JSON, its capability, a pinned hop's pin,
+/// and its pending approval or the attempt to create.
 type Plan<'a> = (
     &'a CapabilityRequest,
     String,
     String,
-    Option<std::net::IpAddr>,
+    Option<super::HopAddr>,
     Result<ApprovalId, i64>,
 );
 
@@ -179,11 +179,13 @@ impl Broker {
     ///   attempt), and the first is returned to park on. An approval answered allow whose
     ///   grant no longer covers the request is followed by a new attempt.
     /// - At [`MAX_PENDING`] pending approvals, `Required` instead.
-    /// - A redirect hop egress pinned to a private address ([`Broker::pin_local_hop`]) is
+    /// - A redirect hop egress pinned as local ([`Broker::pin_hop`]) is
     ///   allowed only by this task's local-network approval for it, answered `Allow(Once)`,
     ///   while its lease lives: no other grant or lease covers it, so it asks on a card marked
-    ///   `local_network` (a deny still wins). The approval stores the pinned address, so
-    ///   after a restart the hop is still local; one with no valid stored address is denied.
+    ///   `local_network` (a deny still wins). The approval stores the pinned address (also of
+    ///   a same-origin hop inside a pinned device, which otherwise follows the normal rules),
+    ///   so after a restart the hop is still pinned; one with no valid stored address is
+    ///   denied.
     ///
     /// The gate never adds an Inbox notice: every refusal goes back to the call.
     pub fn gate(
@@ -209,12 +211,14 @@ impl Broker {
                 // A local hop (pinned in memory, or on this task's approval after a restart)
                 // counts no grant or lease but its own card's (below), so a deny answer to
                 // its card is found before any grant could allow it.
+                // A same-origin hop inside a pinned device keeps its pin but follows the
+                // normal rules.
                 let pin = match self.hop_pin(tx, task_id, req)? {
                     HopPin::Public => None,
-                    HopPin::Pinned(ip) => Some(ip),
+                    HopPin::Pinned(pin) => Some(pin),
                     HopPin::Unpinned => return Ok(denied(DenyReason::Default)),
                 };
-                let local = pin.is_some();
+                let local = pin.is_some_and(|p| p.local);
                 let leases = if local {
                     Leases::None
                 } else {
@@ -309,8 +313,8 @@ impl Broker {
                                 attempt,
                                 now as i64,
                                 agent_says,
-                                pin.is_some(),
-                                pin.map(|ip| ip.to_string())
+                                pin.is_some_and(|p| p.local),
+                                pin.map(|p| p.ip.to_string())
                             ],
                         )?;
                         created.push((id.clone(), capability));
