@@ -23,6 +23,17 @@ const shims = Object.fromEntries(
 
 fs.mkdirSync("dist", { recursive: true });
 
+// The codemode VM's prelude (plan 2c Task 1), which core/pidroid-core/build.rs embeds: pi-codemode's own
+// `PRELUDE_SOURCE` (dist/runtime/prelude-source.js), byte for byte. The package's `exports` do not list that file,
+// so it is imported by path. A different pi-codemode version fails the build: the VM driver ports its vm.js.
+{
+  const dir = "node_modules/@earendil-works/pi-codemode";
+  const { version } = JSON.parse(fs.readFileSync(`${dir}/package.json`, "utf8"));
+  if (version !== "1.7.0") throw new Error(`${dir} is ${version}; the codemode VM is a port of 1.7.0`);
+  const { PRELUDE_SOURCE } = await import(pathToFileURL(path.resolve(dir, "dist/runtime/prelude-source.js")).href);
+  fs.writeFileSync("dist/codemode-prelude.js", PRELUDE_SOURCE);
+}
+
 // The step order is fixed (plan 1d, P8): first the A2UI artifacts and the skills (dist/skills.json), then
 // dist/resources/ (which holds the skills' files), then the bundle, whose `docs` built-in imports dist/skills.json.
 
