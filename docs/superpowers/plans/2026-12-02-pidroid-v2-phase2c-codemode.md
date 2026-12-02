@@ -98,7 +98,7 @@
 
 **How requests match after a rerun.**
 
-- Approvals are keyed by `(task_id, request_json, attempt)`, with a deterministic id (`approval_id`, `broker/approvals.rs` L228–239, L286).
+- Approvals are keyed by `(task_id, request_json, attempt)`, with a deterministic id (`approval_id`, `broker/approvals.rs` L136; the lookup L232–239, the insert L304).
 - A rerun of a replay-safe call keeps its Durable task id, and `request_json` is the normalized request:
   - for `net`: `{origin, method, url}`, without body or headers;
   - for `fs`: `{mount, op, path}`.
