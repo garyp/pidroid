@@ -3,7 +3,7 @@
 //! between bytecode jumps and calls, so a C built-in such as `JSON.stringify` or `join` on a huge
 //! array cannot be stopped from another thread (spike record P5), and a thread cannot be killed.
 //! [`CodemodeHost`] (Task 2) serves upstream's `RemoteCodemodeSandbox` over those processes, as
-//! three host functions.
+//! four host functions.
 //!
 //! The pattern is the isolated converter's ([`crate::convert`]):
 //! - **desktop, the CLI and tests:** [`ChildSpawner`], the `pidroid-codemode` binary of the
@@ -844,7 +844,7 @@ pub fn budget_timeout_message(budget: u64) -> String {
 /// The remote side of upstream's `RemoteCodemodeSandbox` (pi-codemode 1.7.0
 /// `dist/runtime/remote.js`): a port of `serveCodemodeRemote` (L12–98) over
 /// [`CodemodeProcess`], reached by the agent bundle's `CodemodeRemote` adapter
-/// (`runtime-js/src/codemode-remote.ts`) through three host functions:
+/// (`runtime-js/src/codemode-remote.ts`) through four host functions:
 ///
 /// - **`codemode_execute({ request, ticket? })` → `{ run } | { cancelled: true }`.** `request` is upstream's
 ///   `CodemodeRemoteRequest`. The run waits up to [`CODEMODE_ADMISSION_WAIT`] for one of
