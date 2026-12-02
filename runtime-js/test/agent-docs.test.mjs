@@ -77,6 +77,10 @@ test("codemode_doc_matches_pidroid", () => {
   assert.ok(limits.includes("- Scripts cannot start other `codemode` scripts."));
   assert.ok(limits.includes("- Scripts run in UTC: Date shows UTC whatever the phone's time zone."));
   assert.ok(!page.includes("PI_CODEMODE_MAX_WORKERS") && !page.includes("On Bun"));
+  // The deadline is armed before the remote is asked for a VM (pi-codemode `runtime/execution.js` L142–146, L173), so
+  // the wait for a slot counts against `timeout_ms`.
+  assert.ok(page.includes("It includes any wait for a free slot (see [Limits](#limits))"));
+  assert.ok(!page.includes("free worker"));
 });
 
 // Plan 2b Task 6: the "Testing" section names what tests can import (preflight Q13: each spec of the import map's

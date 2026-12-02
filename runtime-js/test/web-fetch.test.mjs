@@ -141,7 +141,11 @@ test("web_fetch_imports_only_public", async () => {
 test("request_grant_description_ahead_only", () => {
   const { description } = m.RequestGrant.tools[0];
   assert.match(description, /ahead of time/);
-  assert.match(description, /do not call request_grant to retry/);
+  // Plan 2c (Tasks 4–6, owner answers 4 and 8): tool calls, nested ones and signal-carrying requests included,
+  // ask on the card; request_grant is only for hooks and background tasks, as extensions.md says.
+  assert.match(description, /hooks and background tasks/);
   assert.match(description, /CapabilityRequired/);
-  assert.match(description, /undeclared capability, or a nested call/);
+  assert.match(description, /their nested calls, and the requests they make with the call's signal/);
+  assert.match(description, /Do not call request_grant for a tool call or to retry one/);
+  assert.doesNotMatch(description, /nested call\), you may ask/);
 });
