@@ -15,6 +15,12 @@ import type { LiveTask } from "./ui-feed.ts";
 export const GRACE_MS = 120_000;
 /** How often the adapter re-checks `isWaitingOnUser` while the Harness is active (a nested park changes no `Wake`). */
 export const WAKE_RECHECK_MS = 15_000;
+/**
+ * When the adapter looks for a gate park to have committed, as delays after the gate's `ask` (each after the last):
+ * `beforeTool` returns before `parkAtGate` stores the park (`dist/harness/tool.js`), and upstream has no task-state
+ * event. The `WAKE_RECHECK_MS` poll stays the backstop.
+ */
+export const PARK_SETTLE_MS: readonly number[] = [10, 40, 200, 750, 2000];
 /** Durable's tool task kind (`dist/harness/tool.js` `ToolTask`, `name: "pi.tool"`), model-issued and nested. */
 const TOOL_TASK = "pi.tool";
 
@@ -59,6 +65,12 @@ export function holdsUnsafeCall(inspection: HarnessInspection): boolean {
     if (checkpoint?.phase === "call") return false;
     return checkpoint?.replay !== "safe";
   });
+}
+
+/** Whether tool call `taskId`'s gate park has committed: the call is no longer `running`, or is gone. */
+export function parkSettled(inspection: HarnessInspection, taskId: string): boolean {
+  const t = inspection.tasks.find(task => String(task.record.id) === taskId);
+  return t === undefined || t.state.kind !== "running";
 }
 
 /** The wake reported to Rust: inactive while the Harness waits only on the user, keeping its earliest sleep. */

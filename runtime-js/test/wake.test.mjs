@@ -18,7 +18,8 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
 });
-const { isWaitingOnUser, holdsUnsafeCall, reportedWake, GRACE_MS, WAKE_RECHECK_MS } = await import(pathToFileURL(out).href);
+const { isWaitingOnUser, holdsUnsafeCall, reportedWake, parkSettled, GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS } =
+  await import(pathToFileURL(out).href);
 
 const NOW = 1_000_000;
 
@@ -102,4 +103,14 @@ test("reported_wake", () => {
   assert.equal(reportedWake(wake, false), wake);
   assert.equal(WAKE_RECHECK_MS, 15_000);
   assert.equal(GRACE_MS, 120_000);
+});
+
+test("park_settled", () => {
+  // The gate's `ask` returns before the park commits: the call is still running until `parkAtGate` stores it.
+  assert.equal(parkSettled(inspection(generation, codemode(), nestedCall(11, running)), "11"), false);
+  assert.equal(parkSettled(inspection(generation, codemode(), nestedCall(11, sleeping())), "11"), true);
+  // Gone already (a deny that ended it, or a close): nothing left to wait for.
+  assert.equal(parkSettled(inspection(generation, codemode()), "11"), true);
+  // The look-ups are short and end well inside the 15 s backstop.
+  assert.ok(PARK_SETTLE_MS.length > 0 && PARK_SETTLE_MS.reduce((a, b) => a + b, 0) < WAKE_RECHECK_MS);
 });

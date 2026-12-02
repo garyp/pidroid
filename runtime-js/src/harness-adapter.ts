@@ -22,7 +22,9 @@
 // Waiting on the user (plan 2c Task 7, owner answer 2): a host call waiting on a card, or a script awaiting parked nested
 // calls, keeps its call `running`, so the Harness's wake stays active. The wake reported to Rust (`recheckWake`) is made
 // inactive while every live task waits only on the user (`wake.ts` `isWaitingOnUser`), and `resume` resolves then too,
-// so Rust lets the process stop and, after a while with no UI, closes the agent cleanly (`close`).
+// so Rust lets the process stop and, after a while with no UI, closes the agent cleanly (`close`). The report is
+// re-checked on each event that can change it (a `Wake`, Rust's waiting set, an answer, a gate park) and polled every
+// `WAKE_RECHECK_MS` as a backstop: upstream has no task-state event.
 // Rust's awake cap (plan 2a Task 3) pauses the work with `setPaused` (and `BootConfig.paused` for a restarted
 // runtime): no wake timer is armed and `resume` enables no scheduling, so sleeping tasks stay asleep until Keep going
 // or an app open. pi-durable (1.6.1; also 1.7.0) has no way to pause scheduling once `resume()` enabled it, so a task
@@ -85,8 +87,8 @@ import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
-import { bindHarness, deliverApproval as deliverSignal } from "./approvals.ts";
-import { GRACE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, reportedWake } from "./wake.ts";
+import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
+import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
@@ -177,21 +179,46 @@ let waitingTasks: ReadonlySet<string> = new Set();
 /** Called after each `waitingChanged`: a slot's park can change with no `pi.live` change (`outcomeOf`). */
 const waitingListeners = new Set<() => void>();
 
-/** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */
-export function waitingChanged(taskIds: unknown): void {
+/** Replaces the set and tells the listeners, with no wake re-check. */
+function setWaitingTasks(taskIds: unknown): void {
   waitingTasks = new Set(Array.isArray(taskIds) ? taskIds.filter((t): t is string => typeof t === "string") : []);
   for (const listener of [...waitingListeners]) listener();
+}
+
+/** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */
+export function waitingChanged(taskIds: unknown): void {
+  setWaitingTasks(taskIds);
   void recheckWake();
 }
 
 /**
  * Rust's delivery of an approval answer (`deliver_answer`): first the tasks still waiting on a card, which the answer
  * already updated in Rust (so a call it released is not counted as waiting on the user once the delivery returned:
- * Task 6 M1), then the approval signal to a call parked at its gate (`approvals.ts`).
+ * Task 6 M1), then the approval signal to a call parked at its gate (`approvals.ts`). The wake is re-checked only once
+ * the signal is in: read before it, the woken call would still be `sleeping` and the report would wait on the user.
  */
 export async function deliverApproval(taskId: string, approvalId: string, decision: "allow" | "deny", waiting?: unknown) {
-  if (waiting !== undefined) waitingChanged(waiting);
-  return deliverSignal(taskId, approvalId, decision);
+  if (waiting !== undefined) setWaitingTasks(waiting);
+  try {
+    return await deliverSignal(taskId, approvalId, decision);
+  } finally {
+    void recheckWake();
+  }
+}
+
+/**
+ * The gate parked tool call `taskId` (`onGatePark`): re-checks the wake once the park has committed (`parkSettled`,
+ * looked for at `PARK_SETTLE_MS`), so a nested call's park is reported in milliseconds, not at the next poll.
+ */
+async function recheckAfterPark(taskId: string): Promise<void> {
+  const h = harness;
+  if (!h) return;
+  for (const delay of PARK_SETTLE_MS) {
+    await new Promise(resolve => setTimeout(resolve, delay));
+    if (harness !== h) return;
+    if (parkSettled(await h.inspect(BACKGROUND_CONTEXT), taskId)) break;
+  }
+  if (harness === h) await recheckWake();
 }
 
 /** The tool tasks with a host call waiting on an approval card (`waitingChanged`). */
@@ -251,7 +278,8 @@ function plainReport(wake: Wake): ReportedWake {
 /**
  * Evaluates the report now (`isWaitingOnUser` over `Harness.inspect()`, which only reads, with the `blocked` set Rust
  * pushed), sends it to Rust, and re-arms the re-check timer. Resolves with it, or `undefined` once
- * closed. Called on every `onWake`, every `waitingChanged` and every `wakeRecheckMs` while the Harness is active.
+ * closed. Called on every `onWake`, every `waitingChanged`, after each answer's signal, once a gate park commits
+ * (`recheckAfterPark`) and every `wakeRecheckMs` while the Harness is active (the backstop).
  */
 function recheckWake(): Promise<ReportedWake | undefined> {
   const next = recheckChain.then(async () => {
@@ -421,6 +449,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     };
     harness = h;
     bindHarness(h);
+    onGatePark(taskId => void recheckAfterPark(taskId).catch(() => {}));
     feedWindow = cfg.uiWindowMin === undefined ? undefined : { min: cfg.uiWindowMin, max: 2 * cfg.uiWindowMin };
     // Rust's selection (a restarted runtime) wins; else the conversation updated last.
     const listed = async (id: string | undefined): Promise<Conversation | undefined> => {
@@ -450,6 +479,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     await unwatchConversations().catch(() => {});
     harness = undefined;
     bindHarness(undefined);
+    onGatePark(undefined);
     armWakeTimer(undefined);
     telemetry = undefined;
     settings = undefined;
@@ -1147,6 +1177,7 @@ export async function close(): Promise<void> {
   setModelDescriber(undefined);
   feedWindow = undefined;
   bindHarness(undefined);
+  onGatePark(undefined);
   armWakeTimer(undefined);
   armRecheck(false);
   // Rust releases every waiting host call as the runtime closes.

@@ -1171,10 +1171,11 @@ fn offline_broker(dir: &Path) -> Arc<Broker> {
     Broker::new(store, defaults, Arc::new(SystemClock))
 }
 
-/// A script waiting only on a nested call's card counts as idle: within 20 s the plan stops the
+/// A script waiting only on a nested call's card counts as idle: within 3 s the plan stops the
 /// service and releases the wakelock, and the awake cap adds no `AwakePaused`. After `Allow once`
-/// the plan is active again until the script completes. With the shipped timings: the 15 s
-/// re-check (a nested park changes no `Wake`) and the 30 s window.
+/// the plan is active again until the script completes. With the shipped timings: a nested park
+/// changes no `Wake`, so the gate's park triggers the re-check (the 15 s poll is only the backstop,
+/// well past the 3 s bound), and the 30 s window.
 #[tokio::test(flavor = "multi_thread")]
 async fn codemode_waiting_on_card_reports_idle() {
     let _serial = SERIAL.lock().await;
@@ -1184,13 +1185,13 @@ async fn codemode_waiting_on_card_reports_idle() {
     let (app, platform) = waiting_app_with(dir.path(), &server, &pages, None, None);
     let card = app_submit_parks(&app).await;
     assert_eq!(card.tool, "web_fetch");
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         while app.last_plan() != Some(WakePlan::OFF) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("the plan stops the service within 20 s of the card");
+    .expect("the plan stops the service within 3 s of the card");
     let wake = app
         .with_agent(async |a| *a.wake_state().borrow())
         .await

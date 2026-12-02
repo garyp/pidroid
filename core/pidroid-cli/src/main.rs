@@ -809,7 +809,9 @@ async fn drive(agent: &Agent, command: &Command) -> Result<bool, String> {
         Command::Resume => {
             let wake = agent.resume().await.map_err(|e| format!("resume: {e}"))?;
             let pending = agent.approvals().pending();
-            wake.active && !pending.map_err(|e| format!("approvals: {e}"))?.is_empty()
+            // A run waiting only on a card reports inactive (plan 2c Task 7): parked too.
+            (wake.active || wake.waiting_on_user)
+                && !pending.map_err(|e| format!("approvals: {e}"))?.is_empty()
         }
         Command::Usage => {
             let usage = agent.usage().await.map_err(|e| format!("usage: {e}"))?;

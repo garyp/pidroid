@@ -10,7 +10,7 @@
 // the lease token Rust returned with the verdict (`bindCall`), so the call's environment, `pidroid:*` calls and
 // `fetch` name the call by that token in every host call and Rust lets the call's leases cover them.
 import { AgentDoc, ToolTask, defineExtension, hook } from "@earendil-works/pi-durable";
-import { ApprovalSignal, bindCall, declarationOf, forgetLease, gateCall, holdLease } from "../../approvals.ts";
+import { ApprovalSignal, bindCall, declarationOf, forgetLease, gateCall, gateParked, holdLease } from "../../approvals.ts";
 import type { CapabilityRequestJson } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD } from "../../vfs-env.ts";
@@ -34,6 +34,8 @@ export const Approvals = defineExtension({
             holdLease(String(api.taskId), gate.lease);
             return undefined;
           case "ask":
+            // The park commits after this returns (`parkAtGate`, pi-durable `dist/harness/tool.js`); the listener waits.
+            gateParked(String(api.taskId));
             return { sleep: { signals: [ApprovalSignal.key(gate.approvalId)] } };
           case "refused":
             return { block: gate.text };

@@ -1046,7 +1046,15 @@ impl App {
         if !self.may_suspend(Some(seen)) {
             return false;
         }
+        // Marked before the last look at the UI: `set_ui_visible` sets `ui_visible` and then reads
+        // `suspended`, so a UI attaching meanwhile is either seen here or reopens the agent.
+        self.suspended.store(true, Ordering::SeqCst);
+        if self.ui_visible.load(Ordering::SeqCst) {
+            self.suspended.store(false, Ordering::SeqCst);
+            return false;
+        }
         let Some(agent) = slot.take() else {
+            self.suspended.store(false, Ordering::SeqCst);
             return false;
         };
         let last = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
@@ -1057,7 +1065,6 @@ impl App {
         drop(tx);
         *self.wake.lock().unwrap() = Some(rx);
         *self.approvals.lock().unwrap() = None;
-        self.suspended.store(true, Ordering::SeqCst);
         drop(slot);
         log::info!(target: LOG, "waiting on the user: closing the agent");
         if let Err(e) = agent.close().await {

@@ -233,6 +233,22 @@ export async function gateCall(
   }
 }
 
+/** Called with a tool call's task id each time its gate parks it (`onGatePark`). */
+let gateParkListener: ((taskId: string) => void) | undefined;
+
+/**
+ * Sets the one listener told when the gate parks a call (`ask`), or clears it. The adapter re-checks its wake report
+ * from it (plan 2c Task 7): a nested call's park changes no `Wake`, and pi-durable has no task-state event.
+ */
+export function onGatePark(listener: ((taskId: string) => void) | undefined): void {
+  gateParkListener = listener;
+}
+
+/** The gate's `ask`: tool call `taskId` is about to park on its card (builtins/approvals). */
+export function gateParked(taskId: string): void {
+  gateParkListener?.(taskId);
+}
+
 let harness: Harness | undefined;
 
 /** Called by the adapter at boot and close: the Harness `deliverApproval` signals. */
