@@ -305,7 +305,7 @@ Every side effect of a tool is a host call that the core checks against the user
 4. The answer creates a grant for exactly the parameters on the card, once, for an hour, or always.
 5. The core matches every later host call against the grants themselves; the gate is only flow control.
 6. On wake, Durable runs the hooks again, then `execute()` once.
-7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings.
+7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings (or you ask ahead with `request_grant`).
 
 Declarations are lists of capability requests per tool, keyed by the tool's name (one of the extension's own tools):
 
@@ -386,7 +386,7 @@ Approval cards are drawn by the app from the core's data, with a frame no extens
 - A tool that throws, or returns `isError: true`, gives the model an error result; the run goes on.
 - A throwing hook is reported and skipped; a throwing `beforeTool` blocks the call.
 - A throwing commit callback rolls that commit back.
-- Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (ask with `request_grant`), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
+- Host calls reject with an error whose message starts with its kind: `CapabilityRequired: <capability>` (ask with `request_grant`, then retry; not for what the call declared, which already asked in the chat), `CapabilityDenied: ...` (stop and tell the user), `invalid: ...`, `LimitExceeded: ...`, `not_found`, `permission_denied` (files).
 - An engine that runs out of memory or time is discarded and the harness reopens from storage; tasks resume, and a task cut off too often ends with a `restart_limit` error result. Keep work in small steps that commit as they go.
 
 ## Testing

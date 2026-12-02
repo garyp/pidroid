@@ -118,4 +118,6 @@ test("request_grant_description_ahead_only", () => {
   const { description } = m.RequestGrant.tools[0];
   assert.match(description, /ahead of time/);
   assert.match(description, /do not call request_grant to retry/);
+  assert.match(description, /CapabilityRequired/);
+  assert.match(description, /undeclared capability, or a nested call/);
 });

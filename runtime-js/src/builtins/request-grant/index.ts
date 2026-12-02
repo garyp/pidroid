@@ -61,9 +61,11 @@ export const RequestGrant = defineExtension({
       name: "request_grant",
       description:
         "Ask the user ahead of time for a capability that work outside this chat will need later, such as a " +
-        "scheduled task or an extension running in the background. Tool calls in the chat, web_fetch included, ask " +
-        "the user themselves when they need something: do not call request_grant to retry them. The user sees an " +
-        "approval card with your reason. For a web page, the user may allow just that page or the whole site.",
+        "scheduled task or an extension running in the background. web_fetch, and tool calls whose declared " +
+        "capabilities need approval, ask the user themselves in the chat: do not call request_grant to retry " +
+        "them. If a tool fails with CapabilityRequired for something it did not or could not ask for in the chat " +
+        "(an undeclared capability, or a nested call), you may ask with request_grant and then retry. The user " +
+        "sees an approval card with your reason. For a web page, the user may allow just that page or the whole site.",
       parameters,
       replay: "safe",
       execute: async args => {
