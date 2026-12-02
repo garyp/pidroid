@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 use pidroid_core::runtime::codemode_vm::{
     fingerprint, prelude_hash, spawn_vm, Deterministic, VmCallTarget, VmDuring, VmGlobal, VmLimits,
     VmMessage, VmOutputItem, VmReply, VmSession, VmStart, VmTool, CODEMODE_HEAP_BYTES,
-    CODEMODE_INTERRUPT_BUDGET, CODEMODE_STACK_BYTES, PIDROID_DETERMINISTIC_VERSION,
+    CODEMODE_INTERRUPT_BUDGET, CODEMODE_STACK_BYTES, MAX_CODEMODE_CALL_BYTES_PER_RUN,
+    MAX_CODEMODE_MESSAGE_BYTES, PIDROID_DETERMINISTIC_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -1070,7 +1071,7 @@ fn script_reaches_nothing_but_the_bridge() {
     let r = run(
         r#"return [Object.getOwnPropertyNames(globalThis).sort(), typeof bridge, typeof readNow,
             Object.isFrozen(Date), Object.isFrozen(Math), Object.isFrozen(performance),
-            (() => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); return "blocked"; } catch (e) { return e.name; } })()]"#,
+            typeof Atomics]"#,
     );
     let v = r.value();
     let names: Vec<&str> = v[0]
@@ -1084,7 +1085,6 @@ fn script_reaches_nothing_but_the_bridge() {
         "AggregateError",
         "Array",
         "ArrayBuffer",
-        "Atomics",
         "BigInt",
         "BigInt64Array",
         "BigUint64Array",
@@ -1168,15 +1168,22 @@ fn script_reaches_nothing_but_the_bridge() {
     assert_eq!(v[2], json!("undefined"));
     assert_eq!(
         v.as_array().unwrap()[3..],
-        // Atomics.wait cannot block the VM's thread (quickjs-ng's runtime default `can_block`
-        // is false), so a stop always reaches it.
-        [json!(true), json!(true), json!(true), json!("TypeError")]
+        // No `Atomics`, as in upstream's VM (quickjs-wasi is built without atomics), so no
+        // `Atomics.wait` either.
+        [json!(true), json!(true), json!(true), json!("undefined")]
     );
 }
 
 // ---- P5: limits ----
 
-fn spin(code: &str, budget: u64) -> (Option<VmMessage>, bool, u64) {
+struct Spun {
+    terminal: Option<VmMessage>,
+    exhausted: bool,
+    polls: u64,
+    texts: Vec<String>,
+}
+
+fn spin(code: &str, budget: u64) -> Spun {
     let r = run_with(
         code,
         Opts {
@@ -1188,35 +1195,85 @@ fn spin(code: &str, budget: u64) -> (Option<VmMessage>, bool, u64) {
         },
     );
     r.session.join();
-    (r.terminal.clone(), r.session.exhausted(), r.session.polls())
+    Spun {
+        terminal: r.terminal.clone(),
+        exhausted: r.session.exhausted(),
+        polls: r.session.polls(),
+        texts: r.texts(),
+    }
 }
 
+/// The budget trips at the same point of the script on every run: the scripts report their
+/// progress with `text()`, and two runs with one budget stop after the same output, the same
+/// poll count and the same terminal message, while a larger budget gets further.
 #[test]
 fn spin_stops_at_budget_deterministically() {
-    const BUDGET: u64 = 2_000;
-    for code in ["for(;;){}", "while (true) await null"] {
-        let (terminal, exhausted, polls) = spin(code, BUDGET);
-        let (terminal2, exhausted2, polls2) = spin(code, BUDGET);
-        println!("{code}: exhausted after {polls} polls (twice: {polls2}); terminal {terminal:?}");
-        assert!(exhausted && exhausted2, "{code}: {terminal:?}");
-        // The poll that went past the budget is the last one counted (inline.js L24–31).
-        assert_eq!(polls, BUDGET + 1, "{code}");
-        assert_eq!(polls2, polls, "{code}");
-        assert_eq!(terminal, terminal2, "{code}");
-        // The VM's own terminal message is upstream's protocol: a crash or a failed done, which
-        // the host reports as the budget's failure because `exhausted` is set (inline.js L43–48).
-        assert!(
-            matches!(
-                terminal,
-                Some(VmMessage::Crash { .. } | VmMessage::Done { ok: false, .. })
-            ),
-            "{code}: {terminal:?}"
-        );
+    const BUDGETS: [u64; 2] = [2_000, 3_000];
+    for code in [
+        "let i = 0; for (;;) { if (++i % 50000 === 0) text(String(i)); }",
+        "let i = 0; while (true) { await null; if (++i % 5000 === 0) text(String(i)); }",
+    ] {
+        let mut reached = Vec::new();
+        for budget in BUDGETS {
+            let one = spin(code, budget);
+            let two = spin(code, budget);
+            println!(
+                "{code}: budget {budget}: {} polls (twice: {}), last output {:?}, terminal {:?}",
+                one.polls,
+                two.polls,
+                one.texts.last(),
+                one.terminal
+            );
+            assert!(one.exhausted && two.exhausted, "{code}: {:?}", one.terminal);
+            // The poll that went past the budget is the last one counted (inline.js L24–31).
+            assert_eq!(one.polls, budget + 1, "{code}");
+            assert_eq!(two.polls, one.polls, "{code}");
+            assert_eq!(two.texts, one.texts, "{code}: where the budget tripped");
+            assert_eq!(two.terminal, one.terminal, "{code}");
+            assert!(!one.texts.is_empty(), "{code}");
+            // The VM's own terminal message is upstream's protocol: a crash or a failed done,
+            // which the host reports as the budget's failure because `exhausted` is set
+            // (inline.js L43–48).
+            assert!(
+                matches!(
+                    one.terminal,
+                    Some(VmMessage::Crash { .. } | VmMessage::Done { ok: false, .. })
+                ),
+                "{code}: {:?}",
+                one.terminal
+            );
+            reached.push(one.texts);
+        }
+        // A larger budget runs the same script further, through the same points.
+        assert!(reached[1].len() > reached[0].len(), "{code}");
+        assert_eq!(reached[1][..reached[0].len()], reached[0][..], "{code}");
     }
     // A script within its budget is not exhausted.
-    let (_, exhausted, polls) = spin("return 1", BUDGET);
-    assert!(!exhausted);
-    assert!(polls <= BUDGET);
+    let within = spin("return 1", BUDGETS[0]);
+    assert!(!within.exhausted);
+    assert!(within.polls <= BUDGETS[0]);
+}
+
+/// Known gap (spike record, P5): the budget counts interrupt polls, not time. A loop whose body
+/// is a built-in running in C polls far less often than its run time suggests, so it uses
+/// little budget, and a stop reaches it only at its next poll. Bounded here so the test ends;
+/// an unbounded native loop is not stopped by either limit.
+#[test]
+fn native_work_uses_little_budget() {
+    let native = "const s = 'x'.repeat(1 << 22); let n = 0; for (let i = 0; i < 400; i++) n += s.indexOf('y'); return n";
+    let baseline = spin("return 1", u64::MAX);
+    let t0 = Instant::now();
+    let heavy = spin(native, u64::MAX);
+    let took = t0.elapsed();
+    let polls = heavy.polls - baseline.polls;
+    println!("400 indexOf scans of 4 MiB: {took:?}, {polls} polls more than `return 1`");
+    assert!(
+        matches!(heavy.terminal, Some(VmMessage::Done { ok: true, .. })),
+        "{:?}",
+        heavy.terminal
+    );
+    // 1.6 G characters scanned on a handful of polls: a `for(;;){}` runs ~50,000 polls/s here.
+    assert!(polls < 10, "{polls} polls");
 }
 
 #[test]
@@ -1245,6 +1302,91 @@ fn stop_ends_computing_vm_within_50ms() {
     // Nothing is reported after a stop (inline.js L39–41).
     assert!(!r.step(Duration::from_millis(100)));
     assert!(r.terminal.is_none());
+}
+
+// ---- What the VM hands the host is capped ----
+
+fn crash_text(r: &Run) -> String {
+    match &r.terminal {
+        Some(VmMessage::Crash { message }) => message.clone(),
+        other => panic!("expected a crash, got {other:?}"),
+    }
+}
+
+/// A script that calls a tool in a loop without awaiting it stops at the run's cap on call
+/// bytes, after the same calls on every run.
+#[test]
+fn call_bytes_per_run_are_capped() {
+    let code = "const s = 'x'.repeat(512 * 1024); for (;;) tools.echo(s);";
+    // Each call's arguments are the JSON string: 512 KiB and two quotes.
+    let per_call = 512 * 1024 + 2;
+    let fit = MAX_CODEMODE_CALL_BYTES_PER_RUN / per_call;
+    let first = run(code);
+    let second = run(code);
+    let message = crash_text(&first);
+    println!("{} calls, then {message}", first.calls.len());
+    assert!(
+        message.starts_with("RangeError: the script sent the host too much")
+            && message.contains("total more than"),
+        "{message}"
+    );
+    assert_eq!(first.calls.len(), fit);
+    assert_eq!(second.calls, first.calls);
+    assert_eq!(crash_text(&second), message);
+}
+
+/// One call's arguments, or a script's return value or error, over the per-message cap end the
+/// run with a crash; a message at the cap still goes through.
+#[test]
+fn one_message_is_capped() {
+    let over = MAX_CODEMODE_MESSAGE_BYTES; // with its quotes, two bytes over
+    let call = run(&format!("await tools.echo('x'.repeat({over}))"));
+    assert!(call.calls.is_empty());
+    let message = crash_text(&call);
+    assert!(
+        message.contains("arguments of a call to echo are"),
+        "{message}"
+    );
+    assert_eq!(
+        crash_text(&run(&format!("await tools.echo('x'.repeat({over}))"))),
+        message
+    );
+
+    // Non-ASCII text is measured in UTF-8: 400,000 three-byte characters.
+    let wide = run("await tools.echo('\\u20ac'.repeat(400000))");
+    assert!(crash_text(&wide).contains("arguments of a call to echo are 1200002 bytes"));
+
+    let value = run(&format!("return 'x'.repeat({over})"));
+    assert!(
+        crash_text(&value).contains("its return value is"),
+        "{:?}",
+        value.terminal
+    );
+    let error = run(&format!("throw new Error('x'.repeat({over}))"));
+    assert!(
+        crash_text(&error).contains("its error is"),
+        "{:?}",
+        error.terminal
+    );
+
+    // At the cap: the JSON string's two quotes fit too.
+    let at = MAX_CODEMODE_MESSAGE_BYTES - 2;
+    let fits = run(&format!(
+        "const v = await tools.echo('x'.repeat({at})); return v.length"
+    ));
+    assert_eq!(fits.value(), json!(at));
+    let returned = run(&format!("return 'x'.repeat({at})"));
+    assert_eq!(returned.value().as_str().map(str::len), Some(at));
+}
+
+/// Output under the prelude's own cap (prelude L295–309) is not touched by the bridge's caps.
+#[test]
+fn output_under_the_prelude_cap_passes() {
+    let r = run("for (let i = 0; i < 8; i++) text('y'.repeat(1 << 20)); return 1");
+    assert_eq!(r.value(), json!(1));
+    let texts = r.texts();
+    assert_eq!(texts.len(), 8);
+    assert!(texts.iter().all(|t| t.len() == 1 << 20));
 }
 
 #[test]
@@ -1295,7 +1437,9 @@ fn measure_polls_per_second() {
     const BUDGET: u64 = 50_000;
     for code in ["for(;;){}", "while (true) await null"] {
         let t0 = Instant::now();
-        let (_, exhausted, polls) = spin(code, BUDGET);
+        let Spun {
+            exhausted, polls, ..
+        } = spin(code, BUDGET);
         let secs = t0.elapsed().as_secs_f64();
         assert!(exhausted);
         println!(

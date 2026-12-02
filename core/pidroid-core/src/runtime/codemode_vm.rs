@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -71,6 +71,12 @@ pub const CODEMODE_FLUSH_ITEMS: usize = 1_000;
 pub const CODEMODE_FLUSH_CHARS: usize = 1 << 20;
 /// Largest `codemode_reply` JSON; larger stops the run.
 pub const MAX_CODEMODE_REPLY_BYTES: usize = 4 << 20;
+/// Most UTF-8 bytes of one call's arguments, or of a script's return value or error, that the
+/// VM hands the host. Upstream has no such cap (its output cap, prelude L295–309, covers only
+/// `text()`/`image()`/`console`, which stay under it); on a phone the host is the app process.
+pub const MAX_CODEMODE_MESSAGE_BYTES: usize = 1 << 20;
+/// Most UTF-8 bytes of call arguments (tools and globals) one run hands the host in total.
+pub const MAX_CODEMODE_CALL_BYTES_PER_RUN: usize = 16 << 20;
 /// Promise jobs run between two interrupt polls while draining (`vm.js` L118).
 pub const JOBS_PER_POLL: u64 = 50;
 
@@ -340,8 +346,17 @@ impl VmSession {
         let _ = self.tx.send(Command::Stop);
     }
 
-    /// Whether the script used up its interrupt budget (`exhausted`, `inline.js` L18): its
-    /// terminal message, a crash or a failed done, was caused by the budget.
+    /// Whether the script used up its interrupt budget (`exhausted`, `inline.js` L18). Upstream's
+    /// rule (`inline.js` L43–48): once this is set, the run's terminal message, whatever it is
+    /// (a crash, or a done, `ok: true` included), is reported as the budget's `timeout` failure
+    /// instead. Read it after receiving the terminal message: the flag is set on the VM's
+    /// thread before that message is posted, and the channel that carried the message orders
+    /// the two.
+    ///
+    /// The budget counts interrupt polls, not time: QuickJS polls about once per 10,000 jumps
+    /// or calls of bytecode, and a built-in running in C (`JSON.stringify`, `indexOf`, `join`
+    /// on a huge array) does not poll at all while it runs. A script whose loop body is native
+    /// work can run for a long time on few polls, and a stop reaches it only at its next poll.
     pub fn exhausted(&self) -> bool {
         self.shared.exhausted.load(Ordering::Relaxed)
     }
@@ -543,17 +558,60 @@ fn text_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<String> 
     Ok(Coerced::<String>::from_js(ctx, value.clone())?.0)
 }
 
+/// The UTF-8 text of `value` if it has at most `cap` bytes, else `Err(bytes)`. A JS string is
+/// measured before anything is copied out of the VM: `JS_ToCStringLen` points into an ASCII
+/// string, and builds any other in the VM's own capped heap. So the count is the same on
+/// every run of the same script.
+fn bounded_text<'js>(
+    ctx: &Ctx<'js>,
+    value: &Value<'js>,
+    cap: usize,
+) -> rquickjs::Result<Result<String, usize>> {
+    let Some(string) = value.as_string() else {
+        // The prelude passes strings only; anything else is coerced, then measured.
+        let text = text_of(ctx, value)?;
+        return Ok(if text.len() > cap {
+            Err(text.len())
+        } else {
+            Ok(text)
+        });
+    };
+    let c = string.clone().to_cstring()?;
+    if c.len() > cap {
+        return Ok(Err(c.len()));
+    }
+    Ok(Ok(c.as_str().to_owned()))
+}
+
+/// The crash that ends a run whose messages to the host went past a cap.
+fn over_cap(what: String) -> VmMessage {
+    VmMessage::Crash {
+        message: format!("RangeError: the script sent the host too much: {what}"),
+    }
+}
+
 /// The prelude's `bridge(kind, a, b, c)` (`vm.js` L214–256), called with primitives only.
+///
+/// Call arguments, return values and errors are measured before they leave the VM
+/// ([`MAX_CODEMODE_MESSAGE_BYTES`], [`MAX_CODEMODE_CALL_BYTES_PER_RUN`]); past a cap the run
+/// ends with a crash. Once the run has its terminal message or is stopped, the bridge copies
+/// nothing more out.
 fn bridge<'js>(
     ctx: &Ctx<'js>,
     poster: SharedPoster,
+    shared: Arc<Shared>,
     issued: Arc<AtomicU32>,
     current: Arc<AtomicU32>,
     deterministic: bool,
 ) -> rquickjs::Result<Function<'js>> {
+    // Call-argument bytes sent so far in this run.
+    let sent = AtomicUsize::new(0);
     Function::new(
         ctx.clone(),
         move |ctx: Ctx<'js>, args: Rest<Value<'js>>| -> rquickjs::Result<()> {
+            if shared.settled.load(Ordering::Relaxed) || shared.stopped.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let arg = |i: usize| {
                 args.0
                     .get(i)
@@ -563,6 +621,28 @@ fn bridge<'js>(
             let (a, b, c) = (arg(1), arg(2), arg(3));
             let message = match text_of(&ctx, &arg(0))?.as_str() {
                 kind @ ("call" | "global") => {
+                    let name = text_of(&ctx, &b)?;
+                    let args = if c.is_undefined() {
+                        None
+                    } else {
+                        match bounded_text(&ctx, &c, MAX_CODEMODE_MESSAGE_BYTES)? {
+                            Ok(args) => Some(args),
+                            Err(bytes) => {
+                                post(&poster, over_cap(format!(
+                                    "the arguments of a call to {name} are {bytes} bytes, more than the limit of {MAX_CODEMODE_MESSAGE_BYTES}"
+                                )));
+                                return Ok(());
+                            }
+                        }
+                    };
+                    let bytes = args.as_ref().map_or(0, String::len);
+                    let total = sent.fetch_add(bytes, Ordering::Relaxed) + bytes;
+                    if total > MAX_CODEMODE_CALL_BYTES_PER_RUN {
+                        post(&poster, over_cap(format!(
+                            "the arguments of its calls total more than {MAX_CODEMODE_CALL_BYTES_PER_RUN} bytes"
+                        )));
+                        return Ok(());
+                    }
                     issued.fetch_add(1, Ordering::Relaxed);
                     VmMessage::Call {
                         id: Coerced::<f64>::from_js(&ctx, a)?.0 as u32,
@@ -571,12 +651,8 @@ fn bridge<'js>(
                         } else {
                             VmCallTarget::Global
                         },
-                        name: text_of(&ctx, &b)?,
-                        args: if c.is_undefined() {
-                            None
-                        } else {
-                            Some(text_of(&ctx, &c)?)
-                        },
+                        name,
+                        args,
                     }
                 }
                 "output" => VmMessage::Output {
@@ -602,14 +678,25 @@ fn bridge<'js>(
                         seq: current.load(Ordering::Relaxed),
                         issued: issued.load(Ordering::Relaxed),
                     });
-                    if Coerced::<bool>::from_js(&ctx, a)?.0 {
+                    let ok = Coerced::<bool>::from_js(&ctx, a)?.0;
+                    let text = if b.is_undefined() {
+                        None
+                    } else {
+                        match bounded_text(&ctx, &b, MAX_CODEMODE_MESSAGE_BYTES)? {
+                            Ok(text) => Some(text),
+                            Err(bytes) => {
+                                let what = if ok { "return value" } else { "error" };
+                                post(&poster, over_cap(format!(
+                                    "its {what} is {bytes} bytes, more than the limit of {MAX_CODEMODE_MESSAGE_BYTES}"
+                                )));
+                                return Ok(());
+                            }
+                        }
+                    };
+                    if ok {
                         VmMessage::Done {
                             ok: true,
-                            value: if b.is_undefined() {
-                                None
-                            } else {
-                                Some(text_of(&ctx, &b)?)
-                            },
+                            value: text,
                             writes: Some(text_of(&ctx, &c)?),
                             error: None,
                             during,
@@ -619,7 +706,7 @@ fn bridge<'js>(
                             ok: false,
                             value: None,
                             writes: None,
-                            error: Some(text_of(&ctx, &b)?),
+                            error: Some(text.unwrap_or_default()),
                             during,
                         }
                     }
@@ -689,6 +776,10 @@ impl Vm {
         if atob != 0 {
             return Err("cannot create the codemode VM: atob/btoa".into());
         }
+        // quickjs-wasi is built without atomics, so upstream's VM has no `Atomics`; quickjs-ng's
+        // base objects add it here. `SharedArrayBuffer` exists in both.
+        ctx.with(|ctx| ctx.globals().remove("Atomics"))
+            .map_err(|e| format!("cannot create the codemode VM: {e}"))?;
         let started_at = start.deterministic.map_or(0.0, |d| d.started_at);
         Ok(Vm {
             api: None,
@@ -731,6 +822,7 @@ impl Vm {
         let globals = serde_json::to_string(&start.globals).map_err(|e| e.to_string())?;
         let store = serde_json::to_string(&start.store).map_err(|e| e.to_string())?;
         let clock = self.clock.clone();
+        let shared = self.shared.clone();
         let poster = self.poster.clone();
         let (issued, current) = (self.issued.clone(), self.current.clone());
         let api = self.ctx.with(|ctx| -> Result<Api, String> {
@@ -746,7 +838,8 @@ impl Vm {
                     .call::<_, ()>((d.started_at, d.seed, read_now))
                     .map_err(fail)?;
             }
-            let bridge = bridge(&ctx, poster, issued, current, deterministic.is_some()).map_err(fail)?;
+            let bridge = bridge(&ctx, poster, shared, issued, current, deterministic.is_some())
+                .map_err(fail)?;
             let prelude: Function = ctx
                 .eval_with_options(PRELUDE_SOURCE, eval_options("codemode-prelude.js"))
                 .map_err(fail)?;
