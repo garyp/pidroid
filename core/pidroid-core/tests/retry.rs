@@ -521,3 +521,43 @@ async fn retry_notice_retries_and_dismisses() {
     assert_eq!(transcript(&app, FIRST).await.len(), 2);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// A Retry from the Inbox refused because the conversation's model is gone keeps the notice
+/// (like busy): the user picks a model in the chat, then retries from it.
+#[tokio::test]
+async fn retry_notice_model_unavailable_keeps_notice() {
+    let server = server(vec![hello()]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    host_call(
+        &app,
+        "run_failed",
+        json!({"conversationId": FIRST, "taskId": "9", "reason": "faulted"}),
+    )
+    .await
+    .unwrap();
+    app.with_agent(async |a| {
+        a.debug_call("agent", "debugConfigureModel", r#"["2","claude-gone"]"#)
+            .await
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let notices = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    let res = within("retry notice", app.retry_notice(notices[0].id)).await;
+    assert!(
+        matches!(res, Err(AppError::ModelUnavailable { ref model_id, default: false }) if model_id == "claude-gone"),
+        "{res:?}"
+    );
+    let left = app
+        .with_agent(async |a| a.notices())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(left.len(), 1, "kept: {left:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

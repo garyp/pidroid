@@ -18,6 +18,7 @@ import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/trusted_frame.dart';
 
+import 'chat_fixtures.dart' show haikuModel, sonnetModel;
 import 'fake_gateway.dart';
 
 Future<void> pumpPage(WidgetTester tester, Widget page) async {
@@ -478,7 +479,11 @@ void main() {
     await pumpPage(
       tester,
       Scaffold(
-        body: SettingsPage(gateway: FakeGateway(), host: FakeHost()),
+        body: SettingsPage(
+          gateway: FakeGateway(),
+          host: FakeHost(),
+          running: false,
+        ),
       ),
     );
     for (final title in [
@@ -523,5 +528,90 @@ void main() {
     gateway.homeController.add(const []);
     await tester.pumpAndSettle();
     expect(logs.where((l) => l.startsWith('PidroidUi home_ms=')), hasLength(1));
+  });
+
+  // Owner answer A1: new conversations start from the Settings default; the picks call the
+  // gateway (setDefaultAgent), each as it is made.
+  testWidgets('default_agent_rows_set_default', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: true),
+      ),
+    );
+    expect(gateway.calls, containsAll(['defaultAgent', 'models']));
+    expect(find.text('Default model'), findsOneWidget);
+    expect(find.text('Claude Haiku 5.5'), findsOneWidget);
+    expect(find.text('Default thinking level'), findsOneWidget);
+    expect(find.text('off'), findsOneWidget);
+    gateway.calls.clear();
+    await tester.tap(find.text('Default model'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Claude Sonnet 5.5'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'models',
+      'setDefaultAgent(claude-sonnet-5-5, off)',
+    ]);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'setDefaultAgent(claude-sonnet-5-5, high)');
+    // Closing the sheet reads the stored default again.
+    gateway.nextDefaultAgent = const UiAgentChoice(
+      modelId: 'claude-sonnet-5-5',
+      thinkingLevel: 'high',
+      available: true,
+    );
+    await tester.tapAt(const Offset(400, 20));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'models');
+    expect(gateway.calls, contains('defaultAgent'));
+    expect(find.text('Claude Sonnet 5.5'), findsOneWidget);
+    expect(find.text('high'), findsOneWidget);
+  });
+
+  testWidgets('default_agent_unavailable_flagged', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..nextDefaultAgent = const UiAgentChoice(
+        modelId: 'claude-gone',
+        thinkingLevel: 'high',
+        available: false,
+      );
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: true),
+      ),
+    );
+    expect(
+      find.text('claude-gone is no longer available; choose another'),
+      findsOneWidget,
+    );
+  });
+
+  // Preflight Q10: models() needs the running agent.
+  testWidgets('default_agent_rows_disabled_while_not_running', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: false),
+      ),
+    );
+    final tile = tester.widget<ListTile>(
+      find.widgetWithText(ListTile, 'Default model'),
+    );
+    expect(tile.enabled, isFalse);
+    expect(
+      tester
+          .widget<ListTile>(
+            find.widgetWithText(ListTile, 'Default thinking level'),
+          )
+          .enabled,
+      isFalse,
+    );
+    expect(gateway.calls, isEmpty);
   });
 }

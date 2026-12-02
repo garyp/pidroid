@@ -11,6 +11,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'composer.dart';
 import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
+import 'conversation/model_picker.dart' show withModelPick;
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
 import 'host.dart';
@@ -57,9 +58,11 @@ class PidroidApp extends StatelessWidget {
 const maxAttachments = 8;
 
 /// A refused submission's snackbar: Rust's message for the refusals it words for the user
-/// (`invalid`, `not_running`, `limit`), fixed text for anything else (Task 12's rule).
+/// (`invalid`, `not_running`, `limit`, `model_unavailable`), fixed text for anything else
+/// (Task 12's rule).
 String sendFailure(Object e) => switch (e) {
-  UiError(code: 'invalid' || 'not_running' || 'limit') => e.message,
+  UiError(code: 'invalid' || 'not_running' || 'limit' || 'model_unavailable') =>
+    e.message,
   _ => "Couldn't send that; try again.",
 };
 
@@ -287,15 +290,23 @@ class _PidroidShellState extends State<PidroidShell> {
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
-  /// `AgentContentFrame` (Task 12's rule, as for Retry).
+  /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
+  /// for another for the conversation shown first, then sends again ([withModelPick]).
   Future<void> _send(String text, List<StagedAttachment> files) async {
     setState(() => _tab = ShellTab.chat);
+    final shown = _shown;
+    Future<UiSubmitResult> submit() =>
+        _gateway.submit(text, attachments: [for (final f in files) f.vfsPath]);
     final UiSubmitResult result;
     try {
-      result = await _gateway.submit(
-        text,
-        attachments: [for (final f in files) f.vfsPath],
-      );
+      result = shown == null
+          ? await submit()
+          : await withModelPick(
+              context,
+              _gateway,
+              submit,
+              conversationId: shown,
+            );
     } catch (e) {
       _tell(sendFailure(e));
       rethrow;
@@ -356,7 +367,11 @@ class _PidroidShellState extends State<PidroidShell> {
       _status.status != 'running'
           ? _StatusPlaceholder(status: _status)
           : ConversationPage(gateway: _gateway),
-    ShellTab.settings => SettingsPage(gateway: _gateway, host: widget.host),
+    ShellTab.settings => SettingsPage(
+      gateway: _gateway,
+      host: widget.host,
+      running: _status.status == 'running',
+    ),
   };
 
   /// The app bar's title: the tab's name; on Chat, the conversation's title, which is

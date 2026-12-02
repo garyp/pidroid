@@ -52,6 +52,9 @@ class FakeGateway implements Gateway {
   /// Per method (by name, e.g. `secrets`): that method throws the error.
   final failOn = <String, UiError>{};
 
+  /// Per method (by name): the next call of that method throws the error, later ones do not.
+  final failOnce = <String, UiError>{};
+
   /// When set, every Future method waits for it after recording the call.
   Completer<void>? hold;
 
@@ -59,7 +62,9 @@ class FakeGateway implements Gateway {
     calls.add(call);
     if (hold case final h?) await h.future;
     if (failWith != null) throw failWith!;
-    if (failOn[call.split('(').first] case final e?) throw e;
+    final name = call.split('(').first;
+    if (failOn[name] case final e?) throw e;
+    if (failOnce.remove(name) case final e?) throw e;
     return value;
   }
 
@@ -266,6 +271,36 @@ class FakeGateway implements Gateway {
     if (staged[src] case final m?) return m;
     throw const UiError(code: 'failed', message: 'not staged');
   }
+
+  /// What [models] answers.
+  List<UiModel> modelsResult = const [];
+
+  /// What [defaultAgent] answers.
+  UiAgentChoice nextDefaultAgent = const UiAgentChoice(
+    modelId: 'claude-haiku-5-5',
+    thinkingLevel: 'off',
+    available: true,
+  );
+
+  @override
+  Future<List<UiModel>> models() => _call('models', modelsResult);
+
+  @override
+  Future<void> configureConversation(
+    String id, {
+    required String modelId,
+    required String thinkingLevel,
+  }) => _call('configureConversation($id, $modelId, $thinkingLevel)', null);
+
+  @override
+  Future<UiAgentChoice> defaultAgent() =>
+      _call('defaultAgent', nextDefaultAgent);
+
+  @override
+  Future<void> setDefaultAgent({
+    required String modelId,
+    required String thinkingLevel,
+  }) => _call('setDefaultAgent($modelId, $thinkingLevel)', null);
 
   UiOpenLink nextOpenLink = const UiOpenLink(status: 'opened');
 

@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
 import '../catalog.dart';
+import '../conversation/model_picker.dart' show withModelPick;
 import '../safe_markdown.dart';
 import '../src/rust/ui/api.dart' show UiError;
 import '../src/rust/ui/api/types.dart';
@@ -260,12 +261,25 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     unawaited(_send(m, action: message is ActionMessage));
   }
 
-  /// Sends [m]; a refused action shows Rust's message (or a fixed one) in a snackbar.
+  /// Sends [m]; a refused action shows Rust's message (or a fixed one) in a snackbar. An
+  /// action to a conversation whose model pi-ai no longer lists asks for another first, then
+  /// goes again ([withModelPick]); a renderer error does not ask.
   Future<void> _send(UiRendererMessage m, {required bool action}) async {
     final messenger = action ? ScaffoldMessenger.maybeOf(context) : null;
+    final gateway = _services!.gateway;
+    final conversation = m.conversationId;
     String text;
     try {
-      await _services!.gateway.sendUiMessage(m);
+      if (action && conversation != null && conversation.isNotEmpty) {
+        await withModelPick(
+          context,
+          gateway,
+          () => gateway.sendUiMessage(m),
+          conversationId: conversation,
+        );
+      } else {
+        await gateway.sendUiMessage(m);
+      }
       return;
     } on UiError catch (e) {
       text = e.message;

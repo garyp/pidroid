@@ -266,6 +266,33 @@ void main() {
     );
   });
 
+  // Owner: never fall back silently. An action to a conversation whose model is gone asks
+  // for a model for that conversation, then goes again.
+  testWidgets('action_model_unavailable_requires_pick', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOnce['sendUiMessage'] = const UiError(
+        code: 'model_unavailable',
+        message: "This conversation's model claude-gone is no longer available; choose another",
+      );
+    await pumpHome(tester, gateway, [saveSurface()]);
+    gateway.calls.clear();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Claude Haiku 5.5'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'off'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'sendUiMessage(notes)',
+      'models',
+      'configureConversation(7, claude-haiku-5-5, off)',
+      'sendUiMessage(notes)',
+    ]);
+  });
+
   testWidgets('tool_view_action_key', (tester) async {
     final gateway = FakeGateway();
     final view = UiToolView(

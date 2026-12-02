@@ -15,6 +15,7 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/notice_card.dart' show retryFailure;
 import 'inline_surface.dart';
+import 'model_picker.dart';
 import 'overlay.dart';
 import 'tool_row.dart';
 
@@ -33,6 +34,8 @@ import 'tool_row.dart';
 /// `Replaced below`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// The shell's app bar shows the conversation's title; its drawer lists the conversations.
+/// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
+/// model picker.
 class ConversationPage extends StatefulWidget {
   const ConversationPage({super.key, required this.gateway});
 
@@ -137,11 +140,17 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  /// Retries the shown conversation's failed run; a failure shows [retryFailure].
+  /// Retries the shown conversation's failed run; a model pi-ai no longer lists asks for
+  /// another first ([withModelPick]); a failure shows [retryFailure].
   Future<void> _retry(String conversationId) async {
     setState(() => _retrying = true);
     try {
-      await _gateway.retryConversation(conversationId);
+      await withModelPick(
+        context,
+        _gateway,
+        () => _gateway.retryConversation(conversationId),
+        conversationId: conversationId,
+      );
     } on UiError catch (e) {
       if (mounted) {
         ScaffoldMessenger.maybeOf(context)
@@ -280,6 +289,23 @@ class _ConversationPageState extends State<ConversationPage> {
           ),
         ),
     ];
+    final agent = _live.agent;
+    return Column(
+      children: [
+        ChatStatsLine(
+          agent: agent,
+          onTap: () {
+            if (agent != null) {
+              showModelPicker(context, _gateway, conv.conversationId, agent);
+            }
+          },
+        ),
+        Expanded(child: _feed(entries)),
+      ],
+    );
+  }
+
+  Widget _feed(List<Widget> entries) {
     return ListView.separated(
       reverse: true,
       padding: const EdgeInsets.all(12),

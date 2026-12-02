@@ -22,6 +22,29 @@ class RustGateway implements Gateway {
   Future<String> newConversation() => api.newConversation();
 
   @override
+  Future<List<UiModel>> models() => api.models();
+
+  @override
+  Future<void> configureConversation(
+    String id, {
+    required String modelId,
+    required String thinkingLevel,
+  }) => api.configureConversation(
+    conversationId: id,
+    modelId: modelId,
+    thinkingLevel: thinkingLevel,
+  );
+
+  @override
+  Future<UiAgentChoice> defaultAgent() => api.defaultAgent();
+
+  @override
+  Future<void> setDefaultAgent({
+    required String modelId,
+    required String thinkingLevel,
+  }) => api.setDefaultAgent(modelId: modelId, thinkingLevel: thinkingLevel);
+
+  @override
   Future<void> openConversation(String id) => api.openConversation(id: id);
 
   @override

@@ -9,10 +9,10 @@ import '../src/rust/ui/api/types.dart';
 import 'trusted_frame.dart';
 
 /// What a failed Retry shows, in the Inbox and the conversation: Rust's own refusals (`invalid`,
-/// `not_running`: texts Rust writes) as they are; any other error (which may carry the
-/// runtime's or a provider's text) as a fixed line.
+/// `not_running`, `model_unavailable`: texts Rust writes) as they are; any other error (which
+/// may carry the runtime's or a provider's text) as a fixed line.
 String retryFailure(UiError e) => switch (e.code) {
-  'invalid' || 'not_running' => e.message,
+  'invalid' || 'not_running' || 'model_unavailable' => e.message,
   _ => 'The retry failed; see the conversation.',
 };
 

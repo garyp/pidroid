@@ -18,8 +18,33 @@ abstract interface class Gateway {
   /// Titles are untrusted plain text: show them on one line, never as Markdown.
   Stream<List<UiConversationMeta>> conversations();
 
-  /// Creates a conversation and opens it; returns its id.
+  /// Creates a conversation and opens it; returns its id. Throws [UiError]
+  /// (`model_unavailable`: pi-ai no longer lists the default model; the user picks another).
   Future<String> newConversation();
+
+  /// pi-ai's models of the configured provider, with their thinking levels. Throws [UiError]
+  /// (`not_running`).
+  Future<List<UiModel>> models();
+
+  /// Sets conversation [id]'s model and thinking level from its next request (Rust clamps the
+  /// level to the model's). Throws [UiError] (`invalid`: `unknown model <id>`, an unknown
+  /// level, no such conversation).
+  Future<void> configureConversation(
+    String id, {
+    required String modelId,
+    required String thinkingLevel,
+  });
+
+  /// The model and level new conversations start from (Settings), and whether pi-ai still
+  /// lists the model. Throws [UiError] (`not_running`).
+  Future<UiAgentChoice> defaultAgent();
+
+  /// Stores the default new conversations start from (Rust clamps the level); existing
+  /// conversations keep theirs. Throws [UiError] as [configureConversation].
+  Future<void> setDefaultAgent({
+    required String modelId,
+    required String thinkingLevel,
+  });
 
   /// Shows conversation [id]: the feed and the composer follow it. Throws [UiError]
   /// (`invalid`: not a listed conversation; `not_running`).
@@ -37,7 +62,8 @@ abstract interface class Gateway {
   /// shown, at most 8) to the conversation shown, and waits until it is answered or parks. [UiSubmitStatus.failed]
   /// (with [UiSubmitResult.error]): the input was admitted, then its run failed, so there is
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
-  /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`).
+  /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`; `model_unavailable`:
+  /// pi-ai no longer lists the conversation's model, so the user picks another).
   Future<UiSubmitResult> submit(
     String text, {
     List<String> attachments = const [],
@@ -49,7 +75,7 @@ abstract interface class Gateway {
   /// error not from an inline surface of the conversation shown). `message.messageJson` is
   /// a2ui_core's `ActionMessage`/`ErrorMessage` `toJson()`. Throws [UiError] (`invalid`: over
   /// 16 KiB, not v1.0, not one action or one error, an action name over 128 bytes, a bad
-  /// surface key; `not_running`).
+  /// surface key; `not_running`; `model_unavailable` as [submit]).
   Future<UiSubmitResult> sendUiMessage(UiRendererMessage message);
 
   /// Moves the file Kotlin staged at [path] into `/inbox/<kind>/<conversationId>/…` under
@@ -84,7 +110,8 @@ abstract interface class Gateway {
   Future<void> dismissNotice(int id);
 
   /// Retries the conversation of `RunFailed` notice [id], then dismisses the notice. Throws
-  /// [UiError] (`invalid`: another kind, a busy conversation, nothing to retry).
+  /// [UiError] (`invalid`: another kind, a busy conversation, nothing to retry;
+  /// `model_unavailable` as [submit], which keeps the notice).
   Future<void> retryNotice(int id);
 
   /// **Stop them** on `TasksBlocked` notice [id]: Rust aborts every task blocked on a
@@ -92,7 +119,8 @@ abstract interface class Gateway {
   Future<void> stopBlockedTasks(int id);
 
   /// Retries conversation [conversationId]'s failed run (`UiLive.failure`) and waits until it
-  /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry).
+  /// is answered or parks. Throws [UiError] (`invalid`: busy, or nothing to retry;
+  /// `model_unavailable` as [submit]).
   Future<void> retryConversation(String conversationId);
   Future<void> grantFromNotice(int id, UiScope scope);
   Future<List<UiGrant>> grants();

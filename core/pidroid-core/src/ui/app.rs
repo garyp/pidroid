@@ -679,7 +679,8 @@ impl App {
 
     /// Retries the conversation of `RunFailed` notice `id` ([`App::retry_conversation`]), then
     /// dismisses the notice. `Invalid`: a notice that is gone or of another kind. Only a busy
-    /// conversation or a stopped agent keeps the notice (try again later); `Nothing to retry`
+    /// conversation, a stopped agent or a model pi-ai no longer lists (`ModelUnavailable`: the
+    /// user picks another first) keeps the notice (try again later); `Nothing to retry`
     /// (the failure is resolved) dismisses it and succeeds; any other outcome dismisses it and
     /// is returned (a run that failed again gets its own notice).
     pub async fn retry_notice(&self, id: i64) -> Result<(), AppError> {
@@ -694,7 +695,7 @@ impl App {
         };
         let res = match self.retry_conversation(&conversation).await {
             Err(AppError::Invalid(m)) if m == RETRY_BUSY => return Err(AppError::Invalid(m)),
-            res @ Err(AppError::NotRunning(_)) => return res,
+            res @ Err(AppError::NotRunning(_) | AppError::ModelUnavailable { .. }) => return res,
             Err(AppError::Invalid(m)) if m == NOTHING_TO_RETRY => Ok(()),
             res => res,
         };

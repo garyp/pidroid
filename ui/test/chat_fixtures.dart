@@ -170,3 +170,32 @@ UiExtensionProposal updateProposal({
   diffTruncated: 0,
   tests: 'passed: 2 tests in 1.4 s',
 );
+
+/// pi-ai's models as the picker tests list them: Haiku takes `off`, Sonnet does not.
+const haikuModel = UiModel(
+  id: 'claude-haiku-5-5',
+  name: 'Claude Haiku 5.5',
+  contextWindow: 1000000,
+  thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high'],
+);
+const sonnetModel = UiModel(
+  id: 'claude-sonnet-5-5',
+  name: 'Claude Sonnet 5.5',
+  contextWindow: 1000000,
+  thinkingLevels: ['low', 'medium', 'high', 'xhigh'],
+);
+
+/// The shown conversation's agent as the feed pushes it.
+UiChatAgent chatAgent({
+  String modelId = 'claude-haiku-5-5',
+  String modelName = 'Claude Haiku 5.5',
+  String thinkingLevel = 'off',
+  int? contextTokens = 12345,
+  int? contextWindow = 1000000,
+}) => UiChatAgent(
+  modelId: modelId,
+  modelName: modelName,
+  thinkingLevel: thinkingLevel,
+  contextTokens: contextTokens,
+  contextWindow: contextWindow,
+);

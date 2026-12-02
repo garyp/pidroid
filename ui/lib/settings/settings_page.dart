@@ -3,9 +3,12 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../agent_frame.dart';
+import '../conversation/model_picker.dart' show showDefaultModelPicker;
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
 import 'activity_page.dart';
 import 'backup_page.dart';
 import 'budget_page.dart';
@@ -17,15 +20,24 @@ import 'instructions_page.dart';
 import 'key_page.dart';
 import 'secrets_page.dart';
 
-/// The Settings tab: one tile per section; each opens its own page.
+/// The Settings tab: the default model and thinking level new conversations start from
+/// ([DefaultAgentTiles]), then one tile per section; each opens its own page.
 ///
 /// Every section renders what it shows (names, targets, audit details, usage) as plain text:
 /// much of it is influenced by the runtime, so none of it sits in a trusted frame.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.gateway, required this.host});
+  const SettingsPage({
+    super.key,
+    required this.gateway,
+    required this.host,
+    required this.running,
+  });
 
   final Gateway gateway;
   final Host host;
+
+  /// The runtime is running: the default model rows need it (pi-ai's models).
+  final bool running;
 
   @override
   Widget build(BuildContext context) {
@@ -93,6 +105,7 @@ class SettingsPage extends StatelessWidget {
     ];
     return ListView(
       children: [
+        DefaultAgentTiles(gateway: gateway, running: running),
         for (final (icon, title, subtitle, builder) in tiles)
           ListTile(
             leading: Icon(icon),
@@ -103,6 +116,123 @@ class SettingsPage extends StatelessWidget {
                 Navigator.of(context)
                     .push(MaterialPageRoute<void>(builder: builder)),
           ),
+      ],
+    );
+  }
+}
+
+/// `Default model` and `Default thinking level` (owner answer A1): the default new
+/// conversations start from ([Gateway.defaultAgent]); either row opens the picker
+/// ([showDefaultModelPicker]), and the rows read the default again when it closes. A default
+/// pi-ai no longer lists is flagged; a new conversation then asks for a pick too. Disabled
+/// while the runtime is not running (preflight Q10). The model's name is pi-ai's (runtime)
+/// text, so it sits in an [AgentContentFrame].
+class DefaultAgentTiles extends StatefulWidget {
+  const DefaultAgentTiles({
+    super.key,
+    required this.gateway,
+    required this.running,
+  });
+
+  final Gateway gateway;
+  final bool running;
+
+  @override
+  State<DefaultAgentTiles> createState() => _DefaultAgentTilesState();
+}
+
+class _DefaultAgentTilesState extends State<DefaultAgentTiles> {
+  UiAgentChoice? _choice;
+  List<UiModel> _models = const [];
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.running) _load();
+  }
+
+  @override
+  void didUpdateWidget(DefaultAgentTiles old) {
+    super.didUpdateWidget(old);
+    if (widget.running && !old.running) _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final choice = await widget.gateway.defaultAgent();
+      final models = await widget.gateway.models();
+      if (mounted) {
+        setState(() {
+          _choice = choice;
+          _models = models;
+          _error = null;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = errorText(e));
+    }
+  }
+
+  Future<void> _pick() async {
+    final choice = _choice;
+    if (choice == null) return;
+    await showDefaultModelPicker(context, widget.gateway, choice);
+    if (mounted) await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final error = TextStyle(color: Theme.of(context).colorScheme.error);
+    final choice = widget.running ? _choice : null;
+    final enabled = choice != null;
+    final Widget model;
+    final Widget level;
+    if (!widget.running) {
+      model = level = const Text('Available while PiDroid is running');
+    } else if (_error case final e?) {
+      model = level = Text(e, style: error);
+    } else if (choice == null) {
+      model = level = const Text('Loading…');
+    } else {
+      final name = _models
+          .where((m) => m.id == choice.modelId)
+          .firstOrNull
+          ?.name;
+      model = choice.available
+          ? AgentContentFrame(
+              capped: false,
+              child: Text(
+                name ?? choice.modelId,
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+              ),
+            )
+          : Text(
+              '${choice.modelId} is no longer available; choose another',
+              style: error,
+            );
+      level = Text(choice.thinkingLevel);
+    }
+    return Column(
+      children: [
+        ListTile(
+          enabled: enabled,
+          leading: const Icon(Icons.smart_toy_outlined),
+          title: const Text('Default model'),
+          subtitle: model,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _pick,
+        ),
+        ListTile(
+          enabled: enabled,
+          leading: const Icon(Icons.psychology_outlined),
+          title: const Text('Default thinking level'),
+          subtitle: level,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _pick,
+        ),
       ],
     );
   }

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'conversation/conversation_list_page.dart';
+import 'conversation/model_picker.dart' show withModelPick;
 import 'gateway/gateway.dart';
 import 'src/rust/ui/api.dart';
 import 'src/rust/ui/api/types.dart';
@@ -90,8 +91,9 @@ class _ShellDrawerState extends State<ShellDrawer> {
     if (mounted) Scaffold.maybeOf(context)?.closeDrawer();
   }
 
-  /// Asks Rust to show a conversation ([open]); [id] `null`: a new one. A refusal (such as
-  /// `model_unavailable` for a new one: the default model is gone) shows Rust's message.
+  /// Asks Rust to show a conversation ([open]); [id] `null`: a new one. A refusal shows Rust's
+  /// message (`model_unavailable` for a new one, the default model gone, after the user
+  /// cancelled the required picker: [withModelPick]).
   Future<void> _request(String? id, Future<String> Function() open) async {
     final messenger = ScaffoldMessenger.maybeOf(context);
     widget.onRequest?.call(id);
@@ -169,7 +171,15 @@ class _ShellDrawerState extends State<ShellDrawer> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: FilledButton.tonalIcon(
-            onPressed: () => _request(null, _gateway.newConversation),
+            onPressed: () => _request(
+              null,
+              () => withModelPick(
+                context,
+                _gateway,
+                _gateway.newConversation,
+                conversationId: null,
+              ),
+            ),
             icon: const Icon(Icons.add),
             label: const Text('New conversation'),
           ),

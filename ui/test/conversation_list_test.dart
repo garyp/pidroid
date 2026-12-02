@@ -97,7 +97,8 @@ void main() {
   });
 
   // Task 5 carry-over: the stored default model is gone (an update dropped it). The button
-  // says why, never silently; Settings stays reachable from the drawer.
+  // opens the required picker (model_picker_test.dart); dismissed, the reason stays in the
+  // snackbar, never silently; Settings stays reachable from the drawer.
   testWidgets('new_conversation_model_unavailable_shows_reason', (
     tester,
   ) async {
@@ -111,7 +112,10 @@ void main() {
     await pumpList(tester, gateway, const []);
     await tester.tap(inDrawer('New conversation'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, ['newConversation']);
+    expect(find.text(reason), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['newConversation', 'models']);
     expect(find.byType(NavigationDrawer), findsNothing);
     expect(find.text(reason), findsOneWidget);
     expect(appBarText('Home'), findsOneWidget);
