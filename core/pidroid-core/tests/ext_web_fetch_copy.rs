@@ -222,6 +222,9 @@ async fn run(
             .map(|(n, b)| n[b.len()..].to_vec())
             .collect()
     };
+    // How many cards the answerer has answered, each counted once its `answer` returned (the
+    // answer delivered, not only stored).
+    let (answered_tx, answered_rx) = tokio::sync::watch::channel(0usize);
     let driver = async {
         let out = app
             .with_agent(async |a| a.submit(&format!("fetch {url}"), rid, None).await)
@@ -229,12 +232,10 @@ async fn run(
             .unwrap()
             .unwrap();
         if out == SubmitOutcome::Parked {
-            within("the parked card answered", async {
-                while !pending(app).await.is_empty() {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await;
+            let mut rx = answered_rx.clone();
+            within("the parked card answered", rx.wait_for(|n| *n >= 1))
+                .await
+                .unwrap();
             app.with_agent(async |a| a.resume().await)
                 .await
                 .unwrap()
@@ -253,6 +254,7 @@ async fn run(
                 .unwrap()
                 .unwrap();
             cards.push((shape(&card), card.description.replace(COPY_TOOL, TOOL)));
+            answered_tx.send_modify(|n| *n += 1);
         }
         (cards, seen)
     };

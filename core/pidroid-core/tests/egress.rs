@@ -1936,13 +1936,66 @@ async fn follow_hop_to_private_literal_card_takes_once_or_deny() {
     let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
     assert!(
         msg.starts_with(&format!(
-            "CapabilityDenied: net:{} GET {target}",
+            "CapabilityDenied: Denied by the user: net:{} GET {target}",
             local.origin()
         )),
         "{msg}"
     );
     assert_eq!(cards[0].request, hop_request(&target));
     assert!(local.requests().is_empty(), "nothing sent to the device");
+}
+
+/// Task 5 review M2: a hop's deny reads as the first card's deny says who decided it. A deny
+/// answer to the hop's card is "Denied by the user"; a deny grant for the hop's origin refuses it
+/// with no card as "Blocked by a permission setting".
+#[tokio::test]
+async fn hop_deny_says_who_decided() {
+    for by_grant in [false, true] {
+        let other = ScriptedServer::start(vec![ok_route("/b")]).await;
+        let page = ScriptedServer::start(vec![(
+            "/a",
+            vec![vec![Step::Redirect(302, "http://b.test/b".into())]],
+        )])
+        .await;
+        let rewrites = vec![
+            ("http://a.test".to_string(), page.origin()),
+            ("http://b.test".to_string(), other.origin()),
+        ];
+        let broker = granted_broker(&["http://a.test"]);
+        if by_grant {
+            grant(
+                &broker,
+                net("http://b.test"),
+                Mode::Deny,
+                GrantScope::Always,
+            );
+        }
+        let k = live_call(&broker, "t1");
+        let src = format!(r#"{FOLLOW} return await get("http://a.test/a", {k});"#);
+        let host = host_broker(broker.clone(), vec![], rewrites);
+        let v = if by_grant {
+            run(host, "http://a.test", &src).await
+        } else {
+            let (v, _) = tokio::join!(
+                run(host, "http://a.test", &src),
+                answer_cards(&broker, 1, ApprovalAnswer::Deny(GrantScope::Once), |_| {}),
+            );
+            v
+        };
+        let who = if by_grant {
+            "Blocked by a permission setting"
+        } else {
+            "Denied by the user"
+        };
+        assert_eq!(
+            v,
+            json!(format!(
+                "CapabilityDenied: {who}: net:http://b.test GET http://b.test/b"
+            ))
+        );
+        assert!(broker.pending().unwrap().is_empty());
+        assert!(other.requests().is_empty());
+    }
 }
 
 /// Final review T10 R1, in `follow` mode: the card of a same-origin hop inside a pinned private

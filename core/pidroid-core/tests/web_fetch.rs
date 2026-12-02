@@ -706,9 +706,11 @@ async fn other_origin_case(site: bool) {
     }
     let results = tool_results(&agent).await;
     let last = results.last().unwrap();
-    // Egress asks the hop's card itself: its refusal names the request.
+    // Egress asks the hop's card itself: its deny reads as the first card's, naming the request.
     assert!(
-        last.starts_with(&format!("CapabilityDenied: net:{OTHER} GET {OTHER}/x")),
+        last.starts_with(&format!(
+            "CapabilityDenied: Denied by the user: net:{OTHER} GET {OTHER}/x"
+        )),
         "{last}"
     );
     assert!(other.requests().is_empty());
@@ -809,7 +811,7 @@ async fn local_case(allow: bool) {
     } else {
         assert!(
             last.starts_with(&format!(
-                "CapabilityDenied: net:{} GET {target}",
+                "CapabilityDenied: Denied by the user: net:{} GET {target}",
                 local.origin()
             )),
             "{last}"
@@ -1005,7 +1007,7 @@ async fn local_deny_after_restart_beats_site_grant() {
     let last = results.last().unwrap();
     assert!(
         last.starts_with(&format!(
-            "CapabilityDenied: net:{} GET {target}",
+            "CapabilityDenied: Denied by the user: net:{} GET {target}",
             local.origin()
         )),
         "{last}"

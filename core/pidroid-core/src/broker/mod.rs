@@ -294,12 +294,13 @@ impl Broker {
         let task = call.and_then(|t| self.lease_task(t));
         match self.decide(req, task.as_deref(), false) {
             Ok(auth) => Ok(auth),
-            Err(mode) => Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none())),
+            Err(deny) => Err(self.refusal(req, deny, ext, task.is_none())),
         }
     }
 
     /// The decision on host call `req` of task `task` (its opened leases count), with no side
-    /// effect: `Ok` when allowed, else the mode (`Ask` or `Deny`; a storage error is `Deny`).
+    /// effect: `Ok` when allowed, else `Err(None)` when it asks, or `Err(Some(reason))` when it
+    /// is denied (a deny grant, or the default; a storage error is the default's deny).
     /// `local`: `req` is a local-network hop, allowed only by the opened lease that an
     /// `Allow(Once)` answer to this task's local-network card for exactly `req` minted; no
     /// other grant or lease counts, and a deny still wins.
@@ -308,7 +309,7 @@ impl Broker {
         req: &CapabilityRequest,
         task: Option<&str>,
         local: bool,
-    ) -> Result<Authorized, Mode> {
+    ) -> Result<Authorized, Option<DenyReason>> {
         let now = self.clock.now_ms() as i64;
         let decided = self.policy.with_tx(|tx| {
             if !local {
@@ -316,8 +317,8 @@ impl Broker {
                 let (mode, grant) = self.evaluate(tx, req, leases)?;
                 return Ok((mode, grant.map(|g| g.id)));
             }
-            if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
-                return Ok((Mode::Deny, None));
+            if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None)? {
+                return Ok((Mode::Deny, grant.map(|g| g.id)));
             }
             let Some(task) = task else {
                 return Ok((Mode::Ask, None));
@@ -340,10 +341,12 @@ impl Broker {
         });
         match decided {
             Ok((Mode::Allow, grant_id)) => Ok(Authorized { grant_id }),
-            Ok((mode, _)) => Err(mode),
+            Ok((Mode::Deny, Some(_))) => Err(Some(DenyReason::Grant)),
+            Ok((Mode::Deny, None)) => Err(Some(DenyReason::Default)),
+            Ok(_) => Err(None),
             Err(e) => {
                 log::error!(target: "pidroid::broker", "authorize failed closed: {e}");
-                Err(Mode::Deny)
+                Err(Some(DenyReason::Default))
             }
         }
     }
@@ -439,24 +442,24 @@ impl Broker {
     ) -> Result<Authorized, AskPass> {
         let live = call.and_then(|t| self.lease_call(t));
         let local = pin.is_some_and(|p| p.local);
-        let refused = |denied: bool, notice: bool| {
-            AskPass::Refused(self.refusal(req, denied, ext, notice))
+        let refused = |deny: Option<DenyReason>, notice: bool| {
+            AskPass::Refused(self.refusal(req, deny, ext, notice))
         };
         let task = live.as_ref().map(|c| c.task.as_str());
         match self.decide(req, task, local) {
             Ok(auth) => return Ok(auth),
-            Err(Mode::Deny) => return Err(refused(true, task.is_none())),
-            Err(_) => {}
+            Err(Some(reason)) => return Err(refused(Some(reason), task.is_none())),
+            Err(None) => {}
         }
         let Some(live) = live else {
-            return Err(refused(false, true));
+            return Err(refused(None, true));
         };
         if !may_file {
             // Decided once more after a wait: a deny answer to the card is `CapabilityDenied`.
             let denied = self
                 .policy
                 .with_tx(|tx| self.denied_now(tx, &live.task, req, pin))
-                .unwrap_or(true);
+                .unwrap_or(Some(DenyReason::Default));
             return Err(refused(denied, false));
         }
         let task = Some(live.task.as_str());
@@ -466,9 +469,9 @@ impl Broker {
         match filed {
             Ok(Filed::Runs) => self
                 .decide(req, task, local)
-                .map_err(|mode| refused(mode == Mode::Deny, false)),
-            Ok(Filed::Denied(_)) => Err(refused(true, false)),
-            Ok(Filed::Full) => Err(refused(false, false)),
+                .map_err(|deny| refused(deny, false)),
+            Ok(Filed::Denied(reason)) => Err(refused(Some(reason), false)),
+            Ok(Filed::Full) => Err(refused(None, false)),
             Ok(Filed::Pending { id, created }) => {
                 if created {
                     self.filed(vec![(id.clone(), req.capability().to_string())], ext);
@@ -477,7 +480,7 @@ impl Broker {
             }
             Err(e) => {
                 log::error!(target: "pidroid::broker", "filing an approval failed closed: {e}");
-                Err(refused(true, false))
+                Err(refused(Some(DenyReason::Default), false))
             }
         }
     }
@@ -740,20 +743,21 @@ impl Broker {
         self.waiters.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// [`Broker::refused`], and the error for it.
+    /// [`Broker::refused`], and the error for it: `CapabilityDenied: <who decided>: <request>`
+    /// for a deny (the one place a host call's deny text is made: [`DenyReason::text`], the
+    /// JS gate's words), else `CapabilityRequired: <request>`.
     fn refusal(
         &self,
         req: &CapabilityRequest,
-        denied: bool,
+        deny: Option<DenyReason>,
         ext: Option<&str>,
         notice: bool,
     ) -> CapabilityError {
-        self.refused(req, denied, ext, notice);
+        self.refused(req, deny.is_some(), ext, notice);
         let what = describe(req);
-        if denied {
-            CapabilityError::Denied(what)
-        } else {
-            CapabilityError::Required(what)
+        match deny {
+            Some(reason) => CapabilityError::Denied(format!("{}: {what}", reason.text())),
+            None => CapabilityError::Required(what),
         }
     }
 

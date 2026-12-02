@@ -838,6 +838,23 @@ fn authorize_refusal_notices() {
     assert_eq!(capability_notices(&f.store), 2);
 }
 
+/// The capability a refusal names, past the deny reason (Task 5 M2; `media.rs` reads it).
+#[test]
+fn refused_capability_skips_the_deny_reason() {
+    for what in [
+        "net:http://a.test GET http://a.test/x",
+        "Denied by the user: net:http://a.test GET http://a.test/x",
+        "Blocked by a permission setting: net:http://a.test GET http://a.test/x",
+        "Not allowed: net:http://a.test GET http://a.test/x",
+    ] {
+        assert_eq!(
+            DenyReason::refused_capability(what),
+            "net:http://a.test",
+            "{what}"
+        );
+    }
+}
+
 #[test]
 fn unknown_denied() {
     let f = fixture();
@@ -846,7 +863,7 @@ fn unknown_denied() {
     assert!(matches!(err, CapabilityError::Denied(_)));
     assert!(
         err.to_string()
-            .starts_with("CapabilityDenied: fs:/extensions:write"),
+            .starts_with("CapabilityDenied: Not allowed: fs:/extensions:write"),
         "{err}"
     );
 }

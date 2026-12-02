@@ -173,7 +173,8 @@ async fn resources_are_read_only() {
     .unwrap_err();
     assert_eq!(err.0, "permission_denied");
     assert!(
-        err.1.starts_with("CapabilityDenied: fs:/resources:write"),
+        err.1
+            .starts_with("CapabilityDenied: Not allowed: fs:/resources:write"),
         "{err:?}"
     );
     assert!(!dir.path().join("vfs/resources/x.md").exists());

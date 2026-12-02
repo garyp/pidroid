@@ -1408,7 +1408,7 @@ async fn shared_escape_refused() {
     assert_err(
         s.f.read("/shared/docs/../../files/x").await,
         "permission_denied",
-        "CapabilityDenied: fs:/files:read",
+        "CapabilityDenied: Blocked by a permission setting: fs:/files:read",
     );
     // Encoded dots are a literal name.
     std::fs::write(s.docs.join("%2e%2e"), b"dots").unwrap();
@@ -2052,7 +2052,7 @@ async fn fs_ask_has_no_effect_before_answer() {
     assert_err(
         written,
         "permission_denied",
-        "CapabilityDenied: fs:/files:write",
+        "CapabilityDenied: Denied by the user: fs:/files:write",
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"old");
 }

@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::Agent;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
-use crate::broker::{Broker, CapabilityError};
+use crate::broker::{Broker, CapabilityError, DenyReason};
 use crate::convert::Converter;
 use crate::egress::{EgressError, PrivateFetch};
 use crate::vfs::Vfs;
@@ -318,14 +318,14 @@ fn source(src: &str) -> Result<Source, MediaError> {
 /// The capability of a refusal.
 fn refused(e: CapabilityError) -> MediaError {
     let (CapabilityError::Required(what) | CapabilityError::Denied(what)) = e;
-    MediaError::Refused(what.split(' ').next().unwrap_or_default().to_string())
+    MediaError::Refused(DenyReason::refused_capability(&what).to_string())
 }
 
 /// A refusal's capability, or another egress failure.
 fn egress_error(e: EgressError) -> MediaError {
     match e {
         EgressError::CapabilityRequired(what) | EgressError::CapabilityDenied(what) => {
-            MediaError::Refused(what.split(' ').next().unwrap_or_default().to_string())
+            MediaError::Refused(DenyReason::refused_capability(&what).to_string())
         }
         e => MediaError::Failed(e.to_string()),
     }

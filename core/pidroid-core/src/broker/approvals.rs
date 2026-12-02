@@ -96,6 +96,29 @@ impl DenyReason {
             Self::Answer => "answer",
         }
     }
+
+    /// What a refusal for this reason says after `CapabilityDenied: `, before the request: the
+    /// same words the JS gate shows for a declared request's deny (`approvals.ts`
+    /// `DENY_TEXT`), so a host call's deny (a redirect hop's card, say) reads as the first
+    /// card's, and a deny a permission setting or the default decided stays apart from the
+    /// user's answer.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Default => "Not allowed",
+            Self::Grant => "Blocked by a permission setting",
+            Self::Answer => "Denied by the user",
+        }
+    }
+
+    /// The capability a refusal's text (after `CapabilityDenied: ` or `CapabilityRequired: `)
+    /// names: its first word, past the deny reason [`DenyReason::text`] puts first.
+    pub fn refused_capability(what: &str) -> &str {
+        let rest = [Self::Default, Self::Grant, Self::Answer]
+            .iter()
+            .find_map(|r| what.strip_prefix(r.text()).and_then(|x| x.strip_prefix(": ")))
+            .unwrap_or(what);
+        rest.split(' ').next().unwrap_or_default()
+    }
 }
 
 /// Whether `req` is a page request, which "Allow this site" can grant for its origin. Only a
@@ -369,20 +392,20 @@ impl Broker {
         }
     }
 
-    /// Whether request `req` of tool call `task_id` is denied now (a deny grant, default or
-    /// answer to this task's approval for it), as [`Broker::file_approval`] would find, filing
-    /// nothing.
+    /// What denies request `req` of tool call `task_id` now, if anything (a deny grant, the
+    /// default, or a deny answer to this task's approval for it), as [`Broker::file_approval`]
+    /// would find, filing nothing.
     pub(super) fn denied_now(
         &self,
         tx: &Connection,
         task_id: &str,
         req: &CapabilityRequest,
         pin: Option<HopPin>,
-    ) -> Result<bool, PolicyError> {
-        Ok(matches!(
-            self.plan_request(tx, task_id, req, pin)?,
-            Planned::Denied(_)
-        ))
+    ) -> Result<Option<DenyReason>, PolicyError> {
+        Ok(match self.plan_request(tx, task_id, req, pin)? {
+            Planned::Denied(reason) => Some(reason),
+            _ => None,
+        })
     }
 
     /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
