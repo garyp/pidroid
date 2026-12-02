@@ -970,8 +970,8 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
 
 | Criterion (spec §7.8) | Where | Value | Date, device | Commit |
 |---|---|---|---|---|
-| A codemode script replays correctly after a kill | `lifecycle` `codemode_kill_replay`; desktop `kill_while_parked_replays_after_answer` | — | — | — |
-| The agent stays responsive meanwhile | `core` `codemode_spin_responsive`; desktop `agent_stays_responsive_while_script_spins` | — | — | — |
+| A codemode script replays correctly after a kill | `lifecycle` `codemode_kill_replay`; desktop `kill_while_parked_replays_after_answer` | Desktop: pass. `Script completed`, `debug_count` ran once, `/files/r.md` = `1`; also `kill_mid_call_does_not_rerun_finished_calls`, `replay_keeps_clock_and_randomness`, `app_killed_while_child_runs_replays`, `fingerprint_change_refuses_resume`. Emulator: Task 11 | Desktop: 2026-12-02, Linux x86_64 (`cargo test`) | d2c3567 |
+| The agent stays responsive meanwhile | `core` `codemode_spin_responsive`; desktop `agent_stays_responsive_while_script_spins` | Desktop: pass. Another conversation's turn settled in 39 ms (JS spin) and 61 ms (native spin), with 20 `App::status()` calls each under 200 ms; the native spin ended at the 30 s compute limit. Emulator: Task 11 | Desktop: 2026-12-02, Linux x86_64 (`cargo test`) | d2c3567 |
 | Same, on the Pixel 10 Pro | Pixel checklist item 37 | owner | owner | — |
 
 ## Known gaps after 2c
