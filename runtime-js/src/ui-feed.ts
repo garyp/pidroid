@@ -253,30 +253,39 @@ export function shapeEntries(entries: readonly EntryRecord[]): FeedEntry[] {
   return out;
 }
 
+/** Stop reasons whose assistant messages Durable leaves out of the model context (`harness/context.js`). */
+const EXCLUDED_STOP_REASONS = new Set(["aborted", "error", "deferred"]);
+
 /**
  * Size of the request the conversation's next turn would send, as Pi Durable's `estimateContext(view, [])` computes it
  * (`harness/compaction.js`, used for its compaction thresholds; not exported, so mirrored with pi-ai's
  * `utils/estimate`): the context is the newest head marker (a compaction or reset) followed by the entries from the one
- * it keeps (`head`) on; the newest assistant message after the marker with `calculateContextTokens` > 0 (an aborted or
- * failed reply has none) gives its usage, plus `estimateMessageTokens` of every message after it; without one, the
- * estimates of every message. Not mirrored: context edits and tool-result reordering (neither changes the sum), and
- * entries outside the watch window.
+ * it keeps (`head`) on, minus assistant messages that stopped `aborted`, `error` or `deferred` (Durable's `contribute()`
+ * drops them); the newest assistant message after the marker with `calculateContextTokens` > 0 gives its usage, plus
+ * `estimateMessageTokens` of every message after it; without one, the estimates of every message.
+ * Not mirrored: context edits (`omit`/`replace`) and the tool results Durable synthesizes for calls without one, so the
+ * value may differ slightly where those occur (PiDroid writes no edits today); reordering tool results normally leaves
+ * the sum unchanged.
+ * The watch window bounds the input. The value is exact when the newest measured reply and everything after it are in
+ * the window (the steady state). It can undercount only while no measured reply is in the window (e.g. right after a
+ * compaction whose kept span exceeds the window) and corrects itself at the next measured reply. It is a display value.
  */
 function contextTokens(entries: readonly EntryRecord[]): number {
   let marker = -1;
   for (let i = entries.length - 1; i >= 0 && marker < 0; i--) if (entries[i]!.head !== undefined) marker = i;
   let first = 0;
   if (marker >= 0) {
-    const kept = entries.findIndex(e => e.id === entries[marker]!.head);
-    if (kept >= 0) first = kept;
+    const keptAt = entries.findIndex(e => e.id === entries[marker]!.head);
+    if (keptAt >= 0) first = keptAt;
   }
   const messages: Message[] = [];
-  const add = (e: EntryRecord) => messages.push(...(e.model ?? []));
+  const kept = (e: EntryRecord) => (e.model ?? []).filter(m => m.role !== "assistant" || !EXCLUDED_STOP_REASONS.has(m.stopReason));
+  const add = (e: EntryRecord) => messages.push(...kept(e));
   if (marker >= 0) add(entries[marker]!);
   for (let i = first; i < entries.length; i++) if (i !== marker && entries[i]!.head === undefined) add(entries[i]!);
   let measured: Message | undefined;
   for (let i = entries.length - 1; i > marker && measured === undefined; i--) {
-    measured = entries[i]!.model?.findLast(m => m.role === "assistant" && calculateContextTokens(m.usage) > 0);
+    measured = kept(entries[i]!).findLast(m => m.role === "assistant" && !!m.usage && calculateContextTokens(m.usage) > 0);
   }
   const from = measured === undefined ? 0 : messages.lastIndexOf(measured) + 1;
   let tokens = measured?.role === "assistant" ? calculateContextTokens(measured.usage) : 0;

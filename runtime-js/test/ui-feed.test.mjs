@@ -285,9 +285,9 @@ test("agent_context_counts_messages_after_the_last_reply", () => {
 });
 
 test("agent_context_skips_a_newest_reply_without_usage", () => {
-  const a2 = assistant("e4", [], { usage: U(0), stopReason: "aborted" });
+  const a2 = assistant("e4", [{ type: "text", text: "partial ".repeat(200) }], { usage: U(0), stopReason: "aborted" });
   const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: U(500) }), user("e3", "again"), a2];
-  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, 500 + tok(entries[2].model[0]) + tok(a2.model[0]));
+  assert.equal(shapeAgent({ docs, entries }, describe).contextTokens, 500 + tok(entries[2].model[0]));
 });
 
 test("agent_context_after_compaction_counts_only_the_post_head_reply", () => {
