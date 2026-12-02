@@ -7,7 +7,12 @@
 **Architecture:**
 
 - **Upstream host side, unchanged.** Pi Durable's `createCodemodeExtension` provides the tool, the journal, replay and the prompt section. It runs with pi-codemode's `RemoteCodemodeSandbox`, whose `remote` is a PiDroid `CodemodeRemote` adapter. This is option A′ from the overview.
-- **The adapter's other end is Rust.** It is a port of upstream's `serveCodemodeRemote` and of `vm.js` (`startVm`). It drives a fresh rquickjs runtime on its own `pidroid-codemode` thread. That runtime evaluates upstream's own `PRELUDE_SOURCE`, and its only native function is the prelude's `bridge`.
+- **The adapter's other end is Rust.** It is a port of upstream's `serveCodemodeRemote` and of `vm.js` (`startVm`). It drives a fresh rquickjs runtime that evaluates upstream's own `PRELUDE_SOURCE`; the VM's only native function is the prelude's `bridge`.
+- **Each script's VM runs in its own killable process (owner answer 9).** The process is fresh, never reused, and connected to the core by a pair of pipes. This copies the isolated converter's pattern:
+  - **Android:** an `isolatedProcess` service.
+  - **Desktop and tests:** a child binary.
+
+  Stop, the compute-time limit and a cap breach kill the process outright, even in the middle of native work, which a thread cannot be stopped from (spike record P5). The journal stays in the main process.
 - **Deterministic mode.** quickjs-wasi gets it from WASI hooks. PiDroid gets it from intrinsics without `WeakRef` and a small determinism layer evaluated before the prelude: the virtual clock, seeded `Math.random`, and UTC (owner answer 3).
 - **The core asks; extensions do not (owner answers 1 and 4).** A tool's host calls are tied to its call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`). Every capability check of such a host call goes through `Broker::authorize`, for any hop and any kind (`net`, `fs`, secrets, device actions).
   - **When the check needs the user,** the broker files the pending approval itself, the same card as for a declared capability (the local-network card included), and the host call stays pending until the user answers.
@@ -159,7 +164,15 @@ Every import or host call below is one an installed extension cannot reach. Exte
 - **The manual-mode local-network machinery goes.** The in-memory `pin_hop` map and `authorize_local_hop` for `manual` fetches served only `web_fetch`'s own hop loop. A local-network hop is now pinned and asked inside egress's own follow loop, and the pin is stored on the approval as today (`policy/schema.rs` L77). `redirect: "manual"` stays standard: it returns the 3xx, and a fetch of its `Location` is an ordinary new request.
 - **`models: false`.** The only provider is Anthropic (`harness-adapter.ts` L225).
 - **`codemode.mode` stays "on"** (upstream's default). Every PiDroid model is a cloud model today.
-- **The VM is not a `SandboxRuntime` job.** It reuses 2b's pieces (`CappedAllocator`, a fresh engine per run, its own thread, no host table) on rquickjs's synchronous `Runtime`.
+- **The VM is not a `SandboxRuntime` job.** It reuses 2b's pieces (a capped allocator, a fresh engine per run, no host table) on rquickjs's synchronous `Runtime`.
+- **The VM runs in a separate process (owner answer 9; Task 1b).** QuickJS polls for interrupts only at JS-level jumps and calls, so native work cannot be stopped from another thread (spike record P5; review I1). The pattern is the converter's:
+  - `core/convert` never depends on pidroid-core (`convert/src/lib.rs` L5–10);
+  - on desktop it is the child binary `pidroid-convert` (`pidroid-core/src/convert.rs` L6–9: stdin/stdout, killed at the deadline, `RLIMIT_AS`);
+  - on Android it is `ConvertService`, `android:isolatedProcess="true"` in `:convert` (`AndroidManifest.xml` L76–80). It is bound per instance with `bindIsolatedService`, `BIND_NOT_PERCEPTIBLE`, and fed through pipes (`ConvertClient.kt` L46–60, L277–282). It is killed by unbinding plus its own watchdog (`ConvertService.kt` L30–40, L55–62, `WATCHDOG_MARGIN_MS` 1,000).
+
+  Codemode differs in two ways:
+  - **A long-lived duplex.** The pipes stay open for the whole script, with framed messages in both directions.
+  - **No warm process.** Each script gets a fresh process, never reused, so one script can leave nothing for the next. No spare is kept warm: a spawn costs one process start per script, against model turns of seconds. A spare would hold memory between scripts and add idle and low-memory lifecycle code. Task 11 measures `codemode_spawn_ms`. A cold start over 500 ms on the emulator is recorded as a gap for the owner; nothing is added for it here.
 - **No stored-format change.** The `approvals` table already has `task_id`, `tool`, `request_json`, `attempt`, `local_network` and `pinned_ip`. Codemode's journal lives in Durable's documents. So no version bump and no migration code.
 
 ## Global Constraints
@@ -175,6 +188,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
   - `scripts/test.sh` before each commit.
 - **Rust is the only security boundary.**
   - The VM's only native function is `bridge`.
+  - The VM runs in a process with no host functions, no capability and (on Android) no permissions or app data. Its only channel is its two pipes. The core treats every frame from it as untrusted, checking its size and protocol, and kills it on any breach.
   - Every capability is decided by `Broker::gate` or `Broker::authorize`.
   - Secrets never enter JS.
   - The JS side only names the call. That is not a hard boundary until the Phase 4 process split, as noted at `globals.js` L1281–1286.
@@ -188,9 +202,14 @@ Every import or host call below is one an installed extension cannot reach. Exte
 | What | Value |
 |---|---|
 | VM heap (`CODEMODE_HEAP_BYTES`) | 64 MiB; a request may ask for less, never more |
-| VM stack guard (`CODEMODE_STACK_BYTES`), thread stack | 1 MiB, on a 4 MiB `pidroid-codemode` thread |
-| Interrupt budget (`CODEMODE_INTERRUPT_BUDGET`) | `100_000` until Task 11 sets it: emulator polls/s × 10, rounded down to 10,000s |
-| Concurrent VMs (`MAX_CODEMODE_VMS`) | 2. Admission waits up to 60 s, then fails `no free codemode worker within 60 s` (kind `sandbox`). |
+| VM stack guard (`CODEMODE_STACK_BYTES`), thread stack | 1 MiB, on a 4 MiB VM thread in the child |
+| Interrupt budget (`CODEMODE_INTERRUPT_BUDGET`) | `100_000`, fixed (it is in the fingerprint). It is a deterministic first line for JS-level loops, not a time bound (spike P5). |
+| Compute time per run (`CODEMODE_COMPUTE_MS`) | `30_000` until Task 11 measures it. It counts only time the VM computes, from a start or a delivered result until the VM's next `idle`. Waits on tools or cards are excluded, so a script waiting days on a card is not cut off. It is summed over the run. Past it, the child is killed and the run fails `{ kind: "timeout", message: "Execution exceeded its compute time of <n> ms" }`. **Why 30 s:** the largest legitimate work is processing what tools return. That is bounded by the 16 MiB of call arguments per run and the prelude's 16 Mi-character output cap. Seconds of `JSON.parse`/`stringify` over that much is plausible on a phone. The interrupt budget alone stops a pure JS loop after about 2–3 s on desktop. |
+| Child watchdog margin (`CODEMODE_WATCHDOG_MARGIN_MS`) | 1,000 ms, as `ConvertService.WATCHDOG_MARGIN_MS`. The child exits itself this long past its own count of the compute limit: a second line if the host's kill does not land. |
+| Child memory (`CODEMODE_CHILD_MEMORY_BYTES`, desktop `RLIMIT_AS`) | 512 MiB, as the converter's `CHILD_MEMORY_BYTES`. On Android the low-memory killer bounds it (`BIND_NOT_PERCEPTIBLE`). |
+| One frame on the pipes | 4 MiB, both directions (the `codemode_reply` cap). A larger frame from the child kills it (`kind: "sandbox"`). |
+| Re-run after an unexplained child death | once per run, while the run's recorded start and results total ≤ 32 MiB |
+| Concurrent VMs (`MAX_CODEMODE_VMS`) | 2 processes. Admission waits up to 60 s, then fails `no free codemode worker within 60 s` (kind `sandbox`). |
 | Remote flush | 1,000 outputs or 1 MiB (`remote.js` L5–6) |
 | One `codemode_reply` | 4 MiB JSON. Larger stops the run (`kind: "sandbox"`). |
 | Pending approvals (`MAX_PENDING`) | 100, unchanged. A host call past it fails `CapabilityRequired`. |
@@ -228,8 +247,14 @@ Every import or host call below is one an installed extension cannot reach. Exte
    - Tests: Task 5 `extension_copy_of_web_fetch_matches_builtin`.
 6. **Attribution cannot be borrowed or dropped silently.** A request with another call's signal names that call (accepted until Phase 4, as today). A request without a signal is refused with a notice. A signal derived with `AbortSignal.any` or `AbortSignal.timeout` combined with the call's still names the call.
    - Tests: Task 5 `fetch_signal_names_the_call`.
-7. **A hostile script** reaches nothing but `tools`, and each limit fails the script inside the VM.
-   - Tests: Task 1 `script_reaches_nothing_but_the_bridge`, `real_date_unreachable`; Task 9 `agent_stays_responsive_while_script_spins`.
+7. **A hostile script** reaches nothing but `tools`, and each limit ends it.
+   - Native work (`JSON.stringify`, `indexOf` or `slice` in a loop; `new Array(2**32-1).join('')`; `reverse` or `copyWithin` on huge lengths) is ended by the compute limit.
+   - Stop kills the child within 200 ms, mid-native-call.
+   - A frame that breaks the protocol or the 4 MiB cap kills the child.
+   - The agent stays responsive throughout.
+   - Tests: Task 1 `script_reaches_nothing_but_the_bridge`, `real_date_unreachable`; Task 1b `native_loops_end_at_compute_limit`, `stop_kills_child_mid_native_call`, `bad_frame_kills_child`; Task 9 `agent_stays_responsive_while_script_spins`.
+8. **The child process dies without the core killing it** (the low-memory killer, a crash). The script re-runs once in a fresh child from its recorded start and results. It does not repeat any tool call or output already forwarded, and it completes. A second death fails the run with `kind: "sandbox"`. If the whole app dies, Durable's journal replays the script as before.
+   - Tests: Task 1b `respawn_replays_without_repeating_calls`, `second_death_fails_sandbox`; Task 9 `kill_while_parked_replays_after_answer`.
 
 ---
 
@@ -239,9 +264,26 @@ Every import or host call below is one an installed extension cannot reach. Exte
 
 | Path | Change |
 |---|---|
-| `runtime/codemode_vm.rs`, `runtime/codemode_layer.js` (new) | the VM and the determinism layer |
-| `runtime/{quickjs,mod}.rs` | `CappedAllocator` made `pub(super)`; re-exports |
-| `codemode.rs` (new) | `CodemodeHost` and its `host_fns` |
+| `runtime/codemode_vm.rs`, `runtime/codemode_layer.js` (Task 1) | moved to `core/codemode` in Task 1b |
+| `codemode.rs` (new) | `CodemodeHost`, its `host_fns`, and `CodemodeProcess` (spawn, framed pipes, kill, compute clock, re-run) |
+| `codemode/child.rs` (new) | `ChildSpawner` (desktop, the `pidroid-codemode` binary) |
+| `jni/bridge.rs` | `AndroidCodemodeSpawner` over `HostBridge.codemodeSpawn` / `codemodeKill` |
+
+**`core/codemode/` (new crate `pidroid-codemode`, Task 1b; never depends on pidroid-core):**
+- `src/vm.rs` and `src/layer.js` (feature `vm`): the spike's VM, moved;
+- `src/alloc.rs` (feature `vm`): the capped allocator, a copy of pidroid-core's `CappedAllocator` with a comment naming its twin;
+- `src/wire.rs` (no rquickjs): `VmStart`, `VmMessage`, `VmReply`, the frames and the limits;
+- `src/child.rs` (feature `vm`): `serve(input, output)`, the child's loop and watchdog;
+- `src/bin/pidroid-codemode.rs`;
+- `src/android.rs` (feature `jni`): `CodemodeNative.serve(inFd, outFd)`;
+- `tests/vm.rs` (moved from `pidroid-core/tests/codemode_vm.rs`), `tests/child.rs`.
+
+**Android (Task 1b):**
+- `ui/android/app/src/main/java/app/pidroid/codemode/{CodemodeService,CodemodeClient,CodemodeNative}.kt`;
+- `src/main/aidl/app/pidroid/codemode/ICodemode.aidl`;
+- the `<service>` in `AndroidManifest.xml`;
+- `HostBridge.kt`;
+- `build.gradle.kts` and `scripts/build-android-libs.sh` (`libpidroid_codemode.so`).
 | `broker/approvals.rs`, `broker/mod.rs` | no `nested`; `file_approval` shared by `gate` and the new `Broker::ask`; waiters; `waiting_tasks`; manual-mode `pin_hop` removed |
 | `egress/mod.rs` | the follow loop asks per hop (local network included); manual mode returns the 3xx only |
 | `vfs/{mod,ops,shared,watch}.rs` | `Ask` before any effect; retry after the answer |
@@ -265,7 +307,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 **Android, scripts, docs:** `SelfTest.kt`, `MockServer.kt`, `ui/android/README.md`, `scripts/emulator-selftest.sh`, `docs/testing/user-journeys.md`, the spec.
 
 **Tests:**
-- `core/pidroid-core/tests/{codemode_vm,codemode,codemode_conformance,broker,approvals,web_fetch,egress,vfs,ext_web_fetch_copy}.rs`;
+- `core/pidroid-core/tests/{codemode,codemode_process,codemode_conformance,broker,approvals,web_fetch,egress,vfs,ext_web_fetch_copy}.rs`;
 - `runtime-js/test/{ui-feed,wake,pidroid-modules,shim-fetch}.test.mjs`.
 
 ---
@@ -358,6 +400,98 @@ Every import or host call below is one an installed extension cannot reach. Exte
 
 ---
 
+### Task 1b: Codemode VMs in a separate killable process (owner answer 9)
+
+**Purpose.** QuickJS cannot be stopped during native work, and an in-process thread cannot be killed (spike record P5; `.superpowers/sdd/2026-12-02-pidroid-v2-phase2c-codemode/task-1-review.md` I1). So each script's VM runs in its own process, which the core kills outright. The spike's `codemode_vm` is kept unchanged as the VM core inside that process. A script only exchanges messages with the core, so no script capability changes.
+
+**Files:**
+- Create:
+  - `core/codemode/{Cargo.toml,src/lib.rs,src/wire.rs,src/child.rs,src/alloc.rs,src/android.rs,src/bin/pidroid-codemode.rs,tests/child.rs}`;
+  - `core/pidroid-core/src/codemode/child.rs` (with `codemode.rs` as the module root; the run logic is Task 2's);
+  - `core/pidroid-core/tests/codemode_process.rs`;
+  - `ui/android/app/src/main/java/app/pidroid/codemode/{CodemodeService,CodemodeClient,CodemodeNative}.kt`;
+  - `ui/android/app/src/main/aidl/app/pidroid/codemode/ICodemode.aidl`.
+- Move: `core/pidroid-core/src/runtime/codemode_vm.rs` → `core/codemode/src/vm.rs`; `runtime/codemode_layer.js` → `core/codemode/src/layer.js`; `core/pidroid-core/tests/codemode_vm.rs` → `core/codemode/tests/vm.rs`. Imports change and nothing else (`git mv`).
+- Modify:
+  - `core/Cargo.toml` (workspace member; the `pidroid-codemode` dev profile at opt-level 3, as the converter's);
+  - `core/pidroid-core/{Cargo.toml,build.rs,src/lib.rs,src/runtime/mod.rs,src/jni/bridge.rs}`;
+  - `ui/android/app/src/main/AndroidManifest.xml`;
+  - `ui/android/app/src/main/java/app/pidroid/core/HostBridge.kt`;
+  - `ui/android/app/build.gradle.kts`;
+  - `scripts/build-android-libs.sh`;
+  - `scripts/test.sh`.
+
+**Interfaces:**
+- **Consumes:** the Task 1 VM (`spawn_vm`, `VmSession`, `fingerprint`); the converter's pattern (Scope decisions).
+- **Produces:**
+  - **`pidroid_codemode::wire`** (no rquickjs; pidroid-core depends on the crate with `default-features = false`):
+    - the Task 1 message types, moved here;
+    - frames are a `u32` little-endian length followed by that much JSON, at most `MAX_FRAME_BYTES` (4 MiB);
+    - host → child: `{"start": {start, limits, computeMs}}` once, then `{"reply": VmReply}`, or `{"stop": {}}`;
+    - child → host: `{"msg": VmMessage}` and, last, `{"exited": {exhausted, polls}}`.
+  - **`pidroid_codemode::child::serve(input: impl Read, output: impl Write) -> !`** (feature `vm`):
+    - It reads `start` and runs `spawn_vm`, posting each `VmMessage` as a frame.
+    - A reader thread delivers replies.
+    - On `stop`, on EOF of the input, or on a bad frame, the reader thread calls `libc::_exit(0)` at once. The VM thread may be inside a C built-in, and `_exit` does not wait for it.
+    - A watchdog thread counts compute time as the host does (from `start` or a reply until the VM's next `idle`). It `_exit`s at `computeMs + CODEMODE_WATCHDOG_MARGIN_MS`.
+  - **Desktop.** The `pidroid-codemode` binary: `fn main() { serve(stdin, stdout) }`.
+  - **Android.**
+    - `libpidroid_codemode.so` (feature `jni`) exports `CodemodeNative.serve(inFd: Int, outFd: Int)`.
+    - `CodemodeService` is `android:isolatedProcess="true"`, `android:process=":codemode"`, not exported, and loads only that library.
+    - `ICodemode.open(in ParcelFileDescriptor input): ParcelFileDescriptor` returns the reliable output pipe and starts `serve` on a 4 MiB-stack thread.
+    - `CodemodeClient.spawn()` binds with `bindIsolatedService(intent, BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE, "codemode-<n>", …)`. Each script gets a new instance name and so its own process.
+    - `CodemodeClient.kill(handle)` unbinds. An isolated process with no service left is killed by the system (AOSP `OomAdjuster`, as `ConvertClient.kt` L54–58 cites).
+  - **The core's view.**
+
+    ```rust
+    pub trait CodemodeSpawner: Send + Sync {
+        fn spawn(&self) -> Result<CodemodeChild, String>;
+    }
+    ```
+
+    `CodemodeChild` holds the two pipe ends (a `File` each) and `kill()`.
+    - `ChildSpawner` is desktop and tests: `std::process::Command` on the binary beside the current exe, as `ChildRunner::beside_current_exe` (`convert.rs`). It applies `RLIMIT_AS` = `CODEMODE_CHILD_MEMORY_BYTES` in `pre_exec`. `kill()` sends SIGKILL and waits.
+    - `AndroidCodemodeSpawner` uses `HostBridge.codemodeSpawn(): IntArray [handle, readFd, writeFd]`, with the fds detached into Rust. `kill()` closes Rust's write end, so the child `_exit`s on EOF, then calls `HostBridge.codemodeKill(handle)` to unbind.
+  - **`CodemodeProcess`** (`pidroid-core/src/codemode.rs`), one per run:
+    - `start(start, limits)`, `deliver(reply)`, `stop()` (sends `stop`, then `kill()`), and a message stream.
+    - The host's compute clock kills the child at `CODEMODE_COMPUTE_MS` and ends the run with the Caps-table timeout message.
+    - A frame that is too large, unparsable or out of protocol kills the child, with `kind: "sandbox"`.
+    - **Unexplained death.** A child that dies when the core did not kill it (EOF without `exited`) is replaced once:
+      - the fresh child gets the same `start`, then the recorded replies in order;
+      - each replayed message is compared with the one already forwarded, and is dropped if equal (deterministic mode);
+      - a difference, a second death, or a record over 32 MiB fails the run with `kind: "sandbox"` and `the script's process stopped unexpectedly`.
+  - **Build checks.**
+    - `scripts/test.sh` checks that `libpidroid_core.so` does not contain the `pidroid_codemode::vm` or `child` symbols, and that `libpidroid_codemode.so` does not contain `pidroid_core` ones. This mirrors the converter's check.
+    - `PIDROID_CODEMODE_PRELUDE` moves to the new crate's `build.rs`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `core/codemode/tests/child.rs` (the binary through `CARGO_BIN_EXE_pidroid-codemode`):
+    - `child_runs_a_script_over_frames`;
+    - `stop_frame_exits_mid_native_call` (`new Array(2**32-1).join('')` running);
+    - `input_eof_exits`;
+    - `bad_frame_exits`;
+    - `watchdog_exits_past_compute_limit` (no host kill; `computeMs` 500).
+  - `core/pidroid-core/tests/codemode_process.rs`:
+    - `native_loops_end_at_compute_limit`: loops of `JSON.stringify`, `indexOf`, `slice`, plus `join`, `reverse` and `copyWithin` on huge lengths, at `CODEMODE_COMPUTE_MS` = 1,000. Each ends within 1.5 s with the timeout message, and no child is left (`/proc` scan by pid);
+    - `compute_clock_excludes_waits` (a reply delayed 3 s with a 1 s limit: no kill);
+    - `stop_kills_child_mid_native_call` (within 200 ms);
+    - `bad_frame_kills_child` (a fake child sends 5 MiB);
+    - `respawn_replays_without_repeating_calls` (SIGKILL the child after 2 calls; the host sees each call once, and the run completes);
+    - `second_death_fails_sandbox`;
+    - `rlimit_as_applied`;
+    - `two_scripts_two_processes`.
+  - The moved `core/codemode/tests/vm.rs` passes unchanged.
+
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-codemode && cargo test -p pidroid-core --test codemode_process`. Expected: FAIL (crate missing).
+
+- [ ] **Step 3: Implement the crate, the spawners and the Android service.** Move the files first with `git mv`, then add the wire, child and spawner code.
+
+- [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-codemode && cargo test -p pidroid-core --test codemode_process`, then `scripts/test.sh`, then `scripts/build-android-libs.sh` (both libraries build). Expected: PASS.
+
+- [ ] **Step 5: Commit.** Run `git add core/Cargo.toml core/Cargo.lock core/codemode core/pidroid-core/Cargo.toml core/pidroid-core/build.rs core/pidroid-core/src/lib.rs core/pidroid-core/src/runtime core/pidroid-core/src/codemode.rs core/pidroid-core/src/codemode core/pidroid-core/src/jni/bridge.rs core/pidroid-core/tests/codemode_vm.rs core/pidroid-core/tests/codemode_process.rs ui/android/app/src/main/AndroidManifest.xml ui/android/app/src/main/java/app/pidroid/codemode ui/android/app/src/main/aidl/app/pidroid/codemode ui/android/app/src/main/java/app/pidroid/core/HostBridge.kt ui/android/app/build.gradle.kts scripts/build-android-libs.sh scripts/test.sh && git commit -m "feat(codemode): each script's VM in its own killable process"`.
+
+---
+
 ### Task 2: The remote: Rust serve loop, host calls and the `CodemodeRemote` adapter
 
 **Files:**
@@ -365,13 +499,13 @@ Every import or host call below is one an installed extension cannot reach. Exte
 - Modify: `core/pidroid-core/src/{agent,lib}.rs`, `runtime-js/src/conformance.ts`.
 
 **Interfaces:**
-- **Consumes:** the Task 1 VM types.
+- **Consumes:** the wire types and `CodemodeProcess`/`CodemodeSpawner` (Task 1b).
 - **Produces:**
-  - **Rust.** `CodemodeHost::new(max_vms: usize, limits: VmLimits) -> Arc<Self>` and `host_fns(self: &Arc<Self>) -> HostTable`:
-    - `codemode_execute({ request })` → `{ run }`. It waits up to 60 s for a slot and caps the budget and heap, as `serveCodemodeRemote` L13–21 does.
-    - `codemode_next({ run })` → `{ batch, messages } | { end: true }`, buffered as `remote.js` L56–95 does. A budget trip becomes `{ type: "failure", error: { kind: "timeout", message } }`.
-    - `codemode_reply({ run, batch, reply })` → `{}`.
-    - An unknown run or an unparsable reply stops the run with `failure` kind `sandbox`. The slot is released when the VM thread exits.
+  - **Rust.** `CodemodeHost::new(max_vms: usize, limits: VmLimits, compute_ms: u64, spawner: Arc<dyn CodemodeSpawner>) -> Arc<Self>` and `host_fns(self: &Arc<Self>) -> HostTable`:
+    - `codemode_execute({ request })` → `{ run }`. It waits up to 60 s for a slot, caps the budget and heap as `serveCodemodeRemote` L13–21 does, and starts a `CodemodeProcess`.
+    - `codemode_next({ run })` → `{ batch, messages } | { end: true }`, buffered as `remote.js` L56–95 does. A budget trip (`exited.exhausted`) or the compute limit becomes `{ type: "failure", error: { kind: "timeout", message } }`. A killed or failed child becomes `kind: "sandbox"`, as upstream's rejected RPC does (`remote.d.ts` L38–39).
+    - `codemode_reply({ run, batch, reply })` → `{}`. A `stop` reply kills the child at once. Upstream stops a remote VM only at its next exchange (`remote.d.ts` L31–36); the kill is PiDroid's stricter version of that.
+    - An unknown run or an unparsable reply stops the run with `failure` kind `sandbox`. The slot is released when the child has been reaped.
   - **JS.** `export const pidroidRemote: CodemodeRemote` and `export function createSandbox(): RemoteCodemodeSandbox`, which is `new RemoteCodemodeSandbox({ remote: () => pidroidRemote, memoryLimitBytes: CODEMODE_HEAP_BYTES })` from `@earendil-works/pi-codemode/portable`. `execute` loops on `codemode_next`. It starts each batch's `exchange` without awaiting it and replies when that settles (a rejection sends `stop`). It resolves on `end`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -381,12 +515,15 @@ Every import or host call below is one an installed extension cannot reach. Exte
     - `third_execution_waits_for_a_slot`;
     - `admission_times_out_after_60s`;
     - `bad_reply_stops_run`;
-    - `slot_released_when_vm_exits`;
-    - `budget_trip_is_timeout_failure`.
+    - `slot_released_when_child_reaped`;
+    - `budget_trip_is_timeout_failure`;
+    - `compute_limit_is_timeout_failure`;
+    - `stop_reply_kills_child`;
+    - `child_death_is_sandbox_failure` (after the one re-run).
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core codemode`. Expected: FAIL (`codemode_execute` unknown).
 
-- [ ] **Step 3: Implement `CodemodeHost` and `pidroidRemote`.** Install `host_fns` in `agent.rs` next to the broker's.
+- [ ] **Step 3: Implement `CodemodeHost` and `pidroidRemote`.** Install `host_fns` in `agent.rs` next to the broker's. Use `ChildSpawner` on desktop, in tests and in the CLI, and `AndroidCodemodeSpawner` on Android, chosen where `agent.rs` chooses the `Converter`.
 
 - [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core codemode`, then `scripts/test.sh`. Expected: PASS.
 
@@ -702,8 +839,9 @@ Every import or host call below is one an installed extension cannot reach. Exte
     - Expected: `Script completed`, the count file has 1 line, and `/files/r.md` is `1`.
   - `kill_mid_call_does_not_rerun_finished_calls`.
   - `replay_keeps_clock_and_randomness`.
-  - `stop_while_nested_parked_ends_vm_and_card`: the approval is cancelled, no `pidroid-codemode` thread is left after 1 s, and no notice is added.
-  - `agent_stays_responsive_while_script_spins`: B's turn settles meanwhile, and 20 `App::status()` calls each return within 200 ms.
+  - `stop_while_nested_parked_ends_vm_and_card`: the approval is cancelled, no `pidroid-codemode` child process is left after 1 s, and no notice is added.
+  - `agent_stays_responsive_while_script_spins`: run once with `for(;;){}` and once with a native loop (`for(;;) s.indexOf("x")` over a 4 MiB string). B's turn settles meanwhile, and 20 `App::status()` calls each return within 200 ms. The native loop ends at the compute limit.
+  - `app_killed_while_child_runs_replays`: drop the agent (main side) while the child computes. The child exits on EOF. After the restart the script replays from the journal in a fresh child and completes.
   - `fingerprint_change_refuses_resume`: restart with another `codemode_budget`. Expect `The script cannot resume: the sandbox changed since it started` (upstream `codemode.test.ts` L822).
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test codemode`. Expected: FAIL (`codemode_budget` unknown).
@@ -733,14 +871,14 @@ Every import or host call below is one an installed extension cannot reach. Exte
   - Limits:
     - `A script's VM has 64 MiB of memory.`;
     - `At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running.`;
-    - `A script that computes without calling a tool stops after a fixed amount of work and fails with a timeout.`;
+    - `A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited to <CODEMODE_COMPUTE_MS / 1000> seconds per script; past it the script is stopped and fails with a timeout.`;
     - keep the last two upstream bullets;
     - `Scripts run in UTC: Date shows UTC whatever the phone's time zone.`
 
   **Spec.**
   - §7.3 step 7 becomes: `A capability a tool call needs while running is asked by the core: the host call files the approval card itself (per redirect hop, the local-network card included) and waits for the answer; Allow proceeds, Deny fails with CapabilityDenied. A host call of no tool call (hooks, background tasks) fails with CapabilityRequired and a notice. Nested calls, codemode's included, go through steps 1–5 like any call (owner, 2026-12-02).`
   - §7.7: requests name their call by the standard `signal`; `pidroid:html` is listed; `pidroidContext` is gone.
-  - §7.8 adds: `Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on the native sandbox runtime (spike record in the 2c plan).`
+  - §7.8 adds: `Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on a native QuickJS VM, each script in its own killable process (Android: an isolatedProcess service, as the converter; owner, 2026-12-02), with a compute-time limit (spike record in the 2c plan).`
   - §7.1 adds: `A run whose live tool calls all wait on the user counts as idle; with no UI attached the Harness is closed cleanly so waiting counts no restarts (plan 2c Task 7).`
 
 - [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
@@ -755,7 +893,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 - Modify:
   - `ui/android/app/src/debug/java/app/pidroid/debug/{SelfTest,MockServer}.kt`;
   - `core/pidroid-core/src/jni/debug.rs`;
-  - `core/pidroid-core/src/runtime/codemode_vm.rs` (the budget);
+  - `core/codemode/src/wire.rs` (`CODEMODE_COMPUTE_MS`);
   - `ui/integration_test/app_test.dart`;
   - `scripts/emulator-selftest.sh`;
   - `docs/testing/user-journeys.md`;
@@ -766,14 +904,19 @@ Every import or host call below is one an installed extension cannot reach. Exte
 **Interfaces:**
 - **Consumes:** everything above; `kill_resume_via_alarm`'s pending-state pattern (`SelfTest.kt` L617–700).
 - **Produces:**
-  - **Debug ops.** `codemodeProbe` logs `codemode_polls_per_s` and `codemode_roundtrip_ms`. `debugCountValue` returns the count.
-  - **MockServer markers.** `CODEMODE_KILL_MARKER` gives Task 9's kill script. `CODEMODE_SPIN_MARKER` gives `for(;;){}`.
+  - **Debug ops.** `debugCountValue` returns the count. `codemodeProbe` logs:
+    - `codemode_spawn_ms`: cold spawn to `started`, median of 10;
+    - `codemode_roundtrip_ms`: 50 `echo` calls over the pipes;
+    - `codemode_reference_ms`: the reference workload, a script that `JSON.parse`s, filters and `JSON.stringify`s 16 MiB of tool output (the per-run argument cap). Its compute time is read from the host's clock.
+    - `codemode_stop_ms`: from Stop during `new Array(2**32-1).join('')` until the isolated process is gone.
+  - **MockServer markers.** `CODEMODE_KILL_MARKER` gives Task 9's kill script. `CODEMODE_SPIN_MARKER` gives a native loop (`for(;;) s.indexOf("x")`).
+  - **`codemode_child_isolated`** (suite `core`). The child's process runs under an isolated UID, as in the converter's self-test. It has no network, and opening the app's data dir fails.
   - **`codemode_kill_replay`** (suite `lifecycle`).
     - Submit the kill marker and wait for the pending approval, with the UI detached.
     - Wait until `AgentService.running` is false, the wakelock is released and the agent is suspended, within 60 s (owner answer 2).
     - Kill the process, restart it, and answer `Allow once` with the debug `answer` op.
     - **Pass:** `Script completed`, `debugCountValue == 1`, and the answer within 90 s of the restart.
-  - **`codemode_spin_responsive`** (suite `core`). **Pass:** each of 20 `Native.status()` calls takes under 250 ms, and the spin ends within 20 s.
+  - **`codemode_spin_responsive`** (suite `core`). **Pass:** each of 20 `Native.status()` calls takes under 250 ms, and the native spin ends at the compute limit plus 2 s. `codemode_stop_ms` is under 500.
   - **Journeys:**
     - J24, "A codemode script asks on the card" (`ui:codemode_card_in_chat`).
     - J25, "A script waiting on you lets PiDroid stop, then resumes" (`lifecycle` `codemode_kill_replay`).
@@ -784,11 +927,15 @@ Every import or host call below is one an installed extension cannot reach. Exte
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `scripts/emulator-selftest.sh core`. Expected: FAIL (`unknown op "codemodeProbe"`).
 
-- [ ] **Step 3: Implement it and measure.** Set `CODEMODE_INTERRUPT_BUDGET` to 10 × emulator `codemode_polls_per_s`, rounded down to 10,000s. Add J24–J26 and their coverage rows.
+- [ ] **Step 3: Implement it and measure.**
+  - Set `CODEMODE_COMPUTE_MS` to the larger of 10,000 and 5 × the emulator's `codemode_reference_ms`, rounded up to 5,000s. Five times covers a phone slower than the emulator and a script that does the reference work more than once.
+  - `CODEMODE_INTERRUPT_BUDGET` stays 100,000: it is no longer the time bound.
+  - Record `codemode_spawn_ms`. Over 500 ms goes to "Known gaps" for the owner; no warm process is added in this plan.
+  - Add J24–J26 and their coverage rows.
 
 - [ ] **Step 4: Verify.** Run `scripts/emulator-selftest.sh core`, `lifecycle` and `ui` (run.cloud, API 36, runcloud CLI). Expected: `failed=0` each. Fill in both records, then run `scripts/test.sh`. Expected: PASS.
 
-- [ ] **Step 5: Commit.** Run `git add ui/android/app/src/debug/java/app/pidroid/debug/SelfTest.kt ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt core/pidroid-core/src/jni/debug.rs core/pidroid-core/src/runtime/codemode_vm.rs ui/integration_test/app_test.dart scripts/emulator-selftest.sh docs/testing/user-journeys.md ui/android/README.md runtime-js/agent-docs/examples/extensions/fetch-page docs/superpowers/plans/2026-12-02-pidroid-v2-phase2c-codemode.md && git commit -m "test(android): codemode and extension-fetch journeys; Phase 2 codemode entry criterion"`.
+- [ ] **Step 5: Commit.** Run `git add ui/android/app/src/debug/java/app/pidroid/debug/SelfTest.kt ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt core/pidroid-core/src/jni/debug.rs core/codemode/src/wire.rs ui/integration_test/app_test.dart scripts/emulator-selftest.sh docs/testing/user-journeys.md ui/android/README.md runtime-js/agent-docs/examples/extensions/fetch-page docs/superpowers/plans/2026-12-02-pidroid-v2-phase2c-codemode.md && git commit -m "test(android): codemode and extension-fetch journeys; Phase 2 codemode entry criterion"`.
 
 ---
 
@@ -802,8 +949,8 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
 | P2 upstream deterministic cases | **Pass** (VM half) | All 14 `it`s of L108–364 are ported, one test each. 12 are named in the brief; L148 is in `no_weakref_or_finalization_registry`, and L343 is `finished_once_it_has_its_outcome`. Upstream's pinned random values match exactly: seed 1 gives `0.34227450605335275`, seed 0 gives `[0.6711372530266764, 0.7258461452833667]`. So do the clock values (`[STARTED_AT, 0]`, then `[STARTED_AT + 1000, 1000]`), the ISO string, the idles, `during`, the call numbering, the properties and the script names. Some assertions belong to the host, not the VM: `execution.js` `deliver()` L186–200 ("not a finite number", "used once", "not waiting", "not an object"), `start()` L455–462 ("script names must be unique"), `run.finished`, `result.calls` and abort's `kind: "aborted"`. They live in `CodemodeSandboxBase`, which A′ runs unmodified, and Task 2's conformance runs them through the remote. For each of those, the Rust test checks what the VM does with that input. |
 | P3 timezone independence | **Pass** | `layer_is_timezone_independent` reruns the test binary with `--exact probe_child`. The probe prints 937 lines: 20 instants × getters, `getTimezoneOffset` and the `to*String` family (US DST transition hours included), 25 local-field constructors, 25 setters × 6 bases, and 78 `Date.parse`/`new Date(string)` strings with and without an offset. Under `TZ=Asia/Tokyo`, `America/New_York`, `Asia/Kolkata` and `UTC`, the layer's output equals a plain `Context::full` under `TZ=UTC` line for line. Without the layer, the plain context's output differs under Tokyo and under New York. Under Kolkata, execute (non-deterministic) mode gives `[5,-330,"function","function"]`, as upstream L156 expects. |
 | P4 nothing un-virtualized | **Pass** | `WeakRef` and `FinalizationRegistry` are undefined (`no_weakref_or_finalization_registry`). `clock_and_random_follow_the_run` covers `Date.now()`, `new Date()`, `Date()`, `performance.now()`, `performance.timeOrigin` and `Math.random()`, with the clock rounded as upstream's WASI clock. `real_date_unreachable` checks that the real `Date` is unreachable through `Object.getPrototypeOf(new Date()).constructor`, `Date.prototype.constructor`, `Reflect.construct(Date, [])`, `Reflect.construct(Date, [], f)`, `new (Date.bind())()`, `Function("return Date")()`, indirect `eval`, a subclass and `globalThis.Date`, and that the frozen `Date` cannot be replaced. `script_reaches_nothing_but_the_bridge` checks that the globals are only ES built-ins, `atob`/`btoa`, `queueMicrotask`, `performance` and the prelude's own, and that `bridge`/`readNow` are unreachable. It also checks that `Atomics` is undefined, as in upstream's VM (quickjs-wasi is built without atomics), so there is no `Atomics.wait` to block the thread past a stop. |
-| P5 limits; desktop polls/s | **Pass** | Budget 2,000: `for(;;){}` stops after exactly 2,001 polls on both runs with `crash "InternalError: interrupted"`, and `while (true) await null` after 2,001 on both with `crash "Error: Execution interrupted"`. Both have `VmSession::exhausted()` set (F13), and a script within budget is not exhausted (`spin_stops_at_budget_deterministically`). A stop ends a VM that has been computing for 200 ms within **0.45–0.49 ms** (`stop_ends_computing_vm_within_50ms`). A 16 MiB heap bomb fails with `InternalError: out of memory`, caught and uncaught (`heap_bomb_is_out_of_memory`). Recursion 100,000 deep is a catchable `RangeError: Maximum call stack size exceeded` (`deep_recursion_is_range_error`). Desktop: **52,774 polls/s** for `for(;;){}` and 32,818 polls/s for `while (true) await null`, so the default budget of 100,000 is about 2–3 s of a JS-level loop here. **P5 holds only for JS-level loops.** QuickJS polls about once per 10,000 bytecode jumps or calls, and a built-in running in C does not poll at all, so a loop whose body is native work outruns both the stop and the budget. The review measured (2026-12-02, desktop): a loop of `JSON.stringify` ran 15.2 s, `indexOf` 9.8 s and `slice` 4.2 s before either limit took effect, and `new Array(2**32-1).join('')`, `reverse` and `copyWithin` on huge lengths did not end within 15 s. **The budget is not a time bound**: it counts polls, and native work spends few of them. `native_work_uses_little_budget` documents this with a bounded case: 400 `indexOf` scans of a 4 MiB string take about 2.9 s and use 0 polls more than `return 1`. A host-side wall clock with process isolation is the open question (Known gaps). |
-| Emulator polls/s → `CODEMODE_INTERRUPT_BUDGET` | — | Task 11 |
+| P5 limits; desktop polls/s | **Pass** | Budget 2,000: `for(;;){}` stops after exactly 2,001 polls on both runs with `crash "InternalError: interrupted"`, and `while (true) await null` after 2,001 on both with `crash "Error: Execution interrupted"`. Both have `VmSession::exhausted()` set (F13), and a script within budget is not exhausted (`spin_stops_at_budget_deterministically`). A stop ends a VM that has been computing for 200 ms within **0.45–0.49 ms** (`stop_ends_computing_vm_within_50ms`). A 16 MiB heap bomb fails with `InternalError: out of memory`, caught and uncaught (`heap_bomb_is_out_of_memory`). Recursion 100,000 deep is a catchable `RangeError: Maximum call stack size exceeded` (`deep_recursion_is_range_error`). Desktop: **52,774 polls/s** for `for(;;){}` and 32,818 polls/s for `while (true) await null`, so the default budget of 100,000 is about 2–3 s of a JS-level loop here. **P5 holds only for JS-level loops.** QuickJS polls about once per 10,000 bytecode jumps or calls, and a built-in running in C does not poll at all, so a loop whose body is native work outruns both the stop and the budget. The review measured (2026-12-02, desktop): a loop of `JSON.stringify` ran 15.2 s, `indexOf` 9.8 s and `slice` 4.2 s before either limit took effect, and `new Array(2**32-1).join('')`, `reverse` and `copyWithin` on huge lengths did not end within 15 s. **The budget is not a time bound**: it counts polls, and native work spends few of them. `native_work_uses_little_budget` documents this with a bounded case: 400 `indexOf` scans of a 4 MiB string take about 2.9 s and use 0 polls more than `return 1`. A host-side wall clock with process isolation is the open question (Known gaps). **Decided (owner answer 9):** a separate killable process with a compute-time limit (Task 1b). |
+| Emulator reference workload → `CODEMODE_COMPUTE_MS`; spawn and stop times | — | Task 11 (the interrupt budget stays 100,000) |
 | Decision | **A′** | Upstream's prelude runs unmodified on the native VM with upstream's deterministic semantics; the plan proceeds. Fingerprint: `pidroid-native rquickjs 0.14.0, quickjs-ng 0.16.2, prelude 4dce1bde, layer fab26ef6, deterministic 1, stack 1048576, heap 67108864, budget 100000`. |
 
 **Spike notes (where the code differs from the Task 1 text, and why):**
@@ -828,7 +975,6 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
 ## Known gaps after 2c
 
 - **`device` built-in tools** still declare in code (Audit row). Moving them to the manifest needs a `{conversationId}` template placeholder (`notify`). That is a small follow-up plan.
-- **No time bound on native work in a script** (spike record, P5). The interrupt budget and the stop reach a script only at QuickJS's polls, and a loop of built-ins running in C (`JSON.stringify`, `indexOf`, `slice` on large values; `join`, `reverse`, `copyWithin` on huge lengths) runs for seconds to unbounded time between them, on a `pidroid-codemode` thread inside the app process. A host-side wall clock that can end such a run needs process isolation (a thread cannot be killed safely). That is put to the owner; nothing is built for it in 2c.
 
 ## Owner questions
 
@@ -854,6 +1000,7 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
    - A request without it belongs to no call: it gets no card and is refused, with a notice in the Inbox, as today.
    - **Recommended:** require the signal and say so in the extension guide and the error text.
    - **Alternative:** guess the call when the extension has exactly one call running. It works in simple cases, but it is wrong as soon as two calls run at once. Then a card could appear under the wrong call.
+9. **How to bound a script's native work?** Answered 2026-12-02 (below).
 
 ## Owner answers (2026-12-02, binding)
 
@@ -867,6 +1014,9 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
 6. Fail as "interrupted" and let the agent retry (recommended). Tools that only read, such as `web_fetch`, are marked safe to rerun.
 7. Allow asks the install card did not list; the card decides (recommended).
 8. Require the call's `signal` on web requests (recommended); the guide and the error text say so.
+9. "Let's do the separate killable process."
+   - Context: scripts only exchange messages with PiDroid, so no functionality gets harder.
+   - Applied in Task 1b and the "VM runs in a separate process" scope decision. Task 2, Task 9 and Task 11 were also changed.
 
 ## Self-review
 
@@ -875,7 +1025,8 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
   | Item | Task |
   |---|---|
   | Spike A′ vs B with deterministic-mode checks | 1 |
-  | VM on its own thread, relayed calls, responsive agent (§7.8) | 1, 2, 9 |
+  | VM off the agent thread, relayed calls, responsive agent (§7.8) | 1, 1b, 2, 9 |
+  | Owner 9: VM in a killable process, compute-time limit, kill on Stop or a breach, re-run after the child dies | 1b, 2, 9, 11 |
   | Upstream journal, fingerprint and replay, unmodified | 2, 3, 9 |
   | Entry criterion: replay after a kill, agent responsive (§7.8) | 9 (desktop), 11 (emulator, Pixel) |
   | Single path for nested calls | 4, 6 |
@@ -892,7 +1043,7 @@ Recorded 2026-12-02 on the desktop (x86_64 container, dev profile with QuickJS a
   | Unit, integration, emulator journeys | 1–9, 11 |
 
 - **Type consistency:**
-  - The VM types (Task 1) are used by Tasks 2 and 11.
+  - The VM types (Task 1) move into `pidroid_codemode::wire` (Task 1b); `CodemodeSpawner`, `CodemodeProcess` and the frames (Task 1b) are used by Task 2; `CODEMODE_COMPUTE_MS` (Task 1b) is measured and set by Task 11.
   - `createSandbox` (Task 2) is used by Task 3 and `conformance.ts`.
   - The following come from Task 4:
     - `Broker::gate` without `nested`;
