@@ -325,8 +325,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** a turn whose model calls `request_grant` for `net` on
   `http://page.test/page/article.html` with a reason; the card's **Allow this page** (1 hour,
   the default); then a `web_fetch` of that page.
-- **Expected:** `Tool result: Granted net:http://page.test. Retry the original call.`; the row
-  reads `Permission request`, not its raw JSON; the fetch answers (`heron`) with no card.
+- **Expected:** `Tool result: The user answered. Retry the original call. If they allowed only
+  that page, other URLs still need approval.`; the row reads `Permission request` and shows
+  `Asked for net:http://page.test`, not its raw JSON; the fetch answers (`heron`) with no card.
 - **Crosses:** JS (`request-grant` built-in) → core broker (page grant) → UI card → egress →
   mock web server.
 

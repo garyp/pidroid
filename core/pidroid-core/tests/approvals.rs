@@ -757,13 +757,15 @@ async fn request_grant_flow() {
     assert!(!wake.active, "{wake:?}");
     assert_eq!(
         tool_results(&agent).await,
-        vec![format!("Granted net:{origin}. Retry the original call.")]
+        vec!["The user answered. Retry the original call.".to_string()]
     );
-    // The row's tool view shows the capability's name (`details.capability`).
+    // The row's tool view shows what was asked for (`details.asked`): the answer may have
+    // been narrower (final review #4).
     assert_eq!(
         common::tool_details(&agent).await.last(),
         Some(&json!({
             "capability": format!("net:{origin}"),
+            "asked": format!("Asked for net:{origin}"),
             "_pidroid": {"ext": "request-grant", "ver": "1.0.0"},
         }))
     );
@@ -810,7 +812,7 @@ async fn request_grant_core_only_refused() {
         let results = tool_results(&agent).await;
         assert_eq!(results.len(), i + 1, "{results:?}");
         assert!(results[i].contains(want), "{results:?}");
-        assert!(!results[i].contains("Granted"), "{results:?}");
+        assert!(!results[i].contains("The user answered"), "{results:?}");
     }
 }
 

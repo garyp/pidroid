@@ -49,7 +49,7 @@ test("builtin_views_collected", () => {
     displayName: "Permission request",
     icon: "key",
     summary: "{args.reason}",
-    components: [{ id: "root", component: "Text", text: { "@path": "/details/capability" } }],
+    components: [{ id: "root", component: "Text", text: { "@path": "/details/asked" } }],
   });
   assert.equal(views["approvals@1.0.0"], undefined, "an extension without views has no key");
 });

@@ -8,7 +8,7 @@
         "displayName": "Permission request",
         "icon": "key",
         "summary": "{args.reason}",
-        "components": [{ "id": "root", "component": "Text", "text": { "@path": "/details/capability" } }]
+        "components": [{ "id": "root", "component": "Text", "text": { "@path": "/details/asked" } }]
       }
     }
   }

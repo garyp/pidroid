@@ -1051,7 +1051,8 @@ void journeys() {
     await waitAnswer(
       tester,
       before,
-      'Tool result: Granted net:http://page.test. Retry the original call.',
+      'Tool result: The user answered. Retry the original call. If they allowed '
+      'only that page, other URLs still need approval.',
     );
     // The row names the tool, not its raw arguments.
     final row = find.ancestor(

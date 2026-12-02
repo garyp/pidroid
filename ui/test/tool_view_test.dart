@@ -219,7 +219,7 @@ void main() {
     const item = UiItem(
       key: 'tool:g1',
       kind: UiItemKind.tool,
-      text: 'Granted net:https://a.example. Retry the original call.',
+      text: 'The user answered. Retry the original call.',
       tool: UiToolCall(
         callId: 'g1',
         name: 'request_grant',
@@ -230,6 +230,7 @@ void main() {
         isError: false,
         detailsJson:
             '{"capability":"net:https://a.example",'
+            '"asked":"Asked for net:https://a.example",'
             '"_pidroid":{"ext":"request-grant","ver":"1.0.0"}}',
         ext: 'request-grant',
         ver: '1.0.0',
@@ -240,7 +241,7 @@ void main() {
     expect(find.text('Permission request'), findsOneWidget);
     expect(find.text('read the docs'), findsOneWidget);
     expect(find.byIcon(Icons.vpn_key_outlined), findsOneWidget);
-    final cap = find.text('net:https://a.example');
+    final cap = find.text('Asked for net:https://a.example');
     expect(cap, findsOneWidget);
     // Agent-chosen text, shown as plain text inside the row's agent-content frame.
     expect(

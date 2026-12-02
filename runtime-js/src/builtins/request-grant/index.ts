@@ -67,8 +67,13 @@ export const RequestGrant = defineExtension({
       replay: "safe",
       execute: async args => {
         const capability = capabilityName(args.capability);
-        // `details.capability`: the row's tool view (package.json) shows it.
-        return { output: [{ type: "text", text: `Granted ${capability}. Retry the original call.` }], details: { capability } };
+        // Neutral (final review #4): the user may have allowed less than `capability` names (only the page of a
+        // `net` request with a URL), so the result and the row (`details.asked`, package.json) say what was asked.
+        const page = args.capability.kind === "net" && args.capability.url !== undefined;
+        const text =
+          "The user answered. Retry the original call." +
+          (page ? " If they allowed only that page, other URLs still need approval." : "");
+        return { output: [{ type: "text", text }], details: { capability, asked: `Asked for ${capability}` } };
       },
     }),
   ],
