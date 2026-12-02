@@ -29,8 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Inbox lock, so [show] only stores it and schedules the work on the main thread; nothing here
  * calls back into the core synchronously. Posting is throttled to once per [THROTTLE_MS], so
  * approval churn cannot flood the shade. The actions, "Allow once" (only when the card takes it),
- * "Allow site once" (also only for a web page request, Rust's `siteAllowed`: the request's whole
- * origin, any request to it, for this call) and "Deny", need the device unlocked and go to the
+ * "Allow site for 1 hour" (also only for a web page request, Rust's `siteAllowed`: the request's
+ * whole origin, any request to it, for one hour) and "Deny", need the device unlocked and go to the
  * non-exported [ApprovalReceiver] through explicit, immutable `PendingIntent`s; every other scope
  * is chosen in the app.
  */
@@ -38,7 +38,7 @@ object ApprovalNotifier {
     const val CHANNEL = "approvals"
     const val EXTRA_ID = "app.pidroid.approval.id"
     const val EXTRA_ALLOW = "app.pidroid.approval.allow"
-    /** True for "Allow site once" (with [EXTRA_ALLOW] true). */
+    /** True for "Allow site for 1 hour" (with [EXTRA_ALLOW] true). */
     const val EXTRA_SITE = "app.pidroid.approval.site"
     private const val TAG = "Pidroid"
     /** The notification id under each approval's tag. */
@@ -242,7 +242,7 @@ object ApprovalNotifier {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val title = when {
-            site -> "Allow site once"
+            site -> "Allow site for 1 hour"
             allow -> "Allow once"
             else -> "Deny"
         }

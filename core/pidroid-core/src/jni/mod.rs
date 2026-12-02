@@ -417,7 +417,7 @@ fn app_error_json(e: &AppError) -> String {
 
 /// `String answerApproval(String id, boolean allow, String scope)`: the user's answer from an
 /// approval notification's action ([`App::answer_approval`]); `scope` is `once`, `1h`,
-/// `always` or `site-once` (allow only; [`crate::ui::notification_answer`]). `{"ok":true}`,
+/// `always` or `site-1h` (allow only; [`crate::ui::notification_answer`]). `{"ok":true}`,
 /// or `{"error","code"}` with the UI's error code (`already_answered` when the approval was
 /// answered already, which the caller treats as done). Blocks.
 #[unsafe(no_mangle)]

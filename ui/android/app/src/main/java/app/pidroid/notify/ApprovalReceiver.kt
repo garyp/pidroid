@@ -11,11 +11,11 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 
 /**
- * An approval notification's "Allow once", "Allow site once" or "Deny" (extras
+ * An approval notification's "Allow once", "Allow site for 1 hour" or "Deny" (extras
  * [ApprovalNotifier.EXTRA_ID], [ApprovalNotifier.EXTRA_ALLOW] and [ApprovalNotifier.EXTRA_SITE]),
  * reached only through the notification's explicit, immutable `PendingIntent` (not exported).
- * Answers for scope `once` (`site-once` for the site) on a background thread ([goAsync]); a stale
- * or already answered id is harmless. Rust decides: it refuses `site-once` for an approval that
+ * Answers for scope `once` (`site-1h` for the site) on a background thread ([goAsync]); a stale
+ * or already answered id is harmless. Rust decides: it refuses `site-1h` for an approval that
  * is not a web page request.
  *
  * The actions require authentication (`setAuthenticationRequired`), so System UI asks for the
@@ -58,8 +58,8 @@ class ApprovalReceiver : BroadcastReceiver() {
          */
         private const val START_WAIT_MS = 8_000L
 
-        /** The JNI scope string for a notification answer: `site-once` for "Allow site once". */
-        fun scope(allow: Boolean, site: Boolean): String = if (allow && site) "site-once" else "once"
+        /** The JNI scope string for a notification answer: `site-1h` for "Allow site for 1 hour". */
+        fun scope(allow: Boolean, site: Boolean): String = if (allow && site) "site-1h" else "once"
 
         /**
          * Answers approval [id] once ([allow] or deny; with [site], its whole site), unless the

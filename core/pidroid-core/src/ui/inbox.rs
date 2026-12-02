@@ -235,8 +235,8 @@ pub(crate) fn notification_json(pending: &[PendingApproval]) -> String {
 }
 
 /// The answer of an approval notification's action (JNI `answerApproval`): `scope` is `once`,
-/// `1h`, `always`, or `site-once` ("Allow site once": [`ApprovalAnswer::AllowSite`], allow
-/// only). Anything else is refused with the error text.
+/// `1h`, `always`, or `site-1h` ("Allow site for 1 hour": [`ApprovalAnswer::AllowSite`] for one
+/// hour, allow only). Anything else is refused with the error text.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAnswer, String> {
     let bad = || Err(format!("bad scope {scope:?}"));
@@ -244,7 +244,7 @@ pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAn
         "once" => GrantScope::Once,
         "1h" => GrantScope::OneHour,
         "always" => GrantScope::Always,
-        "site-once" if allow => return Ok(ApprovalAnswer::AllowSite(GrantScope::Once)),
+        "site-1h" if allow => return Ok(ApprovalAnswer::AllowSite(GrantScope::OneHour)),
         _ => return bad(),
     };
     Ok(if allow {
@@ -339,7 +339,7 @@ mod tests {
         );
     }
 
-    /// A page request's notification says it can be allowed for its site ("Allow site once").
+    /// A page request's notification says it can be allowed for its site ("Allow site for 1 hour").
     #[test]
     fn notification_json_marks_page_requests() {
         let page = PendingApproval {
@@ -350,8 +350,8 @@ mod tests {
         assert_eq!(v["approvals"][0]["siteAllowed"], true);
     }
 
-    /// The notification actions' scope strings: `site-once` is "Allow site once", and only
-    /// for an allow.
+    /// The notification actions' scope strings: `site-1h` is "Allow site for 1 hour", and only
+    /// for an allow. The old `site-once` is refused.
     #[test]
     fn notification_answer_scopes() {
         use ApprovalAnswer::{Allow, AllowSite, Deny};
@@ -360,8 +360,9 @@ mod tests {
             (true, "1h", Ok(Allow(GrantScope::OneHour))),
             (false, "always", Ok(Deny(GrantScope::Always))),
             (false, "once", Ok(Deny(GrantScope::Once))),
-            (true, "site-once", Ok(AllowSite(GrantScope::Once))),
-            (false, "site-once", Err("bad scope \"site-once\"".to_string())),
+            (true, "site-1h", Ok(AllowSite(GrantScope::OneHour))),
+            (false, "site-1h", Err("bad scope \"site-1h\"".to_string())),
+            (true, "site-once", Err("bad scope \"site-once\"".to_string())),
             (true, "forever", Err("bad scope \"forever\"".to_string())),
         ];
         for (allow, scope, want) in cases {
