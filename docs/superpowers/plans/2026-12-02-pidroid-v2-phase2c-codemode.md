@@ -861,14 +861,14 @@ Every import or host call below is one an installed extension cannot reach. Exte
 **Files:**
 - Modify: `runtime-js/agent-docs/docs/codemode.md`, `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, the agent-docs test in `runtime-js/test/`.
 
-- [ ] **Step 1: Write the failing test.** `codemode_doc_matches_pidroid`. The doc has no `Phase 2` and no `## Models` heading. It contains the Copy paragraph, `64 MiB` and `At most two codemode scripts run at once`, and its first line is the 1.7.0 attribution.
+- [ ] **Step 1: Write the failing test.** `codemode_doc_matches_pidroid`. The doc has no `Phase 2` and keeps upstream's `## Models` section (Task 5m: `models: true`). It contains the Copy paragraph, `64 MiB` and `At most two codemode scripts run at once`, and its first line is the 1.7.0 attribution.
 
 - [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm test`. Expected: FAIL.
 
 - [ ] **Step 3: Edit the doc and the spec.**
 
   **Doc.**
-  - Remove the Phase 2 note, every `models` mention, the Models section and the `codemode.mode` paragraph.
+  - Remove the Phase 2 note and the `codemode.mode` paragraph. Keep upstream's Models section and Task 5m's PiDroid paragraph.
   - Add the Copy paragraph.
   - Limits:
     - `A script's VM has 64 MiB of memory.`;
