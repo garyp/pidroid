@@ -34,7 +34,8 @@
 # `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
 # or role `#<role>`, has the focus), `passphrase <text>` (the native restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
-# `open <url>` and `sleep <s>`.
+# `open <url>` and `sleep <s>`. Before each command that sends input, a system error dialog of
+# another app ("… keeps stopping") is closed first (`close_error_dialog`).
 #
 # The runcloud CLI (pinned) is installed into $RUNCLOUD_DIR (default ~/.cache/pidroid-runcloud).
 # Needs ANDROID_HOME and Flutter (the toolchain in ui/android/README.md) and RUN_CLOUD_API_KEY; in a
@@ -225,6 +226,35 @@ focus_node() {
   return 1
 }
 
+# Closes a system error dialog ("<app> keeps stopping", "<app> isn't responding") of another
+# app, which takes the focus and would swallow the drive's next key or tap: on 2026-12-02 a
+# Back meant for the app's drawer closed "Application Error: com.google.android.bluetooth"
+# instead. Taps its "Close app" (else "Wait") and logs it; does nothing without one.
+close_error_dialog() {
+  local xy
+  xy="$("$RC" android accessibility-tree "$EMU" --json 2>/dev/null | node -e '
+    let tree;
+    try { tree = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { process.exit(1); }
+    const fixed = (process.argv[1] || "").split("x").map(Number);
+    const [width, height] = fixed[0] > 0 ? fixed : [tree.screen.width, tree.screen.height];
+    const all = [];
+    const walk = n => { all.push(n); (n.children ?? []).forEach(walk); };
+    (tree.roots ?? []).forEach(walk);
+    const text = n => [n.label, n.value, n.native?.text].filter(t => typeof t === "string").join(" ");
+    const error = all.find(n => /keeps stopping|isn.t responding|has stopped/i.test(text(n)));
+    if (!error) process.exit(1);
+    const button = ["close app", "wait"].map(l => all.find(n => text(n).trim().toLowerCase() === l)).find(Boolean);
+    if (!button) process.exit(1);
+    const b = button.bounds;
+    console.error("closing a system error dialog: " + text(error).trim());
+    console.log(((b.x + b.width / 2) / width).toFixed(4), ((b.y + b.height / 2) / height).toFixed(4));
+  ' "${DISPLAY_SIZE:-}")" || return 0
+  echo "drive: closed a system error dialog (tap at $xy)" >&2
+  # shellcheck disable=SC2086
+  "$RC" android tap "$EMU" $xy >/dev/null
+  sleep 1
+}
+
 DRIVE_LOG="$(mktemp)"
 DRIVES_DONE=" "
 # Runs one DRIVE line's commands ($1: "<n> <command> ; <command> ...").
@@ -236,6 +266,9 @@ drive() {
     arg="${cmd#* }"
     [ "$arg" = "$cmd" ] && arg=""
     echo "$(date +%T) drive $n: $cmd" >&2
+    case "${cmd%% *}" in
+      home|back|shade|tap|expect|'tap?'|type|key|focus|passphrase) close_error_dialog ;;
+    esac
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
       back) "$RC" android press-button "$EMU" back >/dev/null ;;
@@ -278,11 +311,15 @@ drive() {
         } ;;
       passphrase)
         # The restore screen's passphrase, then Check backup, until Replace all data is
-        # enabled (the keyboard sometimes drops the first characters): at most 3 tries.
+        # enabled (the keyboard sometimes drops the first characters): at most 3 tries. Each
+        # try empties the field with Ctrl+A, Backspace: a field focused by Tab can hold its
+        # cursor at the start, where Backspace deletes nothing and the retyped text joined
+        # the old one (seen 2026-12-02).
         local try done=""
         for try in 1 2 3; do
           focus_node "#text-field" || continue
-          for k in $(seq 1 30); do "$RC" android press-key "$EMU" backspace >/dev/null; done
+          "$RC" android press-key "$EMU" a --control >/dev/null
+          "$RC" android press-key "$EMU" backspace >/dev/null
           sleep 1
           "$RC" android type-text "$EMU" "$arg" >/dev/null
           sleep 1

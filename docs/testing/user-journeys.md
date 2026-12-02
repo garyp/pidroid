@@ -344,9 +344,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-02, run.cloud API 36, after the UX batch): `ui` 32 of 32 pass (again after
-the J8b rework); `all` 41 of 41 pass; `notify` 5 of 5 pass (the three notification actions). Before: 2026-11-28, `ui` 25 of 25,
-`all` 38 of 38.
+Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 11): `ui` 32 of
+32 pass in one run, every drive OK (J8b with the hop's card and the local-network card; J4 with
+"Allow site for 1 hour"); `notify` 5 of 5 pass. Before, after the UX batch: `ui` 32 of 32, `all`
+41 of 41; 2026-11-28, `ui` 25 of 25, `all` 38 of 38.
 
 | Journey | Before | After (test) |
 |---|---|---|
@@ -391,6 +392,16 @@ the J8b rework); `all` 41 of 41 pass; `notify` 5 of 5 pass (the three notificati
 - One `ui` run (2026-12-02) stalled in `shared_folder` after the folder picker's ALLOW: the app
   logged nothing more and run.cloud ended the idle session after 10 minutes. The runs before and
   after passed it; not reproduced.
+- The restore screen's passphrase was once never accepted (2026-12-02, all three tries): a
+  password field focused by Tab can keep its cursor at the start, so the 30 Backspaces deleted
+  nothing and the retyped passphrase joined the old text. `passphrase` now empties the field with
+  Ctrl+A, Backspace (reproduced and checked by hand on the emulator).
+- A system "Application Error: com.google.android.bluetooth" dialog once held the focus, and the
+  Back meant to close the app's drawer closed it instead (`conversations_manage`, 2026-12-02). The
+  script now closes such a dialog of another app ("… keeps stopping", "… isn't responding": Close
+  app, else Wait) before each drive command that sends input, and logs it.
+- The shade's "Deny" landing on "Allow once" did not recur in the two `ui` runs of 2026-12-02
+  (Task 11) that reached it, with the settle-and-re-read tap.
 
 ### Not automated on run.cloud (owner's Pixel checklist, `ui/android/README.md`)
 
