@@ -46,6 +46,7 @@ import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/notice_card.dart';
 
 import 'live_binding.dart';
 
@@ -1107,6 +1108,20 @@ void journeys() {
         'a page grant let the redirect through: ${_answers().last}',
       );
     }
+    // The refused hop is not asked about in the chat: the Inbox lists it as a notice (the
+    // broker's CapabilityRequired notice, which offers a grant for the site). Dismissed here.
+    await goTo(tester, 'Inbox');
+    final notice = find.ancestor(
+      of: anyText('needed "net:http://page.test"'),
+      matching: find.byType(NoticeCard),
+    );
+    await waitFor(tester, notice, timeout: const Duration(seconds: 5));
+    await tap(
+      tester,
+      find.descendant(of: notice.first, matching: find.text('Dismiss')),
+    );
+    await waitFor(tester, find.text('Nothing needs you.'));
+    await goTo(tester, 'Chat');
 
     // The site (the page answer was Once, so no grant is left): the same fetch follows the
     // redirect.

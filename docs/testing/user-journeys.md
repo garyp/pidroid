@@ -151,8 +151,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   fetch: pick **1 hour**, then **Allow this site**.
 - **Expected:** with the page answer the redirect's target is refused, `CapabilityRequired:
   net:http://page.test`, with no second card (by design: a page grant covers that one URL, and
-  a hop is never asked about, `runtime-js/src/builtins/web-fetch`); with the site answer the
-  redirect is followed with no second card and the answer carries the article (`heron`).
+  a hop is never asked about, `runtime-js/src/builtins/web-fetch`); the Inbox lists the refused
+  hop as a `Permission needed` notice for `net:http://page.test` (dismissed); with the site
+  answer the redirect is followed with no second card and the answer carries the article
+  (`heron`).
 - **Crosses:** UI (`ApprovalCard`, `answer_approval(…, site)`) → core broker (`AllowSite`: a
   `net:<origin>` grant) → egress (redirect hops checked against the grants) → mock web server.
 
