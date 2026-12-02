@@ -901,9 +901,10 @@ impl Inner {
         let url =
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
         // A local-network hop this call was handed in `manual` mode (see the module docs).
-        let pin = who
-            .call
-            .and_then(|c| self.broker.local_hop(c, url.as_str()));
+        let pin = match who.call {
+            Some(c) => self.broker.local_hop(c, url.as_str())?,
+            None => None,
+        };
         let mut headers = Vec::new();
         for pair in &a.headers {
             match pair.as_array().map(Vec::as_slice) {

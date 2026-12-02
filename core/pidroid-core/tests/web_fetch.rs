@@ -850,3 +850,114 @@ async fn hop_answer_while_stopped_delivered_on_boot() {
     assert_eq!(capability_notices(&agent), 0);
     within("close", agent.close()).await.unwrap();
 }
+
+/// Parks a call on the local-network card of its hop from `PAGE/a` to `target`, stops, answers
+/// the card `answer` while stopped, and restarts with `cfg`; returns the restarted agent once
+/// the call has finished.
+async fn local_answer_after_restart(
+    dir: &Path,
+    cfg: impl Fn() -> AgentConfig,
+    target: &str,
+    grant_local: Option<&str>,
+    answer: ApprovalAnswer,
+) -> Agent {
+    let agent = start(cfg()).await;
+    allow_always(&agent, PAGE);
+    if let Some(origin) = grant_local {
+        allow_always(&agent, origin);
+    }
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent);
+    assert!(card.local_network, "{card:?}");
+    let url = card_fields(&card.request).pop().unwrap().1;
+    assert_eq!(url, target);
+    within("close", agent.close()).await.unwrap();
+    {
+        let channel = ApprovalChannel::offline(offline_broker(dir));
+        channel.answer(&card.id, answer).await.unwrap();
+    }
+    let agent = start(cfg()).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    agent
+}
+
+/// Review fix 1: a local-network hop stays local across a restart. With a site grant for the
+/// private origin already there, a Deny answered while stopped is still `CapabilityDenied`,
+/// and nothing is sent to the device.
+#[tokio::test]
+async fn local_deny_after_restart_beats_site_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let local =
+        ScriptedServer::start(vec![("/x", vec![page("text/plain", b"local".to_vec())])]).await;
+    let target = format!("{}/x", local.origin());
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone()), Step::End]],
+    )])
+    .await;
+    let cfg = || config(dir.path(), &model, &pages);
+    let agent = local_answer_after_restart(
+        dir.path(),
+        cfg,
+        &target,
+        Some(&local.origin()),
+        ApprovalAnswer::Deny(GrantScope::Once),
+    )
+    .await;
+    let results = tool_results(&agent).await;
+    let last = results.last().unwrap();
+    assert!(
+        last.starts_with(&format!(
+            "CapabilityDenied: Denied by the user: net:{}",
+            local.origin()
+        )),
+        "{last}"
+    );
+    assert!(local.requests().is_empty());
+    assert_eq!(capability_notices(&agent), 0);
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Review fix 1 and Minor 2: a hop to a hostname that resolved to a private address, allowed
+/// while stopped, connects after the restart to the address stored with its card (the SSRF
+/// resolver, which would refuse the name, is not asked).
+#[tokio::test]
+async fn local_hostname_allow_after_restart_uses_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let local =
+        ScriptedServer::start(vec![("/x", vec![page("text/plain", b"nas".to_vec())])]).await;
+    let port = local.origin().rsplit(':').next().unwrap().to_string();
+    let target = format!("http://nas.test:{port}/x");
+    let model = model(&[fetch_call(&format!("{PAGE}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone()), Step::End]],
+    )])
+    .await;
+    let cfg = || {
+        let mut cfg = config(dir.path(), &model, &pages);
+        cfg.debug_dns_overrides = vec![("nas.test".into(), "127.0.0.1".parse().unwrap())];
+        cfg
+    };
+    let agent = local_answer_after_restart(
+        dir.path(),
+        cfg,
+        &target,
+        None,
+        ApprovalAnswer::Allow(GrantScope::Once),
+    )
+    .await;
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        &format!("HTTP 200 {target} (text/plain)\nnas")
+    );
+    assert_eq!(local.requests().len(), 1);
+    within("close", agent.close()).await.unwrap();
+}

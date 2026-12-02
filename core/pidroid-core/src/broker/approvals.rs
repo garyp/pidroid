@@ -12,7 +12,7 @@ use super::capability::{
     card_description, card_unsafe, Capability, CapabilityRequest, DeviceOp, Mode, Params,
 };
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
-use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, Target, LEASE_MS};
+use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, Target, LEASE_MS};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 
@@ -140,13 +140,13 @@ fn approval_id(task_id: &str, request_json: &str, attempt: i64) -> ApprovalId {
     ApprovalId(format!("apr_{hex}"))
 }
 
-/// A request of a gate that asks: the request, its JSON, its capability, whether it is a local
-/// hop, and its pending approval or the attempt to create.
+/// A request of a gate that asks: the request, its JSON, its capability, a local hop's pinned
+/// address, and its pending approval or the attempt to create.
 type Plan<'a> = (
     &'a CapabilityRequest,
     String,
     String,
-    bool,
+    Option<std::net::IpAddr>,
     Result<ApprovalId, i64>,
 );
 
@@ -182,7 +182,8 @@ impl Broker {
     /// - A redirect hop egress pinned to a private address ([`Broker::pin_local_hop`]) is
     ///   allowed only by this task's local-network approval for it, answered `Allow(Once)`,
     ///   while its lease lives: no other grant or lease covers it, so it asks on a card marked
-    ///   `local_network` (a deny still wins).
+    ///   `local_network` (a deny still wins). The approval stores the pinned address, so
+    ///   after a restart the hop is still local; one with no valid stored address is denied.
     ///
     /// The gate never adds an Inbox notice: every refusal goes back to the call.
     pub fn gate(
@@ -205,8 +206,15 @@ impl Broker {
                     request: req.clone(),
                     denied: Some(reason),
                 };
-                let local = self.is_local_hop(task_id, req);
-                // A local hop counts no grant or lease but its own card's (below).
+                // A local hop (pinned in memory, or on this task's approval after a restart)
+                // counts no grant or lease but its own card's (below), so a deny answer to
+                // its card is found before any grant could allow it.
+                let pin = match self.hop_pin(tx, task_id, req)? {
+                    HopPin::Public => None,
+                    HopPin::Pinned(ip) => Some(ip),
+                    HopPin::Unpinned => return Ok(denied(DenyReason::Default)),
+                };
+                let local = pin.is_some();
                 let leases = if local {
                     Leases::None
                 } else {
@@ -257,7 +265,7 @@ impl Broker {
                     Some((id, _, None, _)) => Ok(ApprovalId(id)),
                     Some((_, attempt, Some(_), _)) => Err(attempt + 1),
                 };
-                plans.push((req, rj, capability, local, plan));
+                plans.push((req, rj, capability, pin, plan));
             }
             let Some(first) = plans.first().map(|p| p.0.clone()) else {
                 // The call runs: its leases' ten minutes start now (a later gate of the same
@@ -284,15 +292,15 @@ impl Broker {
             }
             let mut ids = Vec::new();
             let mut created = Vec::new();
-            for (_, rj, capability, local, plan) in plans {
+            for (_, rj, capability, pin, plan) in plans {
                 let id = match plan {
                     Ok(id) => id,
                     Err(attempt) => {
                         let id = approval_id(task_id, &rj, attempt);
                         tx.execute(
                             "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-                             created_ms, agent_says, local_network) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                             created_ms, agent_says, local_network, pinned_ip) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                             params![
                                 id.0,
                                 task_id,
@@ -301,7 +309,8 @@ impl Broker {
                                 attempt,
                                 now as i64,
                                 agent_says,
-                                local
+                                pin.is_some(),
+                                pin.map(|ip| ip.to_string())
                             ],
                         )?;
                         created.push((id.clone(), capability));
