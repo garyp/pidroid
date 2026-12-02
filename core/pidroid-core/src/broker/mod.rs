@@ -33,6 +33,7 @@ use grants::{request_from_json, request_json, Leases};
 pub(crate) use grants::{mode_str, validate_spec};
 pub use grants::{Grant, GrantAdmin, GrantScope, GrantSpec, Target};
 
+use crate::egress::EgressError;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, NoticeKind, PolicyError, PolicyStore};
 
 /// A host call's permission.
@@ -220,13 +221,14 @@ impl Broker {
 
     /// The pin of redirect hop `url` of the tool call lease token `call` names: the in-memory
     /// pin, else (after a restart) the one stored on this call's approval for a GET of `url`,
-    /// which is pinned again in memory. A pinned hop with no valid stored address, or a storage
-    /// error, is refused (fail closed).
+    /// which is pinned again in memory. A pinned hop with no valid stored address is refused
+    /// `CapabilityDenied`; a storage error is refused as [`EgressError::Storage`] (both fail
+    /// closed, but only the first is a permission decision).
     pub(crate) fn hop_address(
         &self,
         call: &str,
         url: &str,
-    ) -> Result<Option<HopAddr>, CapabilityError> {
+    ) -> Result<Option<HopAddr>, EgressError> {
         let task = {
             let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
             let Some(task) = tokens.by_token.get(call).cloned() else {
@@ -250,7 +252,8 @@ impl Broker {
         }) else {
             return Ok(None);
         };
-        let unpinned = || CapabilityError::Denied(format!("{}: no pinned address", describe(&req)));
+        let unpinned =
+            || EgressError::CapabilityDenied(format!("{}: no pinned address", describe(&req)));
         match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(&req))) {
             Ok(HopPin::Public) => Ok(None),
             Ok(HopPin::Pinned(pin)) => {
@@ -261,7 +264,7 @@ impl Broker {
             Ok(HopPin::Unpinned) => Err(unpinned()),
             Err(e) => {
                 log::error!(target: "pidroid::broker", "local hop lookup failed closed: {e}");
-                Err(unpinned())
+                Err(EgressError::Storage(e.to_string()))
             }
         }
     }

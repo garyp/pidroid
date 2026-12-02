@@ -1568,6 +1568,132 @@ async fn manual_redirect_to_private_literal_pinned() {
     assert_eq!(local.requests().len(), 1);
 }
 
+/// Final review T10 R1: the card of a same-origin hop inside a pinned private device keeps its
+/// normal page and site options (it is not `local_network`), and its description still says the
+/// hop goes to a device on the local network, so the user sees that before granting the site.
+#[tokio::test]
+async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
+    let local = ScriptedServer::start(vec![
+        ("/x", vec![vec![Step::Redirect(302, "/y".into())]]),
+        ok_route("/y"),
+    ])
+    .await;
+    let target = format!("{}/x", local.origin());
+    let next = format!("{}/y", local.origin());
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone())]],
+    )])
+    .await;
+    let o = page.origin();
+    let broker = granted_broker(&[]);
+    let k = lease_net(&broker, "t1", &o);
+    let egress = egress_dns(broker.clone(), &[]);
+    let v = run(
+        egress.clone().host_fns(),
+        &o,
+        &format!(r#"{RAW_HOP} return await hop(origin + "/a", {k});"#),
+    )
+    .await;
+    assert_eq!(v, json!({"status": 302, "location": target}));
+    let req = [hop_request(&target)];
+    let GateVerdict::Ask { approval_id } =
+        broker.gate("t1", "web_fetch", &req, None, false).unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    broker
+        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+        .unwrap();
+    assert!(matches!(
+        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        GateVerdict::Allow { .. }
+    ));
+    // The device's own redirect stays inside it: pinned to the same address, not local.
+    let v = run(
+        egress.host_fns(),
+        &o,
+        &format!(r#"{RAW_HOP} return await hop({target:?}, {k});"#),
+    )
+    .await;
+    assert_eq!(v, json!({"status": 302, "location": next}));
+    let req = [hop_request(&next)];
+    assert!(matches!(
+        broker.gate("t1", "web_fetch", &req, None, false).unwrap(),
+        GateVerdict::Ask { .. }
+    ));
+    let card = broker.pending().unwrap().pop().unwrap();
+    assert!(
+        !card.local_network && card.site_allowed && card.once_allowed,
+        "{card:?}"
+    );
+    assert!(
+        card.description
+            .starts_with("This redirect goes to a device on your local network (127.0.0.1). "),
+        "{}",
+        card.description
+    );
+    // A page that is not pinned keeps its plain description.
+    let plain = [hop_request(&format!("{o}/a"))];
+    assert!(matches!(
+        broker.gate("t2", "web_fetch", &plain, None, false).unwrap(),
+        GateVerdict::Ask { .. }
+    ));
+    let card = broker
+        .pending()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.task_id == "t2")
+        .unwrap();
+    assert!(
+        !card.description.contains("local network"),
+        "{}",
+        card.description
+    );
+}
+
+/// Final review T10 R3: a storage error while the pin of a hop is looked up (after a restart,
+/// from the stored approval) is a `Storage` error, not a "no pinned address" permission denial.
+/// It still fails closed: nothing is sent.
+#[tokio::test]
+async fn hop_pin_storage_error_is_not_a_denial() {
+    let local = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let target = format!("{}/x", local.origin());
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone())]],
+    )])
+    .await;
+    let o = page.origin();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("policy.db");
+    let broker = Broker::new(
+        pidroid_core::policy::PolicyStore::open(&db).unwrap(),
+        pidroid_core::broker::capability::Defaults {
+            model_providers: vec!["anthropic".into()],
+            ..Default::default()
+        },
+        Arc::new(pidroid_core::broker::SystemClock),
+    );
+    let k = lease_net(&broker, "t1", &o);
+    // A restart forgets the in-memory pin: the lookup must read the stored approval.
+    let egress = egress_dns(broker.clone(), &[]);
+    // Break the table the lookup reads.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("ALTER TABLE approvals RENAME TO approvals_gone")
+        .unwrap();
+    let v = run(
+        egress.host_fns(),
+        &o,
+        &format!(r#"{RAW_HOP} return await get({target:?}, {k});"#),
+    )
+    .await;
+    let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
+    assert!(msg.starts_with("Storage: "), "{msg}");
+    assert!(local.requests().is_empty(), "failed closed");
+}
+
 /// No DNS rebinding: a hop to a hostname that resolves to a private address is pinned to that
 /// address when the 3xx is returned, and once its card is allowed the hop connects there even
 /// though the name now resolves elsewhere (and the SSRF filter would refuse the name).

@@ -148,6 +148,27 @@ UiApproval localApproval() => const UiApproval(
   localNetwork: true,
 );
 
+/// A same-origin redirect hop inside a pinned device, as Rust builds its card: not
+/// `localNetwork` (it keeps the page and site options), but its description names the device.
+UiApproval pinnedSameOriginApproval() => const UiApproval(
+  id: 'apr_pinned',
+  taskId: 'task_pinned',
+  tool: 'web_fetch',
+  capability: 'net:http://192.168.1.10',
+  fields: [
+    UiField(name: 'origin', value: 'http://192.168.1.10'),
+    UiField(name: 'method', value: 'GET'),
+    UiField(name: 'url', value: 'http://192.168.1.10/next'),
+  ],
+  description:
+      'This redirect goes to a device on your local network (192.168.1.10). '
+      'Fetch GET http://192.168.1.10/next.',
+  createdMs: 1764200000000,
+  onceAllowed: true,
+  siteAllowed: true,
+  localNetwork: false,
+);
+
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.
 UiExtensionProposal updateProposal({
   String? description =

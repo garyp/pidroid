@@ -34,7 +34,8 @@ pub struct PendingApproval {
     pub task_id: String,
     pub tool: String,
     pub request: CapabilityRequest,
-    /// Generated from the capability schema (Rust-owned text).
+    /// Generated from the capability schema (Rust-owned text). A hop pinned to a device on the
+    /// local network, `local_network` or not, starts with the sentence that says so.
     pub description: String,
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
@@ -459,8 +460,8 @@ impl Broker {
     pub fn pending(&self) -> Result<Vec<PendingApproval>, PolicyError> {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
-                "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network \
-                 FROM approvals WHERE answer IS NULL ORDER BY created_ms, rowid",
+                "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
+                 pinned_ip IS NOT NULL FROM approvals WHERE answer IS NULL ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -471,12 +472,16 @@ impl Broker {
                     r.get::<_, Option<String>>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, bool>(6)?,
+                    r.get::<_, bool>(7)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local) = row?;
+                let (id, task_id, tool, rj, agent_says, created, local, pinned) = row?;
                 let request = request_from_json(&rj)?;
-                let description = match local_host(&request).filter(|_| local) {
+                // The sentence names a pinned device even where the card keeps its page and site
+                // options (a same-origin hop inside a pinned device, not `local_network`), so
+                // the user sees the address is on the LAN before granting the site.
+                let description = match local_host(&request).filter(|_| local || pinned) {
                     Some(host) => format!(
                         "This redirect goes to a device on your local network ({host}). {}",
                         card_description(&request)

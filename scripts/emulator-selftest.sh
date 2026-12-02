@@ -351,7 +351,10 @@ drive() {
         local try gone pkg=""
         for try in 1 2 3; do
           if ! xy="$(wait_node "$arg")"; then
-            [ "$try" -gt 1 ] && break # gone between the checks
+            if [ "$try" -gt 1 ]; then # gone between the checks: the picker closed
+              gone=1
+              break
+            fi
             echo "DRIVE-FAIL $n: no node \"$arg\" within 20 s" | tee -a "$DRIVE_LOG" >&2
             return 1
           fi

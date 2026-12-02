@@ -182,6 +182,30 @@ void main() {
     expect(answers, [(true, UiScope.once, false)]);
   });
 
+  testWidgets('pinned_same_origin_hop_names_device_and_keeps_site_options', (
+    tester,
+  ) async {
+    await pumpCard(tester, pinnedSameOriginApproval());
+    expect(
+      inCard(
+        find.textContaining(
+          'This redirect goes to a device on your local network (192.168.1.10).',
+        ),
+      ),
+      findsOneWidget,
+    );
+    // The rules are unchanged: the page and site buttons and the durations stay.
+    expect(
+      find.widgetWithText(FilledButton, 'Allow this page'),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(FilledButton, 'Allow this site'),
+      findsOneWidget,
+    );
+    expect(find.text('Allow once'), findsNothing);
+  });
+
   testWidgets('local_network_deny_is_once', (tester) async {
     final answers = <(bool, UiScope, bool)>[];
     await pumpCard(

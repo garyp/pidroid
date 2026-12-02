@@ -164,6 +164,10 @@ pub enum EgressError {
     CapabilityRequired(String),
     #[error("CapabilityDenied: {0}")]
     CapabilityDenied(String),
+    /// The policy database failed while a request was being checked. The request is refused
+    /// (fail closed), but this is no permission decision.
+    #[error("Storage: {0}")]
+    Storage(String),
     /// The model budget refused a request to a provider origin.
     #[error("BudgetExceeded: {0}")]
     BudgetExceeded(String),
