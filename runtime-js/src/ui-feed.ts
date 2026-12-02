@@ -340,18 +340,59 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
   return out;
 }
 
+/** A live tool task as the waiting rule reads it: its task ID (as Rust names it, `String(taskId)`) and its status. */
+export type LiveTask = { readonly taskId: string; readonly status: string };
+
+/**
+ * Whether `task`, a tool task that is `running`, waits only on the user (plan 2c Task 6, preflight F6; Task 7 reuses
+ * it for `isWaitingOnUser`): it has at least one live child or is `blocked` (a host call of it waits on an approval
+ * card, Rust's `waitingChanged` set), and every live child waits too, `sleeping` or `waiting` (parked, pi-durable
+ * 1.7.0 `dist/harness/live.d.ts` `SlotProgress.status`) or `running` and itself waiting only on the user. A `done`
+ * child is not live. `children` lists a task's nested calls (`parentTaskId`, `NestedToolSlot`), or whatever relation
+ * the caller reads. A running task with no live child that is not blocked is working: never vacuously parked.
+ */
+export function waitsOnUser(
+  task: LiveTask,
+  children: (taskId: string) => readonly LiveTask[],
+  blocked: ReadonlySet<string>,
+): boolean {
+  if (task.status !== "running") return false;
+  const live = children(task.taskId).filter(c => c.status !== "done");
+  if (live.length === 0) return blocked.has(task.taskId);
+  return live.every(c => c.status === "sleeping" || c.status === "waiting" || waitsOnUser(c, children, blocked));
+}
+
+/** `live`'s nested calls by their caller's task ID (`String(parentTaskId)`), from `pi.live.nestedTools`. */
+function nestedChildren(live: Readonly<LiveState>): (taskId: string) => readonly LiveTask[] {
+  const byParent = new Map<string, LiveTask[]>();
+  for (const n of live.nestedTools ?? []) {
+    const parent = String(n.parentTaskId);
+    const list = byParent.get(parent) ?? [];
+    list.push({ taskId: String(n.taskId), status: n.status });
+    byParent.set(parent, list);
+  }
+  return taskId => byParent.get(taskId) ?? [];
+}
+
 /**
  * Whether a conversation's run is parked (F11, plan 1d Task 10): its `pi.live` has a run, no generation and no tool
- * slot `pending` or `running`, and at least one slot `sleeping` or `waiting` (pi-durable `dist/harness/live.d.ts`: a
- * parked slot; a call parked at its `beforeTool` gate is `sleeping`, README "Gates before a tool runs"). Nothing in it
- * can go on until a signal (an approval answer) or its sleep comes due.
+ * slot `pending`, every slot is `done`, parked (`sleeping` or `waiting`) or `running` but waiting only on the user
+ * (`waitsOnUser` with `blocked`, plan 2c Task 6), and at least one is not `done` (pi-durable `dist/harness/live.d.ts`:
+ * a parked slot; a call parked at its `beforeTool` gate is `sleeping`, README "Gates before a tool runs"; a call
+ * awaiting a parked nested call keeps running, README "Parallel children"). Nothing in it can go on until a signal (an
+ * approval answer) or its sleep comes due.
  */
-export function isParked(live: Readonly<LiveState> | undefined): boolean {
+export function isParked(live: Readonly<LiveState> | undefined, blocked: ReadonlySet<string> = new Set()): boolean {
   if (live?.run === undefined || live.generation !== undefined) return false;
+  const children = nestedChildren(live);
   let parked = false;
   for (const s of live.tools ?? []) {
-    if (s.status === "pending" || s.status === "running") return false;
-    if (s.status === "sleeping" || s.status === "waiting") parked = true;
+    if (s.status === "done") continue;
+    if (s.status === "pending") return false;
+    if (s.status === "running") {
+      if (s.taskId === undefined || !waitsOnUser({ taskId: String(s.taskId), status: s.status }, children, blocked)) return false;
+    }
+    parked = true;
   }
   return parked;
 }

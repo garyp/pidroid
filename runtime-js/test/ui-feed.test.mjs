@@ -255,6 +255,73 @@ test("is_parked_cases", () => {
   assert.equal(isParked({ run, tools: [slot("done")] }), false);
 });
 
+// Plan 2c Task 6 (preflight F6): a `running` tool slot counts as parked when it waits only on the user: it is
+// blocked (a host call waits on a card, Rust's `waitingChanged` set), or it has at least one live nested descendant
+// (pi-durable `LiveState.nestedTools`, related by `parentTaskId`) and every one of them waits.
+const run = { taskId: 7 };
+const top = (status, taskId = 10) => ({ callId: "toolu_1", name: "codemode", status, taskId });
+const nested = (taskId, parentTaskId, status) => ({
+  callId: `toolu_1/c${taskId}`,
+  name: "web_fetch",
+  status,
+  taskId,
+  parentTaskId,
+  parentCallId: "toolu_1",
+  arguments: {},
+});
+
+test("isParked_running_slot_with_sleeping_nested", () => {
+  const blocked = new Set();
+  // A script's nested call parked at its gate: the script awaits it.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "sleeping")] }, blocked), true);
+  // Fan-out: every live nested call parked (`waiting` too); finished ones do not count.
+  const fan = [nested(11, 10, "sleeping"), nested(12, 10, "waiting"), nested(13, 10, "done")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: fan }, blocked), true);
+  // A nested call that runs only while its own nested call parks waits too (descendants, by `parentTaskId`).
+  const deep = [nested(11, 10, "running"), nested(12, 11, "sleeping")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), true);
+  // A nested call blocked on a card (a redirect hop asked inside its fetch) waits too.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["11"])), true);
+});
+
+test("isParked_running_slot_blocked_on_card", () => {
+  // A fetch whose redirect hop waits on a card: the slot runs, its task is in Rust's set (string ids).
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set(["10"])), true);
+  // Another task's card does not park this slot.
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set(["99"])), false);
+  // With another slot pending, the round can still go on.
+  assert.equal(isParked({ run, tools: [top("running"), { callId: "toolu_2", name: "read", status: "pending" }] }, new Set(["10"])), false);
+  // Still not a park while a generation is live.
+  assert.equal(isParked({ run, generation: { attempt: 1 }, tools: [top("running")] }, new Set(["10"])), false);
+});
+
+test("isParked_false_while_a_nested_call_runs", () => {
+  const blocked = new Set();
+  // One nested call parked, another running: the script's work goes on.
+  const mixed = [nested(11, 10, "sleeping"), nested(12, 10, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: mixed }, blocked), false);
+  // A nested call not started yet.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "pending")] }, blocked), false);
+  // A running nested call whose own child runs.
+  const deep = [nested(11, 10, "running"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), false);
+  // A slot blocked on a card while one of its nested calls runs does not wait only on the user.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["10"])), false);
+  // Another slot's parked nested call does not park this one.
+  const two = [top("running", 10), { ...top("running", 20), callId: "toolu_2" }];
+  assert.equal(isParked({ run, tools: two, nestedTools: [nested(11, 10, "sleeping")] }, blocked), false);
+});
+
+test("isParked_false_for_running_slot_without_nested", () => {
+  // No nested call and no card: a running fetch or a spinning script is working (F6: never vacuously parked).
+  assert.equal(isParked({ run, tools: [top("running")] }, new Set()), false);
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [] }, new Set()), false);
+  // Only finished nested calls.
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "done")] }, new Set()), false);
+  // The set omitted: no slot is blocked.
+  assert.equal(isParked({ run, tools: [top("running")] }), false);
+});
+
 const describe = (provider, modelId) =>
   provider === "anthropic" && modelId === "claude-haiku-5-5" ? { name: "Claude Haiku 5.5", contextWindow: 1000000 } : undefined;
 const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-haiku-5-5" } } };

@@ -166,13 +166,16 @@ let wakeTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * The tool tasks with a host call waiting on an approval card in Rust (`Broker::waiting_tasks`, plan 2c Task 4), as
- * Rust last pushed them with `waitingChanged`. Tasks 6 and 7 read it (`waitingOnCard`).
+ * Rust last pushed them with `waitingChanged`: the `blocked` set of `isParked` (Task 6) and Task 7 (`waitingOnCard`).
  */
 let waitingTasks: ReadonlySet<string> = new Set();
+/** Called after each `waitingChanged`: a slot's park can change with no `pi.live` change (`outcomeOf`). */
+const waitingListeners = new Set<() => void>();
 
 /** Rust's push: `taskIds` now have a host call waiting on a card (all of them; the set is replaced). */
 export function waitingChanged(taskIds: unknown): void {
   waitingTasks = new Set(Array.isArray(taskIds) ? taskIds.filter((t): t is string => typeof t === "string") : []);
+  for (const listener of [...waitingListeners]) listener();
 }
 
 /** The tool tasks with a host call waiting on an approval card (`waitingChanged`). */
@@ -683,25 +686,36 @@ export async function submitUiMessage(
 
 /**
  * Waits for `submission` to `conversation`: `answered` once it settles, `parked` once that conversation is parked
- * (`isParked` on its own `pi.live`, F11) while it is unsettled; an unanswered one throws `Unanswered: …`.
+ * (`isParked` on its own `pi.live`, F11, with the tasks blocked on a card, plan 2c Task 6) while it is unsettled; an
+ * unanswered one throws `Unanswered: …`. A host call that starts waiting on a card changes no `pi.live` (its slot stays
+ * `running`), so the latest value is checked again on each `waitingChanged` too.
  */
 async function outcomeOf(conversation: Conversation, submission: Submission): Promise<SubmitOutcome> {
   const { harness } = booted();
   const live = await harness.watchDoc(LiveDoc, conversation.id, BACKGROUND_CONTEXT);
   // Cancelled once parked, so the wait does not linger.
   const wait = withCancel(BACKGROUND_CONTEXT);
+  let stopChecks = () => {};
   try {
     let parked: () => void = () => {};
     const park = new Promise<{ parked: true }>(resolve => {
       parked = () => resolve({ parked: true });
     });
     if (live) {
-      if (isParked(live.value as Readonly<LiveState>)) {
+      if (isParked(live.value as Readonly<LiveState>, waitingTasks)) {
         const { status } = await submission.status(BACKGROUND_CONTEXT);
         if (status !== "done" && status !== "unanswered") return { status: "parked" };
       }
+      let latest = live.value as Readonly<LiveState>;
+      const check = () => {
+        if (isParked(latest, waitingTasks)) parked();
+      };
+      waitingListeners.add(check);
+      stopChecks = () => waitingListeners.delete(check);
       live.start(async call => {
-        if (call.kind === "value" && isParked(call.value as Readonly<LiveState>)) parked();
+        if (call.kind !== "value") return;
+        latest = call.value as Readonly<LiveState>;
+        check();
       });
     }
     const outcome = await Promise.race([submission.wait(wait.context).then(settled => ({ settled })), park]);
@@ -712,6 +726,7 @@ async function outcomeOf(conversation: Conversation, submission: Submission): Pr
     }
     return { status: "answered" };
   } finally {
+    stopChecks();
     wait.cancel();
     await live?.stop().catch(() => {});
   }

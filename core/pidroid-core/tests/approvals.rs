@@ -972,19 +972,6 @@ async fn start_with(cfg: AgentConfig) -> Agent {
     within("start", Agent::start(cfg)).await.unwrap()
 }
 
-/// The first pending card, once one is filed.
-async fn first_card(agent: &Agent) -> PendingApproval {
-    within("a card", async {
-        loop {
-            if let Some(card) = agent.approvals().pending().unwrap().into_iter().next() {
-                return card;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-}
-
 /// Checks `card` is `get_page`'s card for `GET PAGE/a`.
 fn assert_page_card(card: &PendingApproval) {
     assert_eq!(card.tool, "get_page");
@@ -1005,15 +992,30 @@ fn approval_rows(dir: &Path) -> i64 {
         .unwrap()
 }
 
-/// Submits the turn, and once its call's fetch files a card, closes the agent while the
-/// fetch waits on it. Returns the card.
+/// Submits the turn, which parks once its call's fetch waits on a card (plan 2c Task 6: the
+/// call's task is blocked, `isParked`), and closes the agent while the fetch waits on it.
+/// Returns the card.
 async fn close_while_waiting(agent: Agent) -> PendingApproval {
-    let card = tokio::select! {
-        r = agent.submit("get it", "r1", None) => panic!("the turn ended while the fetch waits: {r:?}"),
-        card = first_card(&agent) => card,
-    };
+    let card = submit_parks_on_card(&agent).await;
     within("close", agent.close()).await.unwrap();
     card
+}
+
+/// Submits the turn and expects `Parked` while its call's fetch waits on the one card, which
+/// it returns.
+async fn submit_parks_on_card(agent: &Agent) -> PendingApproval {
+    let outcome = within("submit", agent.submit("get it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(
+        agent.approvals().waiting_tasks(),
+        vec![pending[0].task_id.clone()],
+        "the fetch waits on the card"
+    );
+    pending.into_iter().next().unwrap()
 }
 
 /// A tool that declares nothing still gets a lease token from its gate: its fetch asks on the
@@ -1026,23 +1028,18 @@ async fn undeclared_tool_call_gets_token_and_ends() {
     let (model, pages) = fetcher_servers().await;
     let agent = start_with(fetcher_config(dir.path(), &model, &pages)).await;
 
-    let (outcome, card) = tokio::join!(
-        within("submit", agent.submit("get it", "r1", None)),
-        async {
-            let card = first_card(&agent).await;
-            assert!(
-                pages.requests().is_empty(),
-                "nothing fetched before the answer"
-            );
-            agent
-                .approvals()
-                .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
-                .await
-                .unwrap();
-            card
-        }
+    let card = submit_parks_on_card(&agent).await;
+    assert!(
+        pages.requests().is_empty(),
+        "nothing fetched before the answer"
     );
-    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
     assert_page_card(&card);
     assert_eq!(pages.requests().len(), 1);
     let results = tool_results(&agent).await;

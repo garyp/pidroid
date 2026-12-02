@@ -15,7 +15,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{test_config, tool_details, TEST_KEY};
-use pidroid_core::agent::{Agent, AgentError};
+use pidroid_core::agent::{Agent, AgentError, SubmitOutcome};
+use pidroid_core::broker::capability::{card_fields, Mode};
+use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
+use pidroid_core::policy::NoticeKind;
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -690,6 +693,371 @@ text("classified");"#
             .filter(|r| r.path == CLASSIFY_PATH)
             .count(),
         1
+    );
+    within("close", agent.close()).await.unwrap();
+}
+
+// ---- Plan 2c Task 6: codemode's nested calls ask on the card ----
+//
+// A script's `tools.web_fetch(...)` is a nested call: it goes through the same `beforeTool` gate,
+// which parks it (`sleeping`) on its declared request's card, while the `codemode` call keeps
+// running, awaiting it (pi-durable 1.7.0 README "Parallel children": "Awaiting `executeTool()`
+// normally keeps the caller's process even while the nested call is parked"). A redirect hop is
+// asked inside the nested call's host call instead (Task 4), which keeps it `running`. Either
+// way the turn waits only on the user, so `submit` returns `Parked` (`isParked`).
+
+/// The page origin, rewritten to a local pages server.
+const PAGE: &str = "http://page.test";
+/// Another origin, rewritten to its own server.
+const OTHER: &str = "http://other.test";
+
+/// An agent on `dir` (with the debug tools) whose `rewrites` origins go to the given servers.
+async fn start_pages(
+    dir: &Path,
+    server: &ScriptedServer,
+    rewrites: &[(&str, &ScriptedServer)],
+) -> Agent {
+    let mut cfg = test_config(dir, &server.origin());
+    cfg.debug_tools = true;
+    for (origin, to) in rewrites {
+        cfg.origin_rewrites.push((origin.to_string(), to.origin()));
+    }
+    within("start", async {
+        loop {
+            match Agent::start(cfg.clone()).await {
+                Err(AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res.unwrap(),
+            }
+        }
+    })
+    .await
+}
+
+/// A text page `body`.
+fn text_page(body: &str) -> Vec<Step> {
+    vec![
+        Step::Header("content-type", "text/plain".into()),
+        Step::Chunk(body.as_bytes().to_vec()),
+        Step::End,
+    ]
+}
+
+/// A script that fetches each of `urls` with `tools.web_fetch` at once and writes one line per
+/// call: `ok <first line>` or `rejected <error>`.
+fn fetch_script(urls: &[String]) -> String {
+    format!(
+        r#"const urls = {};
+const settled = await Promise.allSettled(urls.map(url => tools.web_fetch({{ url }})));
+for (const s of settled) {{
+  if (s.status === "fulfilled") text("ok " + JSON.stringify(s.value));
+  else text("rejected " + s.reason.message);
+}}"#,
+        serde_json::to_string(urls).unwrap()
+    )
+}
+
+/// The `CapabilityRequired` notices in the Inbox.
+fn capability_notices(agent: &Agent) -> usize {
+    agent
+        .notices()
+        .unwrap()
+        .iter()
+        .filter(|n| n.kind == NoticeKind::CapabilityRequired)
+        .count()
+}
+
+/// Grants `net:<origin>` always, as the user's "Always" would.
+fn allow_always(agent: &Agent, origin: &str) {
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: common::net(origin),
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+}
+
+/// The card fields of a GET of `url` on `origin`.
+fn get_fields(origin: &str, url: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("origin", origin.to_string()),
+        ("method", "GET".to_string()),
+        ("url", url.to_string()),
+    ]
+}
+
+/// Submits `r1` and expects it to park; returns the pending cards.
+async fn submit_parks(agent: &Agent) -> Vec<PendingApproval> {
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    agent.approvals().pending().unwrap()
+}
+
+/// Task `id`'s status in the runtime (`debugTaskStatus`).
+async fn task_status(agent: &Agent, id: &str) -> String {
+    let out = agent
+        .debug_call("agent", "debugTaskStatus", &json!([id]).to_string())
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
+/// A script's nested `web_fetch` parks at its gate: `submit` returns `Parked` with the call's one
+/// card (the nested call's own task, `sleeping` while the `codemode` call runs); allowing it and
+/// resuming runs the fetch, and the script completes with its text.
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_call_parks_on_card_then_runs() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{PAGE}/a");
+    let server = server(&[&codemode_sse(&fetch_script(&[url.clone()]))]).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let agent = start_pages(dir.path(), &server, &[(PAGE, &pages)]).await;
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let card = &cards[0];
+    assert_eq!(card.tool, "web_fetch");
+    assert_eq!(card_fields(&card.request), get_fields(PAGE, &url));
+    assert_eq!(task_status(&agent, &card.task_id).await, "sleeping");
+    assert!(pages.requests().is_empty(), "fetched before the answer");
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active, "{wake:?}");
+    let results = tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(results[0].starts_with("Script completed"), "{}", results[0]);
+    assert!(results[0].contains("ok "), "{}", results[0]);
+    assert!(results[0].contains("page a"), "{}", results[0]);
+    let details = tool_details(&agent).await;
+    assert_eq!(
+        calls(&details[0]),
+        [("web_fetch".to_string(), "ok".to_string())]
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A deny answer to a nested call's card rejects its promise in the script with the deny's
+/// text, which the script catches; nothing is fetched and the script completes.
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_deny_rejects_in_script() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{PAGE}/a");
+    let server = server(&[&codemode_sse(&fetch_script(&[url.clone()]))]).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let agent = start_pages(dir.path(), &server, &[(PAGE, &pages)]).await;
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    agent
+        .approvals()
+        .answer(&cards[0].id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let results = tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    let text = &results[0];
+    assert!(text.starts_with("Script completed"), "{text}");
+    // Upstream's text for a call its `beforeTool` gate blocked, with the gate's reason.
+    assert!(
+        text.contains(&format!(
+            "rejected Tool call blocked: CapabilityDenied: Denied by the user: net:{PAGE}"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("ok "), "{text}");
+    assert!(pages.requests().is_empty());
+    let details = tool_details(&agent).await;
+    assert_eq!(
+        calls(&details[0]),
+        [("web_fetch".to_string(), "error".to_string())]
+    );
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Three nested calls at once (`Promise.allSettled`) each park on their own card: `submit`
+/// returns `Parked` only once all three wait, and each answer runs its own call.
+#[tokio::test(flavor = "multi_thread")]
+async fn fan_out_nested_calls_each_park() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let urls: Vec<String> = ["a", "b", "c"]
+        .iter()
+        .map(|p| format!("{PAGE}/{p}"))
+        .collect();
+    let server = server(&[&codemode_sse(&fetch_script(&urls))]).await;
+    let pages = ScriptedServer::start(vec![
+        ("/a", vec![text_page("page a")]),
+        ("/b", vec![text_page("page b")]),
+        ("/c", vec![text_page("page c")]),
+    ])
+    .await;
+    let agent = start_pages(dir.path(), &server, &[(PAGE, &pages)]).await;
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 3, "{cards:?}");
+    let mut asked: Vec<String> = cards
+        .iter()
+        .map(|c| card_fields(&c.request)[2].1.clone())
+        .collect();
+    asked.sort();
+    assert_eq!(asked, urls);
+    let tasks: BTreeSet<&str> = cards.iter().map(|c| c.task_id.as_str()).collect();
+    assert_eq!(tasks.len(), 3, "one task per nested call: {cards:?}");
+    for card in &cards {
+        assert_eq!(card.tool, "web_fetch");
+        assert_eq!(task_status(&agent, &card.task_id).await, "sleeping");
+    }
+    for card in &cards {
+        agent
+            .approvals()
+            .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+            .await
+            .unwrap();
+    }
+    within("resume", agent.resume()).await.unwrap();
+    let results = tool_results(&agent).await;
+    assert_eq!(results.len(), 1, "{results:?}");
+    let text = &results[0];
+    for body in ["page a", "page b", "page c"] {
+        assert!(text.contains(body), "{text}");
+    }
+    let ok = || ("web_fetch".to_string(), "ok".to_string());
+    assert_eq!(calls(&tool_details(&agent).await[0]), [ok(), ok(), ok()]);
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A nested `web_fetch` of a granted page that redirects to another origin asks the hop's card
+/// from inside its host call (Task 4): the nested call stays `running`, blocked on the card, and
+/// `submit` still returns `Parked` (Task 4 M8 / Task 5 concern 3). The card is the nested call's,
+/// not the `codemode` call's; nothing reaches the other origin before the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_redirect_hop_asks_under_codemode_row() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{PAGE}/a");
+    let server = server(&[&codemode_sse(&fetch_script(&[url.clone()]))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, format!("{OTHER}/x")), Step::End]],
+    )])
+    .await;
+    let other = ScriptedServer::start(vec![("/x", vec![text_page("page x")])]).await;
+    let agent = start_pages(dir.path(), &server, &[(PAGE, &pages), (OTHER, &other)]).await;
+    allow_always(&agent, PAGE);
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    let hop = &cards[0];
+    assert_eq!(hop.tool, "web_fetch");
+    assert_eq!(
+        card_fields(&hop.request),
+        get_fields(OTHER, &format!("{OTHER}/x"))
+    );
+    // The host call waits on the card: the nested call is running, not parked.
+    assert_eq!(task_status(&agent, &hop.task_id).await, "running");
+    assert_eq!(
+        agent.approvals().waiting_tasks(),
+        vec![hop.task_id.clone()],
+        "only the nested call waits"
+    );
+    assert_eq!(pages.requests().len(), 1);
+    assert!(other.requests().is_empty(), "the hop ran before its answer");
+    agent
+        .approvals()
+        .answer(&hop.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.len(),
+        1,
+        "the only top-level result is the script's: {results:?}"
+    );
+    assert!(results[0].contains("page x"), "{}", results[0]);
+    assert_eq!(
+        calls(&tool_details(&agent).await[0]),
+        [("web_fetch".to_string(), "ok".to_string())]
+    );
+    assert_eq!(other.requests().len(), 1);
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Neither a nested call's gate card nor its hop's card adds an Inbox notice: a live call asks
+/// on the card (plan 2c "Scope decisions": nested calls ask on the card).
+#[tokio::test(flavor = "multi_thread")]
+async fn nested_call_adds_no_notice() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{PAGE}/a");
+    let server = server(&[&codemode_sse(&fetch_script(&[url.clone()]))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, format!("{OTHER}/x")), Step::End]],
+    )])
+    .await;
+    let other = ScriptedServer::start(vec![("/x", vec![text_page("page x")])]).await;
+    let agent = start_pages(dir.path(), &server, &[(PAGE, &pages), (OTHER, &other)]).await;
+    // The gate's card.
+    let cards = submit_parks(&agent).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(card_fields(&cards[0].request), get_fields(PAGE, &url));
+    agent
+        .approvals()
+        .answer(&cards[0].id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    // The hop's card, asked while the resumed call runs; denied.
+    {
+        let resume = agent.resume();
+        tokio::pin!(resume);
+        let hop = tokio::select! {
+            r = &mut resume => panic!("the turn ended while the hop waits: {r:?}"),
+            hop = within("the hop's card", async {
+                loop {
+                    if let Some(c) = agent.approvals().pending().unwrap().into_iter().next() {
+                        return c;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }) => hop,
+        };
+        assert_eq!(
+            card_fields(&hop.request),
+            get_fields(OTHER, &format!("{OTHER}/x"))
+        );
+        agent
+            .approvals()
+            .answer(&hop.id, ApprovalAnswer::Deny(GrantScope::Once))
+            .await
+            .unwrap();
+        within("resume", resume).await.unwrap();
+    }
+    let results = tool_results(&agent).await;
+    assert!(
+        results[0].contains("rejected CapabilityDenied"),
+        "{}",
+        results[0]
+    );
+    assert!(other.requests().is_empty());
+    assert_eq!(capability_notices(&agent), 0);
+    assert!(
+        agent.notices().unwrap().is_empty(),
+        "{:?}",
+        agent.notices().unwrap()
     );
     within("close", agent.close()).await.unwrap();
 }

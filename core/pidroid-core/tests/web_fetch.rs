@@ -528,8 +528,10 @@ async fn site_once_covers_same_origin_redirect() {
 // ---- Single-path approvals: every redirect hop asks on the in-chat card ----
 //
 // Plan 2c Task 5: `web_fetch` follows redirects with the standard `fetch` (egress's follow
-// loop), so a hop's card is asked from inside the host call, while the turn runs: the turn
-// does not park on it (Task 4 concern 1), and these tests answer it concurrently.
+// loop), so a hop's card is asked from inside the host call, while the call runs. The call's
+// task is then blocked on the card, so a `submit` returns `Parked` (Task 6, `isParked`); a
+// `resume` still waits for the answer (Task 7 makes it count as waiting on the user), so these
+// tests answer the cards of a resumed turn concurrently.
 
 /// Another origin, rewritten to its own server.
 const OTHER: &str = "http://other.test";
@@ -598,6 +600,22 @@ async fn answering<T>(
 async fn answer_only(agent: &Agent, answer: ApprovalAnswer) -> PendingApproval {
     let card = the_card(agent);
     agent.approvals().answer(&card.id, answer).await.unwrap();
+    card
+}
+
+/// Submits the turn and expects `Parked` while its fetch waits on the one card, a hop's, which
+/// it returns (plan 2c Task 6: the call's task is blocked on the card).
+async fn submit_parks_on_hop(agent: &Agent) -> PendingApproval {
+    let outcome = within("submit", agent.submit("fetch it", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(agent);
+    assert_eq!(
+        agent.approvals().waiting_tasks(),
+        vec![card.task_id.clone()],
+        "the fetch waits on the card"
+    );
     card
 }
 
@@ -700,9 +718,10 @@ async fn other_origin_case(site: bool) {
         let (wake, _) = answering(&agent, agent.resume(), &deny, check).await;
         wake.unwrap();
     } else {
-        let (outcome, _) =
-            answering(&agent, agent.submit("fetch it", "r1", None), &deny, check).await;
-        assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+        let hop = submit_parks_on_hop(&agent).await;
+        check(0, &hop);
+        agent.approvals().answer(&hop.id, deny[0]).await.unwrap();
+        within("resume", agent.resume()).await.unwrap();
     }
     let results = tool_results(&agent).await;
     let last = results.last().unwrap();
@@ -773,36 +792,30 @@ async fn local_case(allow: bool) {
     } else {
         ApprovalAnswer::Deny(GrantScope::Once)
     };
-    let (outcome, ()) = tokio::join!(
-        within("submit", agent.submit("fetch it", "r1", None)),
-        async {
-            let card = first_card(&agent).await;
-            assert!(
-                card.local_network && !card.site_allowed && card.once_allowed,
-                "{card:?}"
-            );
-            assert!(
-                card.description.starts_with(
-                    "This redirect goes to a device on your local network (127.0.0.1)."
-                ),
-                "{}",
-                card.description
-            );
-            assert_eq!(
-                card_fields(&card.request),
-                page_fields(&local.origin(), &target)
-            );
-            for answer in [
-                ApprovalAnswer::AllowSite(GrantScope::Once),
-                ApprovalAnswer::Allow(GrantScope::OneHour),
-            ] {
-                assert!(agent.approvals().answer(&card.id, answer).await.is_err());
-            }
-            assert!(local.requests().is_empty());
-            agent.approvals().answer(&card.id, answer).await.unwrap();
-        }
+    let card = submit_parks_on_hop(&agent).await;
+    assert!(
+        card.local_network && !card.site_allowed && card.once_allowed,
+        "{card:?}"
     );
-    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+    assert!(
+        card.description
+            .starts_with("This redirect goes to a device on your local network (127.0.0.1)."),
+        "{}",
+        card.description
+    );
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(&local.origin(), &target)
+    );
+    for answer in [
+        ApprovalAnswer::AllowSite(GrantScope::Once),
+        ApprovalAnswer::Allow(GrantScope::OneHour),
+    ] {
+        assert!(agent.approvals().answer(&card.id, answer).await.is_err());
+    }
+    assert!(local.requests().is_empty());
+    agent.approvals().answer(&card.id, answer).await.unwrap();
+    within("resume", agent.resume()).await.unwrap();
     let results = tool_results(&agent).await;
     let last = results.last().unwrap();
     if allow {
@@ -958,10 +971,7 @@ async fn local_answer_after_restart(
     if let Some(origin) = grant_local {
         allow_always(&agent, origin);
     }
-    let card = tokio::select! {
-        r = agent.submit("fetch it", "r1", None) => panic!("the turn ended while the fetch waits: {r:?}"),
-        card = first_card(&agent) => card,
-    };
+    let card = submit_parks_on_hop(&agent).await;
     assert!(card.local_network, "{card:?}");
     let url = card_fields(&card.request).pop().unwrap().1;
     assert_eq!(url, target);
@@ -1115,20 +1125,18 @@ async fn local_hop_then_same_origin_redirect_keeps_pin() {
     let agent = start(cfg).await;
     allow_always(&agent, PAGE);
     allow_always(&agent, &nas);
-    let (outcome, _) = answering(
-        &agent,
-        agent.submit("fetch it", "r1", None),
-        &[ApprovalAnswer::Allow(GrantScope::Once)],
-        |_, card| {
-            assert!(card.local_network && !card.site_allowed, "{card:?}");
-            assert_eq!(
-                card_fields(&card.request),
-                page_fields(&nas, &format!("{nas}/x"))
-            );
-        },
-    )
-    .await;
-    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+    let card = submit_parks_on_hop(&agent).await;
+    assert!(card.local_network && !card.site_allowed, "{card:?}");
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(&nas, &format!("{nas}/x"))
+    );
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
     assert!(agent.approvals().pending().unwrap().is_empty());
     let results = tool_results(&agent).await;
     assert_eq!(

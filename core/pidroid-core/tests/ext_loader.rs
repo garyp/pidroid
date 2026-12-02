@@ -258,29 +258,23 @@ async fn pidroid_instance_carries_the_rust_name() {
     let mut cfg = test_config(dir.path(), &model.origin());
     cfg.device = Some(device.clone());
     let agent = start(cfg).await;
-    // `open` asks on the call's card (plan 2c Task 4) and waits; the user denies it.
-    let deny = async {
-        let card = within("the open card", async {
-            loop {
-                if let Some(card) = agent.approvals().pending().unwrap().pop() {
-                    return card;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        assert_eq!(card.tool, "notify_user");
-        agent
-            .approvals()
-            .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
-            .await
-            .unwrap();
-    };
-    let (outcome, ()) = tokio::join!(
-        within("submit", agent.submit("remind me", "r1", None)),
-        deny
-    );
-    assert_eq!(outcome.unwrap(), SubmitOutcome::Answered);
+    // `open` asks on the call's card (plan 2c Task 4) and waits, so the turn parks (Task 6); the
+    // user denies it.
+    let outcome = within("submit", agent.submit("remind me", "r1", None)).await;
+    assert_eq!(outcome.unwrap(), SubmitOutcome::Parked);
+    let card = agent
+        .approvals()
+        .pending()
+        .unwrap()
+        .pop()
+        .expect("the open card");
+    assert_eq!(card.tool, "notify_user");
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Deny(GrantScope::Once))
+        .await
+        .unwrap();
+    within("resume", agent.resume()).await.unwrap();
     assert_eq!(
         tool_results(&agent).await.last().unwrap(),
         "notified (activity), open: CapabilityDenied"
