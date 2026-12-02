@@ -91,8 +91,15 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
 """,
         )
 
-        /** Redirects under `/page/` (served as `302 Found` with that `Location`). */
-        val REDIRECTS = mapOf("moved.html" to "/page/article.html")
+        /**
+         * Redirects under `/page/` (served as `302 Found` with that `Location`): `moved.html` within
+         * the site, `lan.html` to this server by its loopback address (another origin than
+         * `http://page.test`, on the local network: the in-chat local-network card).
+         */
+        val REDIRECTS = mapOf(
+            "moved.html" to "/page/article.html",
+            "lan.html" to "http://127.0.0.1:$PORT/page/article.html",
+        )
 
         private fun sseEvent(type: String, data: JSONObject) = "event: $type\ndata: $data\n\n"
 

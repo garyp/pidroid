@@ -46,7 +46,6 @@ import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
-import 'package:pidroid/trusted/notice_card.dart';
 
 import 'live_binding.dart';
 
@@ -1071,19 +1070,21 @@ void journeys() {
   });
 
   pidroidTest('web_site_grant_and_redirect', (tester) async {
-    // J8b: a page that redirects within its site. "Allow this page" covers only that page, so
-    // the redirect's target is refused (CapabilityRequired, by design no second card: the
-    // web_fetch built-in); "Allow this site" (1 hour) covers the target too, so the redirect is
-    // followed with no second card. request_grant_then_fetch's 1-hour page grant on the target
-    // goes first.
+    // J8b: a page that redirects within its site. web_fetch asks for each redirect hop that
+    // needs approval on its own card in the chat (the call parks again): "Allow this page"
+    // covers only that page, so the hop to its target raises a second card; "Allow this site"
+    // (1 hour, the card's default) covers the target too, so the redirect is followed with no
+    // second card. A redirect from page.test to a device on the local network (127.0.0.1)
+    // then asks on a local-network card: Allow once or Deny only, even with the site grant.
+    // request_grant_then_fetch's 1-hour page grant on the target goes first.
     const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
     await revokePageTestGrants(tester);
     await openNewConversation(tester);
 
-    // The page only: the redirect hop has no grant.
+    // The page only: the redirect hop asks on a second card.
     var before = await callTool(tester, 'web_fetch', {'url': moved});
-    var card = await cardWith(tester, 'http://page.test');
+    var card = await cardWith(tester, 'moved.html');
     await waitFor(
       tester,
       find.descendant(
@@ -1094,47 +1095,58 @@ void journeys() {
       ),
     );
     await answerCard(tester, card, 'Allow this page');
-    await waitUntil(
-      tester,
-      () => find.byType(ApprovalCard).evaluate().isEmpty,
-      'the page card answered',
-    );
-    await answerWithoutCard(
-      tester,
-      before,
-      'CapabilityRequired: net:http://page.test',
-    );
-    if (_answers().last.contains('heron')) {
-      throw StateError(
-        'a page grant let the redirect through: ${_answers().last}',
-      );
+    final hop = await cardWith(tester, 'article.html');
+    if (find
+        .ancestor(
+          of: anyText('moved.html'),
+          matching: find.byType(ApprovalCard),
+        )
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('the first card is still shown with the hop\'s card');
     }
-    // The refused hop is not asked about in the chat: the Inbox lists it as a notice (the
-    // broker's CapabilityRequired notice, which offers a grant for the site). Dismissed here.
+    await answerCard(tester, hop, 'Allow this page');
+    await waitAnswer(tester, before, 'heron');
+    // Asked in the chat: nothing for the Inbox.
     await goTo(tester, 'Inbox');
-    final notice = find.ancestor(
-      of: anyText('needed "net:http://page.test"'),
-      matching: find.byType(NoticeCard),
-    );
-    await waitFor(tester, notice, timeout: const Duration(seconds: 5));
-    await tap(
-      tester,
-      find.descendant(of: notice.first, matching: find.text('Dismiss')),
-    );
     await waitFor(tester, find.text('Nothing needs you.'));
-    await goTo(tester, 'Chat');
 
-    // The site (the page answer was Once, so no grant is left): the same fetch follows the
-    // redirect.
+    // The site (both page answers were Once, so no grant is left; revoked anyway): the same
+    // fetch follows the redirect with no second card.
+    await revokePageTestGrants(tester);
+    await goTo(tester, 'Chat');
     before = await callTool(tester, 'web_fetch', {'url': moved});
-    card = await cardWith(tester, 'http://page.test');
-    await answerCard(tester, card, 'Allow this site', scope: '1 hour');
+    card = await cardWith(tester, 'moved.html');
+    await answerCard(tester, card, 'Allow this site');
     await waitUntil(
       tester,
       () => find.byType(ApprovalCard).evaluate().isEmpty,
       'the site card answered',
     );
     await answerWithoutCard(tester, before, 'heron');
+
+    // A redirect to the local network: page.test (allowed for the site) sends the fetch to
+    // http://127.0.0.1:18080 (the mock), another origin at a private address.
+    before = await callTool(tester, 'web_fetch', {
+      'url': 'http://page.test/page/lan.html',
+    });
+    card = await cardWith(
+      tester,
+      'This redirect goes to a device on your local network (127.0.0.1).',
+    );
+    for (final absent in ['Allow this site', 'Allow this page', '1 hour']) {
+      if (find
+          .descendant(of: card, matching: anyText(absent))
+          .evaluate()
+          .isNotEmpty) {
+        throw StateError('the local-network card offers "$absent"');
+      }
+    }
+    await answerCard(tester, card, 'Allow once');
+    await waitAnswer(tester, before, 'heron');
+
+    // Later tests start clean.
+    await revokePageTestGrants(tester);
   });
 
   pidroidTest('surface_checkbox_toggles', (tester) async {
@@ -1493,7 +1505,7 @@ void journeys() {
 
   pidroidTest('approval_from_notification', (tester) async {
     // In the background, pending approvals are notifications: Allow once, Deny and (a web
-    // page request) Allow site once from the shade, and a tap on one opens the Inbox.
+    // page request) Allow site for 1 hour from the shade, and a tap on one opens the Inbox.
     await startApp(tester);
     await openNewConversation(tester);
     const allowed = '/files/journey/notified.md';
@@ -1534,9 +1546,9 @@ void journeys() {
     await awayAndBack(tester, away);
     await waitAnswer(tester, before, 'Tool error:');
 
-    // A web page request also offers "Allow site once" (owner answer A3): the whole site, for
-    // this call, so the same-site redirect needs no second answer. The earlier journeys' page
-    // and site grants for page.test go first.
+    // A web page request also offers "Allow site for 1 hour" (owner answers A3, 2026-12-02):
+    // the whole site, as the card's default, so the same-site redirect needs no second answer.
+    // The earlier journeys' page and site grants for page.test go first.
     await revokePageTestGrants(tester);
     await goTo(tester, 'Chat');
     before = await callTool(tester, 'web_fetch', {
@@ -1545,7 +1557,7 @@ void journeys() {
     await cardWith(tester, 'http://page.test');
     away = _lifecycle.away;
     drive(
-      'home ; sleep 3 ; shade ; tap Allow site once ; sleep 2 ; back ; launch',
+      'home ; sleep 3 ; shade ; tap Allow site for 1 hour ; sleep 2 ; back ; launch',
     );
     await waitOffscreen(
       () => _answers().length > before && _answers().last.contains('heron'),

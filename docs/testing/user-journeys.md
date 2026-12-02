@@ -89,12 +89,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** key set; a turn parked on a write approval; the app goes to the background.
 - **Steps:** press Home; pull down the shade; **Allow once** (then a second write: **Deny**;
   then, with the page.test grants revoked in Settings → Permissions, a `web_fetch` of
-  `http://page.test/page/moved.html`: **Allow site once**; then a third write: tap the
+  `http://page.test/page/moved.html`: **Allow site for 1 hour**; then a third write: tap the
   notification itself); reopen the app.
 - **Expected:** the notification "PiDroid asks: write" appears only in the background; Allow once
   runs the write and the turn finishes while the app is in the background; Deny ends the call with
-  an error; a web page request also offers **Allow site once** (owner answer A3), which lets the
-  fetch and its same-site redirect through; tapping the notification opens the Inbox (the app bar
+  an error; a web page request also offers **Allow site for 1 hour** (owner answers A3 and
+  2026-12-02, the card's site default), which lets the fetch and its same-site redirect through; tapping the notification opens the Inbox (the app bar
   reads `Inbox`, the drawer marks it) with the card, where Allow answers it.
 - **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
@@ -148,16 +148,22 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
   to `/page/article.html`); the card shows `"Allow this site" covers any request to
   http://page.test for 1 hour, not just this page.` (the site answer's default duration);
-  **Allow this page** (Once, the default). Then the same fetch: pick **1 hour**, then **Allow
-  this site**.
-- **Expected:** with the page answer the redirect's target is refused, `CapabilityRequired:
-  net:http://page.test`, with no second card (by design: a page grant covers that one URL, and
-  a hop is never asked about, `runtime-js/src/builtins/web-fetch`); the Inbox lists the refused
-  hop as a `Permission needed` notice for `net:http://page.test` (dismissed); with the site
-  answer the redirect is followed with no second card and the answer carries the article
+  **Allow this page** (Once, the default), then **Allow this page** on the hop's card. Then,
+  with the grants revoked, the same fetch: **Allow this site** (1 hour, the default). Then a
+  `web_fetch` of `http://page.test/page/lan.html` (a `302` to
+  `http://127.0.0.1:18080/page/article.html`, the mock by its loopback address): **Allow once**
+  on its card.
+- **Expected:** with the page answer, the redirect raises a second card for `…/article.html` in
+  the chat (Allow this page, then the answer carries `heron`), and the Inbox stays empty. With
+  the site answer (1 hour), the redirect is followed with no second card. The redirect to
+  127.0.0.1 (another origin, at a private address) asks on a local-network card, even with the
+  site grant: it reads `This redirect goes to a device on your local network (127.0.0.1).` and
+  offers only **Deny** and **Allow once** (no scope, no site); Allow once fetches the article
   (`heron`).
 - **Crosses:** UI (`ApprovalCard`, `answer_approval(…, site)`) → core broker (`AllowSite`: a
-  `net:<origin>` grant) → egress (redirect hops checked against the grants) → mock web server.
+  `net:<origin>` grant; the local-network approval) → egress (manual redirects: the hop's
+  `Location` returned, a private target pinned) → JS `web_fetch` hop loop → Durable tool park
+  → mock web server.
 
 ### J9. Attach photos (including HEIC) and a file in the composer
 
@@ -347,12 +353,12 @@ the J8b rework); `all` 41 of 41 pass; `notify` 5 of 5 pass (the three notificati
 | J1 First run, key | fully: `ui:set_key_boots` | `ui:set_key_boots` (now also checks Chat's `missing_key` first) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
 | J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
-| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, Deny and Allow site once, tap → Inbox); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
+| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, Deny and Allow site for 1 hour, tap → Inbox); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
 | J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
 | J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow this page) |
-| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card) |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
 | J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles` |
 | J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` |
