@@ -1,8 +1,17 @@
 // The `codemode` built-in (plan 2c Task 3): upstream's code mode, unchanged. pi-durable 1.7.0's
 // `createCodemodeExtension` (`dist/codemode/codemode.js` L76–87, README "Code Mode") brings the `codemode` tool, its
 // journal and replay, and the `codemode` prompt section; scripts run on PiDroid's native remote (`createSandbox`,
-// `../../codemode-remote.ts`), each in its own killable process. `models: false`: scripts get no `models.*`; the only provider is
-// Anthropic (plan 2c "Scope decisions").
+// `../../codemode-remote.ts`), each in its own killable process.
+//
+// `models: true` (upstream's default, `codemode.d.ts` L162–163; Task 5m, owner 2026-12-02): scripts get upstream's `models.*`
+// (`dist/codemode/models.js`). The catalog globals answer from `api.models`, the Harness's pi-ai `Models` read at each
+// access (`catalogCall`, models.js L68–84), so it lists exactly the providers `harness-adapter.ts` registers with
+// `setProvider` and nothing here names one: a provider added there shows up in scripts with no change here.
+// `models.classify()` and `models.generateImages()` run as nested calls of upstream's internal tools
+// `pi.codemode.models.*` (models.js L198–231, `codemode.js` L630–650), stamped and gated like every tool of this extension
+// (`installBuiltin`): the `approvals` gate, the provider's auth (a placeholder that Rust egress swaps for the key) and the
+// call's own signal, as any model request. Upstream hides them from the model and from scripts' `tools`
+// (`callers: ["tools"]`; `hidden`, codemode.js L192–195).
 //
 // Durable's extension has no guideline, so the one pi-coding-agent 1.7.0 gives the model for this tool
 // (`dist/extensions/codemode/tool.js` L41–46, `codemodeToolSystemPromptContribution.guidelines`) is added verbatim as
@@ -22,7 +31,7 @@ export const CODEMODE_GUIDELINE =
   "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 
 const sandbox = createSandbox();
-const upstream = createCodemodeExtension({ sandbox, models: false });
+const upstream = createCodemodeExtension({ sandbox, models: true });
 
 export const Codemode: Extension = {
   ...upstream,

@@ -98,6 +98,8 @@ declare const models: {
 
 Model IDs differ between providers, for example `typesafe/jev-latest` and `openrouter/typesafe/jev-1.13`. Use `models.getAvailableOfType(type)` to find the IDs that work with the current credentials.
 
+In PiDroid the catalog lists the models of the providers PiDroid is set up with, and nothing else. Today that is Anthropic, which has chat models only: `models.getAvailableOfType("classifier")` and `models.getAvailableOfType("image")` resolve to empty lists, and `classify()` or `generateImages()` rejects with an error saying the model is unknown or is a chat model. Check the list before calling. A model call from a script is an ordinary model request: it uses the provider's key, which never reaches the script, passes the same permission checks as the agent's own model requests, counts toward the session's usage, and Stop cancels it.
+
 ### Classify
 
 ```ts

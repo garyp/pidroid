@@ -29,8 +29,9 @@ import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cur
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { clampThinkingLevel, createModels, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import type { Provider } from "@earendil-works/pi-ai/models";
+import type { ApiKeyAuth, AssistantImages, ClassifierModel, ClassifierResult, ImageModel, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import { createSqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
@@ -108,7 +109,10 @@ export type BootConfig = {
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
-  /** Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`). */
+  /**
+   * Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`, `debug_count`) and registers
+   * `debugModelProvider`.
+   */
   debugTools?: boolean;
   /** Boots with the awake cap's pause on (`setPaused`). */
   paused?: boolean;
@@ -249,6 +253,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     },
   });
   models.setProvider(anthropicProvider());
+  // Test-only: a provider of a classifier and an image model, registered as a real one is (codemode `models.*`, Task 5m).
+  if (cfg.debugTools === true) models.setProvider(debugModelProvider(cfg.apiKeyEnv, models.getProvider(cfg.provider)?.baseUrl));
   const registry = createRegistry();
   bootRegistry = registry;
   // First, so no other extension's hook sees a call before the gate does.
@@ -1102,3 +1108,112 @@ const DebugTools = defineExtension({
     }),
   ],
 });
+
+/** The test provider's id. */
+const DEBUG_PROVIDER = "pidroid-test";
+/** Its classifier and image APIs (its own names: pi-ai dispatches `classify`/`generateImages` on `model.api`). */
+const DEBUG_CLASSIFIER_API = "pidroid-test-classify";
+const DEBUG_IMAGE_API = "pidroid-test-images";
+const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+/** pi-ai `Usage` from the test provider's `{ input, output }` counts. */
+function debugUsage(counts: unknown): Usage | undefined {
+  if (typeof counts !== "object" || counts === null) return undefined;
+  const { input, output } = counts as { input?: unknown; output?: unknown };
+  if (typeof input !== "number" || typeof output !== "number") return undefined;
+  return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { ...NO_COST, total: 0 } };
+}
+
+/** POSTs `body` as JSON to the test provider's `path` with `apiKey` in `x-api-key`; resolves with the JSON reply. */
+async function debugProviderPost(model: { baseUrl: string }, path: string, body: unknown, apiKey: string | undefined, signal: AbortSignal | undefined): Promise<Record<string, unknown>> {
+  const res = await fetch(`${model.baseUrl}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(apiKey === undefined ? {} : { "x-api-key": apiKey }) },
+    body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as Record<string, unknown>;
+}
+
+/**
+ * Test-only (`BootConfig.debugTools`): a pi-ai provider built with `createProvider` (pi-ai 1.7.0 `dist/models.d.ts`
+ * L222–263, as `typesafeProvider()` builds its classifier, `dist/providers/typesafe.js`) and registered with
+ * `Models.setProvider`, as `anthropicProvider()` is: one classifier model and one image model. Its auth is api-key auth on
+ * the configured provider's `apiKeyEnv` (as pi-ai's `envApiKeyAuth`, `dist/auth/helpers.js` L7–30), so it gets the
+ * placeholder and Rust egress swaps in the key. It POSTs to `<baseUrl>/v1/pidroid-test/{classify,images}` on the
+ * configured provider's origin, the one model origin Rust egress opens, with the call's signal. A classifier reply is
+ * `{ answers, usage? }`; an image reply `{ images: [<base64 PNG>], usage? }`.
+ */
+function debugModelProvider(apiKeyEnv: string, baseUrl: string | undefined): Provider {
+  if (baseUrl === undefined) throw new Error("the configured provider has no base URL");
+  const auth: ApiKeyAuth = {
+    name: "PiDroid test key",
+    resolve: async ({ ctx, signal }) => {
+      signal.throwIfAborted();
+      const value = await ctx.env(apiKeyEnv);
+      return value ? { auth: { apiKey: value }, source: apiKeyEnv } : undefined;
+    },
+  };
+  const base = { provider: DEBUG_PROVIDER, baseUrl, cost: NO_COST };
+  const classifier: ClassifierModel<string> = {
+    ...base,
+    type: "classifier",
+    id: "test-classifier",
+    name: "Test classifier",
+    api: DEBUG_CLASSIFIER_API,
+    input: ["text"],
+    contextWindow: 4096,
+  };
+  const painter: ImageModel<string> = {
+    ...base,
+    type: "image",
+    id: "test-image",
+    name: "Test image model",
+    api: DEBUG_IMAGE_API,
+    input: ["text"],
+    output: ["image"],
+  };
+  return createProvider({
+    id: DEBUG_PROVIDER,
+    name: "PiDroid test provider",
+    baseUrl,
+    auth: { apiKey: auth },
+    models: [classifier, painter],
+    classifiers: {
+      [DEBUG_CLASSIFIER_API]: {
+        classify: async (model, context, options): Promise<ClassifierResult> => {
+          const reply = await debugProviderPost(model, "/v1/pidroid-test/classify", context, options?.apiKey, options?.signal);
+          const usage = debugUsage(reply.usage);
+          return {
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            answers: reply.answers as ClassifierResult["answers"],
+            ...(usage === undefined ? {} : { usage }),
+            stopReason: "stop",
+            timestamp: Date.now(),
+          };
+        },
+      },
+    },
+    images: {
+      [DEBUG_IMAGE_API]: {
+        generateImages: async (model, context, options): Promise<AssistantImages> => {
+          const reply = await debugProviderPost(model, "/v1/pidroid-test/images", context, options?.apiKey, options?.signal);
+          const usage = debugUsage(reply.usage);
+          const images = Array.isArray(reply.images) ? reply.images.filter((d): d is string => typeof d === "string") : [];
+          return {
+            api: model.api,
+            provider: model.provider,
+            model: model.id,
+            output: images.map(data => ({ type: "image" as const, data, mimeType: "image/png" })),
+            ...(usage === undefined ? {} : { usage }),
+            stopReason: "stop",
+            timestamp: Date.now(),
+          };
+        },
+      },
+    },
+  });
+}

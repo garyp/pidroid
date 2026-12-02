@@ -14,9 +14,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{test_config, tool_details};
+use common::{test_config, tool_details, TEST_KEY};
 use pidroid_core::agent::{Agent, AgentError};
-use serde_json::Value;
+use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -65,8 +65,13 @@ async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
 
 /// An agent on `dir` with the debug tools.
 async fn start(dir: &Path, server: &ScriptedServer) -> Agent {
+    start_with(dir, server, true).await
+}
+
+/// An agent on `dir`, with the debug tools (and the test model provider) when `debug_tools`.
+async fn start_with(dir: &Path, server: &ScriptedServer, debug_tools: bool) -> Agent {
     let mut cfg = test_config(dir, &server.origin());
-    cfg.debug_tools = true;
+    cfg.debug_tools = debug_tools;
     within("start", async {
         loop {
             match Agent::start(cfg.clone()).await {
@@ -195,7 +200,8 @@ async fn prompt_has_codemode_section_and_guideline() {
         .and_then(|s| s.split("</codemode>").next())
         .unwrap_or_else(|| panic!("no codemode section in {system}"));
     assert!(section.contains("debug_count"), "{section}");
-    // `models: false`: no `models.*` tools.
+    // `models.*` runs on internal tools (`callers: ["tools"]`, pi-durable 1.7.0
+    // `dist/codemode/models.js` L204, L220): never offered to the model.
     assert!(
         !tools.iter().any(|t| t.starts_with("pi.codemode.")),
         "{tools:?}"
@@ -363,5 +369,327 @@ async fn stop_kills_script_mid_native_call() {
         "{results:?}"
     );
     assert!(codemode_children().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+// Task 5m: `models.*` (pi-durable 1.7.0 `dist/codemode/models.js`). The catalog is the Harness's
+// pi-ai `Models`; `classify()` and `generateImages()` run as nested calls of the internal tools
+// `pi.codemode.models.*` (`codemode.js` L630–650), through the gate and the provider's auth.
+
+/// The test model provider's routes (`runtime-js/src/harness-adapter.ts`, `debugModelProvider`),
+/// on the configured provider's origin.
+const CLASSIFY_PATH: &str = "/v1/pidroid-test/classify";
+const IMAGES_PATH: &str = "/v1/pidroid-test/images";
+/// A 1×1 PNG, base64.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/// A context `classify()` accepts.
+const QUESTION: &str = r#"{ state: { x: 1 }, questions: { q: { type: "bool", instructions: "Is x one?", criteria: { true: "yes", false: "no" } } } }"#;
+
+/// One model answer calling `codemode` with `code`, as SSE.
+fn codemode_sse(code: &str) -> String {
+    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+    [
+        ev(
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_models","type":"message","role":"assistant","model":"test-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+        ),
+        ev(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_models","name":"codemode","input":{}}}),
+        ),
+        ev(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":json!({ "code": code }).to_string()}}),
+        ),
+        ev(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        ev(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+        ),
+        ev("message_stop", json!({"type":"message_stop"})),
+    ]
+    .concat()
+}
+
+/// A JSON response with `body`.
+fn json_reply(body: Value) -> Vec<Step> {
+    vec![
+        Step::Header("content-type", "application/json".into()),
+        Step::Chunk(body.to_string().into_bytes()),
+        Step::End,
+    ]
+}
+
+/// `/v1/messages` answers `answers` in order, then hello; the test provider's routes answer
+/// `classify` and `images`.
+async fn models_server(
+    answers: &[&str],
+    classify: Vec<Vec<Step>>,
+    images: Vec<Vec<Step>>,
+) -> ScriptedServer {
+    let mut messages: Vec<_> = answers.iter().map(|a| script(a)).collect();
+    messages.extend((0..4).map(|_| script(HELLO)));
+    ScriptedServer::start(vec![
+        ("/v1/messages", messages),
+        (CLASSIFY_PATH, classify),
+        (IMAGES_PATH, images),
+    ])
+    .await
+}
+
+/// The JSON line the script wrote that starts with `{"<key>"`.
+fn script_json(text: &str, key: &str) -> Value {
+    let start = text
+        .find(&format!("{{\"{key}\""))
+        .unwrap_or_else(|| panic!("no {key} line in {text}"));
+    serde_json::from_str(text[start..].lines().next().unwrap())
+        .unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// With only Anthropic configured (no test provider), a script sees upstream's catalog: chat
+/// models, no classifier and no image model. `classify()` of a chat model and `generateImages()`
+/// of an unknown model reject with upstream's errors, which the script catches; the script
+/// completes, no card is asked, its child is gone, and the next turn runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn models_with_only_anthropic() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = format!(
+        r#"const chat = await models.getAvailableOfType("chat");
+const classifiers = await models.getModelsOfType("classifier");
+const images = await models.getAvailableOfType("image");
+const errors = [];
+for (const call of [
+  () => models.classify(chat[0], {QUESTION}),
+  () => models.generateImages({{ provider: "anthropic", id: "no-such-image-model" }}, {{ input: [{{ type: "text", text: "a dot" }}] }}),
+]) {{
+  try {{ await call(); errors.push("resolved"); }} catch (e) {{ errors.push(e.message); }}
+}}
+text(JSON.stringify({{ chat: chat.length, classifiers: classifiers.length, images: images.length, errors }}));"#
+    );
+    let server = models_server(&[&codemode_sse(&code)], vec![], vec![]).await;
+    let agent = start_with(dir.path(), &server, false).await;
+    within("submit", agent.submit("run it", "r1", None))
+        .await
+        .unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let results = tool_results(&agent).await;
+    let text = &results[0];
+    assert!(text.starts_with("Script completed"), "{text}");
+    let seen = script_json(text, "chat");
+    assert!(seen["chat"].as_u64().unwrap() > 0, "{seen}");
+    assert_eq!(seen["classifiers"], 0, "{seen}");
+    assert_eq!(seen["images"], 0, "{seen}");
+    let errors = seen["errors"].as_array().unwrap();
+    assert!(
+        errors[0]
+            .as_str()
+            .unwrap()
+            .contains("is a chat model, not a classifier model"),
+        "{seen}"
+    );
+    assert!(
+        errors[1]
+            .as_str()
+            .unwrap()
+            .contains("Unknown image model \"anthropic/no-such-image-model\""),
+        "{seen}"
+    );
+    let details = tool_details(&agent).await;
+    let error = |n: &str| (n.to_string(), "error".to_string());
+    assert_eq!(
+        calls(&details[0]),
+        [error("models.classify"), error("models.generateImages")]
+    );
+    assert!(codemode_children().is_empty());
+    // Only `/v1/messages` was asked.
+    assert!(
+        server.requests().iter().all(|r| r.path == "/v1/messages"),
+        "{:?}",
+        server.requests()
+    );
+    within("next turn", agent.submit("again", "r2", None))
+        .await
+        .unwrap();
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The test model provider, registered with pi-ai's `Models.setProvider` as `anthropicProvider()`
+/// is, shows up in the catalog with no codemode change: a script classifies and generates an
+/// image with it. Its requests carry the key Rust swapped in for the placeholder, each call is a
+/// nested call in the result's details with its usage in the session's `pi.usage.tools`, and the
+/// image passes the core's MIME re-check into the result the model sees next.
+#[tokio::test(flavor = "multi_thread")]
+async fn models_from_a_registered_provider() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = format!(
+        r#"const [classifier] = await models.getAvailableOfType("classifier");
+const [painter] = await models.getAvailableOfType("image");
+const verdict = await models.classify(classifier, {QUESTION});
+const painted = await models.generateImages(painter, {{ input: [{{ type: "text", text: "a dot" }}] }});
+image(painted.output[0]);
+text(JSON.stringify({{ classifier: `${{classifier.provider}}/${{classifier.id}}`, painter: `${{painter.provider}}/${{painter.id}}`, headers: "headers" in classifier, answers: verdict.answers, stop: verdict.stopReason, painted: painted.stopReason, internal: ALL_TOOLS.filter(t => t.name.startsWith("pi.")).length }}));"#
+    );
+    let server = models_server(
+        &[&codemode_sse(&code)],
+        vec![json_reply(
+            json!({ "answers": { "q": { "type": "bool", "probability": 0.9 } }, "usage": { "input": 7, "output": 1 } }),
+        )],
+        vec![json_reply(
+            json!({ "images": [PNG], "usage": { "input": 3, "output": 5 } }),
+        )],
+    )
+    .await;
+    let agent = start(dir.path(), &server).await;
+    within("submit", agent.submit("run it", "r1", None))
+        .await
+        .unwrap();
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    let results = tool_results(&agent).await;
+    let text = &results[0];
+    assert!(text.starts_with("Script completed"), "{text}");
+    let seen = script_json(text, "classifier");
+    assert_eq!(
+        seen,
+        json!({
+            "classifier": "pidroid-test/test-classifier",
+            "painter": "pidroid-test/test-image",
+            "headers": false,
+            "answers": { "q": { "type": "bool", "probability": 0.9 } },
+            "stop": "stop",
+            "painted": "stop",
+            "internal": 0,
+        })
+    );
+    let details = tool_details(&agent).await;
+    let ok = |n: &str| (n.to_string(), "ok".to_string());
+    assert_eq!(
+        calls(&details[0]),
+        [ok("models.classify"), ok("models.generateImages")]
+    );
+    // The provider's requests: the placeholder was swapped for the key in Rust.
+    let requests = server.requests();
+    let classify = requests
+        .iter()
+        .find(|r| r.path == CLASSIFY_PATH)
+        .expect("a classify request");
+    let key = |r: &test_support::Recorded| {
+        r.headers
+            .iter()
+            .find(|(k, _)| k == "x-api-key")
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(key(classify).as_deref(), Some(TEST_KEY));
+    let body: Value = serde_json::from_slice(&classify.body).unwrap();
+    assert_eq!(body["state"], json!({ "x": 1 }), "{body}");
+    let images = requests
+        .iter()
+        .find(|r| r.path == IMAGES_PATH)
+        .expect("an images request");
+    assert_eq!(key(images).as_deref(), Some(TEST_KEY));
+    // Journaled as any nested call: usage under the internal tools' names.
+    let usage = within("usage", agent.usage()).await.unwrap();
+    assert_eq!(
+        usage["tools"]["pi.codemode.models.classify"]["input"], 7,
+        "{usage}"
+    );
+    assert_eq!(
+        usage["tools"]["pi.codemode.models.generateImages"]["output"], 5,
+        "{usage}"
+    );
+    // The image reached the model in the codemode result.
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path == "/v1/messages")
+        .collect();
+    let next: Value = serde_json::from_slice(&turns[1].body).unwrap();
+    let mut texts = vec![];
+    strings(&next["messages"], &mut texts);
+    assert!(texts.iter().any(|s| s == "image/png"), "{next}");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Stop while a script's `classify()` waits on the provider ends the turn at once: the call is
+/// aborted by its signal, the script's child is killed, no card is left, and the next script
+/// runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_ends_a_model_call_in_flight() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let code = format!(
+        r#"const [classifier] = await models.getAvailableOfType("classifier");
+await models.classify(classifier, {QUESTION});
+text("classified");"#
+    );
+    // The provider sends its headers, then never its body.
+    let never = std::sync::Arc::new(tokio::sync::Notify::new());
+    let server = models_server(
+        &[&codemode_sse(&code), AFTER],
+        vec![vec![
+            Step::Header("content-type", "application/json".into()),
+            Step::Gate(never.clone()),
+            Step::End,
+        ]],
+        vec![],
+    )
+    .await;
+    let agent = start(dir.path(), &server).await;
+    let before = codemode_children();
+    let submit = agent.submit("classify", "r1", None);
+    let stop = async {
+        let pid = new_child(&before).await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !server.requests().iter().any(|r| r.path == CLASSIFY_PATH) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the script's classify() reached the provider");
+        // Well into the wait for the body.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stopped = Instant::now();
+        agent.debug_call("agent", "debugAbort", "[]").await.unwrap();
+        (pid, stopped)
+    };
+    let (submitted, (pid, stopped)) = tokio::join!(within("submit", submit), stop);
+    let took = stopped.elapsed();
+    if let Err(e) = submitted {
+        assert!(e.to_string().contains("aborted"), "{e}");
+    }
+    assert!(
+        took < Duration::from_secs(2),
+        "the turn ended {took:?} after Stop"
+    );
+    within("the child's death", async {
+        while alive(pid) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(agent.approvals().pending().unwrap().is_empty());
+    within("submit", agent.submit("after", "r2", None))
+        .await
+        .unwrap();
+    let results = tool_results(&agent).await;
+    assert!(
+        results.last().unwrap().contains("after the stops"),
+        "{results:?}"
+    );
+    assert!(
+        !results.iter().any(|r| r.contains("classified")),
+        "{results:?}"
+    );
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|r| r.path == CLASSIFY_PATH)
+            .count(),
+        1
+    );
     within("close", agent.close()).await.unwrap();
 }

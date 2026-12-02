@@ -162,7 +162,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 - **Nested calls ask on the card.** This supersedes spec §7.3 step 7's codemode sentence, 1a ruling B1's `required` for nested asks, and the overview's "never park" line. A deny answer still holds for nested calls.
 - **The core asks inside host calls; the park stays for declared capabilities** (see "Core asks vs. the tool park").
 - **The manual-mode local-network machinery goes.** The in-memory `pin_hop` map and `authorize_local_hop` for `manual` fetches served only `web_fetch`'s own hop loop. A local-network hop is now pinned and asked inside egress's own follow loop, and the pin is stored on the approval as today (`policy/schema.rs` L77). `redirect: "manual"` stays standard: it returns the 3xx, and a fetch of its `Location` is an ordinary new request.
-- **`models: false`.** The only provider is Anthropic (`harness-adapter.ts` L225).
+- **`models: true`** (owner, 2026-12-02; Task 5m, superseding `models: false`). Scripts get upstream's `models.*`; the catalog is the Harness's pi-ai `Models`, so it follows the providers `harness-adapter.ts` registers, with no codemode-side list.
 - **`codemode.mode` stays "on"** (upstream's default). Every PiDroid model is a cloud model today.
 - **The VM is not a `SandboxRuntime` job.** It reuses 2b's pieces (a capped allocator, a fresh engine per run, no host table) on rquickjs's synchronous `Runtime`.
 - **The VM runs in a separate process (owner answer 9; Task 1b).** QuickJS polls for interrupts only at JS-level jumps and calls, so native work cannot be stopped from another thread (spike record P5; review I1). The pattern is the converter's:
