@@ -39,6 +39,7 @@ import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
@@ -546,14 +547,28 @@ Future<void> openSettings(WidgetTester tester, String section) async {
 }
 
 /// Revokes every grant for `http://page.test` in Settings → Permissions (the earlier
-/// journeys leave page and site grants there), then returns to Settings.
+/// journeys may leave page and site grants there), then returns to Settings.
 Future<void> revokePageTestGrants(WidgetTester tester) async {
   await openSettings(tester, 'Permissions');
-  final grants = find.ancestor(
-    of: anyText('page.test'),
-    matching: find.byType(Card),
+  final page = find.byType(GrantsPage);
+  final grants = find.descendant(
+    of: page,
+    matching: find.ancestor(
+      of: anyText('page.test'),
+      matching: find.byType(Card),
+    ),
   );
-  await waitFor(tester, grants, timeout: const Duration(seconds: 5));
+  // Loaded: a grant card, or the empty list's line.
+  await waitUntil(
+    tester,
+    () =>
+        find
+            .descendant(of: page, matching: find.byType(Card))
+            .evaluate()
+            .isNotEmpty ||
+        find.text('No permissions granted.').evaluate().isNotEmpty,
+    'the permissions listed',
+  );
   for (var i = 0; grants.evaluate().isNotEmpty; i++) {
     if (i == 5) throw StateError('page.test grants left after 5 revokes');
     final n = grants.evaluate().length;
@@ -1017,10 +1032,10 @@ void journeys() {
 
   pidroidTest('request_grant_then_fetch', (tester) async {
     // J23: the agent asks for a page up front (request_grant); the card's "Allow this page"
-    // (1 hour, the default) grants it, and the fetch then runs without asking. web_fetch_html's
-    // page grant goes first, so only this request's grant can let the fetch through.
+    // (1 hour, the default) grants it, and the fetch then runs without asking. No grant for
+    // page.test is left before it: web_fetch_html's "Allow this page" was Once (the card's
+    // default when a request may be allowed once).
     await startApp(tester);
-    await revokePageTestGrants(tester);
     await openNewConversation(tester);
     const url = 'http://page.test/page/article.html';
     var before = await callTool(tester, 'request_grant', {
@@ -1057,8 +1072,8 @@ void journeys() {
     // J8b: a page that redirects within its site. "Allow this page" covers only that page, so
     // the redirect's target is refused (CapabilityRequired, by design no second card: the
     // web_fetch built-in); "Allow this site" (1 hour) covers the target too, so the redirect is
-    // followed with no second card. The earlier journeys' grants (web_fetch_html and
-    // request_grant_then_fetch leave a page grant on the target) go first.
+    // followed with no second card. request_grant_then_fetch's 1-hour page grant on the target
+    // goes first.
     const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
     await revokePageTestGrants(tester);
@@ -1093,9 +1108,8 @@ void journeys() {
       );
     }
 
-    // The site, with no grant left: the same fetch follows the redirect.
-    await revokePageTestGrants(tester);
-    await goTo(tester, 'Chat');
+    // The site (the page answer was Once, so no grant is left): the same fetch follows the
+    // redirect.
     before = await callTool(tester, 'web_fetch', {'url': moved});
     card = await cardWith(tester, 'http://page.test');
     await answerCard(tester, card, 'Allow this site', scope: '1 hour');

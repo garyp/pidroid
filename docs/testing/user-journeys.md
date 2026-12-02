@@ -143,12 +143,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J8b. Allow a whole site; a same-site redirect
 
-- **Preconditions:** no grant for `http://page.test` (the test revokes J8's and J23's page grants
+- **Preconditions:** no grant for `http://page.test` (the test revokes J23's 1-hour page grant
   on `article.html`, the redirect's target, in Settings → Permissions).
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
   to `/page/article.html`); the card shows `"Allow this site" covers any request to
-  http://page.test, not just this page.`; **Allow this page**. Then, with that grant revoked,
-  the same fetch: pick **1 hour**, then **Allow this site**.
+  http://page.test, not just this page.`; **Allow this page** (Once, the default). Then the same
+  fetch: pick **1 hour**, then **Allow this site**.
 - **Expected:** with the page answer the redirect's target is refused, `CapabilityRequired:
   net:http://page.test`, with no second card (by design: a page grant covers that one URL, and
   a hop is never asked about, `runtime-js/src/builtins/web-fetch`); with the site answer the
@@ -318,8 +318,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J23. Permission request, then fetch
 
-- **Preconditions:** no grant for `http://page.test` (the test revokes J8's page grant in
-  Settings → Permissions).
+- **Preconditions:** no grant for `http://page.test` (J8's **Allow this page** was Once, the
+  card's default for a request that may be allowed once).
 - **Steps:** a turn whose model calls `request_grant` for `net` on
   `http://page.test/page/article.html` with a reason; the card's **Allow this page** (1 hour,
   the default); then a `web_fetch` of that page.

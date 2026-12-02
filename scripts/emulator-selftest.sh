@@ -260,6 +260,7 @@ drive() {
             moved="$(wait_node "$arg")" || break
             xy="$moved"
           done
+          echo "drive $n: tap at $xy" >&2
           # shellcheck disable=SC2086
           "$RC" android tap "$EMU" $xy >/dev/null
         fi ;;
@@ -366,6 +367,8 @@ FILTER='
     // Sizes, times and peak RSS from the isolated converter (suites html and images, tag
     // PidroidConvert), as CONVERT <line>.
     else if (tag === "PidroidConvert" || /\sPidroidConvert\s*: /.test(text)) console.log("CONVERT " + text.replace(/^.*PidroidConvert\s*: /, ""));
+    // How a notification action answered (ApprovalReceiver, tag Pidroid), as APPROVAL <line>.
+    else if (/\sPidroid\s*: approval /.test(text) || (tag === "Pidroid" && text.startsWith("approval "))) console.log("APPROVAL " + text.replace(/^.*Pidroid\s*: /, ""));
     // A crash of the app: the Java runtime ("FATAL EXCEPTION" then "Process: <pkg>, PID: n")
     // or a native fatal signal ("Fatal signal ... (<pkg>)", debuggerd ">>> <pkg> <<<").
     else if (/Process: app\.pidroid\.debug, PID/.test(text) ||
