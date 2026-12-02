@@ -29,7 +29,8 @@
 # `terminate`, `shade` (opens the notification shade), `tap <label>` and `expect <label>` (the
 # accessibility node whose label, value or hint is <label> (any case), or starts with it for
 # `~<label>`, or has role <role> for `#<role>`, within 20 s; the last such node, which draws on
-# top), `tap? <label>` (the same, but nothing happens when none shows within 6 s),
+# top; `tap` taps it once its center holds still for 2 s and is still there just before the
+# tap), `tap? <label>` (the same, but nothing happens when none shows within 6 s),
 # `type <text>`, `key <key> [--shift]` (a keyboard key), `focus <label>` (Tab until that node,
 # or role `#<role>`, has the focus), `passphrase <text>` (the native restore screen: types it and
 # checks the backup, retrying until "Replace all data" is enabled), `upload <file>` (a repository file into the gallery),
@@ -172,21 +173,28 @@ find_node() {
   ' "$1" "${DISPLAY_SIZE:-}"
 }
 
-# Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in two
-# reads a second apart, so a dialog still animating in is not tapped); prints its center.
+# Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in three
+# reads a second apart, so a dialog, the notification shade or a heads-up notification still
+# moving is not tapped); prints its center.
 wait_node() {
-  local i xy last=""
+  local i xy last="" same=0
   for i in $(seq 1 $(( ${2:-20} / 2 ))); do
     if xy="$(find_node "$1")"; then
       if [ "$xy" = "$last" ]; then
-        echo "$xy"
-        return 0
+        same=$((same + 1))
+        if [ "$same" -ge 2 ]; then
+          echo "$xy"
+          return 0
+        fi
+      else
+        same=0
       fi
       last="$xy"
       sleep 1
       continue
     fi
     last=""
+    same=0
     sleep 2
   done
   [ -n "$last" ] && { echo "$last"; return 0; }
@@ -243,8 +251,18 @@ drive() {
           "$RC" android accessibility-tree "$EMU" 2>/dev/null | grep -v '^ *\(group\|other\) @' | head -80 >&2 || true
           return 1
         fi
-        # shellcheck disable=SC2086
-        if [ "${cmd%% *}" = tap ]; then "$RC" android tap "$EMU" $xy >/dev/null; fi ;;
+        if [ "${cmd%% *}" = tap ]; then
+          # Re-read just before the tap: a node that moved since it settled (the shade still
+          # opening under a heads-up) is waited for again, at most twice.
+          local again moved
+          for again in 1 2; do
+            [ "$(find_node "$arg" || true)" = "$xy" ] && break
+            moved="$(wait_node "$arg")" || break
+            xy="$moved"
+          done
+          # shellcheck disable=SC2086
+          "$RC" android tap "$EMU" $xy >/dev/null
+        fi ;;
       'tap?')
         # An optional tap: nothing to do when no node matches within 6 s.
         if xy="$(wait_node "$arg" 6)"; then

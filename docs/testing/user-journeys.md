@@ -143,13 +143,16 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J8b. Allow a whole site; a same-site redirect
 
-- **Preconditions:** no site grant for `http://page.test` (J23's page grant covers only
-  `article.html`).
+- **Preconditions:** no grant for `http://page.test` (the test revokes J8's and J23's page grants
+  on `article.html`, the redirect's target, in Settings → Permissions).
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
   to `/page/article.html`); the card shows `"Allow this site" covers any request to
-  http://page.test, not just this page.`; pick **1 hour**, then **Allow this site**.
-- **Expected:** the redirect is followed with no second card; the answer carries the article
-  (`heron`).
+  http://page.test, not just this page.`; **Allow this page**. Then, with that grant revoked,
+  the same fetch: pick **1 hour**, then **Allow this site**.
+- **Expected:** with the page answer the redirect's target is refused, `CapabilityRequired:
+  net:http://page.test`, with no second card (by design: a page grant covers that one URL, and
+  a hop is never asked about, `runtime-js/src/builtins/web-fetch`); with the site answer the
+  redirect is followed with no second card and the answer carries the article (`heron`).
 - **Crosses:** UI (`ApprovalCard`, `answer_approval(…, site)`) → core broker (`AllowSite`: a
   `net:<origin>` grant) → egress (redirect hops checked against the grants) → mock web server.
 
@@ -315,7 +318,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J23. Permission request, then fetch
 
-- **Preconditions:** no grant for `http://page.test`.
+- **Preconditions:** no grant for `http://page.test` (the test revokes J8's page grant in
+  Settings → Permissions).
 - **Steps:** a turn whose model calls `request_grant` for `net` on
   `http://page.test/page/article.html` with a reason; the card's **Allow this page** (1 hour,
   the default); then a `web_fetch` of that page.
@@ -371,8 +375,9 @@ pass; `notify` 5 of 5 pass (the three notification actions). Before: 2026-11-28,
   (`ActivityManager: freezing … app.pidroid.debug`); an approval notification was once missing
   from the shade that way. A rerun passed.
 - A notification action tapped right after the shade opened once landed on the wrong button
-  ("Deny" answered as "Allow once" while the shade and the heads-up still moved): the drives now
-  wait 2 s after `shade` (2026-12-02).
+  ("Deny" answered as "Allow once" while the shade and the heads-up still moved, 2026-12-02): the
+  script's `tap` now waits until the node's center holds still for 2 s and reads it again just
+  before tapping.
 - One `ui` run (2026-12-02) stalled in `shared_folder` after the folder picker's ALLOW: the app
   logged nothing more and run.cloud ended the idle session after 10 minutes. The runs before and
   after passed it; not reproduced.

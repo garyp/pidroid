@@ -545,6 +545,31 @@ Future<void> openSettings(WidgetTester tester, String section) async {
   await tester.pump(const Duration(milliseconds: 400)); // the route transition
 }
 
+/// Revokes every grant for `http://page.test` in Settings → Permissions (the earlier
+/// journeys leave page and site grants there), then returns to Settings.
+Future<void> revokePageTestGrants(WidgetTester tester) async {
+  await openSettings(tester, 'Permissions');
+  final grants = find.ancestor(
+    of: anyText('page.test'),
+    matching: find.byType(Card),
+  );
+  await waitFor(tester, grants, timeout: const Duration(seconds: 5));
+  for (var i = 0; grants.evaluate().isNotEmpty; i++) {
+    if (i == 5) throw StateError('page.test grants left after 5 revokes');
+    final n = grants.evaluate().length;
+    await tap(
+      tester,
+      find.descendant(of: grants.first, matching: find.text('Revoke')),
+    );
+    await waitUntil(
+      tester,
+      () => grants.evaluate().length < n,
+      'a page.test grant revoked',
+    );
+  }
+  await back(tester);
+}
+
 /// Sets a text field's text as typing would (no IME: the binding registers no test input).
 void setText(WidgetTester tester, Finder field, String text) {
   final editable = find.descendant(
@@ -992,8 +1017,10 @@ void journeys() {
 
   pidroidTest('request_grant_then_fetch', (tester) async {
     // J23: the agent asks for a page up front (request_grant); the card's "Allow this page"
-    // (1 hour, the default) grants it, and the fetch then runs without asking.
+    // (1 hour, the default) grants it, and the fetch then runs without asking. web_fetch_html's
+    // page grant goes first, so only this request's grant can let the fetch through.
     await startApp(tester);
+    await revokePageTestGrants(tester);
     await openNewConversation(tester);
     const url = 'http://page.test/page/article.html';
     var before = await callTool(tester, 'request_grant', {
@@ -1027,14 +1054,19 @@ void journeys() {
   });
 
   pidroidTest('web_site_grant_and_redirect', (tester) async {
-    // J8b: a page that redirects within its site; "Allow this site" (1 hour) covers the
-    // redirect's target too, so it is followed with no second card.
+    // J8b: a page that redirects within its site. "Allow this page" covers only that page, so
+    // the redirect's target is refused (CapabilityRequired, by design no second card: the
+    // web_fetch built-in); "Allow this site" (1 hour) covers the target too, so the redirect is
+    // followed with no second card. The earlier journeys' grants (web_fetch_html and
+    // request_grant_then_fetch leave a page grant on the target) go first.
+    const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
+    await revokePageTestGrants(tester);
     await openNewConversation(tester);
-    final before = await callTool(tester, 'web_fetch', {
-      'url': 'http://page.test/page/moved.html',
-    });
-    final card = await cardWith(tester, 'http://page.test');
+
+    // The page only: the redirect hop has no grant.
+    var before = await callTool(tester, 'web_fetch', {'url': moved});
+    var card = await cardWith(tester, 'http://page.test');
     await waitFor(
       tester,
       find.descendant(
@@ -1044,11 +1076,33 @@ void journeys() {
         ),
       ),
     );
+    await answerCard(tester, card, 'Allow this page');
+    await waitUntil(
+      tester,
+      () => find.byType(ApprovalCard).evaluate().isEmpty,
+      'the page card answered',
+    );
+    await answerWithoutCard(
+      tester,
+      before,
+      'CapabilityRequired: net:http://page.test',
+    );
+    if (_answers().last.contains('heron')) {
+      throw StateError(
+        'a page grant let the redirect through: ${_answers().last}',
+      );
+    }
+
+    // The site, with no grant left: the same fetch follows the redirect.
+    await revokePageTestGrants(tester);
+    await goTo(tester, 'Chat');
+    before = await callTool(tester, 'web_fetch', {'url': moved});
+    card = await cardWith(tester, 'http://page.test');
     await answerCard(tester, card, 'Allow this site', scope: '1 hour');
     await waitUntil(
       tester,
       () => find.byType(ApprovalCard).evaluate().isEmpty,
-      'the card answered',
+      'the site card answered',
     );
     await answerWithoutCard(tester, before, 'heron');
   });
@@ -1409,9 +1463,7 @@ void journeys() {
 
   pidroidTest('approval_from_notification', (tester) async {
     // In the background, pending approvals are notifications: Allow once, Deny and (a web
-    // page request) Allow site once from the shade, and a tap on one opens the Inbox. Each
-    // action tap waits 2 s after the shade opens: tapped while the shade and the heads-up
-    // notification still moved, "Deny" once landed on "Allow once".
+    // page request) Allow site once from the shade, and a tap on one opens the Inbox.
     await startApp(tester);
     await openNewConversation(tester);
     const allowed = '/files/journey/notified.md';
@@ -1421,9 +1473,7 @@ void journeys() {
     });
     await cardWith(tester, allowed);
     var away = _lifecycle.away;
-    drive(
-      'home ; sleep 3 ; shade ; sleep 2 ; tap Allow once ; sleep 2 ; back ; launch',
-    );
+    drive('home ; sleep 3 ; shade ; tap Allow once ; sleep 2 ; back ; launch');
     await waitOffscreen(
       () =>
           _answers().length > before &&
@@ -1440,9 +1490,7 @@ void journeys() {
     before = await callTool(tester, 'write', {'path': denied, 'content': 'no'});
     await cardWith(tester, denied);
     away = _lifecycle.away;
-    drive(
-      'home ; sleep 3 ; shade ; sleep 2 ; tap Deny ; sleep 2 ; back ; launch',
-    );
+    drive('home ; sleep 3 ; shade ; tap Deny ; sleep 2 ; back ; launch');
     await waitOffscreen(
       () =>
           _answers().length > before && _answers().last.contains('Tool error:'),
@@ -1458,27 +1506,8 @@ void journeys() {
 
     // A web page request also offers "Allow site once" (owner answer A3): the whole site, for
     // this call, so the same-site redirect needs no second answer. The earlier journeys' page
-    // and site grants for page.test go first (Settings → Permissions).
-    await openSettings(tester, 'Permissions');
-    final pageGrants = find.ancestor(
-      of: anyText('page.test'),
-      matching: find.byType(Card),
-    );
-    await waitFor(tester, pageGrants, timeout: const Duration(seconds: 5));
-    for (var i = 0; pageGrants.evaluate().isNotEmpty; i++) {
-      if (i == 5) throw StateError('page.test grants left after 5 revokes');
-      final n = pageGrants.evaluate().length;
-      await tap(
-        tester,
-        find.descendant(of: pageGrants.first, matching: find.text('Revoke')),
-      );
-      await waitUntil(
-        tester,
-        () => pageGrants.evaluate().length < n,
-        'a page.test grant revoked',
-      );
-    }
-    await back(tester);
+    // and site grants for page.test go first.
+    await revokePageTestGrants(tester);
     await goTo(tester, 'Chat');
     before = await callTool(tester, 'web_fetch', {
       'url': 'http://page.test/page/moved.html',
@@ -1486,7 +1515,7 @@ void journeys() {
     await cardWith(tester, 'http://page.test');
     away = _lifecycle.away;
     drive(
-      'home ; sleep 3 ; shade ; sleep 2 ; tap Allow site once ; sleep 2 ; back ; launch',
+      'home ; sleep 3 ; shade ; tap Allow site once ; sleep 2 ; back ; launch',
     );
     await waitOffscreen(
       () => _answers().length > before && _answers().last.contains('heron'),
