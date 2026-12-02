@@ -849,6 +849,10 @@ Every import or host call below is one an installed extension cannot reach. Exte
 4. "Why does the extension need to know anything about redirect permissions at all? Shouldn't the extension be able to use standard APIs (e.g. fetch) and have the permission prompts show automatically by the PiDroid core?"
    - Design that follows: plain `fetch`, follow mode; the core files the card and the host call waits; waiting calls count as waiting on the user; a rerun reuses the stored answer.
    - Applied in "Core asks vs. the tool park" and Tasks 4–7.
+5. Yes, PiDroid's own machinery keeps private access (recommended). Only tool extensions must be buildable by anyone.
+6. Fail as "interrupted" and let the agent retry (recommended). Tools that only read, such as `web_fetch`, are marked safe to rerun.
+7. Allow asks the install card did not list; the card decides (recommended).
+8. Require the call's `signal` on web requests (recommended); the guide and the error text say so.
 
 ## Self-review
 
