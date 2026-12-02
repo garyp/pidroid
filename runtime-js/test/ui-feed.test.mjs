@@ -280,6 +280,10 @@ test("isParked_running_slot_with_sleeping_nested", () => {
   // A nested call that runs only while its own nested call parks waits too (descendants, by `parentTaskId`).
   const deep = [nested(11, 10, "running"), nested(12, 11, "sleeping")];
   assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), true);
+  // A parked nested call whose own nested calls wait too (a `waiting` park on a blocked fetch) waits.
+  const parkedOnBlocked = [nested(11, 10, "waiting"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: parkedOnBlocked }, new Set(["12"])), true);
+  assert.equal(isParked({ run, tools: [top("waiting")], nestedTools: [nested(11, 10, "sleeping")] }, blocked), true);
   // A nested call blocked on a card (a redirect hop asked inside its fetch) waits too.
   assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["11"])), true);
 });
@@ -307,6 +311,12 @@ test("isParked_false_while_a_nested_call_runs", () => {
   assert.equal(isParked({ run, tools: [top("running")], nestedTools: deep }, blocked), false);
   // A slot blocked on a card while one of its nested calls runs does not wait only on the user.
   assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }, new Set(["10"])), false);
+  // Review I1: a parked nested call (`waiting` on children it started with `wait: false`, pi-durable README
+  // "Parallel children") whose own nested call still runs does not wait only on the user.
+  const parkedOnRunning = [nested(11, 10, "waiting"), nested(12, 11, "running")];
+  assert.equal(isParked({ run, tools: [top("running")], nestedTools: parkedOnRunning }, blocked), false);
+  // The same for a top-level `waiting` slot with a running nested call.
+  assert.equal(isParked({ run, tools: [top("waiting")], nestedTools: [nested(11, 10, "running")] }, blocked), false);
   // Another slot's parked nested call does not park this one.
   const two = [top("running", 10), { ...top("running", 20), callId: "toolu_2" }];
   assert.equal(isParked({ run, tools: two, nestedTools: [nested(11, 10, "sleeping")] }, blocked), false);
