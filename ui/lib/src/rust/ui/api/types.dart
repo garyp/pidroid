@@ -957,6 +957,10 @@ class UiSlot {
 
   /// The call's tool task: a pending approval's `task_id` when the call waits on one.
   final String? taskId;
+
+  /// The tool tasks of the call's unfinished nested calls (a codemode script's, and theirs),
+  /// in task order: their pending approvals show under this call's row too.
+  final List<String> nestedTaskIds;
   final String name;
 
   /// `pending`, `running`, `sleeping`, `waiting` or `done`.
@@ -976,6 +980,7 @@ class UiSlot {
   const UiSlot({
     required this.callId,
     this.taskId,
+    required this.nestedTaskIds,
     required this.name,
     required this.status,
     this.output,
@@ -989,6 +994,7 @@ class UiSlot {
   int get hashCode =>
       callId.hashCode ^
       taskId.hashCode ^
+      nestedTaskIds.hashCode ^
       name.hashCode ^
       status.hashCode ^
       output.hashCode ^
@@ -1004,6 +1010,7 @@ class UiSlot {
           runtimeType == other.runtimeType &&
           callId == other.callId &&
           taskId == other.taskId &&
+          nestedTaskIds == other.nestedTaskIds &&
           name == other.name &&
           status == other.status &&
           output == other.output &&

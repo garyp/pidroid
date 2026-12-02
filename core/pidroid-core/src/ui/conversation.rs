@@ -46,6 +46,8 @@ pub const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 pub const EARLIER_PAGE: usize = 50;
 /// Most live tool slots in one push; more is refused `LimitExceeded`.
 pub const MAX_SLOTS: usize = 64;
+/// Most nested task ids of one live slot; more is refused `LimitExceeded`.
+pub const MAX_NESTED_TASKS: usize = 128;
 /// Most tool calls in one assistant entry; more is refused `LimitExceeded`.
 pub const MAX_TOOL_CALLS: usize = 128;
 /// Longest call id, tool name, task id or status, in UTF-8 bytes; longer ones are cut.
@@ -125,6 +127,9 @@ pub struct FeedSlot {
     pub call_id: String,
     #[serde(default)]
     pub task_id: Option<String>,
+    /// The task ids of the call's unfinished nested descendants (plan 2c Task 8).
+    #[serde(default)]
+    pub nested_task_ids: Vec<String>,
     pub name: String,
     pub status: String,
     #[serde(default)]
@@ -215,11 +220,21 @@ impl UiPush {
         let v: Value = serde_json::from_str(json).map_err(bad)?;
         // Counted before anything is deserialized.
         check_counts(&v)?;
-        if let Some(n) = v["live"]["slots"].as_array().map(Vec::len) {
+        if let Some(slots) = v["live"]["slots"].as_array() {
+            let n = slots.len();
             if n > MAX_SLOTS {
                 return Err(format!(
                     "LimitExceeded: {n} slots; one push carries at most {MAX_SLOTS}"
                 ));
+            }
+            for s in slots {
+                if let Some(n) = s["nestedTaskIds"].as_array().map(Vec::len) {
+                    if n > MAX_NESTED_TASKS {
+                        return Err(format!(
+                            "LimitExceeded: {n} nested task ids; one slot carries at most {MAX_NESTED_TASKS}"
+                        ));
+                    }
+                }
             }
         }
         let mut push: Self = host_args::parse(&v).map_err(bad)?;
@@ -596,6 +611,9 @@ impl FeedSlot {
         if let Some(t) = &mut self.task_id {
             cap_id(t, cut);
         }
+        for t in &mut self.nested_task_ids {
+            cap_id(t, cut);
+        }
         cap_id(&mut self.name, cut);
         cap_id(&mut self.status, cut);
         cap_opt_text(&mut self.output, cut);
@@ -652,6 +670,7 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
             .map(|s| UiSlot {
                 call_id: s.call_id,
                 task_id: s.task_id,
+                nested_task_ids: s.nested_task_ids,
                 name: s.name,
                 status: s.status,
                 output: s.output,
@@ -1602,6 +1621,35 @@ mod tests {
         assert_eq!(slot.name.len(), MAX_UI_ID);
         assert_eq!(slot.status.len(), MAX_UI_ID);
         assert_eq!(slot.truncated_bytes, 4 * (1000 - MAX_UI_ID) as u64);
+    }
+
+    /// Plan 2c Task 8: a slot's nested task ids reach the UI, each cut like an id, and more
+    /// than [`MAX_NESTED_TASKS`] of them is refused.
+    #[test]
+    fn nested_task_ids_carried_and_bounded() {
+        let long = "1".repeat(1000);
+        let slot = json!({"callId": "c", "taskId": "10", "nestedTaskIds": ["11", long], "name": "codemode", "status": "running"});
+        let push = json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}});
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let s = &p.live.slots[0];
+        assert_eq!(s.nested_task_ids[0], "11");
+        assert_eq!(s.nested_task_ids[1].len(), MAX_UI_ID);
+        assert_eq!(s.truncated_bytes, (1000 - MAX_UI_ID) as u64);
+        let live = live_from(p.live);
+        assert_eq!(live.slots[0].nested_task_ids[0], "11");
+        // Absent: none.
+        let bare = json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [{"callId": "c", "name": "read", "status": "running"}]}});
+        assert!(UiPush::parse(&bare.to_string()).unwrap().live.slots[0]
+            .nested_task_ids
+            .is_empty());
+        let many: Vec<String> = (0..=MAX_NESTED_TASKS).map(|i| i.to_string()).collect();
+        let slot = json!({"callId": "c", "nestedTaskIds": many, "name": "codemode", "status": "running"});
+        let e = UiPush::parse(
+            &json!({"conversationId": "1", "before": null, "live": {"busy": true, "slots": [slot]}})
+                .to_string(),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("LimitExceeded:"), "{e}");
     }
 
     #[test]

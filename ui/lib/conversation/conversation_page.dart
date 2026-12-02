@@ -21,7 +21,7 @@ import 'tool_row.dart';
 
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
 /// newest at the bottom. A pending approval whose call is on screen shows as its trusted card
-/// under the call's row.
+/// under the call's row; a codemode script's nested calls ask under the script's row.
 ///
 /// Every feed row is runtime-reported (Rust's `UiItem`, `UiSlot` and `UiLive`), and the
 /// runtime can forge any of them, user rows included. So all feed content (user bubbles,
@@ -196,7 +196,6 @@ class _ConversationPageState extends State<ConversationPage> {
         );
       }
     }
-    final approval = row.approval;
     return Column(
       key: ValueKey(item?.key ?? 'slot:${row.slot?.callId}'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -209,8 +208,9 @@ class _ConversationPageState extends State<ConversationPage> {
               ? null
               : conv.conversationId,
         ),
-        if (approval != null)
+        for (final approval in row.approvals)
           Padding(
+            key: ValueKey('approval:${approval.id}'),
             padding: const EdgeInsets.only(top: 8),
             child: ApprovalCard(
               key: ValueKey(approval.id),

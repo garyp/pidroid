@@ -193,6 +193,9 @@ pub struct UiSlot {
     pub call_id: String,
     /// The call's tool task: a pending approval's `task_id` when the call waits on one.
     pub task_id: Option<String>,
+    /// The tool tasks of the call's unfinished nested calls (a codemode script's, and theirs),
+    /// in task order: their pending approvals show under this call's row too.
+    pub nested_task_ids: Vec<String>,
     pub name: String,
     /// `pending`, `running`, `sleeping`, `waiting` or `done`.
     pub status: String,

@@ -47,9 +47,11 @@ UiSlot slot(
   String? output,
   String? detailsJson,
   int truncatedBytes = 0,
+  List<String> nestedTaskIds = const [],
 }) => UiSlot(
   callId: callId,
   taskId: taskId,
+  nestedTaskIds: nestedTaskIds,
   name: name,
   status: status,
   output: output,

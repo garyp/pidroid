@@ -66,8 +66,8 @@ void main() {
       [approval, other],
     );
     expect(rows, hasLength(2));
-    expect(rows[0].approval?.id, approval.id);
-    expect(rows[1].approval, isNull);
+    expect([for (final a in rows[0].approvals) a.id], [approval.id]);
+    expect(rows[1].approvals, isEmpty);
     // A sleeping (parked) call matches by task id too.
     final parked = overlay(
       conversation([toolItem('c1', done: false)]),
@@ -76,7 +76,55 @@ void main() {
       ),
       [approval],
     );
-    expect(parked.single.approval?.id, approval.id);
+    expect([for (final a in parked.single.approvals) a.id], [approval.id]);
+  });
+
+  // Plan 2c Task 8: a script's nested calls ask on cards under the codemode row, in task order.
+  test('nested_approvals_attach_to_codemode_row', () {
+    final own = fsApproval(id: 'apr_own', taskId: '10');
+    final first = fsApproval(id: 'apr_11', taskId: '11');
+    final second = fsApproval(id: 'apr_13a', taskId: '13');
+    final third = fsApproval(id: 'apr_13b', taskId: '13');
+    final other = fsApproval(id: 'apr_20', taskId: '20');
+    final stray = fsApproval(id: 'apr_99', taskId: '99');
+    final rows = overlay(
+      conversation([toolItem('m1', done: false)]),
+      live(
+        slots: [
+          slot(
+            'm1',
+            taskId: '10',
+            name: 'codemode',
+            nestedTaskIds: ['11', '13'],
+          ),
+          slot('c2', taskId: '20', name: 'read'),
+        ],
+      ),
+      // Task order across tasks; one task's cards keep the order they come in.
+      [other, stray, second, third, first, own],
+    );
+    expect(rows, hasLength(2));
+    expect(
+      [for (final a in rows[0].approvals) a.id],
+      ['apr_own', 'apr_11', 'apr_13a', 'apr_13b'],
+    );
+    expect([for (final a in rows[1].approvals) a.id], ['apr_20']);
+  });
+
+  // A card filed by a host call of a running tool (a redirect hop, a write) carries the
+  // call's task id: it attaches to that row while the slot runs.
+  test('blocked_call_card_attaches_to_its_row', () {
+    final card = fsApproval(id: 'apr_hop', taskId: '30');
+    final rows = overlay(
+      conversation([userItem('u1', 'fetch it')]),
+      live(
+        slots: [slot('f1', taskId: '30', name: 'web_fetch')],
+      ),
+      [card],
+    );
+    expect(rows, hasLength(2));
+    expect(rows[1].slot?.status, 'running');
+    expect([for (final a in rows[1].approvals) a.id], ['apr_hop']);
   });
 
   test('streaming_is_trailing_row', () {
@@ -102,7 +150,7 @@ void main() {
     expect(rows, hasLength(1));
     expect(rows.single.item?.text, 'final');
     expect(rows.single.slot, isNull);
-    expect(rows.single.approval, isNull);
+    expect(rows.single.approvals, isEmpty);
   });
 
   test('args_summary_one_line', () {

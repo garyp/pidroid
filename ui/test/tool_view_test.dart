@@ -215,6 +215,49 @@ void main() {
     }
   });
 
+  // Plan 2c Task 8: codemode's view lists the script's calls (a template `List` over
+  // `/details/calls`, each row bound to its item: A2UI basic catalog v1 "Dynamic list with
+  // templates") under `Run script` and the call count, with the `code` icon.
+  testWidgets('codemode_view_lists_calls', (tester) async {
+    expect(toolViewIcon('code'), Icons.code);
+    final item = UiItem(
+      key: 'tool:m1',
+      kind: UiItemKind.tool,
+      text: 'done',
+      tool: UiToolCall(
+        callId: 'm1',
+        name: 'codemode',
+        argsJson: '{"code":"await tools.read({path: \\"/files/a\\"})"}',
+        done: true,
+        isError: false,
+        detailsJson: jsonEncode({
+          'calls': [
+            {'id': 1, 'name': 'read', 'args': '{}', 'status': 'ok'},
+            {'id': 2, 'name': 'web_fetch', 'args': '{}', 'status': 'error'},
+          ],
+          'callSummary': '2 tool calls',
+          '_pidroid': {'ext': 'codemode', 'ver': '1.0.0'},
+        }),
+        ext: 'codemode',
+        ver: '1.0.0',
+      ),
+      truncatedBytes: 0,
+    );
+    await pumpRow(tester, item, declaredViews('codemode'));
+    expect(find.text('Run script'), findsOneWidget);
+    expect(find.text('2 tool calls'), findsOneWidget);
+    expect(find.byIcon(Icons.code), findsOneWidget);
+    expect(find.byType(BrokenSurface), findsNothing);
+    final view = find.byType(ToolViewSurface);
+    for (final text in ['read', 'ok', 'web_fetch', 'error']) {
+      expect(
+        find.descendant(of: view, matching: find.text(text)),
+        findsOneWidget,
+        reason: text,
+      );
+    }
+  });
+
   testWidgets('request_grant_row_uses_view', (tester) async {
     const item = UiItem(
       key: 'tool:g1',

@@ -2268,18 +2268,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiSlot dco_decode_ui_slot(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return UiSlot(
       callId: dco_decode_String(arr[0]),
       taskId: dco_decode_opt_String(arr[1]),
-      name: dco_decode_String(arr[2]),
-      status: dco_decode_String(arr[3]),
-      output: dco_decode_opt_String(arr[4]),
-      detailsJson: dco_decode_opt_String(arr[5]),
-      ext: dco_decode_opt_String(arr[6]),
-      ver: dco_decode_opt_String(arr[7]),
-      truncatedBytes: dco_decode_i_64(arr[8]),
+      nestedTaskIds: dco_decode_list_String(arr[2]),
+      name: dco_decode_String(arr[3]),
+      status: dco_decode_String(arr[4]),
+      output: dco_decode_opt_String(arr[5]),
+      detailsJson: dco_decode_opt_String(arr[6]),
+      ext: dco_decode_opt_String(arr[7]),
+      ver: dco_decode_opt_String(arr[8]),
+      truncatedBytes: dco_decode_i_64(arr[9]),
     );
   }
 
@@ -3255,6 +3256,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_callId = sse_decode_String(deserializer);
     var var_taskId = sse_decode_opt_String(deserializer);
+    var var_nestedTaskIds = sse_decode_list_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_status = sse_decode_String(deserializer);
     var var_output = sse_decode_opt_String(deserializer);
@@ -3265,6 +3267,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return UiSlot(
       callId: var_callId,
       taskId: var_taskId,
+      nestedTaskIds: var_nestedTaskIds,
       name: var_name,
       status: var_status,
       output: var_output,
@@ -4170,6 +4173,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.callId, serializer);
     sse_encode_opt_String(self.taskId, serializer);
+    sse_encode_list_String(self.nestedTaskIds, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.status, serializer);
     sse_encode_opt_String(self.output, serializer);

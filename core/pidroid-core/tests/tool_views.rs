@@ -47,6 +47,29 @@ fn embedded_views_valid() {
     assert!(fetch.components_json.is_some(), "{fetch:?}");
 }
 
+/// Plan 2c Task 8: codemode's view lists the script's calls (`details.calls`, a `List` over a
+/// template `ChildList`, A2UI basic catalog v1) under `Run script` with the call count.
+#[test]
+fn builtin_codemode_view_valid() {
+    let all: BTreeMap<String, BTreeMap<String, Value>> =
+        serde_json::from_str(pidroid_core::a2ui::TOOL_VIEWS).unwrap();
+    let view = &all["codemode@1.0.0"]["codemode"];
+    check_tool_view(view).unwrap();
+    assert_eq!(
+        *view,
+        json!({ "displayName": "Run script", "icon": "code", "summary": "{details.callSummary}",
+          "components": [
+            { "id": "root", "component": "List", "children": { "componentId": "call", "path": "/details/calls" } },
+            { "id": "call", "component": "Row", "children": ["name", "status"] },
+            { "id": "name", "component": "Text", "text": { "@path": "name" } },
+            { "id": "status", "component": "Text", "text": { "@path": "status" } } ] })
+    );
+    let views = pidroid_core::a2ui::tool_views();
+    let v = views.iter().find(|v| v.tool == "codemode").unwrap();
+    assert_eq!((v.ext.as_str(), v.ver.as_str()), ("codemode", "1.0.0"));
+    assert!(v.builtin && v.components_json.is_some(), "{v:?}");
+}
+
 #[test]
 fn tool_view_checks_name_the_field() {
     let ok = json!({"displayName": "Greet", "icon": "tool", "summary": "{args.name} {details.n}"});

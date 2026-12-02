@@ -4,7 +4,18 @@
 // it; it is the authority for every cap. The caps are applied here too (ruling R1), before anything is serialized, so a
 // megabyte tool output is not stringified again on every push.
 import { refKey } from "./image-budget.ts";
-import type { Conversation, ConversationView, ConversationWatch, ConversationWindow, Cursor, EntryId, EntryRecord, LiveState } from "@earendil-works/pi-durable";
+import type {
+  Conversation,
+  ConversationView,
+  ConversationWatch,
+  ConversationWindow,
+  Cursor,
+  EntryId,
+  EntryRecord,
+  LiveState,
+  NestedToolSlot,
+  TaskId,
+} from "@earendil-works/pi-durable";
 import type { Message } from "@earendil-works/pi-ai";
 import { calculateContextTokens, estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -20,6 +31,14 @@ export const MAX_UI_ID = 256;
 export const MAX_TOOL_CALLS = 128;
 /** Most live tool slots (Rust's `MAX_SLOTS`); later ones are left out. */
 export const MAX_SLOTS = 64;
+/** Most nested task ids of one slot (Rust's `MAX_NESTED_TASKS`); later ones are left out. */
+export const MAX_NESTED_TASKS = 128;
+/** Most calls a codemode slot's synthesized `details.calls` lists, so the details stay under `MAX_UI_JSON`. */
+export const MAX_SLOT_CALLS = 64;
+/** The codemode tool's name (pi-durable 1.7.0 `CODEMODE_TOOL_NAME`). */
+const CODEMODE = "codemode";
+/** Upstream's cut of a nested call's arguments in its details row (`codemode.js` L49 `ARGS_PREVIEW_CHARS`). */
+const ARGS_PREVIEW_CHARS = 200;
 /** How long the listener waits after each push; the watch folds commits meanwhile (the only throttle). */
 export const UI_PUSH_MS = 100;
 
@@ -47,9 +66,14 @@ export type FeedEntry =
       ver?: string;
       truncatedBytes?: number;
     };
+/**
+ * `nestedTaskIds`: the task ids (`String(taskId)`) of the slot's unfinished nested descendants (`pi.live.nestedTools`,
+ * by `parentTaskId`), in task order; the UI attaches their approval cards to the slot's row (plan 2c Task 8).
+ */
 export type FeedSlot = {
   callId: string;
   taskId?: string;
+  nestedTaskIds: string[];
   name: string;
   status: string;
   output?: string;
@@ -197,6 +221,50 @@ function uiTurnText(e: EntryRecord): string | undefined {
   return typeof data?.code === "string" ? `Surface error: ${data.code}` : undefined;
 }
 
+/** `"1 tool call"` or `"<n> tool calls"`: codemode's view summary (plan 2c "Copy (exact)"). */
+function callSummary(n: number): string {
+  return n === 1 ? "1 tool call" : `${n} tool calls`;
+}
+
+/**
+ * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.7.0
+ * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are.
+ */
+function withCallSummary(details: unknown): unknown {
+  const calls = (details as { calls?: unknown } | null | undefined)?.calls;
+  if (!Array.isArray(calls)) return details;
+  return { ...(details as object), callSummary: callSummary(calls.length) };
+}
+
+/** `text` cut as upstream cuts a details row's arguments (`codemode.js` L51–54 `cut`). */
+function previewArgs(text: string): string {
+  return text.length > ARGS_PREVIEW_CHARS ? `${text.slice(0, ARGS_PREVIEW_CHARS - 3)}...` : text;
+}
+
+/** A nested call's compact JSON arguments, or `""` when they do not serialize. */
+function argsJson(args: unknown): string {
+  try {
+    return JSON.stringify(args) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Details for a running codemode slot, which reports none (upstream writes `details.calls` only with the result,
+ * `CodemodeToolDetails`): its nested calls as upstream's rows (`name`, `args` compact JSON cut to 200 characters,
+ * `status`: `ok`/`error` once done, else the live status), at most `MAX_SLOT_CALLS` of them, and `callSummary` counting
+ * all of them. `children`: the slot's own nested calls (not their descendants), in task order.
+ */
+function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[]; callSummary: string } {
+  const calls = children.slice(0, MAX_SLOT_CALLS).map(n => ({
+    name: n.name,
+    args: previewArgs(argsJson(n.arguments)),
+    status: n.status === "done" ? (n.summary?.isError ? "error" : "ok") : n.status,
+  }));
+  return { calls, callSummary: callSummary(children.length) };
+}
+
 function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   const m = e.model?.[0];
   if (!m) return undefined;
@@ -227,7 +295,7 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   if (e.kind === TOOL_RESULT && m.role === "toolResult") {
     const text = cut.text(joinText(m.content, true));
     const stamp = stampOf(m.details, cut);
-    const details = cut.json(m.details);
+    const details = cut.json(m.toolName === CODEMODE ? withCallSummary(m.details) : m.details);
     return {
       id: String(e.id),
       role: "toolResult",
@@ -316,6 +384,21 @@ export function shapeAgent(
   return out;
 }
 
+/**
+ * The nested calls below tool task `taskId`, transitively, in list order: `pi.live.nestedTools` holds parents before
+ * their children, in ascending task ID order (pi-durable 1.7.0 `dist/harness/live.js` `removeNestedSlots`, `nestedSlot`).
+ */
+function descendants(nested: readonly NestedToolSlot[], taskId: TaskId): NestedToolSlot[] {
+  const below = new Set<TaskId>([taskId]);
+  const out: NestedToolSlot[] = [];
+  for (const n of nested) {
+    if (!below.has(n.parentTaskId)) continue;
+    below.add(n.taskId);
+    out.push(n);
+  }
+  return out;
+}
+
 /** The live state the feed shows: busy, the streaming partial, a retry, the last failure and the tool round. */
 export function shapeLive(live: LiveState | undefined): FeedLive {
   const top = new Cut();
@@ -326,14 +409,23 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
   if (typeof retryAt === "number" && Number.isFinite(retryAt)) out.retryAt = retryAt;
   const failure = live?.runFailure;
   if (failure) out.failure = top.text(failure.detail ? `${failure.reason}: ${failure.detail}` : failure.reason);
+  const nestedTools = live?.nestedTools ?? [];
   for (const s of (live?.tools ?? []).slice(0, MAX_SLOTS)) {
     const cut = new Cut();
-    const slot: FeedSlot = { callId: cut.id(s.callId), name: cut.id(s.name), status: cut.id(s.status) };
+    const slot: FeedSlot = { callId: cut.id(s.callId), name: cut.id(s.name), status: cut.id(s.status), nestedTaskIds: [] };
     // Durable's task ID is a number; the broker stores `String(taskId)` (C3).
-    if (s.taskId !== undefined) slot.taskId = String(s.taskId);
+    if (s.taskId !== undefined) {
+      slot.taskId = String(s.taskId);
+      slot.nestedTaskIds = descendants(nestedTools, s.taskId)
+        .filter(n => n.status !== "done")
+        .slice(0, MAX_NESTED_TASKS)
+        .map(n => String(n.taskId));
+    }
     if (s.output !== undefined) slot.output = cut.text(s.output);
     Object.assign(slot, stampOf(s.details, cut));
-    const details = cut.json(s.details);
+    const own = s.details === undefined && s.name === CODEMODE;
+    const children = own && s.taskId !== undefined ? nestedTools.filter(n => n.parentTaskId === s.taskId) : [];
+    const details = cut.json(own ? codemodeDetails(children) : s.details);
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });
   }

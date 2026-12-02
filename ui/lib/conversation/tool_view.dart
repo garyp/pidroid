@@ -43,6 +43,7 @@ IconData toolViewIcon(String icon) => switch (icon) {
   'bell' => Icons.notifications_outlined,
   'ui' => Icons.dashboard_outlined,
   'key' => Icons.vpn_key_outlined,
+  'code' => Icons.code,
   _ => Icons.build_outlined,
 };
 

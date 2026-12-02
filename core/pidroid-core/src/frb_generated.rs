@@ -2627,6 +2627,7 @@ impl SseDecode for crate::ui::api::types::UiSlot {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_callId = <String>::sse_decode(deserializer);
         let mut var_taskId = <Option<String>>::sse_decode(deserializer);
+        let mut var_nestedTaskIds = <Vec<String>>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_status = <String>::sse_decode(deserializer);
         let mut var_output = <Option<String>>::sse_decode(deserializer);
@@ -2637,6 +2638,7 @@ impl SseDecode for crate::ui::api::types::UiSlot {
         return crate::ui::api::types::UiSlot {
             call_id: var_callId,
             task_id: var_taskId,
+            nested_task_ids: var_nestedTaskIds,
             name: var_name,
             status: var_status,
             output: var_output,
@@ -3496,6 +3498,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiSlot {
         [
             self.call_id.into_into_dart().into_dart(),
             self.task_id.into_into_dart().into_dart(),
+            self.nested_task_ids.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.status.into_into_dart().into_dart(),
             self.output.into_into_dart().into_dart(),
@@ -4369,6 +4372,7 @@ impl SseEncode for crate::ui::api::types::UiSlot {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.call_id, serializer);
         <Option<String>>::sse_encode(self.task_id, serializer);
+        <Vec<String>>::sse_encode(self.nested_task_ids, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.status, serializer);
         <Option<String>>::sse_encode(self.output, serializer);

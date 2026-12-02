@@ -18,7 +18,9 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
 });
-const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID } = await import(pathToFileURL(out).href);
+const { shapeAgent, shapeEntries, shapeLive, isParked, MAX_UI_TEXT, MAX_TOOL_CALLS, MAX_SLOTS, MAX_UI_ID, MAX_NESTED_TASKS } = await import(
+  pathToFileURL(out).href
+);
 
 import { estimateMessageTokens, estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 
@@ -159,7 +161,7 @@ test("shape_live_slots", () => {
     streaming: "Hel",
     retryAt: 1234,
     failure: "model_error: overloaded",
-    slots: [{ callId: "toolu_1", taskId: "42", name: "write", status: "running", output: "so far", details: { k: 1 } }],
+    slots: [{ callId: "toolu_1", taskId: "42", name: "write", status: "running", output: "so far", details: { k: 1 }, nestedTaskIds: [] }],
   });
   assert.equal(typeof shaped.slots[0].taskId, "string");
   assert.deepEqual(shapeLive(undefined), { busy: false, slots: [] });
@@ -330,6 +332,75 @@ test("isParked_false_for_running_slot_without_nested", () => {
   assert.equal(isParked({ run, tools: [top("running")], nestedTools: [nested(11, 10, "done")] }, new Set()), false);
   // The set omitted: no slot is blocked.
   assert.equal(isParked({ run, tools: [top("running")] }), false);
+});
+
+// Plan 2c Task 8: each slot lists its unfinished nested descendants' task ids (the overlay attaches their cards to the
+// slot's row), in task order.
+test("nested_task_ids_list_unfinished_descendants", () => {
+  const nestedTools = [
+    nested(11, 10, "running"),
+    nested(12, 10, "done"),
+    nested(13, 11, "sleeping"),
+    nested(14, 20, "running"),
+    nested(15, 13, "waiting"),
+  ];
+  const two = [top("running", 10), { ...top("running", 20), callId: "toolu_2" }, { callId: "toolu_3", name: "read", status: "pending" }];
+  const slots = shapeLive({ run, tools: two, nestedTools }).slots;
+  assert.deepEqual(slots[0].nestedTaskIds, ["11", "13", "15"]);
+  assert.deepEqual(slots[1].nestedTaskIds, ["14"]);
+  assert.deepEqual(slots[2].nestedTaskIds, [], "a slot with no task has none");
+  // Bounded like the slots.
+  const many = Array.from({ length: 200 }, (_, i) => nested(100 + i, 10, "running"));
+  assert.equal(shapeLive({ run, tools: [top("running")], nestedTools: many }).slots[0].nestedTaskIds.length, MAX_NESTED_TASKS);
+});
+
+// Plan 2c Task 8: upstream's codemode writes its `details.calls` only with its result (pi-durable 1.7.0
+// `codemode.d.ts` `CodemodeToolDetails`), so a running codemode slot gets them from its nested calls, shaped as
+// upstream's rows (`args` compact JSON cut to 200 characters, `codemode.js` L49–55), and a `callSummary`.
+test("codemode_slot_details_synthesized_from_nested", () => {
+  const long = "x".repeat(300);
+  const nestedTools = [
+    { ...nested(11, 10, "done"), name: "read", arguments: { path: "/files/a" }, summary: { isError: false } },
+    { ...nested(12, 10, "done"), name: "write", arguments: { path: "/files/b" }, summary: { isError: true } },
+    { ...nested(13, 10, "sleeping"), arguments: { url: long } },
+    // A descendant of a nested call is not one of the script's calls.
+    nested(14, 13, "running"),
+  ];
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools }).slots;
+  const args = JSON.stringify({ url: long });
+  assert.deepEqual(slot.details, {
+    calls: [
+      { name: "read", args: '{"path":"/files/a"}', status: "ok" },
+      { name: "write", args: '{"path":"/files/b"}', status: "error" },
+      { name: "web_fetch", args: `${args.slice(0, 197)}...`, status: "sleeping" },
+    ],
+    callSummary: "3 tool calls",
+  });
+  assert.equal(slot.details.calls[2].args.length, 200);
+  const [one] = shapeLive({ run, tools: [top("running")], nestedTools: [nested(11, 10, "running")] }).slots;
+  assert.equal(one.details.callSummary, "1 tool call");
+  const [none] = shapeLive({ run, tools: [top("running")] }).slots;
+  assert.deepEqual(none.details, { calls: [], callSummary: "0 tool calls" });
+  // Details the slot reported itself are kept; other tools get nothing synthesized.
+  const own = { calls: [], _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  assert.deepEqual(shapeLive({ run, tools: [{ ...top("running"), details: own }], nestedTools }).slots[0].details, own);
+  const fetch = shapeLive({ run, tools: [{ ...top("running"), name: "web_fetch" }], nestedTools }).slots[0];
+  assert.equal(fetch.details, undefined);
+});
+
+test("codemode_result_gets_call_summary", () => {
+  const calls = [
+    { id: 1, name: "read", args: "{}", status: "ok" },
+    { id: 2, name: "write", args: "{}", status: "error" },
+  ];
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const result = (details, toolName = "codemode") => toolResult("e1", "ok", { toolName, details });
+  const [done] = shapeEntries([result({ calls, ...stamp })]);
+  assert.deepEqual(done.details, { calls, ...stamp, callSummary: "2 tool calls" });
+  assert.equal(shapeEntries([result({ calls: [calls[0]], ...stamp })])[0].details.callSummary, "1 tool call");
+  // Another tool's result, or details without a calls list, are left as they are.
+  assert.deepEqual(shapeEntries([result({ calls, ...stamp }, "write")])[0].details, { calls, ...stamp });
+  assert.deepEqual(shapeEntries([result(stamp)])[0].details, stamp);
 });
 
 const describe = (provider, modelId) =>
