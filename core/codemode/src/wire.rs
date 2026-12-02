@@ -190,10 +190,19 @@ impl Default for VmLimits {
     }
 }
 
-/// Most bytes of JSON in one frame, in either direction. A larger frame from the child is a
-/// breach (the core kills it); the child turns a message that would need one into a crash
-/// ([`crate::child`]).
-pub const MAX_FRAME_BYTES: usize = 4 << 20;
+/// Most bytes of JSON in one frame, in either direction (19 MiB). A message carries JSON text as
+/// a string, which the frame escapes again (`"` and `\` double), so the frame must hold twice
+/// the largest message the VM's caps allow: a `done` with [`MAX_CODEMODE_MESSAGE_BYTES`] of value
+/// and [`MAX_CODEMODE_WRITES_BYTES`] of writes, plus 1 MiB for the rest of the frame. It also
+/// holds a [`MAX_CODEMODE_REPLY_BYTES`] result escaped twice over (checked below).
+///
+/// A larger frame from the child is a breach (the core kills it). The child turns a message that
+/// would need one into a crash ([`crate::child`]); only one `output` item can still need it, as
+/// its text is capped by the prelude in characters (16 Mi), not bytes: over 19 MiB escaped needs
+/// more than about 3 Mi control characters or 9.5 Mi quotes in one item.
+pub const MAX_FRAME_BYTES: usize =
+    2 * (MAX_CODEMODE_WRITES_BYTES + MAX_CODEMODE_MESSAGE_BYTES) + (1 << 20);
+const _: () = assert!(MAX_FRAME_BYTES >= 2 * MAX_CODEMODE_REPLY_BYTES + (1 << 20));
 /// Compute time a run may use, summed over the run: from its start, or from a delivered result,
 /// until the VM's next `idle` (waits on tools and cards do not count). Past it the core kills the
 /// child and the run fails with [`compute_timeout_message`]. Until plan 2c Task 11 measures it.

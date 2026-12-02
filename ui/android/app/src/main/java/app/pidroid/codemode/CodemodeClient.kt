@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * The app side of codemode's child processes (plan 2c Task 1b): one [CodemodeService] process per
  * script, bound with `Context.bindIsolatedService` (API 29) under a new instance name each time
- * (`codemode-<n>`), so no script ever reaches another's process. [spawn] hands Rust (`jni/bridge.rs`
+ * (`codemode<n>`: `bindIsolatedService` accepts only letters, digits, `_` and `.`, as
+ * `app.pidroid.convert.ConvertClient`'s `convert<n>`), so no script ever reaches another's process. [spawn] hands Rust (`jni/bridge.rs`
  * `AndroidCodemodeSpawner`) the two pipe ends as raw descriptors; [kill] unbinds, and the system
  * then kills the isolated process (AOSP `OomAdjuster`: "isolated not needed", as
  * `app.pidroid.convert.ConvertClient`). A process that dies on its own is unbound too, so the
@@ -46,7 +47,7 @@ object CodemodeClient {
         override fun onNullBinding(name: ComponentName) = died("null binding")
 
         private fun died(why: String) {
-            service.completeExceptionally(RemoteException("codemode-$handle: $why"))
+            service.completeExceptionally(RemoteException("codemode$handle: $why"))
             kill(handle, why)
         }
     }
@@ -75,11 +76,11 @@ object CodemodeClient {
         // ballooning script before the app.
         val flags = Context.BIND_AUTO_CREATE or Context.BIND_NOT_PERCEPTIBLE
         bindings[handle] = b
-        if (!app.bindIsolatedService(intent, flags, "codemode-$handle", callbacks, b)) {
-            kill(handle, "refused")
-            throw IllegalStateException("bindIsolatedService(codemode-$handle) refused")
-        }
         try {
+            // A refusal or a throw (an instance name it rejects) still drops the entry.
+            check(app.bindIsolatedService(intent, flags, "codemode$handle", callbacks, b)) {
+                "bindIsolatedService(codemode$handle) refused"
+            }
             val service = b.service.get(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             val (inRead, inWrite) = ParcelFileDescriptor.createPipe()
             val out = try {
@@ -89,7 +90,7 @@ object CodemodeClient {
                 throw e
             } ?: run {
                 inWrite.close()
-                throw IllegalStateException("codemode-$handle returned no pipe")
+                throw IllegalStateException("codemode$handle returned no pipe")
             }
             lastSpawnMs = SystemClock.uptimeMillis() - started
             return intArrayOf(handle, out.detachFd(), inWrite.detachFd())
@@ -104,7 +105,7 @@ object CodemodeClient {
 
     private fun kill(handle: Int, why: String) {
         val b = bindings.remove(handle) ?: return
-        Log.i(TAG, "unbinding codemode-$handle: $why")
+        Log.i(TAG, "unbinding codemode$handle: $why")
         try {
             b.app.unbindService(b)
         } catch (e: IllegalArgumentException) {

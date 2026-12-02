@@ -54,6 +54,7 @@ impl CodemodeSpawner for ChildSpawner {
         let mut cmd = Command::new(&self.exe);
         // Its stderr is not read: an untrusted child must not fill a pipe or the core's log.
         cmd.env_clear()
+            .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

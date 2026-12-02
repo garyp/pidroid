@@ -12,8 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pidroid_core::codemode::wire::{
-    compute_timeout_message, Deterministic, VmLimits, VmMessage, VmReply, VmStart, VmTool,
-    CODEMODE_CHILD_MEMORY_BYTES,
+    compute_timeout_message, encode_frame, ChildFrame, Deterministic, VmCallTarget, VmLimits,
+    VmMessage, VmOutputItem, VmReply, VmStart, VmTool, CODEMODE_CHILD_MEMORY_BYTES,
+    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_WRITES_BYTES,
 };
 use pidroid_core::codemode::{
     ChildSpawner, CodemodeProcess, CodemodeSpawner, ProcessEvent, RunEnd, CHILD_EXE,
@@ -258,15 +259,16 @@ fn run_fake(name: &str, script: &str) -> (RunEnd, u32) {
 
 #[test]
 fn bad_frame_kills_child() {
-    // The length of a 5 MiB frame (0x00500000, little-endian), then its bytes.
+    // The length of a 20 MiB frame (0x01400000, little-endian; the cap is 19 MiB), then its
+    // bytes.
     let (end, pid) = run_fake(
         "big",
-        "printf '\\000\\000\\120\\000'; exec /usr/bin/head -c 5242880 /dev/zero",
+        "printf '\\000\\000\\100\\001'; exec /usr/bin/head -c 20971520 /dev/zero",
     );
     let RunEnd::Sandbox { message } = end else {
         panic!("expected a sandbox failure: {end:?}");
     };
-    assert!(message.contains("5242880 bytes"), "{message}");
+    assert!(message.contains("20971520 bytes"), "{message}");
     assert!(!alive(pid));
 
     // A frame that is not a frame, and a message out of protocol.
@@ -282,6 +284,204 @@ fn bad_frame_kills_child() {
         assert!(matches!(end, RunEnd::Sandbox { .. }), "{name}: {end:?}");
         assert!(!alive(pid), "{name}");
     }
+}
+
+/// Runs a fake child that sends `messages` and `exited` (then sleeps), ignoring every cap: what the run
+/// forwarded, its end, and the child's pid.
+fn run_messages(name: &str, messages: &[VmMessage]) -> (Vec<VmMessage>, RunEnd, u32) {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = dir.path().join("frames");
+    let mut bytes = Vec::new();
+    for message in messages {
+        bytes.extend(encode_frame(&ChildFrame::Msg(message.clone())).unwrap());
+    }
+    bytes.extend(
+        encode_frame(&ChildFrame::Exited {
+            exhausted: false,
+            polls: 0,
+        })
+        .unwrap(),
+    );
+    std::fs::write(&frames, bytes).unwrap();
+    let (_exe_dir, exe) = fake_child(
+        name,
+        &format!("/bin/cat '{}'; exec /bin/sleep 30", frames.display()),
+    );
+    let spawner = Arc::new(Noting {
+        inner: ChildSpawner::new(&exe),
+        pids: Default::default(),
+    });
+    let p = CodemodeProcess::start(
+        spawner.clone(),
+        start_of("return 1"),
+        VmLimits::default(),
+        30_000,
+    )
+    .unwrap();
+    let mut forwarded = Vec::new();
+    let end = loop {
+        match next(&p) {
+            ProcessEvent::Message(m) => forwarded.push(m),
+            ProcessEvent::End(end) => break end,
+        }
+    };
+    let pids = spawner.pids.lock().unwrap().clone();
+    assert_eq!(pids.len(), 1, "{name}");
+    (forwarded, end, pids[0])
+}
+
+fn started() -> VmMessage {
+    VmMessage::Started {
+        fingerprint: "f".into(),
+    }
+}
+
+fn call(id: u32, args: String) -> VmMessage {
+    VmMessage::Call {
+        id,
+        target: VmCallTarget::Tool,
+        name: "echo".into(),
+        args: Some(args),
+    }
+}
+
+fn text(text: String) -> VmMessage {
+    VmMessage::Output {
+        item: VmOutputItem::Text {
+            text,
+            console: None,
+        },
+    }
+}
+
+fn done(value: &str, writes: &str, error: Option<String>) -> VmMessage {
+    VmMessage::Done {
+        ok: error.is_none(),
+        value: error.is_none().then(|| value.into()),
+        writes: error.is_none().then(|| writes.into()),
+        error,
+        during: None,
+    }
+}
+
+/// A child that ignores the caps it should enforce: the message past one is not forwarded, the
+/// child is killed and the run fails as a sandbox breach.
+#[test]
+fn caps_are_checked_again_in_the_core() {
+    let mib = 1 << 20;
+    let over = |n: usize| "x".repeat(n + 1);
+    let calls: Vec<VmMessage> = std::iter::once(started())
+        .chain((0..17).map(|id| call(id, "x".repeat(MAX_CODEMODE_MESSAGE_BYTES))))
+        .collect();
+    let items: Vec<VmMessage> = std::iter::once(started())
+        .chain((0..100_001).map(|_| text("x".into())))
+        .collect();
+    let cases: Vec<(&str, Vec<VmMessage>, usize)> = vec![
+        (
+            "args",
+            vec![started(), call(0, over(MAX_CODEMODE_MESSAGE_BYTES))],
+            1,
+        ),
+        // 16 MiB of arguments in all is allowed; the 17th call goes past it.
+        (
+            "args-per-run",
+            calls,
+            1 + MAX_CODEMODE_CALL_BYTES_PER_RUN / mib,
+        ),
+        (
+            "value",
+            vec![
+                started(),
+                done(&over(MAX_CODEMODE_MESSAGE_BYTES), "[]", None),
+            ],
+            1,
+        ),
+        (
+            "error",
+            vec![
+                started(),
+                done("", "", Some(over(MAX_CODEMODE_MESSAGE_BYTES))),
+            ],
+            1,
+        ),
+        (
+            "writes",
+            vec![started(), done("1", &over(MAX_CODEMODE_WRITES_BYTES), None)],
+            1,
+        ),
+        // 9 Mi characters twice: past 16 Mi in all.
+        (
+            "output-chars",
+            vec![
+                started(),
+                text("x".repeat(9 * mib)),
+                text("x".repeat(9 * mib)),
+            ],
+            2,
+        ),
+        ("output-items", items, 1 + 100_000),
+    ];
+    for (name, messages, forwarded_count) in cases {
+        let (forwarded, end, pid) = run_messages(name, &messages);
+        let RunEnd::Sandbox { message } = &end else {
+            panic!("{name}: expected a sandbox failure: {end:?}");
+        };
+        assert!(message.contains("more than"), "{name}: {message}");
+        assert_eq!(forwarded.len(), forwarded_count, "{name}");
+        assert_eq!(forwarded[..], messages[..forwarded_count], "{name}");
+        assert!(!alive(pid), "{name}");
+    }
+
+    // Exactly at the caps, a run finishes.
+    let (forwarded, end, _) = run_messages(
+        "at-caps",
+        &[
+            started(),
+            call(0, "x".repeat(MAX_CODEMODE_MESSAGE_BYTES)),
+            done(
+                &"x".repeat(MAX_CODEMODE_MESSAGE_BYTES),
+                &"x".repeat(MAX_CODEMODE_WRITES_BYTES),
+                None,
+            ),
+        ],
+    );
+    assert_eq!(forwarded.len(), 2);
+    assert!(
+        matches!(
+            end,
+            RunEnd::Finished {
+                message: VmMessage::Done { ok: true, .. },
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+}
+
+/// A store save near the writes cap (5 MiB of deletions of long keys) is legal, and its frame
+/// fits.
+#[test]
+fn a_5_mib_store_save_finishes() {
+    let p = run(
+        "text('x'.repeat(5 << 20)); const k = 'k'.repeat(1 << 20); \
+         for (let i = 0; i < 5; i++) store(k + i, undefined); return 1;",
+        30_000,
+    );
+    let mut seq = 0;
+    let (seen, end) = answer_until_end(&p, &mut seq);
+    assert!(
+        matches!(&seen[1], VmMessage::Output { item: VmOutputItem::Text { text, .. } } if text.len() == 5 << 20)
+    );
+    let RunEnd::Finished {
+        message: VmMessage::Done {
+            ok: true, writes, ..
+        },
+        ..
+    } = &end
+    else {
+        panic!("{end:?}");
+    };
+    assert!(writes.as_ref().unwrap().len() > 5 << 20);
 }
 
 fn sigkill(pid: u32) {

@@ -13,8 +13,10 @@
 //!
 //! Unlike the converter, a child lives for one whole script and is never reused: the two pipes
 //! carry [`wire`] frames both ways ([`CodemodeProcess`]). Every frame from the child is
-//! untrusted: one over [`wire::MAX_FRAME_BYTES`], one that does not parse and one out of
-//! protocol kill the child and fail the run with `kind: "sandbox"`.
+//! untrusted: one over [`wire::MAX_FRAME_BYTES`], one that does not parse, one out of protocol
+//! and one past a cap the child should have enforced (a message, call arguments per run, store
+//! writes, output) kill the child and fail the run with `kind: "sandbox"`; nothing past a cap is
+//! forwarded.
 
 mod child;
 
@@ -34,9 +36,16 @@ pub use pidroid_codemode::wire;
 
 use wire::{
     compute_timeout_message, encode_frame, read_frame, ChildFrame, FrameError, HostFrame,
-    StartFrame, VmLimits, VmMessage, VmReply, VmStart, MAX_CODEMODE_RECORD_BYTES,
-    MAX_FRAME_BYTES,
+    StartFrame, VmLimits, VmMessage, VmOutputItem, VmReply, VmStart,
+    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_RECORD_BYTES,
+    MAX_CODEMODE_WRITES_BYTES, MAX_FRAME_BYTES,
 };
+
+/// Most characters (UTF-16 code units, JavaScript's `length`) of `text()`, `image()` and
+/// `console` output in one run (prelude L292–309).
+pub const MAX_CODEMODE_OUTPUT_CHARS: usize = 16_777_216;
+/// Most `text()`, `image()` and `console` calls in one run (prelude L292–309).
+pub const MAX_CODEMODE_OUTPUT_ITEMS: usize = 100_000;
 
 /// Why a run failed with `kind: "sandbox"` when its child died without the core killing it
 /// twice, or once with no re-run possible, or when the re-run differed.
@@ -159,7 +168,9 @@ enum WriteCmd {
 ///   or from a delivered result, until the VM's next `idle` (a run is computing while it has
 ///   had fewer `idle`s than its start plus its results), summed over the run. Waits on tools or
 ///   cards are excluded. At the limit the child is killed and the run ends
-///   [`RunEnd::Timeout`].
+///   [`RunEnd::Timeout`]. The VM sends `idle` only in deterministic mode (`vm.rs`), so a run
+///   without [`wire::Deterministic`] (execute mode) counts its waits too: wall time from the
+///   start. Durable runs are always deterministic.
 /// - **An unexplained death** (the child's output ends without `exited` and the core did not
 ///   kill it: the low-memory killer, a crash) is re-run once in a fresh child: it gets the same
 ///   `start`, then the recorded results in order. Each message the fresh child sends is
@@ -207,6 +218,10 @@ struct State {
     calls: HashSet<u32>,
     /// The terminal message, held until `exited`.
     terminal: Option<VmMessage>,
+    // The caps the child enforces, counted again here: the child is not trusted.
+    call_bytes: usize,
+    output_chars: usize,
+    output_items: usize,
 }
 
 impl State {
@@ -216,7 +231,11 @@ impl State {
 
     /// Starts or stops the clock to match the run's state.
     fn retime(&mut self) {
-        let computing = !self.ended && !self.catching_up() && self.outstanding > 0;
+        // Paused while a fresh child is started (no killer) and while it catches up.
+        let computing = !self.ended
+            && self.killer.is_some()
+            && !self.catching_up()
+            && self.outstanding > 0;
         match (computing, self.since) {
             (true, None) => self.since = Some(Instant::now()),
             (false, Some(since)) => {
@@ -234,10 +253,65 @@ impl State {
 
 /// Why a message from the child ends the run.
 enum Refused {
-    /// Out of protocol.
+    /// Out of protocol, or past a cap.
     Breach(String),
     /// A re-run's message differs from the one received in its place.
     Diverged,
+}
+
+/// `Err` when `text` is longer than `cap` bytes.
+fn within(what: &str, text: Option<&String>, cap: usize) -> Result<(), Refused> {
+    match text.map_or(0, String::len) {
+        n if n > cap => Err(Refused::Breach(format!(
+            "its {what} is {n} bytes, more than the limit of {cap}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+impl State {
+    /// Checks again the caps the child enforces on `message` (`vm.rs` `bridge`, prelude
+    /// L292–309), and counts it toward the run's. The child is not trusted: a breach kills it.
+    fn check_caps(&mut self, message: &VmMessage) -> Result<(), Refused> {
+        match message {
+            VmMessage::Call { args, .. } => {
+                within("call's arguments", args.as_ref(), MAX_CODEMODE_MESSAGE_BYTES)?;
+                self.call_bytes += args.as_ref().map_or(0, String::len);
+                if self.call_bytes > MAX_CODEMODE_CALL_BYTES_PER_RUN {
+                    return Err(Refused::Breach(format!(
+                        "its calls' arguments total more than {MAX_CODEMODE_CALL_BYTES_PER_RUN} bytes"
+                    )));
+                }
+            }
+            VmMessage::Done {
+                value,
+                writes,
+                error,
+                ..
+            } => {
+                within("return value", value.as_ref(), MAX_CODEMODE_MESSAGE_BYTES)?;
+                within("error", error.as_ref(), MAX_CODEMODE_MESSAGE_BYTES)?;
+                within("store writes", writes.as_ref(), MAX_CODEMODE_WRITES_BYTES)?;
+            }
+            VmMessage::Output { item } => {
+                let data = match item {
+                    VmOutputItem::Text { text, .. } => text,
+                    VmOutputItem::Image { data, .. } => data,
+                };
+                self.output_chars += data.encode_utf16().count();
+                self.output_items += 1;
+                if self.output_chars > MAX_CODEMODE_OUTPUT_CHARS
+                    || self.output_items > MAX_CODEMODE_OUTPUT_ITEMS
+                {
+                    return Err(Refused::Breach(format!(
+                        "its output is more than {MAX_CODEMODE_OUTPUT_CHARS} characters or {MAX_CODEMODE_OUTPUT_ITEMS} items"
+                    )));
+                }
+            }
+            VmMessage::Crash { .. } | VmMessage::Started { .. } | VmMessage::Idle { .. } => {}
+        }
+        Ok(())
+    }
 }
 
 fn digest(message: &VmMessage) -> [u8; 32] {
@@ -295,6 +369,8 @@ impl Inner {
         if st.terminal.is_some() {
             return Err(Refused::Breach("a message after the run's last".into()));
         }
+        // Before it is recorded or forwarded: nothing past a cap reaches the caller.
+        st.check_caps(&message)?;
         let terminal = match &message {
             VmMessage::Started { .. } if !st.seen.is_empty() => {
                 return Err(Refused::Breach("`started` after another message".into()));
@@ -350,15 +426,22 @@ impl Inner {
             dead.kill();
         }
         st.child_index = 0;
+        // Stops the clock until the fresh child is up (no killer).
         st.retime();
+        // The fresh child's watchdog counts the replay, which the clock here does not: its
+        // limit is the run's plus the compute already used, so the clock here stays the first
+        // to act and the run still ends as a timeout (`computeMs + used`, not minus).
+        let used_ms = u64::try_from(st.used.as_millis()).unwrap_or(u64::MAX);
+        let start = st.start.clone();
         drop(st);
+        let restart = restart_frame(&start, self.compute_ms.saturating_add(used_ms));
         let fresh = self.spawner.spawn();
         let mut st = self.lock();
         if st.ended {
             // Stopped meanwhile; dropping the child kills it.
             return None;
         }
-        let Ok(fresh) = fresh else {
+        let (Ok(fresh), Some(restart)) = (fresh, restart) else {
             self.finish(
                 &mut st,
                 RunEnd::Sandbox {
@@ -375,7 +458,7 @@ impl Inner {
         st.killer = Some(killer);
         // Under the lock, so a result delivered meanwhile goes after the recorded ones.
         let _ = self.writer.send(WriteCmd::Switch(to_child));
-        let _ = self.writer.send(WriteCmd::Frame(st.start.clone()));
+        let _ = self.writer.send(WriteCmd::Frame(Arc::new(restart)));
         for reply in &st.replies {
             let _ = self.writer.send(WriteCmd::Frame(reply.clone()));
         }
@@ -463,6 +546,16 @@ impl Inner {
     }
 }
 
+/// The start frame `start` with a compute limit of `compute_ms`; `None` if it no longer fits a
+/// frame.
+fn restart_frame(start: &[u8], compute_ms: u64) -> Option<Vec<u8>> {
+    let mut frame: HostFrame = serde_json::from_slice(start.get(4..)?).ok()?;
+    if let HostFrame::Start(s) = &mut frame {
+        s.compute_ms = compute_ms;
+    }
+    encode_frame(&frame).ok()
+}
+
 /// Writes frames to the current child until the run ends. A failed write is left to the reader,
 /// which sees the child's death.
 fn write_loop(rx: Receiver<WriteCmd>, mut to: Option<File>) {
@@ -532,6 +625,9 @@ impl CodemodeProcess {
                 child_index: 0,
                 calls: HashSet::new(),
                 terminal: None,
+                call_bytes: 0,
+                output_chars: 0,
+                output_items: 0,
             }),
             changed: Condvar::new(),
             spawner,
@@ -659,5 +755,54 @@ impl CodemodeProcess {
 impl Drop for CodemodeProcess {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// A child that dies after the compute limit, before the clock here has acted on it (its
+    /// own watchdog won by a hair): the run is a timeout, not re-run.
+    #[test]
+    fn death_after_the_limit_is_a_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("sleeper");
+        std::fs::write(&exe, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = VmStart {
+            code: "return 1".into(),
+            tools: vec![],
+            globals: vec![],
+            memory_limit_bytes: None,
+            store: BTreeMap::new(),
+            deterministic: None,
+        };
+        let p = CodemodeProcess::start(
+            Arc::new(ChildSpawner::new(&exe)),
+            start,
+            VmLimits::default(),
+            60_000,
+        )
+        .unwrap();
+        let pid = {
+            let mut st = p.inner.lock();
+            // The limit used up, and the clock idle, so only the death can end the run.
+            st.used = Duration::from_millis(60_000);
+            st.since = None;
+            st.outstanding = 0;
+            st.killer.as_ref().and_then(|k| k.pid).unwrap()
+        };
+        // SAFETY: a plain kill(2) on the child this test started.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        let end = p.next_timeout(Duration::from_secs(10));
+        assert_eq!(
+            end,
+            Some(ProcessEvent::End(RunEnd::Timeout {
+                message: compute_timeout_message(60_000)
+            }))
+        );
     }
 }

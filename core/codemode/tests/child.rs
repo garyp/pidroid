@@ -192,7 +192,7 @@ fn bad_frame_exits() {
     kid.send(&start_of(NATIVE_SPIN, 30_000));
     assert!(matches!(kid.msg(), VmMessage::Started { .. }));
     let stdin = kid.stdin.as_mut().unwrap();
-    stdin.write_all(&(5u32 << 20).to_le_bytes()).unwrap();
+    stdin.write_all(&(20u32 << 20).to_le_bytes()).unwrap();
     stdin.flush().unwrap();
     let took = kid.exits_within(Duration::from_secs(2));
     assert!(took < Duration::from_millis(200), "{took:?}");
@@ -255,9 +255,13 @@ fn watchdog_does_not_count_waits() {
 
 #[test]
 fn oversized_message_becomes_a_crash() {
-    // One text() item of 5 MiB: under the prelude's output cap, over a frame.
+    // One text() item of 4 Mi control characters: under the prelude's output cap (16 Mi
+    // characters), but 24 MiB once each is escaped as `\u0001`, over a frame.
     let mut kid = Kid::spawn();
-    kid.send(&start_of("text('x'.repeat(5 << 20)); return 1;", 30_000));
+    kid.send(&start_of(
+        "text('\\x01'.repeat(4 << 20)); return 1;",
+        30_000,
+    ));
     assert!(matches!(kid.msg(), VmMessage::Started { .. }));
     let VmMessage::Crash { message } = kid.msg() else {
         panic!("expected a crash");
@@ -268,4 +272,29 @@ fn oversized_message_becomes_a_crash() {
     );
     assert!(matches!(kid.next(), Some(ChildFrame::Exited { .. })));
     assert!(kid.next().is_none());
+}
+
+#[test]
+fn messages_up_to_the_vm_caps_fit_a_frame() {
+    // About 5 MiB of store writes (five deleted 1 MiB keys, which the prelude does not count;
+    // under the 8 MiB writes cap), and one 5 Mi-character text() item (under the prelude's
+    // 16 Mi): both legal, and both over the old 4 MiB frame.
+    let mut kid = Kid::spawn();
+    kid.send(&start_of(
+        "text('x'.repeat(5 << 20)); const k = 'k'.repeat(1 << 20); for (let i = 0; i < 5; i++) store(k + i, undefined); return 1;",
+        30_000,
+    ));
+    assert!(matches!(kid.msg(), VmMessage::Started { .. }));
+    let VmMessage::Output { .. } = kid.msg() else {
+        panic!("expected the output");
+    };
+    let VmMessage::Done {
+        ok: true, writes, ..
+    } = kid.msg()
+    else {
+        panic!("expected done");
+    };
+    let writes = writes.unwrap();
+    assert!(writes.len() > 5 << 20, "{}", writes.len());
+    assert!(matches!(kid.next(), Some(ChildFrame::Exited { .. })));
 }

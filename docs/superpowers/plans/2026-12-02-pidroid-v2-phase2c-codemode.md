@@ -207,7 +207,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 | Compute time per run (`CODEMODE_COMPUTE_MS`) | `30_000` until Task 11 measures it. It counts only time the VM computes, from a start or a delivered result until the VM's next `idle`. Waits on tools or cards are excluded, so a script waiting days on a card is not cut off. It is summed over the run. Past it, the child is killed and the run fails `{ kind: "timeout", message: "Execution exceeded its compute time of <n> ms" }`. **Why 30 s:** the largest legitimate work is processing what tools return. That is bounded by the 16 MiB of call arguments per run and the prelude's 16 Mi-character output cap. Seconds of `JSON.parse`/`stringify` over that much is plausible on a phone. The interrupt budget alone stops a pure JS loop after about 2–3 s on desktop. |
 | Child watchdog margin (`CODEMODE_WATCHDOG_MARGIN_MS`) | 1,000 ms, as `ConvertService.WATCHDOG_MARGIN_MS`. The child exits itself this long past its own count of the compute limit: a second line if the host's kill does not land. |
 | Child memory (`CODEMODE_CHILD_MEMORY_BYTES`, desktop `RLIMIT_AS`) | 512 MiB, as the converter's `CHILD_MEMORY_BYTES`. On Android the low-memory killer bounds it (`BIND_NOT_PERCEPTIBLE`). |
-| One frame on the pipes | 4 MiB, both directions (the `codemode_reply` cap). A larger frame from the child kills it (`kind: "sandbox"`). |
+| One frame on the pipes (`MAX_FRAME_BYTES`) | 19 MiB, both directions: `2 × (writes cap + message cap) + 1 MiB`, so a `done` at both VM caps fits even when JSON escaping doubles it (a const assert also checks `2 × codemode_reply cap + 1 MiB`). A larger frame from the child kills it (`kind: "sandbox"`). An output message the child would send over the cap (a single huge escaped `text()`) becomes the run's crash in the child instead. The core also re-checks every cap the child enforces (message, call arguments per run, store writes, output); a breach kills the child (`kind: "sandbox"`) and nothing past it is forwarded. |
 | Re-run after an unexplained child death | once per run, while the run's recorded start and results total ≤ 32 MiB |
 | Concurrent VMs (`MAX_CODEMODE_VMS`) | 2 processes. Admission waits up to 60 s, then fails `no free codemode worker within 60 s` (kind `sandbox`). |
 | Remote flush | 1,000 outputs or 1 MiB (`remote.js` L5–6) |
@@ -250,7 +250,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 7. **A hostile script** reaches nothing but `tools`, and each limit ends it.
    - Native work (`JSON.stringify`, `indexOf` or `slice` in a loop; `new Array(2**32-1).join('')`; `reverse` or `copyWithin` on huge lengths) is ended by the compute limit.
    - Stop kills the child within 200 ms, mid-native-call.
-   - A frame that breaks the protocol or the 4 MiB cap kills the child.
+   - A frame that breaks the protocol or the 19 MiB frame cap, or a message past a cap the child should enforce, kills the child.
    - The agent stays responsive throughout.
    - Tests: Task 1 `script_reaches_nothing_but_the_bridge`, `real_date_unreachable`; Task 1b `native_loops_end_at_compute_limit`, `stop_kills_child_mid_native_call`, `bad_frame_kills_child`; Task 9 `agent_stays_responsive_while_script_spins`.
 8. **The child process dies without the core killing it** (the low-memory killer, a crash). The script re-runs once in a fresh child from its recorded start and results. It does not repeat any tool call or output already forwarded, and it completes. A second death fails the run with `kind: "sandbox"`. If the whole app dies, Durable's journal replays the script as before.
@@ -426,7 +426,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
 - **Produces:**
   - **`pidroid_codemode::wire`** (no rquickjs; pidroid-core depends on the crate with `default-features = false`):
     - the Task 1 message types, moved here;
-    - frames are a `u32` little-endian length followed by that much JSON, at most `MAX_FRAME_BYTES` (4 MiB);
+    - frames are a `u32` little-endian length followed by that much JSON, at most `MAX_FRAME_BYTES` (19 MiB, see the caps table);
     - host → child: `{"start": {start, limits, computeMs}}` once, then `{"reply": VmReply}`, or `{"stop": {}}`;
     - child → host: `{"msg": VmMessage}` and, last, `{"exited": {exhausted, polls}}`.
   - **`pidroid_codemode::child::serve(input: impl Read, output: impl Write) -> !`** (feature `vm`):
@@ -439,7 +439,7 @@ Every import or host call below is one an installed extension cannot reach. Exte
     - `libpidroid_codemode.so` (feature `jni`) exports `CodemodeNative.serve(inFd: Int, outFd: Int)`.
     - `CodemodeService` is `android:isolatedProcess="true"`, `android:process=":codemode"`, not exported, and loads only that library.
     - `ICodemode.open(in ParcelFileDescriptor input): ParcelFileDescriptor` returns the reliable output pipe and starts `serve` on a 4 MiB-stack thread.
-    - `CodemodeClient.spawn()` binds with `bindIsolatedService(intent, BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE, "codemode-<n>", …)`. Each script gets a new instance name and so its own process.
+    - `CodemodeClient.spawn()` binds with `bindIsolatedService(intent, BIND_AUTO_CREATE or BIND_NOT_PERCEPTIBLE, "codemode<n>", …)`. Each script gets a new instance name and so its own process. The name may use only letters, digits, `_` and `.` (`bindIsolatedService` rejects others), as the converter's `convert<n>`.
     - `CodemodeClient.kill(handle)` unbinds. An isolated process with no service left is killed by the system (AOSP `OomAdjuster`, as `ConvertClient.kt` L54–58 cites).
   - **The core's view.**
 
@@ -475,7 +475,9 @@ Every import or host call below is one an installed extension cannot reach. Exte
     - `native_loops_end_at_compute_limit`: loops of `JSON.stringify`, `indexOf`, `slice`, plus `join`, `reverse` and `copyWithin` on huge lengths, at `CODEMODE_COMPUTE_MS` = 1,000. Each ends within 1.5 s with the timeout message, and no child is left (`/proc` scan by pid);
     - `compute_clock_excludes_waits` (a reply delayed 3 s with a 1 s limit: no kill);
     - `stop_kills_child_mid_native_call` (within 200 ms);
-    - `bad_frame_kills_child` (a fake child sends 5 MiB);
+    - `bad_frame_kills_child` (a fake child sends a 20 MiB frame);
+    - `caps_are_checked_again_in_the_core` (a fake child ignores each cap the child enforces);
+    - `a_5_mib_store_save_finishes`;
     - `respawn_replays_without_repeating_calls` (SIGKILL the child after 2 calls; the host sees each call once, and the run completes);
     - `second_death_fails_sandbox`;
     - `rlimit_as_applied`;
