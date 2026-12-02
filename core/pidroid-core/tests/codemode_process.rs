@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use pidroid_core::codemode::wire::{
     compute_timeout_message, encode_frame, ChildFrame, Deterministic, VmCallTarget, VmLimits,
     VmMessage, VmOutputItem, VmReply, VmStart, VmTool, CODEMODE_CHILD_MEMORY_BYTES,
-    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_WRITES_BYTES,
+    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_FINGERPRINT_BYTES, MAX_CODEMODE_MESSAGE_BYTES,
+    MAX_CODEMODE_WRITES_BYTES,
 };
 use pidroid_core::codemode::{
     ChildSpawner, CodemodeProcess, CodemodeSpawner, ProcessEvent, RunEnd, CHILD_EXE,
@@ -420,13 +421,73 @@ fn caps_are_checked_again_in_the_core() {
             2,
         ),
         ("output-items", items, 1 + 100_000),
+        // Fields an honest VM sets only from the start or from a fixed set.
+        (
+            "call-name",
+            vec![
+                started(),
+                VmMessage::Call {
+                    id: 0,
+                    target: VmCallTarget::Tool,
+                    name: "not-given".into(),
+                    args: None,
+                },
+            ],
+            1,
+        ),
+        (
+            "call-global",
+            vec![
+                started(),
+                VmMessage::Call {
+                    id: 0,
+                    target: VmCallTarget::Global,
+                    name: "echo".into(),
+                    args: None,
+                },
+            ],
+            1,
+        ),
+        (
+            "image-type",
+            vec![
+                started(),
+                VmMessage::Output {
+                    item: VmOutputItem::Image {
+                        data: "iVBORw0KGg".into(),
+                        mime_type: "image/svg+xml".into(),
+                    },
+                },
+            ],
+            1,
+        ),
+        (
+            "crash",
+            vec![
+                started(),
+                VmMessage::Crash {
+                    message: over(MAX_CODEMODE_MESSAGE_BYTES),
+                },
+            ],
+            1,
+        ),
+        (
+            "fingerprint",
+            vec![VmMessage::Started {
+                fingerprint: over(MAX_CODEMODE_FINGERPRINT_BYTES),
+            }],
+            0,
+        ),
     ];
     for (name, messages, forwarded_count) in cases {
         let (forwarded, end, pid) = run_messages(name, &messages);
         let RunEnd::Sandbox { message } = &end else {
             panic!("{name}: expected a sandbox failure: {end:?}");
         };
-        assert!(message.contains("more than"), "{name}: {message}");
+        assert!(
+            message.contains("more than") || message.contains("not"),
+            "{name}: {message}"
+        );
         assert_eq!(forwarded.len(), forwarded_count, "{name}");
         assert_eq!(forwarded[..], messages[..forwarded_count], "{name}");
         assert!(!alive(pid), "{name}");
@@ -436,8 +497,16 @@ fn caps_are_checked_again_in_the_core() {
     let (forwarded, end, _) = run_messages(
         "at-caps",
         &[
-            started(),
+            VmMessage::Started {
+                fingerprint: "f".repeat(MAX_CODEMODE_FINGERPRINT_BYTES),
+            },
             call(0, "x".repeat(MAX_CODEMODE_MESSAGE_BYTES)),
+            VmMessage::Output {
+                item: VmOutputItem::Image {
+                    data: "R0lGODlh".into(),
+                    mime_type: "image/gif".into(),
+                },
+            },
             done(
                 &"x".repeat(MAX_CODEMODE_MESSAGE_BYTES),
                 &"x".repeat(MAX_CODEMODE_WRITES_BYTES),
@@ -445,7 +514,7 @@ fn caps_are_checked_again_in_the_core() {
             ),
         ],
     );
-    assert_eq!(forwarded.len(), 2);
+    assert_eq!(forwarded.len(), 3);
     assert!(
         matches!(
             end,

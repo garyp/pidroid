@@ -36,9 +36,10 @@ pub use pidroid_codemode::wire;
 
 use wire::{
     compute_timeout_message, encode_frame, read_frame, ChildFrame, FrameError, HostFrame,
-    StartFrame, VmLimits, VmMessage, VmOutputItem, VmReply, VmStart,
-    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_RECORD_BYTES,
-    MAX_CODEMODE_WRITES_BYTES, MAX_FRAME_BYTES,
+    StartFrame, VmCallTarget, VmLimits, VmMessage, VmOutputItem, VmReply, VmStart,
+    CODEMODE_IMAGE_TYPES, MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_FINGERPRINT_BYTES,
+    MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_RECORD_BYTES, MAX_CODEMODE_WRITES_BYTES,
+    MAX_FRAME_BYTES,
 };
 
 /// Most characters (UTF-16 code units, JavaScript's `length`) of `text()`, `image()` and
@@ -222,6 +223,9 @@ struct State {
     call_bytes: usize,
     output_chars: usize,
     output_items: usize,
+    /// The start's tool and global names: the only names a call may carry.
+    tool_names: HashSet<String>,
+    global_names: HashSet<String>,
 }
 
 impl State {
@@ -274,7 +278,20 @@ impl State {
     /// L292–309), and counts it toward the run's. The child is not trusted: a breach kills it.
     fn check_caps(&mut self, message: &VmMessage) -> Result<(), Refused> {
         match message {
-            VmMessage::Call { args, .. } => {
+            VmMessage::Call {
+                target, name, args, ..
+            } => {
+                let names = match target {
+                    VmCallTarget::Tool => &self.tool_names,
+                    VmCallTarget::Global => &self.global_names,
+                };
+                if !names.contains(name) {
+                    // Not echoed: the name may be huge.
+                    return Err(Refused::Breach(format!(
+                        "a call to a {target:?} the script was not given ({} bytes)",
+                        name.len()
+                    )));
+                }
                 within("call's arguments", args.as_ref(), MAX_CODEMODE_MESSAGE_BYTES)?;
                 self.call_bytes += args.as_ref().map_or(0, String::len);
                 if self.call_bytes > MAX_CODEMODE_CALL_BYTES_PER_RUN {
@@ -296,7 +313,16 @@ impl State {
             VmMessage::Output { item } => {
                 let data = match item {
                     VmOutputItem::Text { text, .. } => text,
-                    VmOutputItem::Image { data, .. } => data,
+                    VmOutputItem::Image { data, mime_type } => {
+                        // The prelude sends only the types it detected (`IMAGE_SIGNATURES`).
+                        if !CODEMODE_IMAGE_TYPES.contains(&mime_type.as_str()) {
+                            return Err(Refused::Breach(format!(
+                                "an image whose type is not one of {CODEMODE_IMAGE_TYPES:?} ({} bytes)",
+                                mime_type.len()
+                            )));
+                        }
+                        data
+                    }
                 };
                 self.output_chars += data.encode_utf16().count();
                 self.output_items += 1;
@@ -308,7 +334,15 @@ impl State {
                     )));
                 }
             }
-            VmMessage::Crash { .. } | VmMessage::Started { .. } | VmMessage::Idle { .. } => {}
+            // Each comes once at most (`started` first, a crash last); the child truncates its
+            // crash texts to the message cap, and the VM's fingerprint is about 200 bytes.
+            VmMessage::Crash { message } => {
+                within("crash message", Some(message), MAX_CODEMODE_MESSAGE_BYTES)?;
+            }
+            VmMessage::Started { fingerprint } => {
+                within("fingerprint", Some(fingerprint), MAX_CODEMODE_FINGERPRINT_BYTES)?;
+            }
+            VmMessage::Idle { .. } => {}
         }
         Ok(())
     }
@@ -591,6 +625,8 @@ impl CodemodeProcess {
         limits: VmLimits,
         compute_ms: u64,
     ) -> Result<Self, String> {
+        let tool_names = start.tools.iter().map(|t| t.name.clone()).collect();
+        let global_names = start.globals.iter().map(|g| g.name.clone()).collect();
         let frame = encode_frame(&HostFrame::Start(StartFrame {
             start,
             limits,
@@ -628,6 +664,8 @@ impl CodemodeProcess {
                 call_bytes: 0,
                 output_chars: 0,
                 output_items: 0,
+                tool_names,
+                global_names,
             }),
             changed: Condvar::new(),
             spawner,

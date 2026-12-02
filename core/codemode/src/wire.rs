@@ -46,6 +46,10 @@ pub const MAX_CODEMODE_CALL_BYTES_PER_RUN: usize = 16 << 20;
 /// counted by upstream (prelude L245–248) and keys have no length limit (L237–239); this cap
 /// bounds them.
 pub const MAX_CODEMODE_WRITES_BYTES: usize = 8 << 20;
+/// Most UTF-8 bytes of the `started` fingerprint (the VM's is about 200; the core checks it).
+pub const MAX_CODEMODE_FINGERPRINT_BYTES: usize = 1 << 10;
+/// The only image types the prelude sends (`IMAGE_SIGNATURES`; the core checks them).
+pub const CODEMODE_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 /// `VmStartData` (`protocol.d.ts` L12–36).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

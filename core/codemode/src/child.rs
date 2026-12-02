@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use crate::vm::spawn_vm;
 use crate::wire::{
     encode_frame, read_frame, ChildFrame, HostFrame, VmMessage, CODEMODE_WATCHDOG_MARGIN_MS,
-    MAX_FRAME_BYTES,
+    MAX_CODEMODE_MESSAGE_BYTES, MAX_FRAME_BYTES,
 };
 
 /// Ends the process at once, without unwinding, flushing or joining any thread.
@@ -115,6 +115,22 @@ fn kind(message: &VmMessage) -> &'static str {
     }
 }
 
+/// A crash text cut to [`MAX_CODEMODE_MESSAGE_BYTES`] (at a character boundary), which the core
+/// checks: an exception's message comes from the script and has no other bound.
+fn bounded(message: VmMessage) -> VmMessage {
+    match message {
+        VmMessage::Crash { mut message } if message.len() > MAX_CODEMODE_MESSAGE_BYTES => {
+            let mut end = MAX_CODEMODE_MESSAGE_BYTES;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message.truncate(end);
+            VmMessage::Crash { message }
+        }
+        other => other,
+    }
+}
+
 /// Writes `bytes` (a whole frame) and flushes, or exits: the core is gone.
 fn send<W: Write>(out: &Mutex<W>, bytes: &[u8]) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,7 +186,7 @@ where
                 watchdog.idle();
             }
             let what = kind(&message);
-            let bytes = encode_frame(&ChildFrame::Msg(message)).unwrap_or_else(|bytes| {
+            let bytes = encode_frame(&ChildFrame::Msg(bounded(message))).unwrap_or_else(|bytes| {
                 terminal = true;
                 let message = VmMessage::Crash {
                     message: format!(
@@ -189,7 +205,7 @@ where
     let session = match spawn_vm(start.start, start.limits, post) {
         Ok(session) => Arc::new(session),
         Err(message) => {
-            let crash = encode_frame(&ChildFrame::Msg(VmMessage::Crash { message }));
+            let crash = encode_frame(&ChildFrame::Msg(bounded(VmMessage::Crash { message })));
             let exited = encode_frame(&ChildFrame::Exited {
                 exhausted: false,
                 polls: 0,
@@ -234,4 +250,23 @@ where
         send(&out, &bytes);
     }
     exit_now()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_texts_are_cut_to_the_message_cap() {
+        // 'é' is 2 bytes, so the cap falls inside the last one: cut before it.
+        let long = format!("x{}", "é".repeat(MAX_CODEMODE_MESSAGE_BYTES));
+        let VmMessage::Crash { message } = bounded(VmMessage::Crash { message: long }) else {
+            panic!("a crash stays a crash");
+        };
+        assert_eq!(message.len(), MAX_CODEMODE_MESSAGE_BYTES - 1);
+        let short = VmMessage::Crash {
+            message: "short".into(),
+        };
+        assert_eq!(bounded(short.clone()), short);
+    }
 }
