@@ -39,6 +39,7 @@ import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
+import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
@@ -537,6 +538,9 @@ Future<void> tapAway(WidgetTester tester, Finder finder) async {
 /// Opens a Settings section from the drawer's Settings.
 Future<void> openSettings(WidgetTester tester, String section) async {
   await goTo(tester, 'Settings');
+  // The list builds only the rows on screen (the default model rows push the last ones down).
+  await waitFor(tester, find.byType(SettingsPage));
+  await scrollTo(tester, find.text(section), find.byType(SettingsPage));
   await tap(tester, find.text(section));
   await tester.pump(const Duration(milliseconds: 400)); // the route transition
 }
