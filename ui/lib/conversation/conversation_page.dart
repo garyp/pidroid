@@ -294,11 +294,8 @@ class _ConversationPageState extends State<ConversationPage> {
       children: [
         ChatStatsLine(
           agent: agent,
-          onTap: () {
-            if (agent != null) {
-              showModelPicker(context, _gateway, conv.conversationId, agent);
-            }
-          },
+          onTap: () =>
+              showModelPicker(context, _gateway, conv.conversationId, agent),
         ),
         Expanded(child: _feed(entries)),
       ],

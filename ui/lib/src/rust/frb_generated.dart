@@ -2203,8 +2203,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiNotice dco_decode_ui_notice(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiNotice(
       id: dco_decode_i_64(arr[0]),
       atMs: dco_decode_i_64(arr[1]),
@@ -2213,6 +2213,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       body: dco_decode_String(arr[4]),
       capability: dco_decode_opt_String(arr[5]),
       extension_: dco_decode_opt_String(arr[6]),
+      conversationId: dco_decode_opt_String(arr[7]),
     );
   }
 
@@ -3186,6 +3187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_body = sse_decode_String(deserializer);
     var var_capability = sse_decode_opt_String(deserializer);
     var var_extension_ = sse_decode_opt_String(deserializer);
+    var var_conversationId = sse_decode_opt_String(deserializer);
     return UiNotice(
       id: var_id,
       atMs: var_atMs,
@@ -3194,6 +3196,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       body: var_body,
       capability: var_capability,
       extension_: var_extension_,
+      conversationId: var_conversationId,
     );
   }
 
@@ -4121,6 +4124,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.body, serializer);
     sse_encode_opt_String(self.capability, serializer);
     sse_encode_opt_String(self.extension_, serializer);
+    sse_encode_opt_String(self.conversationId, serializer);
   }
 
   @protected

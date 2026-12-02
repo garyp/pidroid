@@ -803,6 +803,10 @@ class UiNotice {
   /// installed and active when the notice was added).
   final String? extension_;
 
+  /// The conversation a `RunFailed` notice retries (a visible conversation id), so the UI
+  /// can ask for a model for it when its Retry is refused with `model_unavailable`.
+  final String? conversationId;
+
   const UiNotice({
     required this.id,
     required this.atMs,
@@ -811,6 +815,7 @@ class UiNotice {
     required this.body,
     this.capability,
     this.extension_,
+    this.conversationId,
   });
 
   @override
@@ -821,7 +826,8 @@ class UiNotice {
       title.hashCode ^
       body.hashCode ^
       capability.hashCode ^
-      extension_.hashCode;
+      extension_.hashCode ^
+      conversationId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -834,7 +840,8 @@ class UiNotice {
           title == other.title &&
           body == other.body &&
           capability == other.capability &&
-          extension_ == other.extension_;
+          extension_ == other.extension_ &&
+          conversationId == other.conversationId;
 }
 
 /// What [`crate::app::App::open_link`] did.

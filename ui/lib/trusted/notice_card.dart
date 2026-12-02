@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../conversation/model_picker.dart' show withModelPick;
 import '../gateway/gateway.dart';
 import '../settings/extensions_page.dart';
 import '../src/rust/ui/api.dart';
@@ -154,7 +155,18 @@ class _NoticeCardState extends State<NoticeCard> {
                 onPressed: _busy
                     ? null
                     : () => _run(
-                        () => gateway.retryNotice(id),
+                        // A model pi-ai no longer lists asks for another for the
+                        // notice's conversation first, then retries (the owner: never
+                        // stuck without a way to pick).
+                        () => switch (_notice.conversationId) {
+                          final c? => withModelPick(
+                            context,
+                            gateway,
+                            () => gateway.retryNotice(id),
+                            conversationId: c,
+                          ),
+                          null => gateway.retryNotice(id),
+                        },
                         failure: retryFailure,
                       ),
                 child: const Text('Retry'),

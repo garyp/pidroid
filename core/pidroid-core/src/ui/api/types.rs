@@ -288,6 +288,9 @@ pub struct UiNotice {
     /// The installed extension an `ExtensionFaulted` notice can turn off (Rust checked it was
     /// installed and active when the notice was added).
     pub extension: Option<String>,
+    /// The conversation a `RunFailed` notice retries (a visible conversation id), so the UI
+    /// can ask for a model for it when its Retry is refused with `model_unavailable`.
+    pub conversation_id: Option<String>,
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but

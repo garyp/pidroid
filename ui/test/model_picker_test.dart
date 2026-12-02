@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -71,14 +73,66 @@ void main() {
     );
   });
 
-  testWidgets('stats_line_absent_without_agent', (tester) async {
-    await pumpChat(tester, FakeGateway(), conv: conversation([]));
+  // Fix round 1: no stats reported yet still leaves a way to pick a model.
+  testWidgets('choose_model_without_agent', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
+    await pumpChat(tester, gateway, conv: conversation([]));
+    await tester.tap(find.widgetWithText(ActionChip, 'Choose model'));
+    await tester.pumpAndSettle();
     expect(
-      find.descendant(
-        of: find.byType(ChatStatsLine),
-        matching: find.byType(Text),
-      ),
-      findsNothing,
+      tester
+          .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
+          .groupValue,
+      isNull,
+    );
+    // No level is known: the model pick only selects; the level pick sends both.
+    await tester.tap(find.text('Claude Sonnet 5.5'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['models']);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'models',
+      'configureConversation(1, claude-sonnet-5-5, high)',
+    ]);
+  });
+
+  // Fix round 1: one pick at a time, so a stale revert cannot undo a later pick.
+  testWidgets('picker_disabled_while_applying', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    final hold = gateway.hold = Completer<void>();
+    await tester.tap(find.text('Claude Sonnet 5.5'));
+    await tester.pump();
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'high'))
+          .onSelected,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<RadioListTile<String>>(
+            find.widgetWithText(RadioListTile<String>, 'Claude Haiku 5.5'),
+          )
+          .enabled,
+      isFalse,
+    );
+    hold.complete();
+    gateway.hold = null;
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'high'))
+          .onSelected,
+      isNotNull,
     );
   });
 
@@ -166,7 +220,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Claude Sonnet 5.5'));
     await tester.pumpAndSettle();
-    expect(find.text('unknown model x'), findsOneWidget);
+    // In the sheet itself: a snackbar would sit under it.
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('unknown model x'),
+      ),
+      findsOneWidget,
+    );
     // The selection goes back to the model the conversation has.
     expect(
       tester
@@ -193,7 +254,7 @@ void main() {
     expect(statsText('claude-gone · thinking off · 12.3k / –'), findsOneWidget);
     await tester.tap(find.byType(ChatStatsLine));
     await tester.pumpAndSettle();
-    expect(find.text('claude-gone is no longer available'), findsOneWidget);
+    expect(find.text('This model is no longer available'), findsOneWidget);
     expect(
       tester
           .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))

@@ -586,7 +586,7 @@ void main() {
       ),
     );
     expect(
-      find.text('claude-gone is no longer available; choose another'),
+      find.text('The default model is no longer available; choose another'),
       findsOneWidget,
     );
   });

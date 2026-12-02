@@ -236,6 +236,50 @@ void main() {
     expect(gateway.calls.last, 'dismissNotice(9)');
   });
 
+  // Fix round 1: a notice Retry refused because its conversation's model is gone asks for a
+  // model for that conversation (Rust names it), then retries.
+  testWidgets('notice_retry_model_unavailable_requires_pick', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOnce['retryNotice'] = const UiError(
+        code: 'model_unavailable',
+        message: "This conversation's model claude-gone is no longer available; choose another",
+      );
+    await pumpInbox(
+      tester,
+      gateway,
+      UiInbox(
+        approvals: const [],
+        notices: const [
+          UiNotice(
+            id: 9,
+            atMs: 1764200000000,
+            kind: 'RunFailed',
+            title: 'A reply was cut off',
+            body:
+                'The reply stopped because of an error. Retry it, or dismiss.',
+            conversationId: '4',
+          ),
+        ],
+        extensions: const [],
+      ),
+    );
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Claude Sonnet 5.5'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'medium'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'retryNotice(9)',
+      'models',
+      'configureConversation(4, claude-sonnet-5-5, medium)',
+      'retryNotice(9)',
+    ]);
+  });
+
   testWidgets('notice_double_tap_grants_once', (tester) async {
     final gateway = FakeGateway()..hold = Completer<void>();
     await pumpInbox(

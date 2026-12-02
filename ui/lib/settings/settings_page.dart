@@ -210,7 +210,7 @@ class _DefaultAgentTilesState extends State<DefaultAgentTiles> {
               ),
             )
           : Text(
-              '${choice.modelId} is no longer available; choose another',
+              'The default model is no longer available; choose another',
               style: error,
             );
       level = Text(choice.thinkingLevel);

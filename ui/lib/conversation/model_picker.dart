@@ -22,7 +22,8 @@ String formatTokens(int n) {
 }
 
 /// One line: `<model name> · thinking <level> · <used> / <window>` (`–` for a count not
-/// known), ellipsized; tapping it opens [showModelPicker]. Nothing when [agent] is null.
+/// known), ellipsized; tapping it opens [showModelPicker]. With no [agent] (none reported
+/// yet), a `Choose model` chip opens the picker instead, so a model can always be picked.
 ///
 /// Every part is runtime-reported (`UiLive.agent`), so the text sits in an
 /// [AgentContentFrame], like the conversation's title (preflight Q12); the tap target around
@@ -36,7 +37,19 @@ class ChatStatsLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = agent;
-    if (a == null) return const SizedBox.shrink();
+    if (a == null) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: ActionChip(
+            avatar: const Icon(Icons.tune),
+            label: const Text('Choose model'),
+            onPressed: onTap,
+          ),
+        ),
+      );
+    }
     String count(int? n) => n == null ? '–' : formatTokens(n);
     final text =
         '${a.modelName} · thinking ${a.thinkingLevel} · '
@@ -72,22 +85,24 @@ class _AgentLine extends StatelessWidget {
   );
 }
 
-/// The chat's picker for conversation [conversationId], whose agent is [current]: the models
-/// (a radio list, the current one checked), then `Thinking` (a [ChoiceChip] per level of the
-/// selected model). Each pick is sent at once ([Gateway.configureConversation]): a model with
-/// the current level, which Rust clamps to the model's (preflight Q13); a level with the
-/// selected model. A refusal shows its [UiError.message] in a snackbar.
+/// The chat's picker for conversation [conversationId], whose agent is [current] (null: not
+/// reported yet): the models (a radio list, the current one checked), then `Thinking` (a
+/// [ChoiceChip] per level of the selected model). Each pick is sent at once
+/// ([Gateway.configureConversation]): a model with the current level, which Rust clamps to the
+/// model's (preflight Q13); a level with the selected model. With no current level, a model
+/// pick only selects, and the level pick sends both. A refusal shows its [UiError.message] in
+/// the sheet.
 Future<void> showModelPicker(
   BuildContext context,
   Gateway gateway,
   String conversationId,
-  UiChatAgent current,
+  UiChatAgent? current,
 ) => _showSheet<void>(
   context,
   _ModelSheet(
     gateway: gateway,
-    modelId: current.modelId,
-    level: current.thinkingLevel,
+    modelId: current?.modelId,
+    level: current?.thinkingLevel,
     apply: (model, level) => gateway.configureConversation(
       conversationId,
       modelId: model,
@@ -195,9 +210,11 @@ Future<T?> _showSheet<T>(
 /// `widgets/radio_group.dart`, `material/radio_list_tile.dart`), then `Thinking` with a
 /// [ChoiceChip] per level of the selected model (`material/choice_chip.dart`).
 ///
-/// Without [message], each pick is applied at once ([apply]; a refusal shows in a snackbar and
-/// the selection goes back). With [message] (the required picker), the picks only select;
-/// **Continue** applies them and closes the sheet with true, **Cancel** with false.
+/// Without [message], each pick is applied at once once a model and a level are known
+/// ([apply]; a refusal shows in the sheet and the selection goes back). With [message] (the
+/// required picker), the picks only select; **Continue** applies them and closes the sheet
+/// with true, **Cancel** with false. Errors show in the sheet itself (a snackbar would sit
+/// under it). While a pick is applied, the radios and chips are disabled.
 class _ModelSheet extends StatefulWidget {
   const _ModelSheet({
     required this.gateway,
@@ -205,12 +222,12 @@ class _ModelSheet extends StatefulWidget {
     this.modelId,
     this.level,
     this.message,
-  }) : assert(message != null || (modelId != null && level != null));
+  });
 
   final Gateway gateway;
   final Future<void> Function(String model, String level) apply;
 
-  /// The current model and level (none for the required picker).
+  /// The current model and level (none for the required picker, or not known yet).
   final String? modelId;
   final String? level;
 
@@ -224,10 +241,13 @@ class _ModelSheet extends StatefulWidget {
 class _ModelSheetState extends State<_ModelSheet> {
   List<UiModel>? _models;
   String? _loadError;
+
+  /// The last refusal, shown in the sheet.
+  String? _error;
   late String? _model = widget.modelId;
   late String? _level = widget.level;
 
-  /// Continue is in flight.
+  /// A pick (or Continue) is being applied.
   bool _busy = false;
 
   bool get _required => widget.message != null;
@@ -249,44 +269,62 @@ class _ModelSheetState extends State<_ModelSheet> {
 
   /// Applies [model] and [level]; on a refusal shows why and runs [revert].
   Future<void> _apply(String model, String level, VoidCallback revert) async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.apply(model, level);
+      if (mounted) setState(() => _busy = false);
     } catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text(_text(e))));
-      if (mounted) setState(revert);
+      if (mounted) {
+        setState(() {
+          revert();
+          _error = _text(e);
+          _busy = false;
+        });
+      }
     }
   }
 
   void _pickModel(String id) {
-    if (id == _model) return;
+    if (_busy || id == _model) return;
     final before = _model;
+    final level = _level;
     setState(() {
       _model = id;
       // The required picker sends only a level of the selected model.
       if (_required && !_levels(id).contains(_level)) _level = null;
     });
-    if (!_required) _apply(id, _level!, () => _model = before);
+    if (!_required && level != null) _apply(id, level, () => _model = before);
   }
 
   void _pickLevel(String level) {
+    final model = _model;
+    if (_busy || model == null) return;
     final before = _level;
     setState(() => _level = level);
-    if (!_required) _apply(_model!, level, () => _level = before);
+    if (!_required) _apply(model, level, () => _level = before);
   }
 
   List<String> _levels(String id) =>
       _models?.where((m) => m.id == id).firstOrNull?.thinkingLevels ?? const [];
 
   Future<void> _continue() async {
-    setState(() => _busy = true);
-    final messenger = ScaffoldMessenger.maybeOf(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.apply(_model!, _level!);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
-      messenger?.showSnackBar(SnackBar(content: Text(_text(e))));
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _error = _text(e);
+          _busy = false;
+        });
+      }
     }
   }
 
@@ -308,11 +346,17 @@ class _ModelSheetState extends State<_ModelSheet> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(message, style: error),
             ),
-          // The current model is no longer listed (models() is the source of truth).
+          // The current model is no longer listed (models() is the source of truth). Its id
+          // is runtime-reported, so the line is PiDroid's own fixed text.
           if (models != null && _model != null && selected == null)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text('$_model is no longer available', style: error),
+              child: Text('This model is no longer available', style: error),
+            ),
+          if (_error case final e?)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(e, style: error),
             ),
           const SizedBox(height: 8),
           if (_loadError case final e?)
@@ -332,6 +376,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                     for (final m in models)
                       RadioListTile<String>(
                         value: m.id,
+                        enabled: !_busy,
                         title: _AgentLine(m.name),
                       ),
                   ],
@@ -350,7 +395,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                   ChoiceChip(
                     label: Text(level),
                     selected: level == _level,
-                    onSelected: (_) => _pickLevel(level),
+                    onSelected: _busy ? null : (_) => _pickLevel(level),
                   ),
               ],
             ),

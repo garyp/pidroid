@@ -177,6 +177,9 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
             NoticeKind::ExtensionFaulted => n.detail["name"].as_str().map(str::to_owned),
             _ => None,
         },
+        conversation_id: notice_conversation(n)
+            .filter(|id| crate::ui::conversation::visible_conversation_id(id))
+            .map(str::to_owned),
     }
 }
 
@@ -543,5 +546,22 @@ mod tests {
             notice_view(&notice(NoticeKind::BudgetCap, json!({}))).capability,
             None
         );
+    }
+
+    #[test]
+    fn run_failed_view_names_its_conversation() {
+        let failed = |id: &str| {
+            notice_view(&notice(
+                NoticeKind::RunFailed,
+                json!({"conversationId": id, "taskId": "9", "reason": "faulted"}),
+            ))
+            .conversation_id
+        };
+        assert_eq!(failed("2").as_deref(), Some("2"));
+        // Root (hidden) and malformed ids are not offered.
+        assert_eq!(failed("1"), None);
+        assert_eq!(failed("x<"), None);
+        let other = notice(NoticeKind::TasksBlocked, json!({"conversationId": "2"}));
+        assert_eq!(notice_view(&other).conversation_id, None);
     }
 }
