@@ -1409,7 +1409,9 @@ void journeys() {
 
   pidroidTest('approval_from_notification', (tester) async {
     // In the background, pending approvals are notifications: Allow once, Deny and (a web
-    // page request) Allow site once from the shade, and a tap on one opens the Inbox.
+    // page request) Allow site once from the shade, and a tap on one opens the Inbox. Each
+    // action tap waits 2 s after the shade opens: tapped while the shade and the heads-up
+    // notification still moved, "Deny" once landed on "Allow once".
     await startApp(tester);
     await openNewConversation(tester);
     const allowed = '/files/journey/notified.md';
@@ -1419,7 +1421,9 @@ void journeys() {
     });
     await cardWith(tester, allowed);
     var away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap Allow once ; sleep 2 ; back ; launch');
+    drive(
+      'home ; sleep 3 ; shade ; sleep 2 ; tap Allow once ; sleep 2 ; back ; launch',
+    );
     await waitOffscreen(
       () =>
           _answers().length > before &&
@@ -1436,7 +1440,9 @@ void journeys() {
     before = await callTool(tester, 'write', {'path': denied, 'content': 'no'});
     await cardWith(tester, denied);
     away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap Deny ; sleep 2 ; back ; launch');
+    drive(
+      'home ; sleep 3 ; shade ; sleep 2 ; tap Deny ; sleep 2 ; back ; launch',
+    );
     await waitOffscreen(
       () =>
           _answers().length > before && _answers().last.contains('Tool error:'),
@@ -1480,7 +1486,7 @@ void journeys() {
     await cardWith(tester, 'http://page.test');
     away = _lifecycle.away;
     drive(
-      'home ; sleep 3 ; shade ; tap Allow site once ; sleep 2 ; back ; launch',
+      'home ; sleep 3 ; shade ; sleep 2 ; tap Allow site once ; sleep 2 ; back ; launch',
     );
     await waitOffscreen(
       () => _answers().length > before && _answers().last.contains('heron'),
