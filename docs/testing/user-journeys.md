@@ -336,8 +336,8 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-02, run.cloud API 36, after the UX batch): `ui` 32 of 32 pass; `all` 41 of 41
-pass; `notify` 5 of 5 pass (the three notification actions). Before: 2026-11-28, `ui` 25 of 25,
+Last runs (2026-12-02, run.cloud API 36, after the UX batch): `ui` 32 of 32 pass (again after
+the J8b rework); `all` 41 of 41 pass; `notify` 5 of 5 pass (the three notification actions). Before: 2026-11-28, `ui` 25 of 25,
 `all` 38 of 38.
 
 | Journey | Before | After (test) |
