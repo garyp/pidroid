@@ -865,11 +865,18 @@ pub fn budget_timeout_message(budget: u64) -> String {
 ///   PiDroid's stricter version. A reply that does not parse, is over
 ///   [`MAX_CODEMODE_REPLY_BYTES`], or answers no call waiting in its batch stops the run with
 ///   `failure` kind `sandbox`. Replies are applied in the order the host functions are called.
+/// - **`codemode_stop({ run })` → `{ stopped }`.** Kills the run's child at once, whatever it is
+///   doing, and ends the run as a `stop` reply does; `stopped` is false when the run had already
+///   ended. The bundle calls it when the execution's abort signal fires (the tool call's Stop),
+///   because a script that computes without calling a tool has no pending exchange for upstream's
+///   `stop` reply to reach (Task 2 review M1). Not upstream protocol: `CodemodeRemote.execute`
+///   gets no signal (`remote.d.ts` L67–69).
 ///
 /// A run's slot is released when its child has been reaped, whether or not its end was read. An
 /// unknown run is refused (`BadHandle`), which rejects the adapter's `execute` and so fails the
-/// execution as `kind: "sandbox"` (`remote.js` L142–145). Dropping the host (with the runtime that
-/// holds its host functions) stops every run.
+/// execution as `kind: "sandbox"` (`remote.js` L142–145). Run ids are this host's own, and each
+/// runtime has its own host, so a runtime can name only its own runs. Dropping the host (with the
+/// runtime that holds its host functions) stops every run.
 pub struct CodemodeHost {
     slots: Arc<tokio::sync::Semaphore>,
     limits: VmLimits,
@@ -896,6 +903,11 @@ struct ExecuteArgs {
 
 #[derive(Deserialize)]
 struct NextArgs {
+    run: u64,
+}
+
+#[derive(Deserialize)]
+struct StopArgs {
     run: u64,
 }
 
@@ -1088,6 +1100,20 @@ impl Run {
         }
     }
 
+    /// Kills the child now and ends the run with no message, unless it has already ended,
+    /// stopped or failed: then its own end stands. Says whether this stopped it.
+    fn stop(&self) -> bool {
+        let Some(process) = &self.process else {
+            return false;
+        };
+        let mut control = self.control();
+        if control.failed.is_some() || control.stopping {
+            return false;
+        }
+        control.stopping = process.halt();
+        control.stopping
+    }
+
     /// The client's reply to batch `batch` (`remote.js` L47–58).
     fn reply(&self, batch: u64, reply: Value) {
         let Some(process) = &self.process else {
@@ -1104,10 +1130,7 @@ impl Run {
         }
         match reply.get("type").and_then(Value::as_str) {
             Some("stop") => {
-                let mut control = self.control();
-                if control.failed.is_none() && !control.stopping {
-                    control.stopping = process.halt();
-                }
+                self.stop();
                 return;
             }
             Some("result") => {}
@@ -1161,7 +1184,7 @@ impl CodemodeHost {
         })
     }
 
-    /// `codemode_execute`, `codemode_next` and `codemode_reply` (the type's doc).
+    /// `codemode_execute`, `codemode_next`, `codemode_reply` and `codemode_stop` (the type's doc).
     pub fn host_fns(self: &Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
         let host = self.clone();
@@ -1183,6 +1206,13 @@ impl CodemodeHost {
             async move { res }
         });
         t.insert("codemode_reply".into(), reply);
+        let host = self.clone();
+        // Killed when called: Stop must not wait for the script's next exchange.
+        let stop: HostFn = json_host_fn(move |json: String| {
+            let res = host.stop(&json);
+            async move { res }
+        });
+        t.insert("codemode_stop".into(), stop);
         t
     }
 
@@ -1266,6 +1296,13 @@ impl CodemodeHost {
             .map_err(|e| format!("BadHandle: bad codemode_reply arguments: {e}"))?;
         self.run(run)?.reply(batch, reply);
         Ok("{}".into())
+    }
+
+    fn stop(&self, json: &str) -> Result<String, String> {
+        let StopArgs { run } = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad codemode_stop arguments: {e}"))?;
+        let stopped = self.run(run)?.stop();
+        Ok(json!({ "stopped": stopped }).to_string())
     }
 }
 
@@ -1644,6 +1681,33 @@ mod host_tests {
         reply(&t, run, &batch, json!({ "type": "stop" })).await;
         assert!(!alive(pid));
         assert_eq!(next(&t, run).await, json!({ "end": true }));
+    }
+
+    /// `codemode_stop` kills a child mid-native-call, with no exchange pending, before it
+    /// returns; the run ends with no message and its slot is free. A second stop, or one of an
+    /// ended run, stops nothing; an unknown run is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_kills_computing_child() {
+        let (host, t) = host(1, VmLimits::default(), 30_000);
+        let run = execute(&t, request("new Array(2 ** 32 - 1).join('')", false, None)).await;
+        let pid = pid(&host, run);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alive(pid), "the child computes");
+        let out = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap();
+        assert_eq!(out, json!({ "stopped": true }));
+        assert!(!alive(pid));
+        let again = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap();
+        assert_eq!(again, json!({ "stopped": false }));
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+        let err = call(&t, "codemode_stop", json!({ "run": run })).await.unwrap_err();
+        assert!(err.starts_with("BadHandle: no codemode run"), "{err}");
+        let b = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute(&t, request("return 1", false, None)),
+        )
+        .await
+        .expect("the stopped run's slot was released");
+        assert_eq!(last_message(&next(&t, b).await)["type"], "done");
     }
 
     /// A child that dies by itself is re-run once; a second death fails the run as `sandbox`.

@@ -94,7 +94,7 @@ const OTHER_EXTENSIONS = {
   "fit-images": [],
   "image-budget": [],
   // Installed only in test builds (`BootConfig.debugTools`).
-  "debug-tools": ["debug_image"],
+  "debug-tools": ["debug_image", "debug_count"],
 };
 fs.writeFileSync("dist/builtins.json", JSON.stringify({ ...builtinTools, ...OTHER_EXTENSIONS }, null, 2) + "\n");
 
@@ -132,6 +132,36 @@ const mapHash = createHash("sha256").update(JSON.stringify(importMap)).digest("h
 importMap.stamp = `${versions.join(" ")} map:${mapHash}`;
 fs.writeFileSync("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n");
 
+// The codemode prelude stays out of the agent bundle: it runs only in the codemode child, and scripts/test.sh checks
+// that libpidroid_core.so has none of it. The codemode built-in imports only `RemoteCodemodeSandbox` (pi-codemode
+// 1.7.0 `/portable`), but its `remote.js` imports `vm.js` for `serveCodemodeRemote` (unused: Rust serves), and two
+// module-level expressions keep the 17 KB prelude although nothing reads it:
+// - `vm.js` L54 `const PRELUDE_HASH = fnv1a(PRELUDE_SOURCE);`, a call; `fnv1a` is a pure string hash, so it is
+//   annotated `/* @__PURE__ */`;
+// - `prelude-source.js` builds `PRELUDE_SOURCE` with a template literal whose substitutions esbuild cannot prove
+//   side-effect free, so the module is replaced by its own exports, evaluated here (all numbers and strings, as
+//   `dist/codemode-prelude.js` above is), as literals.
+// esbuild then drops both. The build fails if either file changes shape upstream.
+const PRELUDE_HASH_LINE = "const PRELUDE_HASH = fnv1a(PRELUDE_SOURCE);";
+const unusedPrelude = {
+  name: "unused-codemode-prelude",
+  setup(b) {
+    b.onLoad({ filter: /pi-codemode[\\/]dist[\\/]runtime[\\/]vm\.js$/ }, args => {
+      const source = fs.readFileSync(args.path, "utf8");
+      if (!source.includes(PRELUDE_HASH_LINE)) throw new Error(`${args.path} no longer has: ${PRELUDE_HASH_LINE}`);
+      return { contents: source.replace(PRELUDE_HASH_LINE, "const PRELUDE_HASH = /* @__PURE__ */ fnv1a(PRELUDE_SOURCE);"), loader: "js" };
+    });
+    b.onLoad({ filter: /pi-codemode[\\/]dist[\\/]runtime[\\/]prelude-source\.js$/ }, async args => {
+      const exports = await import(pathToFileURL(args.path).href);
+      const lines = Object.entries(exports).map(([key, value]) => {
+        if (typeof value !== "string" && typeof value !== "number") throw new Error(`${args.path}: ${key} is a ${typeof value}`);
+        return `export const ${key} = ${JSON.stringify(value)};`;
+      });
+      return { contents: lines.join("\n"), loader: "js" };
+    });
+  },
+};
+
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
   ...(conformance
@@ -145,6 +175,6 @@ const result = await build({
   conditions: ["import", "default"],
   metafile: true,
   alias: shims,
-  plugins: [pidroidModules({ roots: ["src/builtins"] })],
+  plugins: [pidroidModules({ roots: ["src/builtins"] }), unusedPrelude],
 });
 fs.writeFileSync(`dist/${name}.meta.json`, JSON.stringify(result.metafile));

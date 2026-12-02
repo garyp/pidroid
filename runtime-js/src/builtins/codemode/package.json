@@ -1,0 +1,8 @@
+{
+  "name": "codemode",
+  "version": "1.0.0",
+  "private": true,
+  "pidroid": {
+    "toolViews": {}
+  }
+}

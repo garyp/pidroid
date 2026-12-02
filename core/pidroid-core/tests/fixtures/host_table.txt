@@ -3,6 +3,7 @@ broker_task_ended
 codemode_execute
 codemode_next
 codemode_reply
+codemode_stop
 device_call
 diag_report
 ext_faulted

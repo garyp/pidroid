@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
 // configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
-// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `device`,
-// `conversation-meta`, `attachments` and `extension-install` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
+// `device`, `conversation-meta`, `attachments` and `extension-install` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -52,6 +52,8 @@ import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
 import { WebFetch } from "./builtins/web-fetch/index.ts";
+import { Codemode, closeCodemode } from "./builtins/codemode/index.ts";
+import codemodePkg from "./builtins/codemode/package.json";
 import { Device } from "./builtins/device/index.ts";
 import {
   ConversationMetaExtension,
@@ -247,6 +249,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "user-instructions", userInstructionsPkg.version, UserInstructions);
   installBuiltin(registry, "fs-search", fsSearchPkg.version, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg.version, WebFetch);
+  // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
+  installBuiltin(registry, "codemode", codemodePkg.version, Codemode);
   installBuiltin(registry, "device", devicePkg.version, Device);
   installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg.version, Attachments);
@@ -1019,6 +1023,9 @@ export async function close(): Promise<void> {
   telemetry = undefined;
   settings = undefined;
   try {
+    // First: a script still running is aborted, which Durable leaves to replay in the next runtime (pi-durable README
+    // "Code Mode": "Closing the sandbox while a script runs (for example when shutting down) is not an outcome").
+    await closeCodemode().catch(() => {});
     if (h) await h.close(BACKGROUND_CONTEXT);
   } finally {
     // Drains the spans the close recorded, then closes their database.
@@ -1033,9 +1040,14 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(parts.join(""));
 }
 
+/** Where `debug_count` counts. */
+const DEBUG_COUNT_PATH = "/workspace/debug-count.txt";
+
 /**
  * Test-only (`BootConfig.debugTools`): `debug_image {path}` returns the VFS file at `path` as one image block, as it
- * is, as a screenshot tool would; the `fit-images` extension fits it.
+ * is, as a screenshot tool would; the `fit-images` extension fits it. `debug_count {}` appends a line to
+ * `/workspace/debug-count.txt` and returns the file's line count: a call with an effect, so a test can see how often
+ * it ran (it is not replay-safe).
  */
 const DebugTools = defineExtension({
   name: "debug-tools",
@@ -1051,6 +1063,22 @@ const DebugTools = defineExtension({
         if (!bytes.ok) throw new Error(bytes.error.message);
         const mimeType = imageTypeOf(args.path) ?? "image/png";
         return { output: [{ type: "image", data: base64Of(bytes.value), mimeType }] };
+      },
+    }),
+    defineTool({
+      name: "debug_count",
+      description: "Test-only: appends a line to /workspace/debug-count.txt and returns its line count.",
+      parameters: obj({}),
+      replay: "unsafe",
+      execute: async (_args, api, context) => {
+        const env = api.env;
+        if (!env) throw new Error("no environment");
+        const appended = await env.appendFile(DEBUG_COUNT_PATH, "counted\n", context);
+        if (!appended.ok) throw new Error(appended.error.message);
+        const text = await env.readTextFile(DEBUG_COUNT_PATH, context);
+        if (!text.ok) throw new Error(text.error.message);
+        const lines = text.value.split("\n").length - 1;
+        return { output: [{ type: "text", text: String(lines) }] };
       },
     }),
   ],

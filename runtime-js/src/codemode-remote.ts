@@ -7,6 +7,7 @@
 //     codemode_execute({ request })          -> { run }
 //     codemode_next({ run })                 -> { batch, messages } | { end: true }
 //     codemode_reply({ run, batch, reply })  -> {}
+//     codemode_stop({ run })                 -> { stopped }   (PiDroid's own: kills the run's child at once)
 //
 // Each batch is one upstream `exchange`. It is started without being awaited, so concurrent tool calls stay concurrent
 // (remote.d.ts L27–29), and its reply goes back once it settles: a rejected exchange is answered `stop`, and `null` (a
@@ -30,15 +31,28 @@ export const CODEMODE_HEAP_BYTES = 64 * 1024 * 1024;
 
 type Next = { batch: number; messages: CodemodeRemoteMessage[] } | { end: true };
 
-export const pidroidRemote: CodemodeRemote = {
-  execute(request, exchange) {
-    return new Promise<void>((resolve, reject) => {
-      const answer = (run: number, batch: number, reply: CodemodeRemoteReply): void => {
-        if (reply === null) return;
-        hostCall("codemode_reply", { run, batch, reply }).catch(reject);
-      };
-      void (async () => {
-        const { run } = await hostCall<{ run: number }>("codemode_execute", { request });
+/**
+ * One execution on Rust's remote. Each signal in `stops` that fires kills the run's child at once
+ * (`codemode_stop`): upstream stops a remote VM only at its next exchange (`remote.d.ts` L31–36), so a script that
+ * computes without calling a tool would otherwise run on until the compute limit (Task 2 review M1).
+ */
+function execute(
+  request: Parameters<CodemodeRemote["execute"]>[0],
+  exchange: Parameters<CodemodeRemote["execute"]>[1],
+  stops: readonly AbortSignal[],
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const answer = (run: number, batch: number, reply: CodemodeRemoteReply): void => {
+      if (reply === null) return;
+      hostCall("codemode_reply", { run, batch, reply }).catch(reject);
+    };
+    void (async () => {
+      const { run } = await hostCall<{ run: number }>("codemode_execute", { request });
+      // The run may have ended meanwhile: Rust then stops nothing, or refuses a run whose end was read.
+      const stop = (): void => void hostCall("codemode_stop", { run }).catch(() => {});
+      for (const signal of stops) signal.addEventListener("abort", stop, { once: true });
+      try {
+        if (stops.some(signal => signal.aborted)) stop();
         for (;;) {
           const next = await hostCall<Next>("codemode_next", { run });
           if ("end" in next) return;
@@ -48,12 +62,67 @@ export const pidroidRemote: CodemodeRemote = {
             () => answer(run, batch, { type: "stop" }),
           );
         }
-      })().then(resolve, reject);
-    });
-  },
+      } finally {
+        for (const signal of stops) signal.removeEventListener("abort", stop);
+      }
+    })().then(resolve, reject);
+  });
+}
+
+/** The remote whose executions stop only by upstream's `stop` reply, at the script's next exchange. */
+export const pidroidRemote: CodemodeRemote = {
+  execute: (request, exchange) => execute(request, exchange, []),
 };
 
-/** A sandbox whose executions run on {@link pidroidRemote}, with the full VM heap. */
-export function createSandbox(): RemoteCodemodeSandbox {
-  return new RemoteCodemodeSandbox({ remote: () => pidroidRemote, memoryLimitBytes: CODEMODE_HEAP_BYTES });
+/** A remote for one execution: `signals` that fire kill its child at once (`codemode_stop`). */
+export function stoppableRemote(...signals: (AbortSignal | undefined)[]): CodemodeRemote {
+  const stops = signals.filter((s): s is AbortSignal => s !== undefined);
+  return { execute: (request, exchange) => execute(request, exchange, stops) };
+}
+
+type StartOptions = Parameters<RemoteCodemodeSandbox["start"]>[1];
+type CodemodeRun = ReturnType<RemoteCodemodeSandbox["start"]>;
+
+/**
+ * The sandbox the codemode built-in hands Durable: a {@link RemoteCodemodeSandbox} whose `start()` runs each script on
+ * its own `RemoteCodemodeSandbox`, whose remote holds that start's `options.signal`. Durable aborts that signal when
+ * the tool call is stopped (pi-durable 1.7.0 `dist/codemode/codemode.js` L259–270), and the remote then kills the
+ * child at once; `close()` kills every running child too. Upstream's `remote` option is documented as "called once
+ * per `execute()`" (`remote.d.ts` L71–75) but given no signal, so a remote of its own per start is how a run's remote
+ * learns its signal without relying on when upstream calls it.
+ *
+ * `execute()` (the non-deterministic API) is upstream's, on {@link pidroidRemote}; Durable uses only `start()`
+ * (`codemode.js` L264).
+ */
+export class PidroidCodemodeSandbox extends RemoteCodemodeSandbox {
+  readonly #running = new Set<RemoteCodemodeSandbox>();
+  readonly #closing = new AbortController();
+
+  constructor() {
+    super({ remote: () => pidroidRemote, memoryLimitBytes: CODEMODE_HEAP_BYTES });
+  }
+
+  override start(code: string, options: StartOptions): CodemodeRun {
+    if (this.#closing.signal.aborted) throw new Error("Sandbox is closed");
+    const closing = this.#closing.signal;
+    const sandbox = new RemoteCodemodeSandbox({
+      remote: () => stoppableRemote(options.signal, closing),
+      memoryLimitBytes: CODEMODE_HEAP_BYTES,
+    });
+    const run = sandbox.start(code, options);
+    this.#running.add(sandbox);
+    void run.result.finally(() => this.#running.delete(sandbox));
+    return run;
+  }
+
+  /** Aborts every running script (`kind: "aborted"`, which Durable leaves to replay), kills its child, and rejects new ones. */
+  override async close(): Promise<void> {
+    this.#closing.abort();
+    await Promise.all([super.close(), ...[...this.#running].map(sandbox => sandbox.close())]);
+  }
+}
+
+/** The sandbox for the codemode built-in: {@link PidroidCodemodeSandbox}, with the full VM heap. */
+export function createSandbox(): PidroidCodemodeSandbox {
+  return new PidroidCodemodeSandbox();
 }
