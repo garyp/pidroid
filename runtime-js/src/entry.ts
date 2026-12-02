@@ -48,8 +48,8 @@ export {
   abortBlockedTasks,
   debugTaskStatus,
   waitingChanged,
+  deliverApproval,
 } from "./harness-adapter.ts";
-export { deliverApproval } from "./approvals.ts";
 export { installExtension, uninstallExtension } from "./extensions.ts";
 export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 

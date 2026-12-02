@@ -1,0 +1,85 @@
+// Whether the whole Harness waits only on the user, and the wake PiDroid reports for it (plan 2c Task 7, owner answer
+// 2: "No, fully pause"). While it does, PiDroid counts as idle: Rust stops the foreground service, releases the
+// wakelock and, after `WAITING_SUSPEND_MS` with no UI attached, closes the agent cleanly, which Durable does not
+// count as a restart (pi-durable 1.7.0 `dist/harness/scheduler.js` L389, against L262–264 for a kill).
+//
+// Upstream has no such signal: `Harness.wake()` stays `active` while any task runs (`dist/harness/types.d.ts`
+// `Wake`), and a script awaiting a parked nested call keeps running (README "Parallel children"). So the rule is
+// PiDroid's, over upstream's `Harness.inspect()` (`TaskInspection`, `dist/harness/types.d.ts`), with the one waiting
+// predicate shared with `isParked` (`waitsOnUser`, preflight F6).
+import type { HarnessInspection, TaskInspection, Wake } from "@earendil-works/pi-durable";
+import { waitsOnUser } from "./ui-feed.ts";
+import type { LiveTask } from "./ui-feed.ts";
+
+/** A sleep due within this long is not a park: the adapter's timer resumes it (spec §7.3, the 2-minute grace). */
+export const GRACE_MS = 120_000;
+/** How often the adapter re-checks `isWaitingOnUser` while the Harness is active (a nested park changes no `Wake`). */
+export const WAKE_RECHECK_MS = 15_000;
+/** Durable's tool task kind (`dist/harness/tool.js` `ToolTask`, `name: "pi.tool"`), model-issued and nested. */
+const TOOL_TASK = "pi.tool";
+
+/**
+ * Whether every live task of the Harness waits only on the user, so nothing can go on until the user answers a card
+ * (or a sleep past the grace window comes due). True exactly when:
+ * - at least one live task exists, and none is `pending`;
+ * - every `sleeping` task has no `until`, or one more than `GRACE_MS` past `now`;
+ * - every `running` task is a `pi.tool` task that waits only on the user (`waitsOnUser`): it is in `blocked` (a host
+ *   call of it waits on a card, Rust's `waitingChanged` set), or it has at least one live descendant (by
+ *   `record.owner`) and all of them wait, recursively.
+ *
+ * Any other running task (a generation, a compaction, a hook task, a tool whose request is in flight) makes it false.
+ * `waiting`, `completing` and `blocked` tasks wait on other live tasks or on nothing that runs, so they count only
+ * through those (`Wake`: "waits on live tasks do not count; the work they wait for does").
+ */
+export function isWaitingOnUser(inspection: HarnessInspection, blocked: ReadonlySet<string>, now: number): boolean {
+  const { tasks } = inspection;
+  if (tasks.length === 0) return false;
+  const children = childrenOf(tasks);
+  for (const t of tasks) {
+    const { state } = t;
+    if (state.kind === "pending") return false;
+    if (state.kind === "sleeping" && state.until !== undefined && state.until - now <= GRACE_MS) return false;
+    if (state.kind === "running") {
+      if (t.record.kind !== TOOL_TASK || !waitsOnUser(liveTask(t), children, blocked)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether a `pi.tool` task is running in its execute phase without a replay-safe policy. A clean close turns every
+ * running task `pending` again, and recovery reruns a call only when its stored policy says `safe`; any other call ends
+ * `interrupted` (`dist/harness/tool.js` L134–169). So PiDroid never suspends while one runs (owner answer 6). A call in
+ * its `call` phase (at its gate) has run no tool code, and a parked one runs none at a restart (README L426).
+ */
+export function holdsUnsafeCall(inspection: HarnessInspection): boolean {
+  return inspection.tasks.some(t => {
+    if (t.state.kind !== "running" || t.record.kind !== TOOL_TASK) return false;
+    const checkpoint = (t.record.state as { checkpoint?: { phase?: unknown; replay?: unknown } }).checkpoint;
+    if (checkpoint?.phase === "call") return false;
+    return checkpoint?.replay !== "safe";
+  });
+}
+
+/** The wake reported to Rust: inactive while the Harness waits only on the user, keeping its earliest sleep. */
+export function reportedWake(wake: Wake, waiting: boolean): Wake {
+  return waiting ? { active: false, at: wake.at } : wake;
+}
+
+/** A task as `waitsOnUser` reads it: `String(id)` (as the broker names it) and its inspection state. */
+function liveTask(t: TaskInspection): LiveTask {
+  return { taskId: String(t.record.id), status: t.state.kind };
+}
+
+/** The live tasks each task owns (`record.owner`), by `String(owner)`. */
+function childrenOf(tasks: readonly TaskInspection[]): (taskId: string) => readonly LiveTask[] {
+  const byOwner = new Map<string, LiveTask[]>();
+  for (const t of tasks) {
+    if (t.record.owner === undefined) continue;
+    const owner = String(t.record.owner);
+    const list = byOwner.get(owner) ?? [];
+    list.push(liveTask(t));
+    byOwner.set(owner, list);
+  }
+  return taskId => byOwner.get(taskId) ?? [];
+}

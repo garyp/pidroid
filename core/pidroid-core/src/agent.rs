@@ -302,6 +302,10 @@ pub struct AgentConfig {
     /// 50 to 100).
     #[cfg(feature = "test-hooks")]
     pub debug_ui_window_min: Option<u32>,
+    /// Test-only: how often the runtime re-checks whether it waits only on the user while
+    /// work is active, instead of `WAKE_RECHECK_MS` (15 s, `runtime-js/src/wake.ts`).
+    #[cfg(feature = "test-hooks")]
+    pub debug_wake_recheck_ms: Option<u32>,
     /// Test-only: the runtime also installs its debug tools (`debug_image`: a VFS image file
     /// as an unfitted image block, for the `fit-images` extension's test; `debug_count`: appends
     /// a line to `/workspace/debug-count.txt` and returns its line count, for codemode's tests).
@@ -357,6 +361,8 @@ impl AgentConfig {
             #[cfg(feature = "test-hooks")]
             debug_ui_window_min: None,
             #[cfg(feature = "test-hooks")]
+            debug_wake_recheck_ms: None,
+            #[cfg(feature = "test-hooks")]
             debug_tools: false,
             #[cfg(feature = "test-hooks")]
             debug_dns_overrides: Vec::new(),
@@ -384,10 +390,18 @@ pub enum SubmitOutcome {
 
 /// What the harness needs next ([`Agent::resume`]): `active` while work can run, `at_ms` the
 /// earliest sleep (epoch ms), if any.
+///
+/// While every live task waits only on the user (plan 2c Task 7, owner answer 2: an approval
+/// card, a call parked at its gate, a script awaiting such calls), the runtime reports it
+/// inactive (`runtime-js/src/wake.ts` `reportedWake`) with `waiting_on_user` set, so the plan
+/// lets the process stop. `suspendable` adds that no replay-unsafe call is running, so `App`
+/// may close the agent cleanly ([`crate::app`] "Waiting on the user").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WakeState {
     pub active: bool,
     pub at_ms: Option<u64>,
+    pub waiting_on_user: bool,
+    pub suspendable: bool,
 }
 
 impl WakeState {
@@ -395,17 +409,28 @@ impl WakeState {
     pub const IDLE: Self = Self {
         active: false,
         at_ms: None,
+        waiting_on_user: false,
+        suspendable: false,
     };
 
-    /// From the runtime's `{active, at}` (`at`: epoch ms, or `null` or absent).
+    /// From the runtime's `{active, at, waitingOnUser?, suspendable?}` (`at`: epoch ms, or
+    /// `null` or absent; the flags default to `false`, and `suspendable` needs
+    /// `waitingOnUser`).
     fn from_js(v: &Value) -> Option<Self> {
         let at_ms = match &v["at"] {
             Value::Null => None,
             at => Some(at.as_f64().filter(|at| at.is_finite())?.max(0.0) as u64),
         };
+        let flag = |k: &str| match &v[k] {
+            Value::Null => Some(false),
+            f => f.as_bool(),
+        };
+        let waiting_on_user = flag("waitingOnUser")?;
         Some(Self {
             active: v["active"].as_bool()?,
             at_ms,
+            waiting_on_user,
+            suspendable: waiting_on_user && flag("suspendable")?,
         })
     }
 }
@@ -526,6 +551,8 @@ struct Settings {
     ui_window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
     /// The UI feed's window minimum; `None` keeps Durable's default.
     ui_window_min: Option<u32>,
+    /// The runtime's waiting re-check period; `None` keeps its default (test-only).
+    wake_recheck_ms: Option<u32>,
     /// Test-only ([`AgentConfig::debug_tools`]): the runtime installs its debug tools.
     debug_tools: bool,
     /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
@@ -753,6 +780,10 @@ impl Agent {
             ui_window_min: cfg.debug_ui_window_min,
             #[cfg(not(feature = "test-hooks"))]
             ui_window_min: None,
+            #[cfg(feature = "test-hooks")]
+            wake_recheck_ms: cfg.debug_wake_recheck_ms,
+            #[cfg(not(feature = "test-hooks"))]
+            wake_recheck_ms: None,
             #[cfg(feature = "test-hooks")]
             debug_tools: cfg.debug_tools,
             #[cfg(not(feature = "test-hooks"))]
@@ -1371,7 +1402,9 @@ impl Agent {
     }
 
     /// Resumes scheduling and waits until nothing can run: the harness is idle, or every
-    /// task left waits for a signal or a sleep more than 2 minutes away.
+    /// task left waits for a signal or a sleep more than 2 minutes away, or only on the user
+    /// (a host call waiting on a card, or a script awaiting parked calls: plan 2c Task 7), which
+    /// returns [`WakeState::waiting_on_user`].
     pub async fn resume(&self) -> Result<WakeState, AgentError> {
         #[cfg(feature = "test-hooks")]
         {
@@ -2052,6 +2085,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     });
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
+    let wake_recheck_ms = settings.wake_recheck_ms;
     let debug_tools = settings.debug_tools;
     #[cfg(feature = "test-hooks")]
     {
@@ -2132,6 +2166,9 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         }
         if let Some(min) = ui_window_min {
             cfg["uiWindowMin"] = json!(min);
+        }
+        if let Some(ms) = wake_recheck_ms {
+            cfg["wakeRecheckMs"] = json!(ms);
         }
         if debug_tools {
             cfg["debugTools"] = json!(true);
@@ -2816,8 +2853,9 @@ fn check_conversation_id(id: Option<&str>) -> Result<(), AgentError> {
     }
 }
 
-/// Host function `wake_changed` `{active, at}` -> `{}`: the runtime's report of each Durable
-/// `onWake`, published to [`Agent::wake_state`].
+/// Host function `wake_changed` `{active, at, waitingOnUser, suspendable}` -> `{}`: the
+/// runtime's report of each Durable `onWake` and each re-check of whether it waits only on the
+/// user ([`WakeState`]), published to [`Agent::wake_state`].
 fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
     json_host_fn(move |json: String| {
         let wake = wake.clone();
@@ -2825,7 +2863,7 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
             let v: Value = serde_json::from_str(&json)
                 .map_err(|e| format!("BadHandle: bad wake_changed arguments: {e}"))?;
             let state = WakeState::from_js(&v)
-                .ok_or("BadHandle: wake_changed needs {active: bool, at: number | null}")?;
+                .ok_or("BadHandle: wake_changed needs {active: bool, at: number | null, waitingOnUser?: bool, suspendable?: bool}")?;
             wake.send_replace(state);
             Ok("{}".to_string())
         }
@@ -3110,6 +3148,11 @@ fn json_result(m: Message) -> Result<String, RuntimeError> {
 
 /// Delivers answer `a` to its task as the approval signal, and marks it delivered unless the
 /// signal was refused as `invalid` or the call failed (then the next boot tries again).
+///
+/// It also hands the runtime the tasks still waiting on a card ([`Broker::waiting_tasks`],
+/// which the answer already updated), ahead of [`push_waiting`]: once an answer's delivery has
+/// returned, the runtime no longer counts the answered call as waiting on the user (plan 2c
+/// Task 6 M1), so a resume right after it waits for the call's work.
 async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answered) {
     // A surface link's approval (`App::open_link`) has no parked task in the runtime: the app
     // acts on its answer itself.
@@ -3120,7 +3163,8 @@ async fn deliver_answer(rt: &Arc<dyn AgentRuntime>, broker: &Broker, a: &Answere
         return;
     }
     let decision = if a.allow { "allow" } else { "deny" };
-    let args = Message::json(json!([a.task_id, a.id.0, decision]).to_string());
+    let waiting = broker.waiting_tasks();
+    let args = Message::json(json!([a.task_id, a.id.0, decision, waiting]).to_string());
     let res = rt.call(MODULE, "deliverApproval", args).await;
     let result = res
         .and_then(json_result)

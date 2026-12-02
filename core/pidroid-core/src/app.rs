@@ -65,6 +65,29 @@
 //! notice left. That is accepted: it is a battery guard, not a boundary, and the OFF plan
 //! cancels the alarm, so nothing restarts the process by itself.
 //!
+//! **Waiting on the user** (plan 2c Task 7, owner answer 2: "No, fully pause"). While every
+//! live task waits only on the user (an approval card, a call parked at its gate, a script
+//! awaiting such calls), the runtime reports its wake inactive with
+//! [`WakeState::waiting_on_user`], so the plan stops the service and releases the wakelock, and
+//! the awake cap's window does not run. Once that has held for [`WAITING_SUSPEND`] with no UI
+//! attached, `App` closes the agent the clean way ([`Agent::close`]: codemode's sandbox, then the
+//! harness, then the runtime). Durable counts no restart for that close (pi-durable 1.7.0
+//! `dist/harness/scheduler.js` L389): the waiting tasks become `pending` again, so Android may
+//! then stop the process as often as it likes without ending them `restart_limit`
+//! (`scheduler.js` L262–264 counts each kill of a `running` task). Approvals stay pending (the
+//! broker is closing, so an aborted host call keeps its card) and a call's rerun finds its answer.
+//! - **Status.** The status stays `Running`, with the slot empty, so the Inbox and the approval
+//!   notifications stay as they are; the plan keeps the alarm of a sleep the report named.
+//! - **Reopening.** The next [`App::wake`] reopens it before it resumes: an alarm, an answer
+//!   ([`App::answer_approval`], from the notification or the Inbox), [`App::app_opened`] or the
+//!   UI attaching ([`App::set_ui_visible`]). Durable then reruns the replay-safe calls.
+//! - **No suspend** while a replay-unsafe call runs ([`WakeState::suspendable`]): a close would
+//!   end it `interrupted` (owner answer 6). It still counts as idle.
+//! - **Just answered.** The window starts over whenever the approvals change (an answer, a new
+//!   card), and the decision is checked again with the agent's lock held, so a turn the user has
+//!   just answered is never suspended on a waiting set the runtime has not updated yet (Task 6
+//!   M1).
+//!
 //! **Failed resumes.** After [`MAX_FAILED_RESUMES`] resumes in a row fail while the last wake
 //! kept the process awake (other than with [`AgentError::RuntimeRestarted`], which is retried
 //! in place), the plan treats the wake as idle with a sleep [`FAILED_RESUME_RETRY_MS`] after the
@@ -99,6 +122,9 @@ pub const UI_OPEN_PREFIX: &str = "ui-open:";
 
 /// Default [`AppConfig::tick`] (proposal).
 pub const TICK: Duration = Duration::from_secs(30);
+/// How long the agent waits only on the user, with no UI attached, before `App` closes it
+/// (module doc "Waiting on the user").
+pub const WAITING_SUSPEND: Duration = Duration::from_millis(30_000);
 /// How often a resume is run again in a row while it returns [`AgentError::RuntimeRestarted`].
 const RESUME_RETRIES: u32 = 3;
 const LOG: &str = "pidroid::app";
@@ -116,6 +142,10 @@ pub struct AppConfig {
     /// Test-only: each boot waits for this gate before [`Agent::start`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Test-only: how long the agent waits only on the user before it is closed, in ms,
+    /// instead of [`WAITING_SUSPEND`] (preflight F14).
+    #[cfg(feature = "test-hooks")]
+    pub waiting_suspend_ms: Option<u64>,
 }
 
 impl AppConfig {
@@ -128,7 +158,18 @@ impl AppConfig {
             attachments_staging: None,
             #[cfg(feature = "test-hooks")]
             debug_boot_gate: None,
+            #[cfg(feature = "test-hooks")]
+            waiting_suspend_ms: None,
         }
+    }
+
+    /// [`WAITING_SUSPEND`], or the test override.
+    fn waiting_suspend(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(ms) = self.waiting_suspend_ms {
+            return Duration::from_millis(ms);
+        }
+        WAITING_SUSPEND
     }
 }
 
@@ -281,8 +322,16 @@ pub struct App {
     pub(crate) tool_views: Mutex<Option<ToolViewCache>>,
     /// This app, for the tasks it spawns from `&self`.
     pub(crate) me: Weak<App>,
-    /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty.
+    /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty, except while
+    /// suspended, when it holds the closed agent's last report.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
+    /// The slot's agent's approval changes ([`Agent::broker_changes`]), for the waiting window.
+    approvals: Mutex<Option<watch::Receiver<u64>>>,
+    /// The waiting window (module doc "Waiting on the user"): since when the agent has waited
+    /// only on the user with no UI attached, and the approval change count it started at.
+    waiting: Mutex<Option<(tokio::time::Instant, u64)>>,
+    /// The agent was closed while it waited only on the user; the next wake reopens it.
+    suspended: AtomicBool,
     status: watch::Sender<AppStatus>,
     paused: AtomicBool,
     /// The awake cap state (module doc), guarded together.
@@ -346,6 +395,9 @@ impl App {
             tool_views: Mutex::new(None),
             me: me.clone(),
             wake: Mutex::new(None),
+            approvals: Mutex::new(None),
+            waiting: Mutex::new(None),
+            suspended: AtomicBool::new(false),
             status: watch::Sender::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
             awake: Mutex::new(AwakeCap::default()),
@@ -449,6 +501,12 @@ impl App {
     pub fn set_ui_visible(&self, visible: bool) {
         if self.ui_visible.swap(visible, Ordering::SeqCst) != visible {
             self.kick.send_replace(());
+            // An agent closed while it waited on the user reopens for the UI.
+            if visible && self.suspended.load(Ordering::SeqCst) {
+                if let Some(app) = self.me.upgrade() {
+                    app.wake();
+                }
+            }
         }
     }
 
@@ -547,7 +605,13 @@ impl App {
         request_id: &str,
         attachments: &[String],
     ) -> Result<SubmitOutcome, AppError> {
-        let slot = self.agent.read().await;
+        // New input reopens an agent closed while it waited on the user.
+        let (slot, reopened) = self.slot_reopened().await;
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
         let agent = self.running(&slot)?;
         let target = self.resolve_target(agent)?;
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
@@ -665,6 +729,8 @@ impl App {
         let agent = slot.take();
         drop(slot);
         *self.wake.lock().unwrap() = None;
+        *self.approvals.lock().unwrap() = None;
+        self.suspended.store(false, Ordering::SeqCst);
         let closed = match agent {
             Some(agent) => agent.close().await,
             None => Ok(()),
@@ -704,6 +770,13 @@ impl App {
             }
         }
         self.reapply().await;
+    }
+
+    /// Test-only: whether the agent is closed because it waited only on the user (module doc
+    /// "Waiting on the user").
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_suspended(&self) -> bool {
+        self.suspended.load(Ordering::SeqCst)
     }
 
     /// Test-only: runs `f` on the running agent.
@@ -751,8 +824,15 @@ impl App {
         if !self.clear_failed().await || self.agent.read().await.is_some() {
             return self.status();
         }
-        self.unsettled.store(true, Ordering::SeqCst);
-        self.set_status(AppStatus::Starting);
+        // Reopening an agent closed while it waited on the user (module doc): the status stays
+        // `Running`, so the Inbox and its notifications stay, and the plan applies throughout.
+        let reopening = self.suspended.load(Ordering::SeqCst);
+        if reopening {
+            log::info!(target: LOG, "waiting on the user: reopening the agent");
+        } else {
+            self.unsettled.store(true, Ordering::SeqCst);
+            self.set_status(AppStatus::Starting);
+        }
         #[cfg(feature = "test-hooks")]
         if let Some(gate) = &self.cfg.debug_boot_gate {
             gate.notified().await;
@@ -767,6 +847,7 @@ impl App {
         let status = match started {
             Ok(agent) => {
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
+                *self.approvals.lock().unwrap() = Some(agent.broker_changes());
                 self.feed.forward(
                     agent.ui_window(),
                     self.feed.next_generation(),
@@ -801,7 +882,12 @@ impl App {
                 AppStatus::Failed(e.to_string())
             }
         };
+        self.suspended.store(false, Ordering::SeqCst);
         self.set_status(status.clone());
+        if reopening {
+            // The status did not change; the waker task picks up the new wake state.
+            self.kick.send_replace(());
+        }
         if let Some((approvals, notices, surfaces, extensions)) = inbox_changes {
             self.spawn_inbox(approvals, notices, surfaces, extensions);
         }
@@ -836,7 +922,7 @@ impl App {
     /// Resumes the agent in the background, unless paused (also by the awake cap), `Failed`
     /// (its agent is not closed yet), not running or a resume already runs (that one finishes
     /// the work this one would do).
-    fn wake(self: &Arc<Self>) {
+    pub(crate) fn wake(self: &Arc<Self>) {
         let Some(rt) = self.rt.get() else { return };
         if self.paused.load(Ordering::SeqCst)
             || self.awake.lock().unwrap().paused
@@ -855,10 +941,129 @@ impl App {
         rt.spawn(async move {
             // Ends the flight and settles the boot even if the resume panics.
             let flight = Flight(app.clone());
+            app.reopen().await;
             app.resume().await;
             drop(flight);
             app.reapply().await;
         });
+    }
+
+    /// Reopens the agent closed while it waited on the user (module doc), if it is: boots it
+    /// again, keeping the status `Running`. Returns whether it was suspended. The caller resumes
+    /// it ([`App::wake`]).
+    pub(crate) async fn reopen(&self) -> bool {
+        if !self.suspended.load(Ordering::SeqCst) {
+            return false;
+        }
+        let _boot = self.boot_lock.lock().await;
+        if self.suspended.load(Ordering::SeqCst) {
+            self.boot_locked().await;
+        }
+        true
+    }
+
+    /// A read guard on the agent's slot, reopening a suspended agent first (module doc), and
+    /// whether it did. Taken under `boot_lock`, which a suspend holds throughout, so no suspend
+    /// empties the slot between the reopen and the guard; one that starts later cannot take the
+    /// slot while the guard is held. The caller resumes a reopened agent ([`App::wake`]).
+    pub(crate) async fn slot_reopened(
+        &self,
+    ) -> (tokio::sync::RwLockReadGuard<'_, Option<Agent>>, bool) {
+        let _boot = self.boot_lock.lock().await;
+        let reopened = self.suspended.load(Ordering::SeqCst);
+        if reopened {
+            self.boot_locked().await;
+        }
+        (self.agent.read().await, reopened)
+    }
+
+    /// Whether the agent may be closed for waiting on the user now (module doc): it runs, its
+    /// last report waits only on the user with no replay-unsafe call running, no UI is attached,
+    /// nothing is paused, and the approvals have not changed since `seen`.
+    fn may_suspend(&self, seen: Option<u64>) -> bool {
+        let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let approvals = self.approvals.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        self.status() == AppStatus::Running
+            && !self.suspended.load(Ordering::SeqCst)
+            && !self.ui_visible.load(Ordering::SeqCst)
+            && !self.paused.load(Ordering::SeqCst)
+            && !self.awake.lock().unwrap().paused
+            && wake.is_some_and(|w| w.waiting_on_user && w.suspendable)
+            && approvals.is_some()
+            && seen.is_none_or(|seen| approvals == Some(seen))
+    }
+
+    /// The waiting window (module doc): starts or ends it from the current state, starting over
+    /// when the approvals changed. Returns when it is due, and the approval change count it
+    /// started at. The caller holds `apply_lock`.
+    fn waiting_window(&self) -> Option<(tokio::time::Instant, u64)> {
+        let mut window = self.waiting.lock().unwrap();
+        if !self.may_suspend(None) {
+            *window = None;
+            return None;
+        }
+        let seen = *self.approvals.lock().unwrap().as_ref()?.borrow();
+        let since = match *window {
+            Some((since, at)) if at == seen => since,
+            _ => tokio::time::Instant::now(),
+        };
+        *window = Some((since, seen));
+        Some((since + self.cfg.waiting_suspend(), seen))
+    }
+
+    /// When the waiting window is due, if it runs (read by the waker task).
+    fn waiting_due(&self) -> Option<tokio::time::Instant> {
+        let window = *self.waiting.lock().unwrap();
+        window.map(|(since, _)| since + self.cfg.waiting_suspend())
+    }
+
+    /// Closes the agent the clean way ([`Agent::close`]) because it waited only on the user for
+    /// the whole window (module doc), unless that stopped holding. `seen` is the approval change
+    /// count the window started at. Holds `boot_lock` throughout, so an answer or a boot waits
+    /// for it and then reopens ([`App::slot_reopened`]). It takes the slot only when no call is
+    /// in flight (`try_write`: it never holds up a call), and checks the decision again then.
+    /// Otherwise it closes nothing, and the next plan starts a new window. Keeps the closed
+    /// agent's last report as the wake state, so the plan keeps the alarm of a sleep it named.
+    async fn suspend_waiting(self: Arc<Self>, seen: u64) {
+        let taken = {
+            let _boot = self.boot_lock.lock().await;
+            self.suspend_locked(seen).await
+        };
+        if !taken {
+            log::info!(target: LOG, "waiting on the user: not closing now");
+        }
+        self.kick.send_replace(());
+    }
+
+    /// [`App::suspend_waiting`] under `boot_lock`; whether it closed the agent.
+    async fn suspend_locked(&self, seen: u64) -> bool {
+        if !self.may_suspend(Some(seen)) {
+            return false;
+        }
+        let Ok(mut slot) = self.agent.try_write() else {
+            return false;
+        };
+        if !self.may_suspend(Some(seen)) {
+            return false;
+        }
+        let Some(agent) = slot.take() else {
+            return false;
+        };
+        let last = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        let (tx, rx) = watch::channel(WakeState {
+            active: false,
+            ..last.unwrap_or(WakeState::IDLE)
+        });
+        drop(tx);
+        *self.wake.lock().unwrap() = Some(rx);
+        *self.approvals.lock().unwrap() = None;
+        self.suspended.store(true, Ordering::SeqCst);
+        drop(slot);
+        log::info!(target: LOG, "waiting on the user: closing the agent");
+        if let Err(e) = agent.close().await {
+            log::error!(target: LOG, "closing the agent waiting on the user: {e}");
+        }
+        true
     }
 
     /// [`Agent::resume`], again up to [`RESUME_RETRIES`] times in a row while the runtime was
@@ -950,6 +1155,7 @@ impl App {
                     Some(retry_at) => WakeState {
                         active: false,
                         at_ms: Some(retry_at),
+                        ..WakeState::IDLE
                     },
                     None => wake,
                 };
@@ -963,6 +1169,15 @@ impl App {
             }
             _ => WakePlan::OFF,
         };
+        if let Some((due, seen)) = self.waiting_window() {
+            if due <= tokio::time::Instant::now() {
+                // Taken: the suspend decides; a later pass starts a new window if it is still due.
+                *self.waiting.lock().unwrap() = None;
+                if let (Some(app), Some(rt)) = (self.me.upgrade(), self.rt.get()) {
+                    rt.spawn(app.suspend_waiting(seen));
+                }
+            }
+        }
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
             self.cfg.platform.backstop(now.saturating_add(HEARTBEAT_MS));
             return self.last_plan().unwrap_or(WakePlan::OFF);
@@ -1050,11 +1265,13 @@ impl App {
                 }
                 let plan = a.reapply().await;
                 let tick = a.cfg.tick;
+                let due = a.waiting_due();
                 drop(a);
                 tokio::select! {
                     changed = kick.changed() => if changed.is_err() { return },
                     () = wake_changed(&mut wake) => {}
                     () = tokio::time::sleep(tick), if plan.service => {}
+                    () = sleep_until(due), if due.is_some() => {}
                 }
             }
         });
@@ -1089,6 +1306,14 @@ impl Drop for Flight {
         if std::thread::panicking() {
             self.0.kick.send_replace(());
         }
+    }
+}
+
+/// Resolves at `due`; never without one.
+async fn sleep_until(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
     }
 }
 

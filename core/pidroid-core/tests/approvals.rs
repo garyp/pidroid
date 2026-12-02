@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::test_config;
 use pidroid_core::agent::{Agent, AgentConfig, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::broker::capability::{Capability, Defaults, FsOp, Mode, Mount, Params};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, BrokerError, GrantScope, GrantSpec, PendingApproval,
@@ -17,6 +18,7 @@ use pidroid_core::broker::{
 use pidroid_core::datadir::{DataDir, DataDirError};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::runtime::Message;
+use pidroid_core::waker::{RecordingPlatform, WakePlan};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -1114,6 +1116,10 @@ async fn rerun_waits_on_same_pending_card() {
             .unwrap();
     });
     assert!(!wake.unwrap().active);
+    // That resume may have returned while the rerun waited on the card (plan 2c Task 7); this
+    // one runs the answered call to its end.
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active && !wake.waiting_on_user, "{wake:?}");
     assert_eq!(pages.requests().len(), 1);
     let results = tool_results(&agent).await;
     assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
@@ -1158,4 +1164,152 @@ async fn unsafe_tool_interrupted_cancels_card() {
         assert!(offline_broker(dir.path()).undelivered().unwrap().is_empty());
         within("close", agent.close()).await.unwrap();
     }
+}
+
+// ---- Plan 2c Task 7: a call waiting on its card counts as idle, with a clean suspend ----
+
+/// An `App` over the fetcher's config, re-checking its wait every 200 ms and closing the agent
+/// after 200 ms of waiting on the user.
+fn fetcher_app(cfg: AgentConfig) -> (Arc<App>, Arc<RecordingPlatform>) {
+    let mut cfg = cfg;
+    cfg.debug_wake_recheck_ms = Some(200);
+    let platform = RecordingPlatform::new();
+    let mut app_cfg = AppConfig::new(cfg, platform.clone());
+    app_cfg.waiting_suspend_ms = Some(200);
+    (App::new(app_cfg), platform)
+}
+
+/// Starts `app` and submits the turn, which parks on the fetch's card (returned).
+async fn app_submit_parks_on_card(app: &Arc<App>) -> PendingApproval {
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    let outcome = within("submit", app.submit("get it", "r1")).await.unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let pending = app.pending_approvals().await.unwrap();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    pending.into_iter().next().unwrap()
+}
+
+/// Waits until a tool result of the app's agent is `want`.
+async fn app_result(app: &App, want: &str) {
+    within("the call's result", async {
+        loop {
+            if let Ok(results) = app.with_agent(async |a| tool_results(a).await).await {
+                if results.iter().any(|t| t == want) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// A replay-safe extension's undeclared fetch waiting on its card: the call counts as idle (the
+/// plan is off) and, with no UI, `App` closes the agent cleanly, keeping the card. The answer
+/// reopens it: the call reruns and its identical request proceeds on that answer.
+#[tokio::test]
+async fn blocked_fetch_reports_idle_and_suspends() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let (app, _platform) = fetcher_app(fetcher_config(dir.path(), &model, &pages));
+    let card = app_submit_parks_on_card(&app).await;
+    assert_page_card(&card);
+    within("suspended", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    assert_eq!(app.status(), AppStatus::Running);
+    // The close aborted the waiting fetch but kept its card for the rerun (Task 5 O1).
+    assert_eq!(
+        offline_broker(dir.path()).pending().unwrap(),
+        vec![card.clone()]
+    );
+    assert!(pages.requests().is_empty());
+
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    app_result(&app, "200 hello page").await;
+    assert_eq!(pages.requests().len(), 1);
+    assert_eq!(approval_rows(dir.path()), 1, "no second card");
+    let restarts = app.with_agent(async |a| a.restart_count().await).await;
+    assert_eq!(restarts.unwrap().unwrap(), 0);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A replay-unsafe call waiting on its card still counts as idle, but PiDroid never closes it:
+/// a close would end it `interrupted` (owner answer 6). The answer lets it run on.
+#[tokio::test]
+async fn unsafe_blocked_call_never_suspended() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("unsafe")]);
+    let (model, pages) = fetcher_servers().await;
+    let (app, _platform) = fetcher_app(fetcher_config(dir.path(), &model, &pages));
+    let card = app_submit_parks_on_card(&app).await;
+    within("idle", async {
+        loop {
+            let wake = app
+                .with_agent(async |a| *a.wake_state().borrow())
+                .await
+                .unwrap();
+            if wake.waiting_on_user && app.last_plan() == Some(WakePlan::OFF) {
+                assert!(!wake.suspendable, "{wake:?}");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // Ten waiting windows.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!app.debug_suspended());
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    app_result(&app, "200 hello page").await;
+    assert_eq!(pages.requests().len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Task 5 O2 / Task 6 M1: an answer given from another thread, then a resume at once. The
+/// answer's delivery hands the runtime the updated waiting set, so the resume does not take the
+/// answered call for one still waiting on the user: it returns once the call's work is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn resume_right_after_answer_from_another_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    common::install(dir.path(), &[fetcher("safe")]);
+    let (model, pages) = fetcher_servers().await;
+    let agent = start_with(fetcher_config(dir.path(), &model, &pages)).await;
+    let card = submit_parks_on_card(&agent).await;
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(wake.waiting_on_user && !wake.active, "{wake:?}");
+
+    let channel = agent.approvals();
+    let rt = tokio::runtime::Handle::current();
+    let id = card.id.clone();
+    within(
+        "answer on another thread",
+        tokio::task::spawn_blocking(move || {
+            rt.block_on(channel.answer(&id, ApprovalAnswer::Allow(GrantScope::Once)))
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(!wake.active && !wake.waiting_on_user, "{wake:?}");
+    let results = tool_results(&agent).await;
+    assert!(results.iter().any(|t| t == "200 hello page"), "{results:?}");
+    assert_eq!(pages.requests().len(), 1);
+    within("close", agent.close()).await.unwrap();
 }

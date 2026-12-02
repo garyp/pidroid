@@ -82,10 +82,12 @@ fn plan_rules() {
     let active = WakeState {
         active: true,
         at_ms: None,
+        ..WakeState::IDLE
     };
     let idle_at = |at| WakeState {
         active: false,
         at_ms: Some(at),
+        ..WakeState::IDLE
     };
     let awake = |alarm| WakePlan {
         service: true,
@@ -114,6 +116,7 @@ fn plan_rules() {
     let active_at = WakeState {
         active: true,
         at_ms: Some(now + 5_000_000),
+        ..WakeState::IDLE
     };
     assert_eq!(plan(active_at, now, false), awake(now + HEARTBEAT_MS));
     // idle, due within the grace window (boundary included)
@@ -778,6 +781,7 @@ const MIN: u64 = 60_000;
 const ACTIVE: WakeState = WakeState {
     active: true,
     at_ms: None,
+    ..WakeState::IDLE
 };
 
 /// An app on a [`ManualClock`] at [`T0`], ticking every 50 ms, started (no model calls), whose
@@ -988,6 +992,7 @@ async fn short_sleep_loop_still_pauses_after_an_hour() {
             let wake = WakeState {
                 active: false,
                 at_ms: Some(at),
+                ..WakeState::IDLE
             };
             let want = WakePlan {
                 alarm_at_ms: Some(at),

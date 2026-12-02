@@ -333,10 +333,7 @@ async fn wakes_until(
     .await
 }
 
-const IDLE: WakeState = WakeState {
-    active: false,
-    at_ms: None,
-};
+const IDLE: WakeState = WakeState::IDLE;
 
 #[tokio::test]
 async fn wake_reported_during_turn() {
@@ -378,6 +375,7 @@ async fn debug_set_wake_publishes_until_resume() {
     let active = WakeState {
         active: true,
         at_ms: None,
+        ..WakeState::IDLE
     };
     agent.debug_set_wake(active);
     assert_eq!(*agent.wake_state().borrow(), active);

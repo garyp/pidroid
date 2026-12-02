@@ -645,6 +645,8 @@ async fn page_once_redirect_asks_for_hop() {
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     let first = answer_only(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
+    // The resume returns once the hop waits on its card (plan 2c Task 7); the one after the
+    // answer runs the call to its end.
     let (wake, cards) = answering(
         &agent,
         agent.resume(),
@@ -670,6 +672,7 @@ async fn page_once_redirect_asks_for_hop() {
     )
     .await;
     wake.unwrap();
+    within("resume", agent.resume()).await.unwrap();
     assert_eq!(cards.len(), 1);
     let results = tool_results(&agent).await;
     assert_eq!(
@@ -717,6 +720,8 @@ async fn other_origin_case(site: bool) {
         answer_only(&agent, ApprovalAnswer::AllowSite(GrantScope::Always)).await;
         let (wake, _) = answering(&agent, agent.resume(), &deny, check).await;
         wake.unwrap();
+        // The first resume returned while the hop waited on its card (plan 2c Task 7).
+        within("resume", agent.resume()).await.unwrap();
     } else {
         let hop = submit_parks_on_hop(&agent).await;
         check(0, &hop);
@@ -853,8 +858,9 @@ fn offline_broker(dir: &Path) -> Arc<Broker> {
 }
 
 /// Answers a page call's card `Allow(Once)` and resumes it until its fetch waits on its redirect
-/// hop's card, which it returns; then runs `then` while the resume still runs (the fetch
-/// waiting), and returns what the resume returned once `then` let it end.
+/// hop's card, which it returns (the resume returns then, waiting on the user: plan 2c Task 7);
+/// then runs `then` while the fetch waits, resumes again until the turn ends, and returns what
+/// `then` returned.
 async fn waiting_on_hop<T>(
     agent: &Agent,
     then: impl std::future::Future<Output = T>,
@@ -864,17 +870,15 @@ async fn waiting_on_hop<T>(
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     answer_only(agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
-    let resume = agent.resume();
-    tokio::pin!(resume);
-    let hop = tokio::select! {
-        r = &mut resume => panic!("the turn ended while the fetch waits: {r:?}"),
-        hop = first_card(agent) => hop,
-    };
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(wake.waiting_on_user && !wake.active, "{wake:?}");
+    let hop = first_card(agent).await;
     assert_eq!(
         card_fields(&hop.request),
         page_fields(PAGE, &format!("{PAGE}/b"))
     );
-    let (_, out) = tokio::join!(within("resume", resume), then);
+    let out = then.await;
+    within("resume", agent.resume()).await.unwrap();
     (hop, out)
 }
 
@@ -923,10 +927,10 @@ async fn hop_answer_while_stopped_delivered_on_boot() {
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Parked);
     answer_only(&agent, ApprovalAnswer::Allow(GrantScope::Once)).await;
-    let hop = tokio::select! {
-        r = agent.resume() => panic!("the turn ended while the fetch waits: {r:?}"),
-        hop = first_card(&agent) => hop,
-    };
+    // The resume returns once the fetch waits on its hop's card (plan 2c Task 7).
+    let wake = within("resume", agent.resume()).await.unwrap();
+    assert!(wake.waiting_on_user && !wake.active, "{wake:?}");
+    let hop = first_card(&agent).await;
     assert_eq!(
         card_fields(&hop.request),
         page_fields(PAGE, &format!("{PAGE}/b"))

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
 
-use crate::agent::{AgentError, SubmitOutcome};
+use crate::agent::{Agent, AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::capability::card_unsafe;
 use crate::runtime::RuntimeError;
@@ -994,9 +994,29 @@ impl App {
     /// A surface link's approval (task `ui-open:…`, [`App::open_link`]) is never delivered to
     /// the runtime: on allow the link opens here (the answer's lease or grant covers it), and a
     /// device error comes back as [`AppError::Failed`] once the answer is recorded.
+    ///
+    /// An agent closed while it waited on the user ([`crate::app`] "Waiting on the user") is
+    /// reopened first, and resumed once the answer is recorded, so the call it answers runs
+    /// (or reruns) at once.
     pub async fn answer_approval(&self, id: &str, answer: ApprovalAnswer) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
-        let agent = self.running(&slot)?;
+        let (slot, reopened) = self.slot_reopened().await;
+        let res = self.answer_approval_in(&slot, id, answer).await;
+        drop(slot);
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        res
+    }
+
+    async fn answer_approval_in(
+        &self,
+        slot: &Option<Agent>,
+        id: &str,
+        answer: ApprovalAnswer,
+    ) -> Result<(), AppError> {
+        let agent = self.running(slot)?;
         let id = ApprovalId(id.to_owned());
         let link = agent
             .approvals()

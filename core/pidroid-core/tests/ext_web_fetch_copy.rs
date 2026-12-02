@@ -260,6 +260,12 @@ async fn run(
     };
     let ((), (shaped, mut seen)) =
         within("the turn", async { tokio::join!(driver, answerer) }).await;
+    // The driver's resume returns while a hop's card waits (plan 2c Task 7): once every card is
+    // answered, one more runs the call to its end.
+    within("the turn's end", app.with_agent(async |a| a.resume().await))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(pending(app).await.is_empty(), "every card answered");
     seen.push(since(servers.paths()));
     let (results, details) = app
