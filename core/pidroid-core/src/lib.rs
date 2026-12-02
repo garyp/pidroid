@@ -21,6 +21,7 @@ frb_hidden! {
     pub mod app;
     pub mod boundary;
     pub mod broker;
+    pub mod codemode;
     #[cfg(feature = "test-hooks")]
     pub mod conformance;
     pub mod datadir;

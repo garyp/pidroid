@@ -1,7 +1,6 @@
 //! The JS runtime: one QuickJS-ng runtime per actor thread, driven by tokio.
 
 mod actor;
-pub mod codemode_vm;
 mod cpu;
 mod quickjs;
 mod sandbox;

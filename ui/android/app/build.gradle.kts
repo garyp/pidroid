@@ -11,7 +11,8 @@ val pidroidAbis: List<String> = (findProperty("pidroid.abis") as String? ?: "arm
     .split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
 /**
- * Builds `libpidroid_core.so` and `libpidroid_convert.so` (the isolated converter) for each ABI into [outputDir] with `scripts/build-android-libs.sh`
+ * Builds `libpidroid_core.so`, `libpidroid_convert.so` (the isolated converter) and `libpidroid_codemode.so`
+ * (codemode's isolated VM processes) for each ABI into [outputDir] with `scripts/build-android-libs.sh`
  * (the JS bundles, then `cargo ndk ... build --release`). Never up to date: cargo and npm decide
  * what to rebuild, and a no-change run is quick.
  */
@@ -122,7 +123,8 @@ android {
     }
 
     buildFeatures {
-        // IConvert (src/main/aidl): the isolated converter's interface (Tasks 8b, 11b).
+        // IConvert and ICodemode (src/main/aidl): the isolated converter's interface (Tasks 8b,
+        // 11b) and codemode's (plan 2c Task 1b).
         aidl = true
     }
 
@@ -197,6 +199,7 @@ androidComponents {
             variant.packaging.jniLibs.keepDebugSymbols.addAll(
                 "**/libpidroid_core.so",
                 "**/libpidroid_convert.so",
+                "**/libpidroid_codemode.so",
             )
         }
     }

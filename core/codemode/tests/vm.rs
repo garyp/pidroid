@@ -14,7 +14,7 @@ use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use pidroid_core::runtime::codemode_vm::{
+use pidroid_codemode::vm::{
     fingerprint, prelude_hash, spawn_vm, Deterministic, VmCallTarget, VmDuring, VmGlobal, VmLimits,
     VmMessage, VmOutputItem, VmReply, VmSession, VmStart, VmTool, CODEMODE_HEAP_BYTES,
     CODEMODE_INTERRUPT_BUDGET, CODEMODE_STACK_BYTES, MAX_CODEMODE_CALL_BYTES_PER_RUN,

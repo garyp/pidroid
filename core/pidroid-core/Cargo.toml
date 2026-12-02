@@ -51,6 +51,10 @@ globset = { workspace = true }
 # the wire format, so libpidroid_core.so never contains html2text or an image decoder.
 pidroid-convert-wire = { path = "../convert-wire" }
 pidroid-convert = { path = "../convert" }
+# Codemode scripts run in a child process per script (plan 2c Task 1b: the `pidroid-codemode`
+# binary, or Android's isolated CodemodeService); the library links only the crate's frames and
+# message types, never its VM (scripts/test.sh checks libpidroid_core.so).
+pidroid-codemode = { path = "../codemode", default-features = false }
 wait-timeout = { workspace = true }
 # fs-search `grep` patterns (vfs_grep_file): linear time, ripgrep's engine.
 regex = { workspace = true }

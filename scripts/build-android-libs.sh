@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Builds libpidroid_core.so and libpidroid_convert.so (the isolated converter, Tasks 8b, 11b)
-# for the Android app (called by the Gradle tasks buildRustDebug and
-# buildRustRelease; see ui/android/README.md).
+# Builds libpidroid_core.so, libpidroid_convert.so (the isolated converter, Tasks 8b, 11b) and
+# libpidroid_codemode.so (codemode's isolated VM processes, plan 2c Task 1b) for the Android app
+# (called by the Gradle tasks buildRustDebug and buildRustRelease; see ui/android/README.md).
 #
 #   scripts/build-android-libs.sh <outDir> <abis> [test-hooks]
 #
-# <outDir> receives <abi>/libpidroid_core.so and <abi>/libpidroid_convert.so; <abis> is comma-separated (arm64-v8a,x86_64).
+# <outDir> receives <abi>/libpidroid_core.so, <abi>/libpidroid_convert.so and
+# <abi>/libpidroid_codemode.so; <abis> is comma-separated (arm64-v8a,x86_64).
 # With `test-hooks` the library is built with that feature (the debug APK); without it, with
 # no features (the device build). Both are --release builds.
 set -euo pipefail
@@ -61,3 +62,8 @@ env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-andro
 # The converter's library in its own build: its `jni` feature (the exported JNI entries) must not
 # be unified into pidroid-core's build, so libpidroid_core.so never contains them.
 cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-convert --lib --features jni
+# Codemode's VM library, likewise apart: pidroid-core links only the crate's wire format (no
+# features), and only this build enables `vm` and `jni`. rquickjs needs bindgen here as well.
+env "BINDGEN_EXTRA_CLANG_ARGS_aarch64-linux-android=--target=aarch64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/aarch64-linux-android" \
+  "BINDGEN_EXTRA_CLANG_ARGS_x86_64-linux-android=--target=x86_64-linux-android21 --sysroot=$SYSROOT -I$SYSROOT/usr/include/x86_64-linux-android" \
+  cargo ndk "${TARGETS[@]}" -o "$OUT" build --release -p pidroid-codemode --lib --features jni

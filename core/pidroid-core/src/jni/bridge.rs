@@ -4,17 +4,21 @@
 //! the approval notifications ([`Platform::approvals`]: `showApprovals`) and the awake cap's
 //! notification ([`Platform::awake_paused`]: `awakePaused`), and the converter
 //! in the isolated `ConvertService` ([`Converter`]: `convert`), and `pidroid:device`'s
-//! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`).
+//! actions ([`Device`]: `deviceCall`, Kotlin's `DeviceProvider`), and codemode's child
+//! processes ([`AndroidCodemodeSpawner`]: `codemodeSpawn`, `codemodeKill`, Kotlin's
+//! `CodemodeClient`).
 //! Every `/shared` operation is authorized by the VFS before it reaches [`SharedFs`].
 //!
 //! Every upcall attaches the calling thread (a tokio worker, or the Java thread of a JNI entry
 //! point). `HostBridge` has no catch-all: a Java exception is cleared and converted here, in
 //! [`upcall`], and nowhere else (ruling Q14).
 
+use std::fs::File;
+use std::os::fd::FromRawFd;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ::jni::objects::{JByteArray, JObject, JString, JValue};
+use ::jni::objects::{JByteArray, JIntArray, JObject, JString, JValue};
 use ::jni::refs::Global;
 use ::jni::{jni_sig, jni_str, Env, JavaVM};
 use zeroize::Zeroizing;
@@ -22,6 +26,7 @@ use zeroize::Zeroizing;
 use serde_json::{json, Value};
 
 use crate::broker::PendingApproval;
+use crate::codemode::{CodemodeChild, CodemodeSpawner};
 use crate::device::{Device, DeviceOp};
 use crate::convert::{ConvertError, Converter, Op};
 use crate::secrets::{KeyWrapper, SecretError};
@@ -511,5 +516,86 @@ impl Device for AndroidBridge {
             (_, Some(e)) => Err(e.as_str().unwrap_or("device call failed").to_string()),
             _ => Err("bad deviceCall reply".to_string()),
         }
+    }
+}
+
+/// Codemode's child processes on Android (plan 2c Task 1b): each spawn is a fresh isolated
+/// `CodemodeService` process (`HostBridge.codemodeSpawn`, Kotlin's `CodemodeClient`), whose two
+/// pipe ends Kotlin detaches for Rust. Killing one closes Rust's write end first (the child
+/// exits at the end of its input), then unbinds it (`HostBridge.codemodeKill`), and the system
+/// kills the isolated process.
+pub struct AndroidCodemodeSpawner {
+    vm: JavaVM,
+    bridge: Arc<Global<JObject<'static>>>,
+}
+
+impl AndroidBridge {
+    /// The codemode spawner over the same `HostBridge` (plan 2c Task 2 hands it to the host).
+    #[allow(dead_code)]
+    pub fn codemode_spawner(&self) -> AndroidCodemodeSpawner {
+        AndroidCodemodeSpawner {
+            vm: self.vm.clone(),
+            bridge: self.bridge.clone(),
+        }
+    }
+}
+
+/// `HostBridge.codemodeKill(handle)`: unbinds the service; logged, never fails the caller.
+fn codemode_kill(vm: &JavaVM, bridge: &Global<JObject<'static>>, handle: i32) {
+    let killed = upcall(vm, |env| {
+        env.call_method(
+            bridge.as_ref(),
+            jni_str!("codemodeKill"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(handle)],
+        )
+        .map(drop)
+        .map_err(|e| caught(env, e))
+    });
+    if let Err(e) = killed {
+        log::warn!("codemodeKill({handle}): {e}");
+    }
+}
+
+impl CodemodeSpawner for AndroidCodemodeSpawner {
+    /// `HostBridge.codemodeSpawn()`: `[handle, readFd, writeFd]`. Blocks while the service binds.
+    fn spawn(&self) -> Result<CodemodeChild, String> {
+        let ids = upcall(&self.vm, |env| {
+            let out = env
+                .call_method(
+                    self.bridge.as_ref(),
+                    jni_str!("codemodeSpawn"),
+                    jni_sig!("()[I"),
+                    &[],
+                )
+                .and_then(|v| v.l())
+                .map_err(|e| caught(env, e))?;
+            if out.is_null() {
+                return Err("codemodeSpawn returned null".to_string());
+            }
+            let ids = JIntArray::cast_local(env, out).map_err(|e| caught(env, e))?;
+            let len = ids.len(env).map_err(|e| caught(env, e))?;
+            if len != 3 {
+                return Err(format!("codemodeSpawn returned {len} numbers, not 3"));
+            }
+            let mut out = [0i32; 3];
+            ids.get_region(env, 0, &mut out)
+                .map_err(|e| caught(env, e))?;
+            Ok(out)
+        })
+        .map_err(|e| format!("codemodeSpawn: {e}"))?;
+        let [handle, read_fd, write_fd] = ids;
+        if read_fd < 0 || write_fd < 0 {
+            codemode_kill(&self.vm, &self.bridge, handle);
+            return Err(format!("codemodeSpawn returned bad descriptors {ids:?}"));
+        }
+        // SAFETY: Kotlin detached both descriptors for this call (`ParcelFileDescriptor.detachFd`)
+        // and keeps no copy, so these files own them.
+        let (from_child, to_child) =
+            unsafe { (File::from_raw_fd(read_fd), File::from_raw_fd(write_fd)) };
+        let (vm, bridge) = (self.vm.clone(), self.bridge.clone());
+        Ok(CodemodeChild::new(to_child, from_child, None, move || {
+            codemode_kill(&vm, &bridge, handle)
+        }))
     }
 }

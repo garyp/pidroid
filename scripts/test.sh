@@ -23,6 +23,9 @@ cd "$ROOT/core"
 cargo fmt --all --check
 
 echo "== core: no test hooks =="
+# pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
+# `cargo test -p pidroid-core` does not build: build it first, so it is never missing or stale.
+cargo build -p pidroid-codemode --bins
 cargo test -p pidroid-core
 
 echo "== core: workspace with test hooks =="
@@ -102,6 +105,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   # Not `grep -q`: it exits at the first match, and unzip's SIGPIPE then fails the pipeline.
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_core.so >/dev/null
   unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_convert.so >/dev/null
+  unzip -l app/build/outputs/apk/release/app-release.apk | grep lib/x86_64/libpidroid_codemode.so >/dev/null
 
   echo "== android: the device build's library has no test-hook entry points =="
   so="$(mktemp)"
@@ -146,12 +150,45 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_convert.so >"$dbgconv"
   # Not `grep -q` (SIGPIPE, as above).
   "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -C "$dbgconv" | grep oxc_parser >/dev/null
+  # Codemode's VM runs only in its isolated processes (plan 2c Task 1b): libpidroid_core.so has
+  # the wire format only, no VM, no serve loop, no prelude and no JNI entry of codemode's, and
+  # libpidroid_codemode.so has nothing of pidroid-core. Release libraries are checked for the
+  # crates' strings (panic locations, the embedded prelude), debug ones (symbols kept) with
+  # llvm-nm as well, as for the converter above.
+  nm="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+  if grep Java_app_pidroid_codemode_ <<<"$syms"; then
+    echo "FAIL: libpidroid_core.so exports codemode's JNI entry" >&2
+    exit 1
+  fi
+  for lib in "$so" "$dbg"; do
+    if "$nm" -C "$lib" 2>/dev/null | grep -E 'pidroid_codemode::(vm|child|alloc)::' >/dev/null ||
+       grep -a -q -E 'codemode/src/(vm|child|alloc)\.rs|\(function \(bridge,' "$lib"; then
+      echo "FAIL: libpidroid_core.so contains codemode's VM, serve loop or prelude ($lib)" >&2
+      exit 1
+    fi
+  done
+  cm="$(mktemp)"
+  dbgcm="$(mktemp)"
+  trap 'rm -f "$so" "$dbg" "$conv" "$dbgconv" "$cm" "$dbgcm"' EXIT
+  unzip -p app/build/outputs/apk/release/app-release.apk lib/x86_64/libpidroid_codemode.so >"$cm"
+  unzip -p app/build/outputs/apk/debug/app-debug.apk lib/x86_64/libpidroid_codemode.so >"$dbgcm"
+  # The positive checks: the entry, the VM and the prelude are in codemode's own library.
+  "$nm" -D --defined-only "$cm" | grep Java_app_pidroid_codemode_CodemodeNative_serve >/dev/null
+  grep -a -q -F '(function (bridge,' "$cm"
+  "$nm" -C "$dbgcm" | grep 'pidroid_codemode::vm::' >/dev/null
+  for lib in "$cm" "$dbgcm"; do
+    if "$nm" -C "$lib" 2>/dev/null | grep 'pidroid_core::' >/dev/null ||
+       grep -a -q 'pidroid-core/src/' "$lib"; then
+      echo "FAIL: libpidroid_codemode.so contains pidroid-core ($lib)" >&2
+      exit 1
+    fi
+  done
   echo "== android: the release build's libraries are stripped, the debug build's are not =="
   # Plan 2a final fix wave: symbols are kept in the debug APK only (app/build.gradle.kts).
   has_symtab() {
     "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -S "$1" | grep -E '[.]symtab' >/dev/null
   }
-  for lib in "$so" "$conv"; do
+  for lib in "$so" "$conv" "$cm"; do
     if has_symtab "$lib"; then
       echo "FAIL: a release library keeps its symbol table ($lib)" >&2
       exit 1
@@ -159,6 +196,7 @@ if [ -n "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_NDK_HOME:-}" ]; then
   done
   has_symtab "$dbg"
   has_symtab "$dbgconv"
+  has_symtab "$dbgcm"
   echo "== all steps passed =="
 else
   echo "SKIPPED: Android build (ANDROID_HOME or ANDROID_NDK_HOME unset); jni/ not compiled" >&2

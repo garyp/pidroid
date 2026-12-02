@@ -13,7 +13,7 @@
 //! upstream's (`vm.js` L23–36): a virtual clock that moves only with delivered results, a seeded
 //! `Math.random`, UTC, no `WeakRef` or `FinalizationRegistry`, results applied in `seq` order,
 //! and `started`/`idle` messages. quickjs-wasi gets the clock, randomness and timezone from WASI
-//! hooks; native quickjs-ng reads the process's, so `codemode_layer.js` rebuilds them in JS
+//! hooks; native quickjs-ng reads the process's, so `layer.js` rebuilds them in JS
 //! before the prelude freezes the built-ins, and `readNow` (a native closure over this run's
 //! clock) is the layer's only way to the clock.
 //!
@@ -30,21 +30,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
+use crate::alloc::CappedAllocator;
+pub use crate::wire::*;
 use rquickjs::context::intrinsic;
 use rquickjs::context::EvalOptions;
 use rquickjs::function::{Rest, This};
 use rquickjs::{qjs, Coerced, Context, Ctx, FromJs, Function, Object, Persistent, Runtime, Value};
-use serde::{Deserialize, Serialize};
-
-use super::quickjs::{CappedAllocator, Tripwire};
 
 /// pi-codemode 1.7.0's `PRELUDE_SOURCE`, copied by `build.rs` from what `runtime-js/build.mjs`
 /// wrote (`dist/codemode-prelude.js`).
 pub const PRELUDE_SOURCE: &str = include_str!(env!("PIDROID_CODEMODE_PRELUDE"));
 /// The determinism layer, evaluated before the prelude in deterministic mode.
-pub const LAYER_SOURCE: &str = include_str!("codemode_layer.js");
+pub const LAYER_SOURCE: &str = include_str!("layer.js");
 
 /// Bumped whenever this module or the layer changes what a deterministic script observes beyond
 /// what the fingerprint's other parts capture (upstream's `DETERMINISTIC_VERSION`, `vm.js` L44).
@@ -52,183 +50,10 @@ pub const PIDROID_DETERMINISTIC_VERSION: u32 = 1;
 /// The rquickjs crate this VM runs on (pinned `=0.14.0` in the workspace).
 pub const RQUICKJS_VERSION: &str = "0.14.0";
 
-/// The VM's heap cap; a run may ask for less ([`VmStart::memory_limit_bytes`]), never more.
-pub const CODEMODE_HEAP_BYTES: usize = 64 << 20;
-/// QuickJS's stack guard.
-pub const CODEMODE_STACK_BYTES: usize = 1 << 20;
 /// The stack of the `pidroid-codemode` thread, well above the guard.
 pub const CODEMODE_THREAD_STACK_BYTES: usize = 4 << 20;
-/// Interrupt polls a script may use (upstream's `DEFAULT_INTERRUPT_BUDGET`, `inline.js` L3,
-/// until plan 2c Task 11 measures the emulator).
-pub const CODEMODE_INTERRUPT_BUDGET: u64 = 100_000;
-/// VMs that may run at once.
-pub const MAX_CODEMODE_VMS: usize = 2;
-/// How long a run waits for a free VM before it fails.
-pub const CODEMODE_ADMISSION_WAIT: Duration = Duration::from_secs(60);
-/// Outputs buffered before they are flushed without waiting for a call (`remote.js` L5).
-pub const CODEMODE_FLUSH_ITEMS: usize = 1_000;
-/// Output characters buffered before they are flushed (`remote.js` L6).
-pub const CODEMODE_FLUSH_CHARS: usize = 1 << 20;
-/// Largest `codemode_reply` JSON; larger stops the run.
-pub const MAX_CODEMODE_REPLY_BYTES: usize = 4 << 20;
-/// Most UTF-8 bytes of one call's arguments, or of a script's return value or error, that the
-/// VM hands the host. Upstream has no such cap (its output cap, prelude L295–309, covers only
-/// `text()`/`image()`/`console`, which stay under it); on a phone the host is the app process.
-pub const MAX_CODEMODE_MESSAGE_BYTES: usize = 1 << 20;
-/// Most UTF-8 bytes of call arguments (tools and globals) one run hands the host in total.
-pub const MAX_CODEMODE_CALL_BYTES_PER_RUN: usize = 16 << 20;
-/// Most UTF-8 bytes of the store writes a finished run hands the host. Upstream bounds the live
-/// store at 1,048,576 characters of keys and JSON (prelude L265–271). As writes JSON that is at
-/// most 7.5 bytes per character, plus a few bytes for the brackets and the one empty key: the
-/// worst entry is a one-character control-code key with JSON `0`, `["\u0001","0"],`, 15 bytes for
-/// 2 characters. So 8 MiB holds every set of writes the prelude allows. Deletions are not
-/// counted by upstream (prelude L245–248) and keys have no length limit (L237–239); this cap
-/// bounds them.
-pub const MAX_CODEMODE_WRITES_BYTES: usize = 8 << 20;
 /// Promise jobs run between two interrupt polls while draining (`vm.js` L118).
 pub const JOBS_PER_POLL: u64 = 50;
-
-/// `VmStartData` (`protocol.d.ts` L12–36).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VmStart {
-    pub code: String,
-    pub tools: Vec<VmTool>,
-    pub globals: Vec<VmGlobal>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_limit_bytes: Option<usize>,
-    /// Snapshot for `load()`: key to JSON text.
-    pub store: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deterministic: Option<Deterministic>,
-}
-
-/// A tool as the script sees it: `js_name` is its identifier, `description` is listed in
-/// `ALL_TOOLS`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VmTool {
-    pub name: String,
-    pub js_name: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VmGlobal {
-    pub name: String,
-    pub spread: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Deterministic {
-    /// The clock's start, in ms since the epoch.
-    pub started_at: f64,
-    pub seed: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum VmCallTarget {
-    Tool,
-    Global,
-}
-
-/// `CodemodeOutputItem` as the VM posts it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum VmOutputItem {
-    Text {
-        text: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        console: Option<bool>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Image { data: String, mime_type: String },
-}
-
-/// `CodemodeDuring`: the result the VM was processing when the script finished (0: its first
-/// run) and the calls issued by then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VmDuring {
-    pub seq: u32,
-    pub issued: u32,
-}
-
-/// `WorkerToHostMessage` (`protocol.d.ts` L48–92).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum VmMessage {
-    Call {
-        id: u32,
-        target: VmCallTarget,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        args: Option<String>,
-    },
-    Output {
-        item: VmOutputItem,
-    },
-    /// `ok: true` carries `value` and `writes`; `ok: false` carries `error` (a JSON
-    /// `{ name?, message, stack? }`).
-    Done {
-        ok: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        writes: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        during: Option<VmDuring>,
-    },
-    Crash {
-        message: String,
-    },
-    Started {
-        fingerprint: String,
-    },
-    Idle {
-        seq: u32,
-        issued: u32,
-    },
-}
-
-/// `HostToWorkerMessage` (`protocol.d.ts` L93–107), `{"type": "result", ...}`: `payload` is the
-/// JSON result when `ok`, otherwise the error message.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename = "result", rename_all = "camelCase")]
-pub struct VmReply {
-    pub id: u32,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seq: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub now: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub properties: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VmLimits {
-    /// Interrupt polls before the VM is exhausted.
-    pub interrupt_budget: u64,
-    pub heap_bytes: usize,
-    /// QuickJS's stack guard.
-    pub stack_bytes: usize,
-}
-
-impl Default for VmLimits {
-    fn default() -> Self {
-        Self {
-            interrupt_budget: CODEMODE_INTERRUPT_BUDGET,
-            heap_bytes: CODEMODE_HEAP_BYTES,
-            stack_bytes: CODEMODE_STACK_BYTES,
-        }
-    }
-}
 
 /// FNV-1a over UTF-16 code units, as 8 hex digits (`vm.js` L46–53).
 fn fnv1a(text: &str) -> String {
@@ -376,11 +201,7 @@ impl VmSession {
 
     /// Waits until the VM's thread has ended (after a stop, or once the session is dropped).
     pub fn join(&self) {
-        let handle = self
-            .thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
@@ -526,7 +347,12 @@ fn exception_parts<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> (String, String, O
     let Some(object) = value.as_object() else {
         return ("Error".into(), text(value.clone()), None);
     };
-    let prop = |key: &str| object.get::<_, Value>(key).ok().filter(|v| !v.is_undefined());
+    let prop = |key: &str| {
+        object
+            .get::<_, Value>(key)
+            .ok()
+            .filter(|v| !v.is_undefined())
+    };
     let name = prop("name").map_or_else(|| "Error".into(), text);
     let message = prop("message").map_or_else(|| text(value.clone()), text);
     let stack = prop("stack").map(text);
@@ -761,11 +587,8 @@ impl Vm {
         shared: Arc<Shared>,
         poster: SharedPoster,
     ) -> Result<Vm, String> {
-        let rt = Runtime::new_with_alloc(CappedAllocator::new(
-            limits.heap_bytes,
-            Arc::new(Tripwire::default()),
-        ))
-        .map_err(|e| format!("cannot create the codemode VM: {e}"))?;
+        let rt = Runtime::new_with_alloc(CappedAllocator::new(limits.heap_bytes))
+            .map_err(|e| format!("cannot create the codemode VM: {e}"))?;
         rt.set_max_stack_size(limits.stack_bytes);
         let polled = shared.clone();
         rt.set_interrupt_handler(Some(Box::new(move || polled.should_interrupt())));
@@ -869,8 +692,15 @@ impl Vm {
                     .call::<_, ()>((d.started_at, d.seed, read_now))
                     .map_err(fail)?;
             }
-            let bridge = bridge(&ctx, poster, shared, issued, current, deterministic.is_some())
-                .map_err(fail)?;
+            let bridge = bridge(
+                &ctx,
+                poster,
+                shared,
+                issued,
+                current,
+                deterministic.is_some(),
+            )
+            .map_err(fail)?;
             let prelude: Function = ctx
                 .eval_with_options(PRELUDE_SOURCE, eval_options("codemode-prelude.js"))
                 .map_err(fail)?;
@@ -896,8 +726,12 @@ impl Vm {
         let source = format!("(async (tools, console) => {{{}\n}})", start.code);
         let api = self.api.as_ref().map(|a| a.api.clone());
         let compiled = self.ctx.with(|ctx| -> Result<Option<String>, String> {
-            let api = api.expect("api").restore(&ctx).map_err(|e| crash_text(&ctx, e))?;
-            let script: Function = match ctx.eval_with_options(source, eval_options("codemode.js")) {
+            let api = api
+                .expect("api")
+                .restore(&ctx)
+                .map_err(|e| crash_text(&ctx, e))?;
+            let script: Function = match ctx.eval_with_options(source, eval_options("codemode.js"))
+            {
                 Ok(f) => f,
                 Err(e) if e.is_exception() => {
                     return Ok(Some(describe_exception(&ctx, ctx.catch())));

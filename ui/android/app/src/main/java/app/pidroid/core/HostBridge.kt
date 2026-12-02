@@ -2,6 +2,7 @@ package app.pidroid.core
 
 import android.content.Context
 import app.pidroid.ResumedActivity
+import app.pidroid.codemode.CodemodeClient
 import app.pidroid.device.DeviceProvider
 import app.pidroid.convert.ConvertClient
 import app.pidroid.convert.ConvertReply
@@ -77,6 +78,17 @@ class HostBridge(context: Context) {
      */
     fun convert(op: Int, params: LongArray, input: ByteArray, readLimit: Int, timeoutMs: Long): ConvertReply =
         ConvertClient.convert(context, op, params, input, readLimit, timeoutMs)
+
+    /**
+     * A fresh isolated `CodemodeService` process for one codemode script ([CodemodeClient.spawn]):
+     * `[handle, readFd, writeFd]`; Rust owns both descriptors. Blocks while the service binds.
+     */
+    fun codemodeSpawn(): IntArray = CodemodeClient.spawn(context)
+
+    /** Kills the codemode process [handle] by unbinding it ([CodemodeClient.kill]). */
+    fun codemodeKill(handle: Int) {
+        CodemodeClient.kill(handle)
+    }
 
     /**
      * A `pidroid:device` action Rust validated and authorized ([DeviceProvider.call]): [op]

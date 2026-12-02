@@ -75,6 +75,14 @@
             android:exported="false"
             android:isolatedProcess="true"
             android:process=":convert" />
+        <!-- Codemode scripts (plan 2c Task 1b): each script's VM in an isolated process of its own
+             (CodemodeClient binds a new instance per script; no permissions, no app data, only
+             the Service API), its own native library, killed by unbinding. -->
+        <service
+            android:name=".codemode.CodemodeService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":codemode" />
         <!-- pidroid:device `share` (DeviceProvider): content URIs for files under vfs/files,
              vfs/workspace and vfs/inbox only (res/xml/file_paths.xml), each readable only by the
              app the user picks, through the share intent's per-URI grant. -->

@@ -199,22 +199,13 @@ fn ext_of_module(module: &str) -> Option<String> {
 /// of by `JS_SetMemoryLimit`, so the point where an allocation is refused is seen and the
 /// extension running then noted ([`Tripwire::heap_refused`]). QuickJS checks its own limit
 /// before calling the allocator, so its limit is left unset.
-pub(super) struct CappedAllocator {
+struct CappedAllocator {
     cap: usize,
     used: Arc<AtomicUsize>,
     trip: Arc<Tripwire>,
 }
 
 impl CappedAllocator {
-    /// An allocator that refuses allocations past `cap` bytes, noting each refusal on `trip`.
-    pub(super) fn new(cap: usize, trip: Arc<Tripwire>) -> Self {
-        Self {
-            cap,
-            used: Arc::new(AtomicUsize::new(0)),
-            trip,
-        }
-    }
-
     /// Whether `more` bytes fit under the cap (after `freed` are released); notes a refusal.
     fn admit(&self, more: usize, freed: usize) -> bool {
         let used = self.used.load(Ordering::Relaxed).saturating_sub(freed);
