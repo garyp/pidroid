@@ -146,7 +146,7 @@ These are guidelines, revisable during implementation (OD-18).
 | Pi Durable is "Experimental. The API changes without notice between releases." | Pin exact versions and keep the app's own Durable calls in one `harness-adapter` module. Run Durable's conformance suites on upgrade. Vendor the package if an upgrade breaks conformance. Extensions use Durable directly (OD-21) and are re-tested when the bundled Durable version changes ([§7.7](#77-extensions-and-skills)). |
 | Pi Durable has portable SQLite/JSONL storage cores that need only an async `SqliteDatabase` facade (`exec/run/get/all/transaction/close`). It ships `registerStorageConformance` and `registerEnvConformance` suites. Node imports appear only in its `*/node` subpaths ([harness survey](../../../egm-review/context/research-agent-harnesses.md)). | Storage is Rust SQLite behind the facade, locked down ([§7.4](#74-storage-and-data)). Running without Node is unverified; spike 0.1 checks it. |
 | Durable tools touch files and processes only through a host-supplied `ExecutionEnv`. Its `read` tool sends PNG, JPEG, GIF and WebP files of up to 2000×2000 px and 4.5 MB of base64 as-is, and refuses anything larger, when no image processor is configured. | Rust owns the filesystem. No image processor is needed in v1. |
-| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../../egm-review/context/pi-codemode-README.md)). | Upstream also offers `RemoteCodemodeSandbox`, which keeps the session-side journal while the script VM runs elsewhere. PiDroid's default runs codemode in its native sandbox runtime instead (option B, [§7.8](#78-code-execution)); option A is the fallback. |
+| `pi-codemode` 1.6.0 exports `InlineCodemodeSandbox` from `/portable` ("no Node imports"; runs "anywhere else with WebAssembly"; takes your own compiled QuickJS `wasm`) ([README copy](../../../egm-review/context/pi-codemode-README.md)). | Upstream also offers `RemoteCodemodeSandbox`, which keeps the session-side journal while the script VM runs elsewhere. PiDroid uses it: plan 2c runs the upstream prelude on a native QuickJS VM in its own process (A′, [§7.8](#78-code-execution)). |
 | The Rust `v8` crate publishes no Android prebuilds. Six releases from v130 to v152.2.0 were checked, and Android is not in its CI. Third-party V8 builds can't be linked with its bindings ([V8 research](../../../egm-review/context/research-v8-on-android.md)). | V8 is only possible via our own CI source build. Start with QuickJS (OD-20). |
 | A2UI: protocol 1.0, packages 0.x. `a2ui_flutter` 0.5.0 supports 1.0, and together with `a2ui_core` replaces `genui`. `@a2ui/agent` 0.2.1 compiles Express to wire JSON, streaming ([UI-protocol survey](../../../egm-review/context/research-agent-ui-protocols.md)). | Use `a2ui_core` + `a2ui_flutter`. The agent SDK runs in the runtime. Pin exact versions. |
 | The A2UI project's eval (`core_v1_0`, gemini-3.8-flash, 54 samples) shows Express with 67% fewer UI output tokens, 23% fewer total output tokens including thinking, and the same first-try pass rate. There is no data for Gemma-class on-device models ([inference formats](../../../egm-review/context/a2ui-inference-formats.mdx)). | Express is the SDK default for cloud models. Spike 3.3 measures it on device. |
@@ -258,6 +258,7 @@ These are guidelines, revisable during implementation (OD-18).
   - Both wake paths can call `resume()`; the waker makes `resume()` and the foreground-service start idempotent with a single-flight guard.
 - **Core ownership.** Kotlin's `Application` initializes the Rust core once per process (a JNI singleton). Dart's `flutter_rust_bridge` only attaches to that instance, and re-attaches after a Flutter engine restart.
 - **Crash loops (kept simple).** Durable's own `restartLimit`, set to a moderate value (e.g. 10), counts every process death and runtime restart the same way. A task that reaches it ends as faulted and appears in the Inbox with a **Retry** action. A long task that Android kills many times may be faulted needlessly; the user retries. PiDroid adds no crash classifier or breaker of its own.
+- **Waiting on the user.** A run whose live tool calls all wait on the user counts as idle; with no UI attached the Harness is closed cleanly so waiting counts no restarts (plan 2c Task 7).
 - **User Stop is respected.** At start-up Kotlin checks the last exit reason (`ActivityManager.getHistoricalProcessExitReasons`). If it was user-requested (Task Manager "Stop"), the Rust core disarms the heartbeat and does not auto-resume until the user opens the app.
 - **Process death mid-turn** is handled by Durable: interrupted model requests are retried, and tools follow the replay policy. Built-in tools declare their replay policy.
 - **Boot:** a `BOOT_COMPLETED` receiver only re-arms the next alarm.
@@ -362,7 +363,7 @@ The following are **core-only**: install or enable extensions, create pins, and 
 4. The answer mints a grant matching **exactly the parameters shown on the card**: concrete host-call parameters when declared, otherwise the capability scope (an origin or path prefix). Scopes are once, time-boxed or always.
 5. Rust matches later host calls against the grant itself. The hook is only flow control.
 6. The park happens in the hook, before `execute()`; on wake Durable reruns the hooks, then `execute()` runs once. Durable does not check who sends a signal, so safety rests on step 5: Rust matches every host call against its grants.
-7. A capability missing *inside* `execute()` (an under-declared or runtime-discovered need, e.g. a pagination URL) returns an error naming it, never a park. `request_grant` is an ordinary built-in tool: its declared capability goes through steps 1–5, after which the model retries. Hooks and background tasks never park; they fail with an Inbox notice, and the user grants the capability from Settings. Nested calls inside codemode fail the same way.
+7. A capability a tool call needs while running is asked by the core: the host call files the approval card itself (per redirect hop, the local-network card included) and waits for the answer; Allow proceeds, Deny fails with CapabilityDenied. A host call of no tool call (hooks, background tasks) fails with CapabilityRequired and a notice. Nested calls, codemode's included, go through steps 1–5 like any call (owner, 2026-12-02).
 
 #### Approval UI
 
@@ -512,15 +513,15 @@ An append-only table, viewable in Settings → Activity, records:
 
   There is no wrapper SDK. An extension that avoids `pidroid:*` modules works in any Pi Durable host.
 - **Host access:**
-  - `pidroid:*` modules (per-extension instances; [§7.2](#72-agent-runtime-js-host)) cover device, surfaces, extension databases and model calls;
+  - `pidroid:*` modules (per-extension instances; [§7.2](#72-agent-runtime-js-host)) cover device, surfaces, extension databases, model calls and HTML-to-text conversion (`pidroid:html`);
   - Durable's `ExecutionEnv` covers files;
-  - global `fetch` covers the network.
+  - global `fetch` covers the network. A request names its tool call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`), so the core asks on that call's card ([§7.3](#73-security-boundary-and-capability-broker) step 7); a request without it belongs to no call. There is no PiDroid-specific option for this.
 - **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions).
   - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search`, compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
   - **v1 built-ins (PiDroid-written):**
     - **a2ui:** catalog-generated prompt section, Express parsing, surface writes;
     - **fs-search:** grep, find and ls over the Rust filesystem;
-    - **web-fetch:** through Rust egress;
+    - **web-fetch:** an ordinary extension over plain `fetch` and `pidroid:html`, through Rust egress (a non-built-in copy behaves identically; plan 2c);
     - **conversation-meta:** title (auto-named), timestamps, pinned, and the conversation list;
     - **user-instructions:** a prompt section from a user-editable instructions document (replaces AGENTS.md/SYSTEM.md);
     - **skills:** the agentskills.io index section, `read_skill` tool and explicit invocation;
@@ -537,9 +538,9 @@ An append-only table, viewable in Settings → Activity, records:
 
 ### 7.8 Code execution
 
-**Sandbox runtime.** Codemode, scratch computation and extension test runs execute in a **separate sandbox runtime**: a distinct engine instance with its own heap, memory limit and interrupt handler, created by the Rust core.
+**Sandbox runtime.** Scratch computation and extension test runs execute in a **separate sandbox runtime**: a distinct engine instance with its own heap, memory limit and interrupt handler, created by the Rust core. Codemode scripts run in their own processes instead (below).
 
-**Codemode implementation.** The script VM runs on the sandbox runtime's own thread, with tool calls relayed to the agent runtime, so the agent stays responsive. **Option B is the default**: it reuses the native sandbox runtime that extension tests already need, so there is one sandbox stack. Option A is the fallback if porting replay semantics proves expensive. Neither outcome triggers a switch to V8.
+**Codemode implementation.** The script VM runs outside the agent runtime, with tool calls relayed to it, so the agent stays responsive. Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on a native QuickJS VM, each script in its own killable process (Android: an isolatedProcess service, as the converter; owner, 2026-12-02), with a compute-time limit (spike record in the 2c plan). The process (`pidroid-codemode`; on Android the `:codemode` service) is fresh for each script and never reused, and its pipes to the core are its only channel. The VM is not a sandbox-runtime job, though it reuses that runtime's pieces (a capped allocator, a fresh engine per run, no host table). Replay uses upstream's session-side journal and fingerprint, unmodified. Neither option triggers a switch to V8.
 
 | | A. Upstream `RemoteCodemodeSandbox` + PiDroid `remote` running the upstream `/portable` VM core on the sandbox thread | B. Native second rquickjs runtime + PiDroid `CodemodeSandbox` |
 |---|---|---|
@@ -640,7 +641,7 @@ The harness and UI rows draw on dedicated surveys ([harnesses](../../../egm-revi
 
 ### Codemode sandbox (proposal)
 
-- **Chosen: option B (native sandbox runtime) by default, option A as the fallback.** Both options and their trade-offs are in the [§7.8](#78-code-execution) table. B keeps one sandbox stack; A adds a hand-written `WebAssembly` API and relay for a single feature.
+- **Proposed: option B (native sandbox runtime) by default, option A as the fallback.** Both options and their trade-offs are in the [§7.8](#78-code-execution) table. B keeps one sandbox stack; A adds a hand-written `WebAssembly` API and relay for a single feature. **Chosen in plan 2c: A′** (upstream `RemoteCodemodeSandbox` and prelude on a native QuickJS VM in its own killable process; [§7.8](#78-code-execution)).
 - **Rejected:**
   - **Inside the agent runtime:** a computing script would block every conversation.
   - **Jetpack `JavaScriptSandbox`:** out-of-process isolation, but every tool call becomes Binder IPC, and its availability depends on the WebView provider. Kept as a "Later" option for heavy code.
@@ -884,7 +885,7 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
   - step-down retry, if spike 3.2 calls for it;
   - a catalog shipped in the app;
   - the initial model candidates.
-- **Code execution:** codemode option B (native sandbox) by default, A as the fallback.
+- **Code execution:** codemode option A′, chosen in plan 2c ([§7.8](#78-code-execution)).
 - **Process split:** measured at the start of Phase 4, 100 ms guideline.
 - **Observability:** local ring buffer, nothing leaves the device.
 - **Crash loops:** Durable's `restartLimit` only, with Inbox Retry; the user-Stop check.
@@ -906,7 +907,7 @@ The requirements are fixed by this document; the implementation plan settles the
 - The CPU budget and heap cap values for the agent runtime and sandbox.
 - The SQLite pragma allowlist (derived from what Durable issues), a progress handler for long queries, and per-database size quotas.
 - The wakelock cap value.
-- The codemode relay between the sandbox and agent runtimes, and the replay port for option B.
+- The codemode relay between the script VM and the agent runtime (settled in plan 2c: A′, [§7.8](#78-code-execution)).
 - The `restartLimit` value.
 - The Node shims pi-mcp needs on QuickJS (`Buffer`, `createHash`, stubbed stdio and loopback-server imports).
 

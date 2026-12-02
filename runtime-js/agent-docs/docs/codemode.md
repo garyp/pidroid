@@ -1,8 +1,6 @@
-> Adapted from the pi-coding-agent 1.6.1 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
+> Adapted from the pi-coding-agent 1.7.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).
 
 # Codemode
-
-Codemode arrives in Phase 2: PiDroid does not offer the `codemode` tool yet. This page is upstream's description of the tool Pi Durable provides (`@earendil-works/pi-durable/codemode`, see `/resources/src/@earendil-works/pi-durable/README.md`, "Code Mode"); details such as limits may differ once PiDroid enables it.
 
 The `codemode` tool lets the model write a JavaScript script that calls the other tools and runs non-LLM models, such as decision models and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them.
 
@@ -51,9 +49,9 @@ What a call resolves to depends on the tool:
 
 A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
 
-The `codemode` description lists tools with their TypeScript declarations, grouped by namespace (for example one MCP server). Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not listed, so the description stays the same while MCP servers connect. Listed declarations share a budget of 3000 estimated tokens (`codemode.inlineBudget` in the settings). Scripts find the other tools with `searchTools()`, `describeTool()`, `describeNamespace()`, or by filtering `ALL_TOOLS`.
+The `codemode` section of the system prompt lists the tools scripts can call with their descriptions and TypeScript declarations: tools of no namespace first, then each namespace (for example one MCP server) with its description. Deferred tools are not listed. Listed declarations share a budget of 3000 estimated tokens; when some do not fit, the section says so. Scripts find the other tools with `searchTools()`, `describeTool()`, `describeNamespace()`, or by filtering `ALL_TOOLS`. The tools stay available to the model directly as well.
 
-While `codemode` is active, `codemode.mode` in the settings decides how the other tools are presented. With `on` (default) declared tools stay declared, and their descriptions say how to call them from scripts. With `only` they are hidden from the model and listed in the `codemode` description instead, so the model calls them through scripts. Tool declarations in the `codemode` description, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
+A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode call, and the script's await resolves once the user answers. A denied call rejects with an Error whose message starts with CapabilityDenied. While a script waits for the user, PiDroid may stop in the background; the script resumes where it was once the user answers.
 
 ## Store values
 
@@ -231,7 +229,9 @@ for (const block of result.output) {
 
 ## Limits
 
-- A script's VM has 256 MB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
-- At most two codemode workers may be alive across all sessions in one process. A cancelled worker occupies its slot until it exits. At capacity, new scripts wait for a free worker in arrival order. A script that gets no worker within 60 seconds, or before its `timeout_ms`, fails without running.
+- A script's VM has 64 MiB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
+- At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running.
+- A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited to 30 seconds per script; past it the script is stopped and fails with a timeout.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.
+- Scripts run in UTC: Date shows UTC whatever the phone's time zone.

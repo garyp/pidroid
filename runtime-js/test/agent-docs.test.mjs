@@ -28,7 +28,55 @@ test("extensions_doc_matches_the_loader", () => {
   assert.ok(errors.includes("pass `context.abortSignal` to `fetch`"), "CapabilityRequired names the signal");
   assert.ok(errors.includes("gets no card, is refused, and leaves a notice in the Inbox"));
   assert.ok(!doc.includes("instead of parking"));
+  // Plan 2c Task 7 (owner answer 2): waiting on a card counts as idle, and PiDroid may stop meanwhile.
+  assert.ok(doc.includes("PiDroid counts the run as idle and may stop in the background until the user answers."));
   assert.ok(!/provisional/i.test(doc));
+});
+
+// Plan 2c Task 10: the codemode page describes PiDroid's codemode, not upstream's pi process. It keeps upstream's
+// Models section (Task 5m: `models: true`) and says what PiDroid changes: the card, the limits, UTC.
+test("codemode_doc_matches_pidroid", () => {
+  const page = fs.readFileSync("agent-docs/docs/codemode.md", "utf8");
+  assert.equal(
+    page.split("\n")[0],
+    "> Adapted from the pi-coding-agent 1.7.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+  );
+  assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
+  assert.ok(!page.includes("codemode.mode"), "no codemode.mode paragraph");
+  assert.ok(page.includes("\n## Models\n"), "upstream's Models section stays");
+  assert.ok(page.includes("In PiDroid the catalog lists the models of the providers PiDroid is set up with"));
+  assert.ok(
+    page.includes(
+      "A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode " +
+        "call, and the script's await resolves once the user answers. A denied call rejects with an Error whose " +
+        "message starts with CapabilityDenied. While a script waits for the user, PiDroid may stop in the background; " +
+        "the script resumes where it was once the user answers.",
+    ),
+    "the Copy paragraph",
+  );
+  const limits = page.slice(page.indexOf("\n## Limits\n"));
+  assert.ok(limits.includes("- A script's VM has 64 MiB of memory."));
+  assert.ok(!page.includes("256 MB"));
+  assert.ok(
+    limits.includes(
+      "- At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; " +
+        "one that gets none within 60 seconds fails without running.",
+    ),
+  );
+  // The compute limit the doc names is the core's.
+  const wire = fs.readFileSync("../core/codemode/src/wire.rs", "utf8");
+  const computeMs = Number(/pub const CODEMODE_COMPUTE_MS: u64 = ([\d_]+);/.exec(wire)[1].replaceAll("_", ""));
+  assert.ok(computeMs >= 1000 && computeMs % 1000 === 0, `${computeMs}`);
+  assert.ok(
+    limits.includes(
+      "- A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited " +
+        `to ${computeMs / 1000} seconds per script; past it the script is stopped and fails with a timeout.`,
+    ),
+  );
+  assert.ok(limits.includes("- A script that waits on a promise that can never settle"));
+  assert.ok(limits.includes("- Scripts cannot start other `codemode` scripts."));
+  assert.ok(limits.includes("- Scripts run in UTC: Date shows UTC whatever the phone's time zone."));
+  assert.ok(!page.includes("PI_CODEMODE_MAX_WORKERS") && !page.includes("On Bun"));
 });
 
 // Plan 2b Task 6: the "Testing" section names what tests can import (preflight Q13: each spec of the import map's
