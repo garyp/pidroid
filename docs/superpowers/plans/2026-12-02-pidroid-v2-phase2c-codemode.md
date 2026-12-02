@@ -2,19 +2,27 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The model can chain tools with one `codemode` script. Scripts run on a native QuickJS VM off the agent thread, survive a process kill by upstream's deterministic replay, and ask for every capability through the in-chat card, with the nested call parked.
+**Goal:** The model can chain tools with one `codemode` script. Scripts run on a native QuickJS VM off the agent thread and survive a process kill by upstream's deterministic replay. Every capability a tool call needs reaches the user one way: the in-chat card. Extension code uses only standard APIs (plain `fetch`, the VFS) and contains no approval code. When a request inside a tool call needs the user, the core files the card itself and the request waits for the answer. This holds for every redirect hop and for the local-network card. `web_fetch` is built exactly like any extension, and a non-built-in copy of it behaves identically.
 
 **Architecture:**
 
 - **Upstream host side, unchanged.** Pi Durable's `createCodemodeExtension` provides the tool, the journal, replay and the prompt section. It runs with pi-codemode's `RemoteCodemodeSandbox`, whose `remote` is a PiDroid `CodemodeRemote` adapter. This is option A′ from the overview.
-- **The adapter's other end is Rust.** It is a port of upstream's `serveCodemodeRemote` (buffering and flushing) and of `vm.js` (`startVm`). It drives a fresh rquickjs runtime on its own `pidroid-codemode` thread. That runtime evaluates upstream's own `PRELUDE_SOURCE`, and its only native function is the prelude's `bridge`.
-- **Deterministic mode.** quickjs-wasi gets it from WASI hooks. PiDroid gets it from intrinsics without `WeakRef` and a small determinism layer evaluated before the prelude: the virtual clock, seeded `Math.random`, and UTC.
-- **Nested calls.** Each one goes through Durable's `executeTool`, so it runs the `ToolTask` hooks, PiDroid's approvals gate included. The broker's "nested calls never park" rule is removed. A nested call that needs the user parks on its own card, and the script waits for it. The card shows under the codemode row.
-- **The spike comes first.** Task 1 checks that this works on native QuickJS before anything else is built.
+- **The adapter's other end is Rust.** It is a port of upstream's `serveCodemodeRemote` and of `vm.js` (`startVm`). It drives a fresh rquickjs runtime on its own `pidroid-codemode` thread. That runtime evaluates upstream's own `PRELUDE_SOURCE`, and its only native function is the prelude's `bridge`.
+- **Deterministic mode.** quickjs-wasi gets it from WASI hooks. PiDroid gets it from intrinsics without `WeakRef` and a small determinism layer evaluated before the prelude: the virtual clock, seeded `Math.random`, and UTC (owner answer 3).
+- **The core asks; extensions do not (owner answers 1 and 4).** A tool's host calls are tied to its call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`). Every capability check of such a host call goes through `Broker::authorize`, for any hop and any kind (`net`, `fs`, secrets, device actions).
+  - **When the check needs the user,** the broker files the pending approval itself, the same card as for a declared capability (the local-network card included), and the host call stays pending until the user answers.
+  - **On Allow** the request proceeds; **on Deny** it fails with `CapabilityDenied`.
+  - **Declared capabilities** keep the upstream `beforeTool` park (card before the tool runs).
+  - **`web_fetch`** becomes a plain extension: its manifest declares its URL, and it uses plain `fetch` with `redirect: "follow"`. Rust's egress already follows redirects per hop, so the redirect and local-network cards come from the core.
+  - **Nested calls** lose the broker's "never park" rule, so a codemode script's nested call asks on its own card like any call.
+- **Fully paused while waiting on the user (owner answer 2).** Suppose every live tool call waits on the user: parked on a card, blocked in the broker on a card, or awaiting nested calls that do. The adapter then reports the Harness idle, so the service stops.
+  - **Clean suspend.** With no UI attached, Rust also closes the Harness cleanly, so a later kill does not count as a crash against `restartLimit`.
+  - **Resume.** The next boot reopens it. Durable reruns the interrupted replay-safe calls, and their identical requests find the stored answer without a second card.
+- **The spike comes first.** Task 1 checks that the VM works on native QuickJS before anything else is built.
 
 **Tech Stack:**
-- Pi Durable, pi-codemode, pi-ai, pi-schema and chord 1.7.0. They are pinned, and 1.7.0 is the latest on npm (checked 2026-12-02).
-- rquickjs 0.14.0 (bundles quickjs-ng 0.16.2);
+- Pi Durable, pi-codemode, pi-ai, pi-schema and chord 1.7.0, pinned; 1.7.0 is the latest on npm (checked 2026-12-02);
+- rquickjs 0.14.0 (quickjs-ng 0.16.2);
 - Rust 1.97.0;
 - Flutter 3.50.1 and frb 2.13.0.
 
@@ -22,119 +30,206 @@
 
 **Spec:** [`2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md):
 - §7.8: the sandbox runtime, the A/B table, the entry criteria and "Codemode defaults";
-- §7.3: steps 1–7 and the approval path;
-- §6.3: `SandboxRuntime`;
-- §10 targets.
+- §7.3: steps 1–7, "No per-extension enforcement";
+- §7.7: the extension API;
+- §7.1: wake and the awake cap;
+- §6.3.
 
 **Inputs:**
 - the [Phase 2 overview](2026-11-28-pidroid-v2-phase2-overview.md) §2c;
-- [2a Owner questions](2026-11-28-pidroid-v2-phase2a-extension-loader.md#owner-questions), item 5: "spike A′ first; prefer it over option B if deterministic replay works on native QuickJS";
+- [2a Owner questions](2026-11-28-pidroid-v2-phase2a-extension-loader.md#owner-questions), item 5;
 - the [2b plan](2026-12-01-pidroid-v2-phase2b-sandbox-tests.md) and the [2b rulings](2026-12-01-pidroid-v2-phase2b-rulings.md) "Notes for plan 2c";
 - the [single-path approvals plan](2026-12-02-pidroid-v2-single-path-approvals.md) and its owner answers;
-- the [UX batch rulings](2026-12-02-pidroid-v2-ux-batch-rulings.md): owner 2026-12-02, "approvals go through one path";
+- the [UX batch rulings](2026-12-02-pidroid-v2-ux-batch-rulings.md);
+- "Owner answers" below;
 - `CLAUDE.md`.
 
 ## Upstream cross-check (2026-12-02)
 
 **Versions.** Checked on npm on 2026-12-02 with `npm view <pkg> version`: pi-durable, pi-codemode, pi-ai and pi-coding-agent are all **1.7.0**, published 2026-11-27. That is exactly what `runtime-js/node_modules` holds, so there was no newer tarball to fetch.
 
-**Upstream tests and examples** are not in the npm packages. They were read from the pi repository at `cf8c2dc` (main, 2026-12-02), using a sparse clone in the session scratchpad. pi-coding-agent 1.7.0 was unpacked with `npm pack` for its codemode extension and docs.
+**Upstream tests and examples** are not in the npm packages. They were read from the pi repository at `cf8c2dc` (main, 2026-12-02), using a sparse clone in the session scratchpad. pi-coding-agent 1.7.0 was unpacked with `npm pack`.
 
 | Area | Checked | Finding | Used in |
 |---|---|---|---|
-| Durable codemode tool | pi-durable 1.7.0 `dist/codemode/codemode.d.ts` L1–36 (header), L157–166 (`CodemodeToolOptions`); `codemode.js` L70–71 (`callers: ["model"]`, `replay: "safe"`), L211 (seed from `crypto.getRandomValues`), L264 (`sandbox.start`), L409 (`checkFingerprint`), L642 (`executeTool(call.name, args, context, { key: \`c${call.id}\` })`); README L456–469 "Code Mode" | Durable needs one `CodemodeSandboxBase`. It journals every delivered result before delivering it. After a restart it reruns the script and reattaches nested calls by key. It refuses to replay when the fingerprint, `CODEMODE_MODULE_VERSION` (2) or the deadline changed, or when the script diverges. Its docs are `pi.codemode.run`, `pi.codemode.journal` (task-scoped) and `pi.codemode.store` (conversation-scoped). | Tasks 3, 6 |
-| Nested calls and hooks | `dist/harness/types.d.ts` L290–330 (`executeTool`: "runs the `ToolTask` hooks (which see `call.parent`)"; "Awaiting a nested call holds this call's invocation … also while it is parked"), L1086–1092 (`ToolHookCall.parent`), L1099–1108 (`beforeTool` … "A `sleep` parks the call before it runs"); README L368 | **This is the upstream mechanism for nested approvals.** A codemode script's call is an ordinary nested tool task: PiDroid's `beforeTool` gate sees it, can park it on `ApprovalSignal`, and the script's `await` waits for it. Nothing new is needed on the JS side. Only the broker's `nested → Required` rule stands in the way. | Task 4 |
-| Remote protocol | pi-codemode 1.7.0 `dist/runtime/remote.d.ts` L1–40 (protocol doc), L45–68 (`CodemodeRemoteRequest`, `CodemodeRemoteExchange`, `CodemodeRemote`), L91 (`serveCodemodeRemote`); `remote.js` L5–6 (`FLUSH_ITEMS` 1000, `FLUSH_CHARS` 1 MiB), L12–100 (serve loop: `call`/`idle` sent at once, `started` buffered, terminal ends); `protocol.d.ts` L12–36 (`VmStartData`), L48–92 (`WorkerToHostMessage`), L93–107 (`HostToWorkerMessage`) | Each execution is one `remote.execute(request, exchange)` call with plain-data messages. Upstream's serve side needs a quickjs-wasi module, so PiDroid ports it to Rust (2b rulings, "Notes for plan 2c"). | Task 2 |
-| VM and deterministic mode | `dist/runtime/vm.js` L1–40 (contract), L44 (`DETERMINISTIC_VERSION = 1`), L56–65 (`prng`, mulberry32), L67–95 (WASI clock: `startedAt`, then each result's `now`, never backwards; `random_get` from the seed), L118 (`JOBS_PER_POLL = 50`), L132–140 (`QuickJS.create`: `timezoneOffset: 0`, `Intrinsics.ALL & ~WEAK_REF`), L214–256 (`bridge`), L258 (prelude call), L262–268 (fingerprint: engine versions, prelude hash, deterministic version, stack, heap, budget), L274 (`(async (tools, console) => {code\n})`); `inline.js` L3 (`DEFAULT_INTERRUPT_BUDGET = 100_000`), L17–30 (the budget counts polls over the whole execution); README L216–219 (interrupt budget), L314–343 "Deterministic runs" | quickjs-wasi implements determinism with WASI hooks and a `timezoneOffset` option. Native quickjs-ng has neither: `Math.random` is seeded from `js__gettimeofday_us` (rquickjs-sys 0.14.0 `quickjs/quickjs.c` L2884), and local time uses the process timezone (`getTimezoneOffset` → `localtime_r`, L49093–49135). PiDroid must therefore build the clock, randomness and UTC in JS before the prelude freezes the built-ins. | Task 1 |
-| rquickjs | rquickjs-core 0.14.0 `runtime/base.rs` L71 (`new_with_alloc`), L124 (`set_interrupt_handler`), L167 (`set_max_stack_size`), L208/L216 (`is_job_pending`, `execute_pending_job` runs **one** job); `context/builder.rs` L76–77 (`WeakRef` intrinsic, which adds `FinalizationRegistry` too: quickjs.c L63275) | The synchronous `Runtime` gives the job-by-job drain with interrupt polls that `vm.js` L119–130 needs. A custom intrinsic tuple without `WeakRef` (and without `Performance`, which the layer replaces) works. quickjs-ng polls the interrupt handler every 10,000 opcode ticks (`JS_INTERRUPT_COUNTER_INIT`, quickjs.c L556). | Task 1 |
-| Conformance tests upstream | pi repo `packages/codemode/test/deterministic.test.ts` L108–386 (run on both backends; L148 "runs in UTC whatever the host's timezone, and without WeakRef or FinalizationRegistry"); `portable.test.ts` L60–130 (`RemoteCodemodeSandbox`); `packages/durable/test/codemode.test.ts` L214 (resume without rerunning finished calls), L261 (clock and randomness across a restart), L474 (closing the sandbox is not an outcome), L822 (fingerprint change refused) | PiDroid ports these cases, not a test design of its own (Tasks 1, 2, 6). | Tasks 1, 2, 6 |
-| "Default way to chain" | pi-coding-agent 1.7.0 `dist/extensions/codemode/tool.js` L41–46: guideline "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls."; `docs/settings.md` L46 (`codemode.mode` `on`/`only`, default `on`) | Durable's extension has no such guideline, so PiDroid adds upstream's text as a prompt section. PiDroid keeps upstream's default `on`: other tools stay declared. | Task 3 |
-| Tool view | pi-coding-agent 1.7.0 `dist/extensions/codemode/renderer.js` L1–7 ("the result lists the nested tool calls with their status as they run … Nested calls are not separate tool rows"); Durable `CodemodeToolDetails` (`codemode.d.ts` L126–148), `NestedToolSlot` (`dist/harness/live.d.ts` L32–48); A2UI `ChildList` template `{componentId, path}` (`@a2ui/web_core` `src/types/common-types.d.ts` L944–954) | PiDroid's view is a list of the script's calls with their status, running and final, in one codemode row. | Task 5 |
-| Concurrency and limits | pi-coding-agent 1.7.0 `docs/codemode.md` "Limits": at most two workers, 60 s admission, 256 MB VM | PiDroid uses two VMs and 60 s admission. The VM gets 64 MiB (a phone; see Caps). | Tasks 2, 7 |
+| Durable codemode tool | pi-durable 1.7.0 `dist/codemode/codemode.d.ts` L1–36 (header), L157–166 (`CodemodeToolOptions`); `codemode.js` L70–71 (`callers: ["model"]`, `replay: "safe"`), L211 (seed), L264 (`sandbox.start`), L409 (`checkFingerprint`), L642 (`executeTool(call.name, args, context, { key: \`c${call.id}\` })`); README L456–469 "Code Mode" | Durable needs one `CodemodeSandboxBase`. It journals each result before delivering it, reruns the script after a restart and reattaches nested calls by key. It refuses a replay when the fingerprint, `CODEMODE_MODULE_VERSION` (2) or the deadline changed, or when the script diverges. | Tasks 3, 9 |
+| Nested calls and hooks | `dist/harness/types.d.ts` L290–330 (`executeTool`: "runs the `ToolTask` hooks (which see `call.parent`)"; "Awaiting a nested call holds this call's invocation … also while it is parked"), L1086–1092 (`ToolHookCall.parent`), L1099–1108 (`beforeTool` sleep parks the call) | A script's call is an ordinary nested tool task. The `beforeTool` gate parks it on `ApprovalSignal` for its declared capabilities, and the script's `await` waits. Only the broker's `nested → Required` rule stands in the way. | Task 4 |
+| Replay policy after a restart | `types.d.ts` L351–352 (`replay?: "safe" \| "unsafe"`, "Default `unsafe`"); README L336 ("the tool reruns on reopen only when it is declared `replay: "safe"`; otherwise the model gets an `interrupted` error result"); L387 (nested calls follow their own policy); L426 ("A restart while the call is parked runs no tool code, also for a tool that is not replay-safe") | A call blocked in a host call when PiDroid dies is rerun from the start if it is replay-safe. If it is not, it ends `interrupted`. A parked call runs no code at a restart. | Tasks 4, 7 |
+| Restart counting | `types.d.ts` L682–690 (`restartLimit`: "cut off by a crash, eviction, or reset (a close does not count) without changing its state"); `harness/scheduler.js` L262–264 (a task `running` at open gets `restarts + 1`), L2388–2393 (a committed new state resets the count), L389 ("A close is not a crash: a task it stopped is `pending` again, so the next open counts no restart for it"); PiDroid `RESTART_LIMIT` 10 (`harness-adapter.ts` L154) | A call held in an invocation (blocked on a card, or codemode awaiting a parked nested call) gains a restart for every kill. After 10 kills without an answer it would end `restart_limit`. A clean `close()` does not count, so PiDroid closes the Harness before it may be killed while waiting. | Task 7 |
+| Tool parks | `types.d.ts` L203–213 (`ToolPark`), L226–234 (`ToolExecutionApi`: no tool name, no ambient context); README L392–430 "Tools that park"; CHANGELOG 1.6.0 | The upstream way for a tool to wait mid-run is to return a park and rerun from a checkpoint. That needs explicit tool code. It is compared with blocking in "Core asks vs. the tool park". | Task 4 |
+| Call context | chord 1.7.0 `dist/context/index.d.ts` L9–14 (`Context` is passed explicitly: `abortSignal`, `telemetry`, `value()`), L31–35 (`withCancel(context)`: "an independently cancellable child context") | Upstream has no ambient call context. quickjs-ng 0.16.2 has no `AsyncContext` or `AsyncLocalStorage`, so the shim cannot find the call by itself. The standard `signal` init member is how a request names the call: the stamping wrapper gives each call its own `withCancel` child, whose signal is unique to it. | Task 5 |
+| Wake and inspection | `types.d.ts` L787–796 (`Wake.active`: "some task can run now or is running"), L678–694 (`TaskRecordBase.owner`, `kind`), L797–836 (`TaskInspection` states), L932 `wake()`, L942 `inspect()`; README L368 | A held invocation counts as `active`. Upstream has no "waiting on the user" notion, so PiDroid derives one from `inspect()` and the broker's set of blocked calls. | Task 7 |
+| Redirects | WHATWG Fetch, "HTTP-redirect fetch" step 12 (301/302 POST→GET, 303→GET, 307/308 keep method and body); PiDroid egress already follows this way, per hop, re-authorizing each (`egress/mod.rs` L31–38, L120, L139) | `redirect: "follow"` (the default) needs no extension code. Rust already authorizes every hop. What changes is that a hop needing the user now asks instead of being refused. | Task 4 |
+| Remote protocol | pi-codemode 1.7.0 `dist/runtime/remote.d.ts` L1–40, L45–68, L91 (`serveCodemodeRemote`); `remote.js` L5–6 (flush at 1000 items or 1 MiB), L12–100; `protocol.d.ts` L12–36 (`VmStartData`), L48–92, L93–107 | Each execution is one `remote.execute(request, exchange)` call with plain-data messages. Upstream's serve side needs a quickjs-wasi module, so PiDroid ports it to Rust (2b rulings). | Task 2 |
+| VM and deterministic mode | `dist/runtime/vm.js` L1–40, L44 (`DETERMINISTIC_VERSION = 1`), L56–65 (`prng`), L67–95 (WASI clock, `random_get`), L118 (`JOBS_PER_POLL = 50`), L132–140 (`timezoneOffset: 0`, `Intrinsics.ALL & ~WEAK_REF`), L214–256 (`bridge`), L258, L262–268 (fingerprint), L274; `inline.js` L3 (`DEFAULT_INTERRUPT_BUDGET = 100_000`); README L216–219, L314–343 | Native quickjs-ng seeds `Math.random` from `js__gettimeofday_us` (rquickjs-sys 0.14.0 `quickjs/quickjs.c` L2884) and takes local time from the process timezone (L49093–49135). PiDroid must build the clock, randomness and UTC in JS before the prelude freezes the built-ins. | Task 1 |
+| rquickjs | rquickjs-core 0.14.0 `runtime/base.rs` L71, L124, L167, L208/L216; `context/builder.rs` L76–77; quickjs.c L556, L63275 | The synchronous `Runtime` gives vm.js's job-by-job drain with interrupt polls. A custom intrinsic tuple without `WeakRef` and `Performance` works. | Task 1 |
+| Upstream conformance tests | pi repo `packages/codemode/test/deterministic.test.ts` L108–386 (L148: UTC, no `WeakRef`); `portable.test.ts` L60–130; `packages/durable/test/codemode.test.ts` L214, L261, L474, L822 | PiDroid ports these cases. | Tasks 1, 2, 9 |
+| "Default way to chain" | pi-coding-agent 1.7.0 `dist/extensions/codemode/tool.js` L43–45; `docs/settings.md` L46 (`codemode.mode`, default `on`) | Durable's extension has no guideline, so PiDroid adds upstream's text as a section and keeps `on`. | Task 3 |
+| Tool view | pi-coding-agent 1.7.0 `dist/extensions/codemode/renderer.js` L1–7; `CodemodeToolDetails` (`codemode.d.ts` L126–148), `NestedToolSlot` (`live.d.ts` L32–48); A2UI `ChildList` (`@a2ui/web_core` `src/types/common-types.d.ts` L944–954) | One codemode row lists the script's calls with their status. | Task 8 |
+| Concurrency and limits | pi-coding-agent 1.7.0 `docs/codemode.md` "Limits" | Two workers, with 60 s admission. | Tasks 2, 10 |
 
-**Version notes.** Nothing newer than 1.7.0 exists. pi-coding-agent 1.7.0's `docs/codemode.md` differs from the 1.6.1 copy PiDroid adapted in only three places: the models link, `ImagesOptions`, and a Bun note. None of them applies to PiDroid's text after Task 7.
+**Version notes.** Nothing newer than 1.7.0 exists. pi-coding-agent 1.7.0's `docs/codemode.md` differs from the 1.6.1 copy PiDroid adapted only in the models link, `ImagesOptions` and a Bun note.
 
 **What upstream has no equivalent for, so PiDroid builds it:**
-- the native VM driver, ported from `vm.js`;
-- the determinism layer, because quickjs-wasi's WASI hooks have no native counterpart;
-- the Rust serve loop, ported from `remote.js`;
-- the `CodemodeRemote` adapter over host calls.
+- the native VM driver;
+- the determinism layer;
+- the Rust serve loop;
+- the `CodemodeRemote` adapter;
+- asking inside a host call (upstream has no capability model);
+- the "waiting on the user" wake rule and the clean suspend (upstream reports a held invocation as active and counts kills against it).
 
-Everything above that layer is upstream's.
+## Core asks vs. the tool park (owner answer 4)
+
+| | Core asks, host call waits (chosen for anything found while running) | Durable tool park (kept for declared capabilities) |
+|---|---|---|
+| Extension code | None: plain `fetch` and the VFS. | Returns a park and reruns from a checkpoint. |
+| Card | Filed by the broker for the exact request, hop or local-network address. | Filed by the `beforeTool` gate for the declared requests. |
+| While waiting | The call's invocation is held (a pending JS promise). It is reported as waiting on the user (Task 7). | No invocation is held; the slot is `sleeping`. |
+| PiDroid stops (closed cleanly, or killed) | **Replay-safe tool:** reruns from the start (README L336). Its identical request finds the stored approval. An answered one needs no second card; a still-pending one waits on the same card. **Replay-unsafe tool (the default):** ends `interrupted` (README L336); the approval is cancelled with the task (Owner question 6). | Runs no tool code at a restart, also for replay-unsafe tools (README L426). |
+| Kills while waiting | Each kill while `running` counts against `restartLimit` (`scheduler.js` L262–264). Task 7's clean close avoids it (L389). | Never counts. |
+
+**Recommendation.**
+
+- **The core asks for everything found while running:** redirect hops, local-network hops, any undeclared request.
+- **The park stays where it is genuinely needed:**
+  - for capabilities a tool **declares**: the card comes before any tool code runs, so it is safe for replay-unsafe tools and costs nothing while waiting;
+  - for **codemode's nested calls**, which are ordinary calls going through the same `beforeTool` gate.
+- **No extension parks for approvals.** The public `pidroid:approvals` helper is not built.
+
+**How requests match after a rerun.**
+
+- Approvals are keyed by `(task_id, request_json, attempt)`, with a deterministic id (`approval_id`, `broker/approvals.rs` L228–239, L286).
+- A rerun of a replay-safe call keeps its Durable task id, and `request_json` is the normalized request:
+  - for `net`: `{origin, method, url}`, without body or headers;
+  - for `fs`: `{mount, op, path}`.
+- So the rerun's identical request finds the newest approval of that task and request:
+  - **answered allow:** its `once` lease covers the request (`Leases::OfCall(task)`);
+  - **answered deny:** `CapabilityDenied` (`DenyReason::Answer`);
+  - **pending:** the request waits on it again, with no second card.
+- A rerun that asks for a different URL gets a new card. The docs tell authors to make the same request on a rerun.
+
+**Non-network capabilities.** The same approach applies to every host call that `Broker::authorize` checks for a call. The callers are:
+- egress (`net`, `secret:<name>:inject`, `model`; `egress/mod.rs` L776, L810, L824, L838);
+- the generic `pidroid:*` host call (`agent.rs` L3024, device actions and the like);
+- the VFS (`vfs/mod.rs` L301, L337; `vfs/ops.rs`; `vfs/shared.rs`; `vfs/watch.rs` L792).
+
+The VFS checks synchronously inside its operations. So it returns `Ask(approval)` before any effect, and the async host-function layer waits for the answer and runs the operation once more. Hooks and background tasks name no call, so they keep failing with `CapabilityRequired` and an Inbox notice, as today.
+
+## Audit: internal APIs the built-ins use (owner answer 1)
+
+Every import or host call below is one an installed extension cannot reach. Extensions may import only the import map: the `virtual` packages and `pidroid:*` (`agent-docs/docs/extensions.md` L115).
+
+| Built-in | Internal API (file:line) | What it is for | Resolution |
+|---|---|---|---|
+| `web-fetch` | `ApprovalSignal`, `bindCall`, `gateCall` (`src/approvals.ts` L17, L112, L161; imported `builtins/web-fetch/index.ts` L32) | its own per-hop gate, lease rebind, park | **Removed (Task 5):** the core asks per hop |
+| `web-fetch` | `declareWebFetch`, `declareCapabilities("web_fetch", …)` (`approvals.ts` L89–95) | its declaration, in code | **Task 5:** `pidroid.capabilities` in `builtins/web-fetch/package.json`, read by the same `fillRequests` as installed extensions (`extensions.ts` L170–183) |
+| `web-fetch` | `nested`, `api.callId.includes("/")` (the hop loop) | nested calls could not park | **Removed (Task 4)** |
+| `web-fetch` | `redirect: "manual"` + `pidroidContext` (shim `globals.js` L1281–1301) | its own hop loop; naming the call | **Task 5:** `redirect: "follow"` and `signal: context.abortSignal`; `pidroidContext` is removed from the shim |
+| `web-fetch` | `hostCall("html_text")` (`web-fetch/index.ts` L33) | HTML → text in Rust's converter process | **Task 5:** the public `pidroid:html` module (`toText`) |
+| `device` (`share`, `notify`, `open_url`) | `declareCapabilities` in code (`builtins/device/index.ts` L19, L45–62); `notify` fills `conversationId`, which manifest templates cannot express | declarations | **Follow-up**, not 2c (Known gaps) |
+| `request-grant` | `declareCapabilities("request_grant", …)` (`approvals.ts` L80–85) | asks ahead for any capability | **Core-only by design** |
+| `approvals` | `gateCall`, `bindCall`, `declarationOf`, `hostCall("broker_task_ended")` (`builtins/approvals/index.ts` L11–12, L44) | the `beforeTool` gate | **Core-only by design** |
+| `extension-install` | `callOf`, `declareCapabilities`, `fsRequest`, `hostCall("ext_propose")` (`builtins/extension-install/index.ts` L18–19, L95) | install proposals | **Core-only by design** (spec §7.3) |
+| `stamp` | `ownerOf`, `stampDetails` (`builtins/stamp/index.ts` L9) | tool-view stamps | **Core-only by design** |
+| `conversation-meta` | `hostCall("ui_conversations")` (L23, L190) | the conversation list | **Core-only by design** |
+| `user-instructions` | `hostCall` (L9) | standing instructions | **Core-only by design** |
+| `a2ui` (`render_ui`) | `ui-feed.ts` constants (`a2ui/index.ts` L21, `compile.ts` L12–13) | the UI pipeline | **Core-only by design** |
+| `attachments`, `fs-tools` (`read`) | `image-processor.ts`, `image-budget.ts` (`attachments/index.ts` L25–26, `fs-tools/index.ts` L13) | image fitting | **Core-only for now** |
+| `codemode` (new) | `hostCall("codemode_*")` (Task 2) | the VM | **Core-only by design** |
+
+"Core-only by design" is PiDroid's own machinery: the gate, install, UI and sandbox. Whether that exemption is acceptable is Owner question 5.
+
+### The rule Rust applies today, and after this plan
+
+**Today:**
+- **No per-extension enforcement** (spec §7.3; OD-14). Rust does not match requests against the manifest. `broker_check` takes `{taskId, tool, requests, agentSays, nested}` and validates only the shape (`broker/approvals.rs` `CheckArgs`, L625–633). JS fills the manifest templates (`extensions.ts` `fillRequests`).
+- **Declared capabilities** are asked at the `beforeTool` gate.
+- **A capability not covered at a host call** is refused by `Broker::authorize` with `CapabilityRequired`. A live call gets no notice and no card (`broker/mod.rs` L146–171; extensions.md L298–308, step 7). A host call of no live call adds an Inbox notice.
+
+**After this plan:**
+- Per-extension enforcement is still absent (Owner question 7).
+- A host call of a live call that needs the user asks on the card and waits.
+- A host call of no call is unchanged: refused, with a notice.
+- Rust stays the only boundary: no answer, no access, and every hop is re-checked and SSRF-filtered as today.
 
 ## Scope decisions (made while writing this plan)
 
-- **Nested calls park on the card.** This supersedes spec §7.3 step 7's last sentence ("Nested calls inside codemode fail the same way"), 1a ruling B1's `required` for nested asks, and the overview's "never park" line. The owner's 2026-12-02 single-path ruling covers every tool call. The upstream mechanism is the `beforeTool` sleep on nested calls (cross-check row 2). A deny answer still holds for nested calls (B1's deny half is unchanged).
-- **`models: false`.** PiDroid's only provider is Anthropic (`harness-adapter.ts` L225), which offers no classifier or image models. `models.*` would list nothing that runs. Its calls would also be paid nested calls with no card. Task 7 drops the Models section from the agent doc.
-- **`codemode.mode` stays "on"** (upstream's default). The model keeps every tool and gets upstream's guideline. Every PiDroid model is a cloud model today, so codemode is installed for every boot. The one `isLocal` check waits for Phase 3 (spec §7.8).
-- **The VM is not a `SandboxRuntime` job.** `QuickJsSandbox` runs "load a module, call an export" on the async actor, with shims and a module loader. The VM needs vm.js's job-by-job drain, a bare global object and no loader. It reuses 2b's pieces (`CappedAllocator`, a fresh engine per run, its own thread, no host table) on rquickjs's synchronous `Runtime`. That meets spec §6.3's `SandboxRuntime` description ("run a script with given tool proxies, heap and CPU limits, on its own thread").
-- **No stored-format change in PiDroid.** The `policy.db` approvals table, the grants and the VFS layout are unchanged. Codemode's journal lives in Durable's own documents. So no version bump and no migration code.
+- **Nested calls ask on the card.** This supersedes spec §7.3 step 7's codemode sentence, 1a ruling B1's `required` for nested asks, and the overview's "never park" line. A deny answer still holds for nested calls.
+- **The core asks inside host calls; the park stays for declared capabilities** (see "Core asks vs. the tool park").
+- **The manual-mode local-network machinery goes.** The in-memory `pin_hop` map and `authorize_local_hop` for `manual` fetches served only `web_fetch`'s own hop loop. A local-network hop is now pinned and asked inside egress's own follow loop, and the pin is stored on the approval as today (`policy/schema.rs` L77). `redirect: "manual"` stays standard: it returns the 3xx, and a fetch of its `Location` is an ordinary new request.
+- **`models: false`.** The only provider is Anthropic (`harness-adapter.ts` L225).
+- **`codemode.mode` stays "on"** (upstream's default). Every PiDroid model is a cloud model today.
+- **The VM is not a `SandboxRuntime` job.** It reuses 2b's pieces (`CappedAllocator`, a fresh engine per run, its own thread, no host table) on rquickjs's synchronous `Runtime`.
+- **No stored-format change.** The `approvals` table already has `task_id`, `tool`, `request_json`, `attempt`, `local_network` and `pinned_ip`. Codemode's journal lives in Durable's documents. So no version bump and no migration code.
 
 ## Global Constraints
 
 - The Global Constraints of plans 1a through the single-path approvals plan still apply, among them:
   - exact pins;
   - build Rust from `core/`;
-  - no real API keys in tests (`test-key` against loopback mocks);
-  - the runcloud CLI on API 36 for the emulator, never the MCP upload tools;
+  - no real API keys in tests;
+  - the runcloud CLI on API 36, never the MCP upload tools;
   - frb API without data enums or `u64`;
   - trusted UI rules;
-  - commits by explicit path, never `git add -A`, only on branch `claude/fervent-cannon-lvas0s`;
-  - run `scripts/test.sh` before each commit.
+  - commits by explicit path, never `git add -A`, only on `claude/fervent-cannon-lvas0s`;
+  - `scripts/test.sh` before each commit.
 - **Rust is the only security boundary.**
-  - The VM's only native function is `bridge`. It has no host table, no module loader, no shims, no timers, no `fetch` and no VFS.
-  - Every capability of a nested call is decided by `Broker::gate` and again by `Broker::authorize` at the host call.
-  - Secrets never enter JS: the VM gets no secrets, and model calls stay in the agent runtime.
-- **One approval path.** A nested call that needs the user gets the same in-chat card, parked on `ApprovalSignal`. Its notification, Inbox list, delivery at boot and cancel-on-end all work as before. No Inbox notice is added for it.
-- **No migration code** (CLAUDE.md). This plan changes no stored format (Scope decisions).
-- **Upstream first.** Use the Durable codemode extension, `RemoteCodemodeSandbox` and the upstream prelude unmodified, and cite upstream files. A failed spike stops the plan (Task 1).
+  - The VM's only native function is `bridge`.
+  - Every capability is decided by `Broker::gate` or `Broker::authorize`.
+  - Secrets never enter JS.
+  - The JS side only names the call. That is not a hard boundary until the Phase 4 process split, as noted at `globals.js` L1281–1286.
+- **One approval path.** Every ask of a tool call (declared, mid-run, redirect hop, local network, nested) is the same in-chat card, stored in `approvals`. The notification, Inbox list, delivery at boot and cancel-on-end are unchanged. No Inbox notice is added for a live call.
+- **Built-in tools are built like extensions.** A built-in **tool** extension imports only import-map specs and declares its capabilities in its `package.json`. The build checks this for `web-fetch` (Task 5); the "core-only by design" rows of the Audit are exempt.
+- **No migration code** (CLAUDE.md). This plan changes no stored format and leaves no compatibility path for `pidroidContext` or the manual hop loop.
+- **Upstream first.** Use the Durable codemode extension, `RemoteCodemodeSandbox`, the upstream prelude, `beforeTool` parks and chord `withCancel` unmodified, and cite them. A failed spike stops the plan (Task 1).
 
 ### Caps and values
 
 | What | Value |
 |---|---|
-| VM heap (`CODEMODE_HEAP_BYTES`) | 64 MiB; a request may ask for less, never more (as `serveCodemodeRemote`'s `maxMemoryLimitBytes`) |
+| VM heap (`CODEMODE_HEAP_BYTES`) | 64 MiB; a request may ask for less, never more |
 | VM stack guard (`CODEMODE_STACK_BYTES`), thread stack | 1 MiB, on a 4 MiB `pidroid-codemode` thread |
-| Interrupt budget (`CODEMODE_INTERRUPT_BUDGET`) | Measured in Task 1: polls per second of `for(;;){}` on the run.cloud emulator, times 10, rounded down to 10,000s. Recorded in "Spike record". Requests may ask for less. |
-| Concurrent VMs (`MAX_CODEMODE_VMS`) | 2. Admission waits up to 60 s in arrival order, then fails `no free codemode worker within 60 s` (kind `sandbox`). |
-| Remote flush | at 1,000 buffered outputs or 1 MiB of text (`remote.js` L5–6) |
-| One message from JS (`codemode_reply`) | 4 MiB JSON. Larger is refused and the run is stopped (`kind: "sandbox"`). |
+| Interrupt budget (`CODEMODE_INTERRUPT_BUDGET`) | `100_000` until Task 11 sets it: emulator polls/s × 10, rounded down to 10,000s |
+| Concurrent VMs (`MAX_CODEMODE_VMS`) | 2. Admission waits up to 60 s, then fails `no free codemode worker within 60 s` (kind `sandbox`). |
+| Remote flush | 1,000 outputs or 1 MiB (`remote.js` L5–6) |
+| One `codemode_reply` | 4 MiB JSON. Larger stops the run (`kind: "sandbox"`). |
+| Pending approvals (`MAX_PENDING`) | 100, unchanged. A host call past it fails `CapabilityRequired`. |
+| Wake recheck while active (`WAKE_RECHECK_MS`) | 15,000 ms |
+| Clean suspend (`WAITING_SUSPEND_MS`) | after 30,000 ms of "waiting on the user" with no UI attached |
 | Fingerprint | `pidroid-native rquickjs 0.14.0, quickjs-ng <QJS_VERSION>, prelude <fnv1a8>, layer <fnv1a8>, deterministic 1, stack <bytes>, heap <bytes>, budget <n>` |
-| `PIDROID_DETERMINISTIC_VERSION` | 1. Bump it when the layer changes what a script observes. |
 
 ### Copy (exact)
 
 | Where | Text |
 |---|---|
 | Prompt section `codemode_guideline` | `Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.` (pi-coding-agent 1.7.0 `tool.js` L44) |
-| Tool view `codemode`, `displayName` | `Run script` |
-| Tool view `summary` | `{details.callSummary}` (Task 5: `"<n> tool calls"`, or `"1 tool call"`) |
-| `agent-docs/docs/codemode.md` header line 1 | `> Adapted from the pi-coding-agent 1.7.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).` |
-| agent doc, new paragraph at the end of "Call tools" | `A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode call, and the script's await resolves once the user answers. A denied call rejects with an Error whose message starts with CapabilityDenied. Scripts keep running while they wait, and a script that waits on a card resumes where it was if PiDroid restarts.` |
+| Tool view `codemode` | `displayName` `Run script`, `summary` `{details.callSummary}` (`"1 tool call"` / `"<n> tool calls"`) |
+| `codemode.md` line 1 | `> Adapted from the pi-coding-agent 1.7.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).` |
+| `codemode.md`, end of "Call tools" | `A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode call, and the script's await resolves once the user answers. A denied call rejects with an Error whose message starts with CapabilityDenied. While a script waits for the user, PiDroid may stop in the background; the script resumes where it was once the user answers.` |
+| Waiting host call ended without an answer | `CapabilityRequired: the call ended before the user answered` |
+| `extensions.md` step 7 (replaces L308) | `7. Requests your tool makes while running need no approval code. Pass the call's signal to them (fetch(url, { signal: context.abortSignal })): a request PiDroid has not allowed then shows the user an approval card, including one per redirect, and waits for the answer. Allow lets it proceed; Deny makes it fail with CapabilityDenied. A request without the signal is not part of any call and fails with CapabilityRequired. If PiDroid stops while a request waits, a tool marked replay: "safe" runs again from the start and its identical request reuses the answer; other tools end interrupted. Declare what you know in advance in pidroid.capabilities: its card comes before your tool runs.` |
 
 ## Review Focus
 
 1. **A script fans out calls that each need a card**, such as `Promise.allSettled` over 20 `web_fetch` calls to 20 sites. Expected:
-   - each nested call shows its own card under the one codemode row;
+   - one card per nested call, all under the one codemode row;
    - answering one runs only that call;
-   - a call past the pending cap (`MAX_PENDING` 100) rejects in the script with `CapabilityRequired`, and no Inbox notice is added.
-   - Tests: Task 4 `fan_out_nested_calls_each_park`; Task 5 `nested_approvals_attach_to_codemode_row`.
-2. **Deny or Stop while a nested call waits.**
-   - Deny: the script's `await` rejects with `CapabilityDenied: Denied by the user: …`, and a script that catches it goes on.
-   - Stop: the codemode call ends aborted, the card leaves, the VM thread exits, and no notice is added.
-   - Tests: Task 4 `nested_deny_rejects_in_script`; Task 6 `stop_while_nested_parked_ends_vm_and_card`.
-3. **The process dies while a nested call waits on a card, or while a nested call runs.**
-   - After the restart, the script replays.
-   - A tool that finished before the kill does not run again.
-   - The answer given while PiDroid was stopped is delivered at boot, and the script then finishes.
-   - Tests: Task 6 `kill_while_parked_replays_after_answer`, `kill_mid_call_does_not_rerun_finished_calls`.
-4. **The device's clock or timezone changes between the first run and the replay.** The replayed script sees the same `Date` values, the same `Math.random()` sequence and UTC, and makes the same calls.
-   - Tests: Task 1 `layer_is_timezone_independent` (child processes with `TZ=Asia/Tokyo` and `TZ=America/New_York` against `TZ=UTC`); Task 6 `replay_keeps_clock_and_randomness`.
-5. **A hostile script.** It probes `globalThis` for host functions, calls `import()`, reaches the real `Date` through prototypes or `Reflect.construct`, recurses deeply, allocates without bound, prints in a loop, or spins.
-   - It reaches nothing but `tools` and the prelude's globals.
-   - `import()` rejects, recursion is a catchable `RangeError`, allocation fails `InternalError: out of memory`, and output stops at upstream's `MAX_OUTPUT_CHARS`.
-   - A spin ends at the budget while the agent keeps answering.
-   - Tests: Task 1 `script_reaches_nothing_but_the_bridge`, `real_date_unreachable`; Task 6 `agent_stays_responsive_while_script_spins`.
+   - a call past `MAX_PENDING` rejects in the script with `CapabilityRequired`, and no Inbox notice is added.
+   - Tests: Task 6 `fan_out_nested_calls_each_park`; Task 8 `nested_approvals_attach_to_codemode_row`.
+2. **PiDroid stops while a request waits on a card,** and the user answers from the notification while it is stopped.
+   - **Replay-safe tool:** the rerun's identical request proceeds with no second card, and the work done before the stop is not duplicated beyond what replay-safe allows. A codemode script does not run finished calls again.
+   - **Replay-unsafe tool:** ends `interrupted`, its approval is cancelled, and the answer is not applied to anything else.
+   - Tests: Task 4 `rerun_reuses_answer_given_while_stopped`, `unsafe_tool_interrupted_cancels_card`; Task 9 `kill_while_parked_replays_after_answer`; Task 11 `codemode_kill_replay`.
+3. **A waiting host call is released on every exit:** Stop, the task ending, `fetch` aborted by its signal, the runtime closing. In each case the waiter ends, the card is cancelled (task end) or kept for the rerun (close), and no promise leaks.
+   - Tests: Task 4 `waiter_released_on_stop_abort_and_close`.
+4. **"Waiting on you" must not hide real work.** A generation, a running nested call, a compaction, a request in flight, or a sleep due within the grace window keeps the Harness active.
+   - Tests: Task 7 `waiting_on_user_cases`.
+5. **A replacement `web_fetch` is a real extension.** An installed copy with only plain `fetch` behaves exactly as the built-in: one card per hop, the cross-origin card, the local-network card (page or deny only), the redirect limit, the deny text.
+   - Tests: Task 5 `extension_copy_of_web_fetch_matches_builtin`.
+6. **Attribution cannot be borrowed or dropped silently.** A request with another call's signal names that call (accepted until Phase 4, as today). A request without a signal is refused with a notice. A signal derived with `AbortSignal.any` or `AbortSignal.timeout` combined with the call's still names the call.
+   - Tests: Task 5 `fetch_signal_names_the_call`.
+7. **A hostile script** reaches nothing but `tools`, and each limit fails the script inside the VM.
+   - Tests: Task 1 `script_reaches_nothing_but_the_bridge`, `real_date_unreachable`; Task 9 `agent_stays_responsive_while_script_spins`.
 
 ---
 
@@ -144,111 +239,85 @@ Everything above that layer is upstream's.
 
 | Path | Change |
 |---|---|
-| `runtime/codemode_vm.rs` (new) | `VmStart`, `VmMessage`, `VmReply`, `VmLimits`, `VmSession`, `spawn_vm`, `fingerprint`, constants |
-| `runtime/codemode_layer.js` (new) | the determinism layer (JS evaluated before the prelude) |
-| `runtime/quickjs.rs`, `runtime/mod.rs` | `CappedAllocator` made `pub(super)`; re-exports |
-| `codemode.rs` (new) | `CodemodeHost` (VM slots, run registry, serve loop) and its `host_fns` |
-| `agent.rs` | installs `CodemodeHost::host_fns`; `AgentConfig.codemode_budget` (test-hooks only) |
-| `broker/approvals.rs` | `gate` loses `nested`; nested asks park |
-| `ui/api/types.rs`, `ui/conversation.rs` (feed parse) | `UiSlot.nested_task_ids` |
+| `runtime/codemode_vm.rs`, `runtime/codemode_layer.js` (new) | the VM and the determinism layer |
+| `runtime/{quickjs,mod}.rs` | `CappedAllocator` made `pub(super)`; re-exports |
+| `codemode.rs` (new) | `CodemodeHost` and its `host_fns` |
+| `broker/approvals.rs`, `broker/mod.rs` | no `nested`; `file_approval` shared by `gate` and the new `Broker::ask`; waiters; `waiting_tasks`; manual-mode `pin_hop` removed |
+| `egress/mod.rs` | the follow loop asks per hop (local network included); manual mode returns the 3xx only |
+| `vfs/{mod,ops,shared,watch}.rs` | `Ask` before any effect; retry after the answer |
+| `agent.rs`, `app.rs`, `lib.rs`, `build.rs` | codemode host functions; waiting push to JS; the clean suspend; `PIDROID_CODEMODE_PRELUDE`; `AgentConfig.codemode_budget` (test-hooks) |
+| `shims/globals.js` | the call is named by the request's signal; `pidroidContext` removed |
+| `ui/api/types.rs`, the feed's parse, `frb_generated.rs` | `UiSlot.nested_task_ids` |
 | `jni/debug.rs` | ops `codemodeProbe`, `debugCountValue` |
-| `build.rs`, `lib.rs` | `PIDROID_CODEMODE_PRELUDE` from `runtime-js/dist/codemode-prelude.js` |
 
 **runtime-js:**
-- `package.json` (pin `@earendil-works/pi-codemode` 1.7.0);
-- `build.mjs` (writes `dist/codemode-prelude.js` from `node_modules/@earendil-works/pi-codemode/dist/runtime/prelude-source.js`'s `PRELUDE_SOURCE`, plus its 1.7.0 check);
-- `src/builtins/codemode/{index.ts,package.json}` (new);
-- `src/harness-adapter.ts` (install; `debug_count` in `DebugTools`; sandbox close before Harness close);
-- `src/approvals.ts`, `src/builtins/approvals/index.ts`, `src/builtins/web-fetch/index.ts` (no `nested`);
-- `src/ui-feed.ts` (nested slots, `isParked`);
-- `src/conformance.ts` (codemode cases);
-- `agent-docs/docs/codemode.md`.
+- `package.json`; `build.mjs` (`dist/codemode-prelude.js`); `build-plugin.mjs` (`PIDROID_MODULES.html`; the import check for `web-fetch`);
+- `src/pidroid/html.ts` (new); `src/pidroid/modules.d.ts`;
+- `src/builtins/install.ts` (per-call `withCancel` child, signal binding, manifests for built-ins);
+- `src/approvals.ts` (no `nested`, no `declareWebFetch`; signal lookup);
+- `src/builtins/{approvals,web-fetch,codemode}/*`;
+- `src/wake.ts` (new); `src/harness-adapter.ts`;
+- `src/ui-feed.ts`; `src/ext-test.ts`; `src/conformance.ts`;
+- `agent-docs/docs/{codemode,extensions}.md`; `agent-docs/examples/extensions/fetch-page/` (new).
 
-**ui:**
-- `lib/conversation/overlay.dart` (nested approvals attach);
-- `lib/conversation/tool_view.dart` (icon `code`);
-- `test/overlay_test.dart`, `test/tool_view_test.dart`;
-- `integration_test/app_test.dart` (J24).
+**ui:** `lib/conversation/{overlay,tool_view,conversation_page}.dart`, `test/{overlay,tool_view}_test.dart`, `integration_test/app_test.dart`.
 
-**Android, scripts, docs:**
-- `ui/android/app/src/debug/java/app/pidroid/debug/{SelfTest.kt,MockServer.kt}`;
-- `ui/android/README.md` (Pixel item 37);
-- `scripts/emulator-selftest.sh`;
-- `docs/testing/user-journeys.md` (J24, J25);
-- spec §7.3 step 7 and §7.8 (Task 7).
+**Android, scripts, docs:** `SelfTest.kt`, `MockServer.kt`, `ui/android/README.md`, `scripts/emulator-selftest.sh`, `docs/testing/user-journeys.md`, the spec.
 
 **Tests:**
-- `core/pidroid-core/tests/codemode_vm.rs`;
-- `tests/codemode.rs`;
-- `tests/codemode_conformance.rs`;
-- `tests/broker.rs` and `tests/approvals.rs` (changed cases).
+- `core/pidroid-core/tests/{codemode_vm,codemode,codemode_conformance,broker,approvals,web_fetch,egress,vfs,ext_web_fetch_copy}.rs`;
+- `runtime-js/test/{ui-feed,wake,pidroid-modules,shim-fetch}.test.mjs`.
 
 ---
 
 ### Task 1: Spike: the upstream prelude on a native deterministic VM (decides A′ or B)
 
-**Purpose.** Show that upstream's VM half can run on native QuickJS with upstream's deterministic semantics. If it can, A′ stands and this code is kept. If it cannot, the plan stops here.
+**Purpose.** Show that upstream's VM half runs on native QuickJS with upstream's deterministic semantics. If it does, A′ stands and this code is kept. If it does not, the plan stops here.
 
 **Pass criteria (all must hold; record each in "Spike record"):**
 
-- **P1. The prelude runs unmodified.** `PRELUDE_SOURCE` from pi-codemode 1.7.0, byte-identical with its FNV-1a hash recorded, evaluates on rquickjs 0.14.0 (quickjs-ng 0.16.2). It runs scripts through `bridge` exactly as `vm.js` L214–284 does.
-- **P2. Upstream's deterministic cases pass.** Every case of upstream `deterministic.test.ts` L108–366 passes against `spawn_vm`, ported to Rust and listed in Step 1. The exception is L386, "reads the real clock", which tests the non-deterministic `execute()` mode.
-- **P3. Timezone independence.** A probe script prints every `Date` behaviour in the probe table (Step 1). Its output under `TZ=Asia/Tokyo` and under `TZ=America/New_York` equals the output of the same probe on a **plain** rquickjs context under `TZ=UTC`.
+- **P1. The prelude runs unmodified.** `PRELUDE_SOURCE` of pi-codemode 1.7.0, byte-identical with its FNV-1a hash recorded, evaluates on rquickjs 0.14.0 and runs scripts through `bridge` exactly as `vm.js` L214–284 does.
+- **P2. Upstream's deterministic cases pass.** Every case of `deterministic.test.ts` L108–366 passes against `spawn_vm`, ported to Rust.
+- **P3. Timezone independence.** The probe's output under `TZ=Asia/Tokyo` and `TZ=America/New_York` equals a plain rquickjs context's under `TZ=UTC`.
 - **P4. Nothing is left un-virtualized.**
   - `WeakRef` and `FinalizationRegistry` are undefined.
-  - `Date.now()`, `new Date()`, `performance.now()` and `Math.random()` follow the virtual clock and the seed.
-  - No path reaches a real clock or real randomness: `Object.getPrototypeOf(new Date()).constructor`, `Reflect.construct(Date, [])`, `Date.prototype.constructor`, `new (Date.bind())()`, and `Function("return Date")()`.
+  - `Date.now()`, `new Date()`, `performance.now()` and `Math.random()` follow the virtual clock and seed.
+  - The real `Date` is unreachable through `Object.getPrototypeOf(new Date()).constructor`, `Reflect.construct(Date, [])`, `Date.prototype.constructor`, `new (Date.bind())()` and `Function("return Date")()`.
 - **P5. Limits.**
-  - `for(;;){}` and `while (true) await null` end with the budget (a timeout failure naming `interrupt budget`).
-  - Two runs of the same spin stop after the same number of polls.
+  - `for(;;){}` and `while (true) await null` end at the budget, after the same number of polls on two runs.
   - A stop flag ends a computing VM within 50 ms.
-  - A heap bomb fails inside the script with `InternalError: out of memory`.
+  - A heap bomb fails with `InternalError: out of memory`.
   - Recursion 100,000 deep is a catchable `RangeError`.
 
 **Fail paths:**
-- If P1 fails (the prelude needs changes to run natively), A′ is out. Write the option-B plan: PiDroid's own prelude and `CodemodeSandboxBase` on the same VM.
-- If P2–P4 cannot be met, no native option replays correctly. Write the plan for the spec's fallback, option A (upstream VM on a Wasm interpreter).
-- Either way, stop after recording, tell the owner, and do not start Task 2.
+- If P1 fails, write the option-B plan: PiDroid's own prelude and `CodemodeSandboxBase` on the same VM.
+- If P2–P4 cannot be met, write the plan for option A (upstream VM on a Wasm interpreter).
+- Either way, stop, record and tell the owner.
 - P5 failures are tuning, not a stop.
 
 **Files:**
-- Create:
-  - `core/pidroid-core/src/runtime/codemode_vm.rs`;
-  - `core/pidroid-core/src/runtime/codemode_layer.js`;
-  - `core/pidroid-core/tests/codemode_vm.rs`.
-- Modify:
-  - `core/pidroid-core/src/runtime/{mod,quickjs}.rs`;
-  - `core/pidroid-core/build.rs`;
-  - `runtime-js/build.mjs`;
-  - `runtime-js/package.json`;
-  - this plan ("Spike record").
+- Create: `core/pidroid-core/src/runtime/codemode_vm.rs`, `core/pidroid-core/src/runtime/codemode_layer.js`, `core/pidroid-core/tests/codemode_vm.rs`.
+- Modify: `core/pidroid-core/src/runtime/{mod,quickjs}.rs`, `core/pidroid-core/build.rs`, `runtime-js/build.mjs`, `runtime-js/package.json`, this plan ("Spike record").
 
 **Interfaces:**
 
-- **Produces** (`crate::runtime::codemode_vm`):
-  - The data types, serde camelCase and byte-for-byte the upstream JSON of `protocol.d.ts`:
-    - `pub struct VmStart { pub code: String, pub tools: Vec<VmTool>, pub globals: Vec<VmGlobal>, pub memory_limit_bytes: Option<usize>, pub store: BTreeMap<String, String>, pub deterministic: Option<Deterministic> }` is `VmStartData`;
-    - `VmTool { name, js_name, description }`, `VmGlobal { name, spread }` and `Deterministic { started_at: f64, seed: u32 }`.
-  - `pub enum VmMessage { Call { id: u32, target: String, name: String, args: Option<String> }, Output { item: serde_json::Value }, Done { ok: bool, value: Option<String>, writes: Option<String>, error: Option<String>, during: Option<During> }, Crash { message: String }, Started { fingerprint: String }, Idle { seq: u32, issued: u32 } }` is `WorkerToHostMessage`, tagged by `type`.
-  - `pub struct VmReply { pub id: u32, pub ok: bool, pub payload: Option<String>, pub seq: Option<u32>, pub now: Option<f64>, pub properties: Option<String> }` is `HostToWorkerMessage`.
+- **Produces** (`crate::runtime::codemode_vm`, serde camelCase, byte-for-byte upstream's `protocol.d.ts` JSON):
+  - `pub struct VmStart { code, tools: Vec<VmTool>, globals: Vec<VmGlobal>, memory_limit_bytes: Option<usize>, store: BTreeMap<String, String>, deterministic: Option<Deterministic> }`, with `VmTool { name, js_name, description }`, `VmGlobal { name, spread }` and `Deterministic { started_at: f64, seed: u32 }`.
+  - `pub enum VmMessage { Call { id, target, name, args }, Output { item }, Done { ok, value, writes, error, during }, Crash { message }, Started { fingerprint }, Idle { seq, issued } }`, tagged by `type`.
+  - `pub struct VmReply { id: u32, ok: bool, payload: Option<String>, seq: Option<u32>, now: Option<f64>, properties: Option<String> }`.
   - The rest of the VM API:
-    - `pub struct VmLimits { pub interrupt_budget: u64, pub heap_bytes: usize, pub stack_bytes: usize }`;
+    - `pub struct VmLimits { interrupt_budget: u64, heap_bytes: usize, stack_bytes: usize }`;
     - `pub fn spawn_vm(start: VmStart, limits: VmLimits, post: Box<dyn FnMut(VmMessage) + Send>) -> Result<VmSession, String>`;
-    - `VmSession::deliver(&self, VmReply)`, `VmSession::stop(&self)` (sets the stop flag, then disposes), and `Drop` = `stop`;
+    - `VmSession::deliver(&self, VmReply)`, `VmSession::stop(&self)`, and `Drop` = `stop`;
     - `pub fn fingerprint(limits: &VmLimits) -> String`;
-    - constants `CODEMODE_HEAP_BYTES`, `CODEMODE_STACK_BYTES`, `CODEMODE_INTERRUPT_BUDGET`, `PIDROID_DETERMINISTIC_VERSION`.
-- **Consumes:**
-  - `CappedAllocator` (`runtime/quickjs.rs`);
-  - `env!("PIDROID_CODEMODE_PRELUDE")`. `build.rs` copies `runtime-js/dist/codemode-prelude.js` as it does the bundle (`build.rs` L40–61).
+    - the constants of "Caps and values" and `PIDROID_DETERMINISTIC_VERSION = 1`.
+- **Consumes:** `CappedAllocator` (`runtime/quickjs.rs`); `env!("PIDROID_CODEMODE_PRELUDE")`, copied by `build.rs` as it copies the bundle (L40–61).
 
 - [ ] **Step 1: Write the failing tests** in `tests/codemode_vm.rs`.
 
-  **The fixture.** A helper `run(code, opts) -> Recorded` mirrors upstream's `start()` (`deterministic.test.ts` L56–100):
-  - tools `echo` and `wait`;
-  - `startedAt = Date.UTC(2026, 0, 15, 10)`, seed 1;
-  - every call but `wait` is answered with its args as result `seq`, at `STARTED_AT + 1000 * seq`.
+  **The fixture.** A helper `run(code, opts) -> Recorded` mirrors upstream's `start()` (`deterministic.test.ts` L56–100): tools `echo` and `wait`; `startedAt = Date.UTC(2026, 0, 15, 10)`, seed 1; every call but `wait` is answered with its args as result `seq`, at `STARTED_AT + 1000 * seq`.
 
-  **Ported cases** (names follow upstream's `it` titles):
+  **Ported cases:**
   - `same_calls_and_output_for_same_start_seed_results` (L108);
   - `applies_results_in_seq_order` (L159);
   - `fingerprint_before_any_call_and_idle_counts` (L180);
@@ -263,46 +332,27 @@ Everything above that layer is upstream's.
   - `rejects_not_waiting_call_and_reused_seq` (L353).
 
   **New cases:**
-  - `layer_is_timezone_independent`: the test re-runs its own binary with `--exact probe_child` under each `TZ`, and compares stdout. The probe prints:
-    - `new Date(2026,0,15,10,0,0).getTime()`;
-    - `getHours`, `getDate`, `getDay` and `getTimezoneOffset` around a DST change (`2026-03-08T07:30Z`);
-    - `toString()`, `toDateString()`, `toTimeString()`, `toLocaleString()`, `toLocaleDateString()` and `toLocaleTimeString()`;
-    - `Date.parse("2026-01-15T10:00")` and `Date.parse("2026-01-15")`;
-    - the setters `setHours` and `setDate`.
+  - `layer_is_timezone_independent`: the test re-runs its own binary with `--exact probe_child` under each `TZ` and compares stdout. The probe prints the local-time constructors, getters, setters, `getTimezoneOffset`, the `to*String` family and `Date.parse` of offset-less strings.
   - `no_weakref_or_finalization_registry`;
-  - `real_date_unreachable` (P4's list);
-  - `script_reaches_nothing_but_the_bridge`: `Object.getOwnPropertyNames(globalThis)` equals the prelude's set plus the standard intrinsics; `typeof import` rejects; there is no `__host`, `bridge`, `setTimeout` or `fetch`;
+  - `real_date_unreachable`;
+  - `script_reaches_nothing_but_the_bridge`;
   - `spin_stops_at_budget_deterministically`;
   - `stop_ends_computing_vm_within_50ms`;
   - `heap_bomb_is_out_of_memory`;
   - `deep_recursion_is_range_error`;
-  - `measure_polls_per_second` (`#[ignore]`, prints the number).
+  - `measure_polls_per_second` (`#[ignore]`).
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test codemode_vm`. Expected: FAIL (`codemode_vm` not found).
 
 - [ ] **Step 3: Implement `spawn_vm` as a port of `vm.js` `startVm`.**
-  - **Runtime.** A synchronous `rquickjs::Runtime::new_with_alloc(CappedAllocator{…})`, with `set_max_stack_size(stack_bytes)` and `set_interrupt_handler`. The handler returns true when the stop flag is set, or once polls pass the budget; it records "exhausted" in that case. The context is `Context::custom::<(Date, Eval, RegExpCompiler, RegExp, Json, Proxy, MapSet, TypedArrays, Promise, DOMException)>`: no `WeakRef`, no `Performance`.
-  - **Deterministic mode.** First evaluate `codemode_layer.js`. It is a function expression `(startedAt, seed, readNow) => void`. The exact source is the implementer's; the P3/P4 tests are its specification. It does the following:
-    - It replaces `globalThis.Date` with a function whose no-argument construction and `now()` read `readNow()`.
-    - It maps local-time constructors, getters, setters, `getTimezoneOffset` and the `toString`/`toLocale*` family to their UTC meaning.
-    - It treats date-time strings without an offset as UTC in `parse` and construction.
-    - It defines `performance = { now: () => readNow() - startedAt }`.
-    - It sets `Math.random` to upstream's `prng(seed ^ 0x9e3779b9)` (`vm.js` L56–65) scaled to `[0,1)`.
-    - It deletes the real constructor from every reachable path in P4.
-    - `readNow` is a native closure over the run's clock: `startedAt`, then each applied result's `now`, `max`'d so it never goes backwards.
-  - **Then follow vm.js:**
-    - evaluate the prelude with `bridge`, `toolsJson`, `globalsJson` and `storeJson`;
-    - post `Started` with `fingerprint(limits)`;
-    - evaluate `(async (tools, console) => {<code>\n})` as `codemode.js`;
-    - `run`, then `drain`: one `execute_pending_job` at a time, a stop poll every 50 jobs, then `stalled()`;
-    - post `Idle{0, issued}`;
-    - on the thread loop, `deliver` applies results strictly in `seq` order, buffering early ones, and posts `Idle` after each;
-    - report a budget trip as `Crash { message: "Execution exceeded its interrupt budget of <n>" }`; Task 2 maps it to a timeout failure, as `inline.js` L34–46 does.
-  - **Prelude source.** `build.mjs` imports `PRELUDE_SOURCE` by file path. The file is not in the package's `exports`, so the build also asserts that `@earendil-works/pi-codemode`'s version is `1.7.0`. It writes the source to `dist/codemode-prelude.js` as plain text.
+  - **Runtime.** A synchronous `rquickjs::Runtime::new_with_alloc(CappedAllocator{…})`, with `set_max_stack_size` and an interrupt handler that returns true on the stop flag or past the budget. The context is `Context::custom::<(Date, Eval, RegExpCompiler, RegExp, Json, Proxy, MapSet, TypedArrays, Promise, DOMException)>`.
+  - **Determinism layer.** First evaluate `codemode_layer.js` `(startedAt, seed, readNow) => void`: the virtual `Date`, UTC mapping, `performance.now`, `Math.random` as upstream's `prng(seed ^ 0x9e3779b9)` (`vm.js` L56–65), and no path to the real constructor. `readNow` is a native closure over the run's clock, which never goes backwards.
+  - **Then follow vm.js:** the prelude with `bridge`, `Started`, the script, `drain` with a stop poll every 50 jobs, `Idle`, results in `seq` order, and a budget trip as `Crash { message: "Execution exceeded its interrupt budget of <n>" }`.
+  - **Prelude source.** `build.mjs` asserts pi-codemode is `1.7.0` and writes `PRELUDE_SOURCE` to `dist/codemode-prelude.js`.
 
-- [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core --test codemode_vm`, then `cargo test -p pidroid-core --test codemode_vm -- --ignored measure_polls_per_second --nocapture` on the desktop. Expected: PASS, and a polls-per-second figure.
+- [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core --test codemode_vm`, then the ignored measurement with `--nocapture`. Expected: PASS, and a polls/s figure.
 
-- [ ] **Step 5: Record the spike.** Fill in "Spike record": P1–P5, the prelude and layer hashes, the desktop polls/s and the decision (A′, or stop). Leave `CODEMODE_INTERRUPT_BUDGET` at `100_000` (upstream's default) until Task 8 measures the emulator. Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 5: Record the spike.** Fill in "Spike record", then run `scripts/test.sh`. Expected: PASS.
 
 - [ ] **Step 6: Commit.** Run `git add core/pidroid-core/src/runtime/codemode_vm.rs core/pidroid-core/src/runtime/codemode_layer.js core/pidroid-core/src/runtime/mod.rs core/pidroid-core/src/runtime/quickjs.rs core/pidroid-core/build.rs core/pidroid-core/tests/codemode_vm.rs runtime-js/build.mjs runtime-js/package.json runtime-js/package-lock.json docs/superpowers/plans/2026-12-02-pidroid-v2-phase2c-codemode.md && git commit -m "feat(codemode): spike: upstream prelude on a native deterministic VM"`.
 
@@ -311,46 +361,32 @@ Everything above that layer is upstream's.
 ### Task 2: The remote: Rust serve loop, host calls and the `CodemodeRemote` adapter
 
 **Files:**
-- Create:
-  - `core/pidroid-core/src/codemode.rs`;
-  - `core/pidroid-core/tests/codemode_conformance.rs`;
-  - `runtime-js/src/builtins/codemode/index.ts` (adapter part only).
-- Modify:
-  - `core/pidroid-core/src/{agent,lib}.rs`;
-  - `runtime-js/src/conformance.ts`.
+- Create: `core/pidroid-core/src/codemode.rs`, `core/pidroid-core/tests/codemode_conformance.rs`, `runtime-js/src/builtins/codemode/index.ts` (adapter part).
+- Modify: `core/pidroid-core/src/{agent,lib}.rs`, `runtime-js/src/conformance.ts`.
 
 **Interfaces:**
-- **Consumes:** `spawn_vm`, `VmStart`, `VmMessage`, `VmReply` and `VmLimits` (Task 1).
+- **Consumes:** the Task 1 VM types.
 - **Produces:**
-  - **Rust.** `pub struct CodemodeHost`, with `CodemodeHost::new(max_vms: usize, limits: VmLimits) -> Arc<Self>` and `host_fns(self: &Arc<Self>) -> HostTable`. The host functions, as JSON in and out:
-    - `codemode_execute({ request: CodemodeRemoteRequest })` → `{ run: string }`. It waits for a VM slot up to 60 s. It caps `interruptBudget` and `memoryLimitBytes` at `limits`, as `serveCodemodeRemote` L13–21 does.
-    - `codemode_next({ run })` → `{ batch: number, messages: CodemodeRemoteMessage[] } | { end: true }`. These are the batches `serveCodemodeRemote` would pass to `exchange`, in order, buffered and flushed as `remote.js` L56–95 does. A budget trip becomes `{ type: "failure", error: { kind: "timeout", message } }`.
-    - `codemode_reply({ run, batch, reply: CodemodeRemoteReply })` → `{}`. `null` means nothing to do, a `result` goes to `VmSession::deliver`, and `stop` ends the run.
-    - An unknown run, or a reply that does not parse as `HostToWorkerMessage`, stops the run with `failure` kind `sandbox`. A run ends when its VM is stopped and the terminal batch has been taken. The slot is released when the VM thread exits.
-  - **JS** (`builtins/codemode/index.ts`). `export const pidroidRemote: CodemodeRemote` and `export function createSandbox(): RemoteCodemodeSandbox`, which is `new RemoteCodemodeSandbox({ remote: () => pidroidRemote, memoryLimitBytes: CODEMODE_HEAP_BYTES })` from `@earendil-works/pi-codemode/portable`.
-    - `pidroidRemote.execute(request, exchange)` calls `codemode_execute`.
-    - It then loops on `codemode_next`. For each batch it starts `exchange(messages)` without awaiting it, so concurrent calls give concurrent exchanges as upstream's do. When the exchange settles it sends `codemode_reply`; a rejected exchange sends `{type:"stop"}`.
-    - It resolves on `end`.
+  - **Rust.** `CodemodeHost::new(max_vms: usize, limits: VmLimits) -> Arc<Self>` and `host_fns(self: &Arc<Self>) -> HostTable`:
+    - `codemode_execute({ request })` → `{ run }`. It waits up to 60 s for a slot and caps the budget and heap, as `serveCodemodeRemote` L13–21 does.
+    - `codemode_next({ run })` → `{ batch, messages } | { end: true }`, buffered as `remote.js` L56–95 does. A budget trip becomes `{ type: "failure", error: { kind: "timeout", message } }`.
+    - `codemode_reply({ run, batch, reply })` → `{}`.
+    - An unknown run or an unparsable reply stops the run with `failure` kind `sandbox`. The slot is released when the VM thread exits.
+  - **JS.** `export const pidroidRemote: CodemodeRemote` and `export function createSandbox(): RemoteCodemodeSandbox`, which is `new RemoteCodemodeSandbox({ remote: () => pidroidRemote, memoryLimitBytes: CODEMODE_HEAP_BYTES })` from `@earendil-works/pi-codemode/portable`. `execute` loops on `codemode_next`. It starts each batch's `exchange` without awaiting it and replies when that settles (a rejection sends `stop`). It resolves on `end`.
 
 - [ ] **Step 1: Write the failing tests.**
-  - **`tests/codemode_conformance.rs`** boots the conformance bundle and runs `codemodeConformance()` from `src/conformance.ts`. That function holds upstream's `deterministic.test.ts` cases (L108–366) on the `remote` backend, with `createSandbox()` in place of `remote()` (L22–41). It also holds `portable.test.ts` L60–130 (`RemoteCodemodeSandbox`: request plain data, ordered exchanges, limits capped, a remote that returns early gives `kind: "sandbox"`).
-  - **Rust unit tests in `codemode.rs`:**
+  - `tests/codemode_conformance.rs` runs `codemodeConformance()` from `conformance.ts`: upstream `deterministic.test.ts` L108–366 on the remote backend and `portable.test.ts` L60–130.
+  - Rust unit tests in `codemode.rs`:
     - `output_flushes_at_1000_items`;
     - `third_execution_waits_for_a_slot`;
-    - `admission_times_out_after_60s` (test clock);
+    - `admission_times_out_after_60s`;
     - `bad_reply_stops_run`;
     - `slot_released_when_vm_exits`;
     - `budget_trip_is_timeout_failure`.
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core codemode`. Expected: FAIL (`codemode_execute` unknown).
 
-- [ ] **Step 3: Implement `CodemodeHost` and `pidroidRemote`.**
-  - Each run holds:
-    - a `VmSession`;
-    - an mpsc queue of batches, fed by the `post` closure, which applies the buffering rules;
-    - the slot permit, which moves to the VM thread and is dropped there.
-  - Install `host_fns` in `agent.rs` next to the broker's.
-  - The conformance bundle needs no new entry: `conformance.ts` imports `createSandbox`.
+- [ ] **Step 3: Implement `CodemodeHost` and `pidroidRemote`.** Install `host_fns` in `agent.rs` next to the broker's.
 
 - [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core codemode`, then `scripts/test.sh`. Expected: PASS.
 
@@ -361,97 +397,265 @@ Everything above that layer is upstream's.
 ### Task 3: The codemode built-in: tool, prompt guideline, default on cloud models
 
 **Files:**
-- Create: `runtime-js/src/builtins/codemode/package.json`.
-- Modify:
-  - `runtime-js/src/builtins/codemode/index.ts`;
-  - `runtime-js/src/harness-adapter.ts`;
-  - `core/pidroid-core/tests/codemode.rs` (new) and its fixtures under `tests/fixtures/codemode_*.json`.
+- Create: `runtime-js/src/builtins/codemode/package.json`, `core/pidroid-core/tests/codemode.rs` (with fixtures `tests/fixtures/codemode_*.json`).
+- Modify: `runtime-js/src/builtins/codemode/index.ts`, `runtime-js/src/harness-adapter.ts`.
 
 **Interfaces:**
-- **Consumes:** `createSandbox()` (Task 2); `createCodemodeExtension` from `@earendil-works/pi-durable/codemode`; `installBuiltin` and the `DebugTools` extension (`harness-adapter.ts` L1040).
+- **Consumes:** `createSandbox()`; `createCodemodeExtension` (`@earendil-works/pi-durable/codemode`); `installBuiltin`; `DebugTools` (`harness-adapter.ts` L1040).
 - **Produces:**
-  - `export const Codemode: Extension`. It is `createCodemodeExtension({ sandbox, models: false })`, plus a `section("codemode_guideline", () => GUIDELINE)` with the Copy text.
+  - `export const Codemode: Extension`: `createCodemodeExtension({ sandbox, models: false })` plus `section("codemode_guideline", () => GUIDELINE)`.
   - `export async function closeCodemode(): Promise<void>`, which is `sandbox.close()`.
-  - `harness-adapter.ts` installs `Codemode` with `installBuiltin(registry, "codemode", pkg.version, Codemode)` after `web-fetch` and before `Stamp`. `close` calls `closeCodemode()` before `h.close` (README L467: closing the sandbox is not an outcome).
-  - `DebugTools` gains `debug_count {}`. It is test-only (`cfg.debugTools`): it appends a line to `/workspace/debug-count.txt` and returns the line count as text.
+  - The install: after `web-fetch`, before `Stamp`. `close` calls `closeCodemode()` before `h.close` (README L467).
+  - `DebugTools.debug_count {}` (test-only, `replay: "unsafe"`): it appends a line to `/workspace/debug-count.txt` and returns the line count.
 
-- [ ] **Step 1: Write the failing tests** in `tests/codemode.rs`, with `ScriptedServer` fixtures as `tests/approvals.rs` uses them:
-  - `script_chains_tools`: the model calls `codemode` with `const a = await tools.ls({path:"/workspace"}); await tools.write({path:"/workspace/b.txt", content: a}); return "ok"`. The result starts `Script completed`, `/workspace/b.txt` exists, and `details.calls` lists `ls` and `write` as `ok`.
-  - `prompt_has_codemode_section_and_guideline`: the system prompt sent to the mock contains `<codemode>` and the guideline text.
-  - `scripts_cannot_start_scripts`: `tools.codemode` is undefined in a script (`callers: ["model"]`).
-  - `output_spill_needs_no_card`: `// @options: {"max_output_tokens": 50}` plus 10 KB of output. The result names a file under `/workspace/.tmp/`, no approval is pending, and `fs:/workspace:write` is allowed by default (spec §7.3 table).
+- [ ] **Step 1: Write the failing tests** in `tests/codemode.rs`:
+  - `script_chains_tools`;
+  - `prompt_has_codemode_section_and_guideline`;
+  - `scripts_cannot_start_scripts`;
+  - `output_spill_needs_no_card`;
   - `failed_script_keeps_partial_output`.
 
-- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test codemode`. Expected: FAIL (tool `codemode` unavailable).
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test codemode`. Expected: FAIL.
 
-- [ ] **Step 3: Implement the built-in and its install.** `package.json` follows `web-fetch/package.json`: name `codemode`, version `1.0.0`, and `toolViews: {}` until Task 5.
+- [ ] **Step 3: Implement the built-in and its install.** `package.json` has name `codemode`, version `1.0.0` and `toolViews: {}` until Task 8.
 
-- [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core --test codemode`, then `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
 
 - [ ] **Step 5: Commit.** Run `git add runtime-js/src/builtins/codemode runtime-js/src/harness-adapter.ts core/pidroid-core/tests/codemode.rs core/pidroid-core/tests/fixtures && git commit -m "feat(codemode): the codemode built-in, default for chaining tools"`.
 
 ---
 
-### Task 4: Nested calls ask on the in-chat card (single path)
+### Task 4: The core asks inside a call's host calls; no `nested` rule
 
 **Files:**
 - Modify:
-  - `core/pidroid-core/src/broker/approvals.rs` (`gate`, L168–265: drop `nested` and the branch at L261–266; update the doc comment);
-  - `runtime-js/src/approvals.ts` (`gateCall` drops `nested`);
-  - `runtime-js/src/builtins/approvals/index.ts`;
-  - `runtime-js/src/builtins/web-fetch/index.ts` (no `nested`);
-  - `runtime-js/src/ui-feed.ts` (`isParked`);
-  - `core/pidroid-core/tests/{broker,approvals,codemode}.rs`.
+  - `core/pidroid-core/src/broker/{approvals,mod}.rs`;
+  - `core/pidroid-core/src/egress/mod.rs`;
+  - `core/pidroid-core/src/vfs/{mod,ops,shared,watch}.rs`;
+  - `core/pidroid-core/src/agent.rs` (the generic `pidroid:*` host call at L3024; the waiting push);
+  - `core/pidroid-core/src/ui/app.rs` (an answer wakes waiters);
+  - `runtime-js/src/approvals.ts`, `runtime-js/src/builtins/approvals/index.ts`;
+  - `core/pidroid-core/tests/{broker,approvals,egress,vfs}.rs`.
 
 **Interfaces:**
+- **Consumes:** the `approvals` table and `approval_id` (`broker/approvals.rs`); `hop_pin`; `deliver_answer` (`agent.rs` L3053).
 - **Produces:**
-  - `Broker::gate(&self, task_id: &str, tool: &str, reqs: &[CapabilityRequest], agent_says: Option<String>) -> Result<GateVerdict, PolicyError>`. `GateVerdict::Required` now means only the pending cap.
-  - `broker_check` args are `{ taskId, tool, requests, agentSays? }`, and a `nested` key is refused as invalid.
-  - `gateCall(taskId, tool, requests, agentSays)`.
-  - `isParked(live)` adds one case. A `running` tool slot counts as parked when `live.nestedTools` holds at least one unfinished descendant of its task (following `parentTaskId`), and every unfinished descendant is `sleeping` or `waiting`.
+  - **The gate.**
+    - `Broker::gate(&self, task_id, tool, reqs, agent_says) -> Result<GateVerdict, PolicyError>`: `nested` is gone, and `Required` now means only the pending cap.
+    - `CheckArgs` loses `nested`, and an unknown key is refused (`deny_unknown_fields`).
+    - The gate's per-request planning and insert become `fn file_approval(tx, task_id, tool, req, pin, agent_says) -> Result<Filed, PolicyError>`, where `Filed` is `Runs | Denied(DenyReason) | Pending(ApprovalId) | Full`.
+  - **Every tool call gets a lease token.** The `beforeTool` gate calls `broker_check` for every call, with `requests: []` for an undeclared tool, which returns `run` and a token. The broker records the tool name with the token. `afterTool` calls `broker_task_ended` for every call. JS keeps `leaseOf(taskId)` for Task 5.
+  - **`Broker::ask`.** `async fn ask(&self, req: &CapabilityRequest, ext: Option<&str>, call: Option<&str>, pin: Option<HopPin>) -> Result<Authorized, CapabilityError>`:
+    - It runs `authorize`. When that would refuse without a deny, and `call` names a live task, it runs `file_approval` for that task and the tool recorded with the token.
+    - **`Pending(id)`:** it waits on the approval's waiter and then authorizes again, so the new `once` lease covers the request. The lease's `LEASE_MS` starts when the request proceeds.
+    - **`Denied`:** `CapabilityDenied`.
+    - **`Full`, or no live call:** `CapabilityRequired`, with a notice only when there is no call (unchanged).
+    - The waiter ends with `CapabilityRequired: the call ended before the user answered` on `cancel_task` and on `release_waiters()` (runtime close). The future is dropped on `fetch_abort` (egress) or a VFS host call's abort; the approval stays pending for a rerun.
+    - The new pending approval reaches the UI and the notification exactly as a gate's does.
+  - **Answers wake waiters.** `Broker::answered(id)`, called where answers are stored, wakes its waiters. `deliver_answer` still sends `ApprovalSignal`. A blocked task has no park reading it, so it is harmless and marked delivered.
+  - **Waiting tasks.** `Broker::waiting_tasks() -> Vec<String>`: the tasks with a host call waiting on a card. On every change, `agent.rs` calls the runtime's `waitingChanged(taskIds)` (`rt.call(MODULE, …)`, as `deliver_answer` does).
+  - **Egress.**
+    - In `follow` mode, each hop not covered by `covered_by` goes through `ask` (`net`, `secret:<name>:inject`, `model`).
+    - A hop from another origin to an address in a blocked range is pinned inside the loop and asked with `local_network` and `pinned_ip` stored (the card offers page or deny only). It connects to exactly that address once answered `Allow(Once)`.
+    - A same-origin hop inside a pinned device keeps the pin and follows the normal rules (owner ruling, 2026-12-02).
+    - `manual` returns the 3xx and its absolute `Location`. The in-memory `pin_hop` map, `authorize_local_hop`'s manual path and the module doc's manual-mode paragraphs (`egress/mod.rs` L39–52) are removed.
+  - **VFS.** `vfs.authorize` returns `VfsError::Ask(ApprovalId)` for a live call before any effect. The host-function layer waits through `Broker::ask` and runs the operation once more; a second `Ask` fails `CapabilityRequired`.
+  - **Generic host calls** (`agent.rs` L3024) use `ask`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `tests/broker.rs`:
-    - `nested_never_parks` becomes `nested_call_parks_like_any`. The verdict is `Ask`, one pending approval, and no notice.
-    - `nested_gate_honours_deny_once` is kept, with the new signature.
-  - `tests/approvals.rs`: `broker_check_invalid_and_nested` becomes `broker_check_refuses_nested_key`.
-  - `tests/codemode.rs`:
-    - `nested_call_parks_on_card_then_runs`: a script calls `write` on `/files/x.md` (`fs:/files:write` asks). `submit` returns `Parked`, and one pending approval exists with the nested task's id. Answering `Allow once` lets the script finish and the file exist.
-    - `nested_deny_rejects_in_script`: the script `try { await tools.write(...) } catch (e) { return e.message }` returns text starting `CapabilityDenied: Denied by the user`.
-    - `fan_out_nested_calls_each_park`: `Promise.allSettled` over 3 writes to 3 paths gives 3 pending approvals. Answering the second runs only the second.
-    - `nested_call_adds_no_notice`.
-  - In `runtime-js/test/ui-feed.test.mjs`:
-    - `isParked_running_slot_with_sleeping_nested`;
-    - `isParked_false_while_a_nested_call_runs`.
+    - `nested_never_parks` becomes `nested_call_parks_like_any` (`Ask`, one pending approval, no notice); `nested_gate_honours_deny_once` is kept;
+    - `ask_files_card_and_waits` (allow proceeds, deny fails `CapabilityDenied`, no notice);
+    - `ask_without_call_refuses_with_notice`;
+    - `ask_past_max_pending_is_required`;
+    - `waiter_released_on_stop_abort_and_close`.
+  - `tests/approvals.rs`:
+    - `broker_check_invalid_and_nested` becomes `broker_check_refuses_nested_key`;
+    - `undeclared_tool_call_gets_token_and_ends`;
+    - `rerun_reuses_answer_given_while_stopped`. Fixture: a replay-safe extension tool fetches an undeclared URL, the agent is dropped while it waits, the user answers `Allow once` while stopped, and the agent restarts. The rerun's identical request proceeds without a second approval row, and the tool completes.
+    - `rerun_waits_on_same_pending_card` (restart before answering: still one row, one card).
+    - `unsafe_tool_interrupted_cancels_card` (a replay-unsafe tool, same scenario: `interrupted`, approval cancelled, the answer delivered `not_found`).
+  - `tests/egress.rs`:
+    - `follow_hop_asks_per_origin`;
+    - `follow_hop_to_private_asks_local_network_card` (no site option; connects to the pinned IP);
+    - `follow_same_origin_hop_in_pinned_device_normal_rules`;
+    - `manual_returns_3xx_only`;
+    - `follow_303_drops_body_307_keeps_it` (existing behaviour, now with an asked hop).
+  - `tests/vfs.rs`: `fs_write_asks_then_writes`, `fs_ask_has_no_effect_before_answer`.
 
-- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test broker --test approvals --test codemode` and `cd runtime-js && npm test`. Expected: FAIL (`Required`; `isParked` false).
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test broker --test approvals --test egress --test vfs`. Expected: FAIL.
 
-- [ ] **Step 3: Implement the change.** Remove the parameter end to end. Nothing else in the gate changes: approval ids, leases per (nested) task, the deny answer, the local-network pin and the pending cap all stay. `afterTool` → `broker_task_ended` already runs for nested calls, since hooks see every tool task (cross-check row 2).
+- [ ] **Step 3: Implement it.** Remove `nested` end to end; `web_fetch` passes nothing for it until Task 5 rewrites it.
 
-- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS. The existing `tests/web_fetch.rs` still passes: the manual loop still gates each hop through the beforeTool-era API until Task 5.
 
-- [ ] **Step 5: Commit.** Run `git add core/pidroid-core/src/broker/approvals.rs runtime-js/src/approvals.ts runtime-js/src/builtins/approvals/index.ts runtime-js/src/builtins/web-fetch/index.ts runtime-js/src/ui-feed.ts runtime-js/test/ui-feed.test.mjs core/pidroid-core/tests/broker.rs core/pidroid-core/tests/approvals.rs core/pidroid-core/tests/codemode.rs && git commit -m "feat(approvals): nested tool calls ask on the in-chat card"`.
+- [ ] **Step 5: Commit.** Run `git add core/pidroid-core/src/broker core/pidroid-core/src/egress/mod.rs core/pidroid-core/src/vfs core/pidroid-core/src/agent.rs core/pidroid-core/src/ui/app.rs runtime-js/src/approvals.ts runtime-js/src/builtins/approvals/index.ts runtime-js/src/builtins/web-fetch/index.ts core/pidroid-core/tests/broker.rs core/pidroid-core/tests/approvals.rs core/pidroid-core/tests/egress.rs core/pidroid-core/tests/vfs.rs && git commit -m "feat(broker): a call's host calls ask on the card and wait; nested calls ask too"`.
 
 ---
 
-### Task 5: The codemode tool view and nested approvals in the chat
+### Task 5: Plain `fetch` names its call; `web_fetch` rebuilt as an ordinary extension
+
+**Files:**
+- Create: `runtime-js/src/pidroid/html.ts`, `core/pidroid-core/tests/ext_web_fetch_copy.rs`, `runtime-js/test/shim-fetch.test.mjs`.
+- Modify:
+  - `core/pidroid-core/src/shims/globals.js`;
+  - `runtime-js/src/approvals.ts` (the lookup takes a signal; `declareWebFetch` deleted);
+  - `runtime-js/src/builtins/install.ts`;
+  - `runtime-js/src/builtins/web-fetch/{index.ts,package.json}`;
+  - `runtime-js/build-plugin.mjs`, `runtime-js/src/pidroid/modules.d.ts`, `runtime-js/src/ext-test.ts`;
+  - `runtime-js/agent-docs/docs/extensions.md`;
+  - `core/pidroid-core/tests/web_fetch.rs`.
+
+**Interfaces:**
+- **Consumes:** Task 4 (`ask`, every call has a token, `leaseOf`); chord `withCancel` (`context/index.d.ts` L31–35).
+- **Produces:**
+  - **Per-call context.** `stampTool`'s wrapper runs `execute` with `withCancel(context).context`, binds that child's `abortSignal` to `leaseOf(api.taskId)`, and cancels the child when `execute` settles. Hooks and background tasks get no bound signal.
+  - **The shim.** `fetch` names the call by the request's signal: `init.signal`, or a `Request`'s own. The lookup (`__pidroidSetCallLookup`) maps a signal to a token. `AbortSignal.any(signals)` and the shim's `Request` signal follow their sources: exactly one bound source names its call, and several different calls name none. `init.pidroidContext` is removed.
+  - **`pidroid:html`.** `toText(html: Uint8Array, maxBytes: number): Promise<{ text: string; cut: boolean } | { error: string }>`, over `html_text`. Its mock resolves `{ text: "", cut: false }`.
+  - **`web_fetch`.**
+    - It imports only `@earendil-works/pi-durable`, `@earendil-works/pi-schema`, `@earendil-works/chord` types and `pidroid:html`.
+    - It calls `fetch(url, { signal: context.abortSignal })`, with the default `redirect: "follow"`. It has no hop loop, gate, park, checkpoint or `nested` flag.
+    - It keeps `replay: "safe"`. Output, details, limits and description are unchanged. `res.redirected` and `res.url` give the final URL its details already report.
+    - Its `package.json` gains `"capabilities": { "web_fetch": [{ "kind": "net", "method": "GET", "url": "{args.url}" }] }`.
+  - **Built-in manifests.** `installBuiltin` reads `pidroid.capabilities` from each built-in's `package.json` and declares them with `fillRequests`, the function installed extensions use.
+  - **Build check.** `build-plugin.mjs` fails the build when `builtins/web-fetch/**` imports anything outside the import map.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `shim-fetch.test.mjs`:
+    - `fetch_signal_names_the_call`;
+    - `any_of_call_and_timeout_names_the_call`;
+    - `two_calls_signals_name_none`;
+    - `no_signal_names_none`;
+    - `pidroidContext_ignored`.
+  - `tests/ext_web_fetch_copy.rs`:
+    - **The copy.** It builds an extension draft at test time from `builtins/web-fetch/{index.ts,package.json}` with the tool renamed `web_fetch2` and the extension `web-fetch-copy`. The copy contains no approval code, and the test asserts its source has no `pidroid:` import but `pidroid:html`.
+    - **The install.** The test proposes and installs it through the ordinary path (2a/2b).
+    - **The comparison.** For each scenario it runs the same request against the built-in and against the copy, on the egress test servers of `tests/web_fetch.rs`. It asserts identical pending cards (capability, URL, `local_network`, `site_allowed`) and identical results apart from the tool name.
+    - **The scenarios:**
+      - a plain page (one card);
+      - a same-origin redirect (a second card);
+      - a cross-origin redirect (a card for the other origin, which gets no request before Allow);
+      - a redirect to a private literal (local-network card, no site option);
+      - a redirect loop (the egress redirect limit's error);
+      - deny (`CapabilityDenied: Denied by the user`).
+    - The test is named `extension_copy_of_web_fetch_matches_builtin`.
+  - `web_fetch_imports_only_public` (node test over `build-plugin.mjs`).
+  - `tests/web_fetch.rs` is updated where the hop loop's own text changed: the redirect-limit error is now egress's.
+
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test ext_web_fetch_copy` and `cd runtime-js && npm test`. Expected: FAIL.
+
+- [ ] **Step 3: Implement it.** Delete the hop loop, `ApprovalSignal`/`gateCall`/`bindCall` imports and `declareWebFetch`. `gateCall` and `bindCall` stay internal to the `approvals` built-in.
+
+- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
+
+- [ ] **Step 5: Commit.** Run `git add core/pidroid-core/src/shims/globals.js runtime-js/src/approvals.ts runtime-js/src/builtins/install.ts runtime-js/src/builtins/web-fetch runtime-js/src/pidroid/html.ts runtime-js/src/pidroid/modules.d.ts runtime-js/build-plugin.mjs runtime-js/src/ext-test.ts runtime-js/test/shim-fetch.test.mjs runtime-js/agent-docs/docs/extensions.md core/pidroid-core/tests/ext_web_fetch_copy.rs core/pidroid-core/tests/web_fetch.rs && git commit -m "feat(ext): plain fetch names its call; web_fetch is an ordinary extension"`.
+
+---
+
+### Task 6: Codemode's nested calls on the card
+
+**Files:**
+- Modify: `runtime-js/src/ui-feed.ts` (`isParked`), `runtime-js/test/ui-feed.test.mjs`, `core/pidroid-core/tests/codemode.rs`.
+
+**Interfaces:**
+- **Consumes:** Tasks 4–5; `LiveState.nestedTools`; the waiting task set (`waitingChanged`).
+- **Produces:** `isParked(live, waiting)` adds two cases:
+  - a `running` tool slot whose task is in `waiting` (blocked on a card) counts as parked;
+  - a `running` tool slot counts as parked when all its unfinished nested descendants (following `parentTaskId`) are `sleeping`, `waiting`, or in `waiting`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `tests/codemode.rs`:
+    - `nested_call_parks_on_card_then_runs`;
+    - `nested_deny_rejects_in_script`;
+    - `fan_out_nested_calls_each_park`;
+    - `nested_redirect_hop_asks_under_codemode_row` (a nested `web_fetch` whose redirect blocks on a card);
+    - `nested_call_adds_no_notice`.
+  - `ui-feed.test.mjs`:
+    - `isParked_running_slot_with_sleeping_nested`;
+    - `isParked_running_slot_blocked_on_card`;
+    - `isParked_false_while_a_nested_call_runs`.
+
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test codemode`. Expected: FAIL.
+
+- [ ] **Step 3: Implement the `isParked` cases.**
+
+- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
+
+- [ ] **Step 5: Commit.** Run `git add runtime-js/src/ui-feed.ts runtime-js/test/ui-feed.test.mjs core/pidroid-core/tests/codemode.rs && git commit -m "feat(codemode): nested calls ask on the in-chat card"`.
+
+---
+
+### Task 7: Waiting on the user counts as idle, with a clean suspend (owner answer 2)
+
+**Files:**
+- Create: `runtime-js/src/wake.ts`, `runtime-js/test/wake.test.mjs`.
+- Modify: `runtime-js/src/harness-adapter.ts`, `core/pidroid-core/src/app.rs`, `core/pidroid-core/src/agent.rs`, `core/pidroid-core/tests/codemode.rs`, `core/pidroid-core/tests/approvals.rs`.
+
+**Interfaces:**
+- **Consumes:**
+  - `Harness.inspect()` and `Wake`;
+  - `waitingChanged` (Task 4);
+  - `GRACE_MS` (`harness-adapter.ts` L157);
+  - `App::set_ui_visible` (`app.rs` L449);
+  - the awake cap (`app.rs` L41–60);
+  - Durable's clean close (`scheduler.js` L389).
+- **Produces:**
+  - **`isWaitingOnUser(inspection, blocked: ReadonlySet<string>, now: number): boolean`**, true exactly when all of these hold:
+    - at least one live task exists, and none is `pending`;
+    - every `sleeping` task has no `until` or has one more than `GRACE_MS` away;
+    - every `running` task is either a `pi.tool` task in `blocked`, or a `pi.tool` task with at least one live descendant (by `record.owner`) all of whose live descendants qualify, recursively.
+
+    Any other running task (a generation, a compaction, a hook task, a tool whose request is in flight) makes it false.
+  - **`reportedWake(wake, waiting): Wake`** is `waiting ? { active: false, at: wake.at } : wake`.
+  - **The adapter** reports `reportedWake` to Rust (`wake_changed`) as `{ active, at, waitingOnUser }`. It re-evaluates on every `onWake`, on `waitingChanged`, and every `WAKE_RECHECK_MS` while the Harness is active. `harnessParked` and `nextPark` keep reading the Harness's own `wake`.
+  - **The service and the awake cap.** Rust's plan follows `wake_changed` (`waker.rs` `plan`): the service stops and the wakelock is released. A waiting run no longer runs the awake-cap window, so it never gets `AwakePaused`.
+  - **Clean suspend.** When `waitingOnUser` has held for `WAITING_SUSPEND_MS` with no UI attached, `App` closes the agent the clean way (`Agent` close: `closeCodemode`, then `h.close`, then the runtime). That ends no waiting task: they become `pending` again with no restart counted. Approvals stay pending; waiters are released by `release_waiters`.
+    - **Exception.** No suspend while a replay-unsafe tool is in `blocked`: a close would end it `interrupted`. Owner question 6 covers what happens if Android stops PiDroid anyway.
+    - **Reopening.** The next `App::wake` reopens it: an answer from the notification or the Inbox, `app_opened`, an alarm, or new input. Durable reruns the replay-safe calls, whose requests match the stored answers (Task 4).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `wake.test.mjs` `waiting_on_user_cases`:
+    - codemode running with a nested sleeping call → true;
+    - the nested call running → false;
+    - a tool in `blocked` → true;
+    - a generation beside a parked call → false;
+    - a pending task → false;
+    - a sleep due in 60 s → false;
+    - a tool waiting on a sleeping nested task → true;
+    - no tasks → false.
+  - `tests/codemode.rs` (test-hooks, `RecordingPlatform`, `waker.rs` L109–125):
+    - `codemode_waiting_on_card_reports_idle`: within 20 s of the nested card, the last `WakePlan` has `service: false` and no `AwakePaused` notice is added. After `Allow once` the plan is active again until the script completes.
+    - `waiting_idle_then_killed_resumes_after_answer`: once idle, drop the agent, answer while stopped, and restart. The script completes, and `debug_count` ran once.
+    - `waiting_survives_more_kills_than_restart_limit`: with no UI, suspend, then kill and boot 12 times without answering. Then answer. The script completes, and no `restart_limit` result is produced.
+  - `tests/approvals.rs`:
+    - `blocked_fetch_reports_idle_and_suspends` (a replay-safe extension's undeclared fetch);
+    - `unsafe_blocked_call_never_suspended`.
+
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd runtime-js && npm test` and `cd core && cargo test -p pidroid-core --features test-hooks --test codemode --test approvals`. Expected: FAIL.
+
+- [ ] **Step 3: Implement `wake.ts`, the adapter hooks and `App`'s suspend.**
+
+- [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
+
+- [ ] **Step 5: Commit.** Run `git add runtime-js/src/wake.ts runtime-js/test/wake.test.mjs runtime-js/src/harness-adapter.ts core/pidroid-core/src/app.rs core/pidroid-core/src/agent.rs core/pidroid-core/tests/codemode.rs core/pidroid-core/tests/approvals.rs && git commit -m "feat(wake): a run waiting only on the user lets PiDroid stop and resume"`.
+
+---
+
+### Task 8: The codemode tool view and nested approvals in the chat
 
 **Files:**
 - Modify:
-  - `runtime-js/src/ui-feed.ts` (`shapeLive`);
-  - `runtime-js/src/builtins/codemode/package.json` (`toolViews.codemode`);
-  - `core/pidroid-core/src/ui/api/types.rs` and the feed's parse (`UiSlot.nested_task_ids: Vec<String>`), then the regenerated frb files;
-  - `ui/lib/conversation/overlay.dart`;
-  - `ui/lib/conversation/tool_view.dart` (icon `'code' => Icons.code`);
-  - `ui/test/overlay_test.dart`;
-  - `ui/test/tool_view_test.dart`;
+  - `runtime-js/src/ui-feed.ts` (`shapeLive`, `shapeEntry`);
+  - `runtime-js/src/builtins/codemode/package.json`;
+  - `core/pidroid-core/src/ui/api/types.rs` and the feed's parse;
+  - the frb files;
+  - `ui/lib/conversation/{overlay,tool_view,conversation_page}.dart`;
+  - `ui/test/{overlay,tool_view}_test.dart`;
   - `core/pidroid-core/tests/tool_views.rs`.
 
 **Interfaces:**
-- **Consumes:** Durable's `CodemodeToolDetails` (`{ calls: CodemodeNestedCall[], fullOutputPath? }`) and `LiveState.nestedTools`.
 - **Produces:**
-  - **Feed slots.** `FeedSlot.nestedTaskIds: string[]` holds every unfinished descendant's task id. A codemode slot whose details are absent gets them **synthesized** from its nested slots: `details = { calls: [{ name, args: <compact JSON cut at 200 chars>, status: "running" | "ok" | "error" }], callSummary }`, which is the final shape, so one view serves both. `callSummary` is `"1 tool call"` or `"<n> tool calls"`.
-  - **Done results.** Durable writes `details.calls` without `callSummary`, so `shapeEntry` adds `callSummary` to a codemode result's details.
+  - **Feed slots.** `FeedSlot.nestedTaskIds: string[]` holds every unfinished descendant's task id, and `UiSlot.nested_task_ids: Vec<String>` carries it. A codemode slot without details gets `details = { calls: [{ name, args (compact JSON ≤ 200 chars), status }], callSummary }` from its nested slots. `shapeEntry` adds `callSummary` to a done codemode result.
   - **The view.** `toolViews.codemode`:
 
     ```json
@@ -463,58 +667,48 @@ Everything above that layer is upstream's.
         { "id": "status", "component": "Text", "text": { "@path": "status" } } ] }
     ```
 
-  - **Overlay.** `overlay()` attaches a pending approval whose `taskId` is in a slot's `nestedTaskIds` to that slot's row, after its own. A row can now carry several approvals: `ChatRow.approvals: List<UiApproval>` replaces `approval`, and `conversation_page.dart` renders each card in order.
+  - **The icon.** `toolViewIcon('code')` is `Icons.code`.
+  - **Overlay.** `ChatRow.approvals: List<UiApproval>` replaces `approval`. A pending approval whose `taskId` is the slot's or in its `nestedTaskIds` attaches to that row, in task order. This covers both declared cards and cards filed by a blocked host call.
 
-- [ ] **Step 1: Write the failing tests.**
-  - `overlay_test.dart`: `nested_approvals_attach_to_codemode_row` (two nested approvals under one slot appear on its row in task order, and none is left to the Inbox).
-  - `tool_view_test.dart`: `codemode_view_lists_calls` (the summary reads `2 tool calls`; the rows read `ls ok` and `write running`).
-  - `tests/tool_views.rs`: `builtin_codemode_view_valid` (the view parses against the catalog, as for `web_fetch`).
-  - `ui-feed.test.mjs`: `codemode_slot_details_synthesized_from_nested`.
+- [ ] **Step 1: Write the failing tests:**
+  - `nested_approvals_attach_to_codemode_row`;
+  - `blocked_call_card_attaches_to_its_row`;
+  - `codemode_view_lists_calls`;
+  - `builtin_codemode_view_valid`;
+  - `codemode_slot_details_synthesized_from_nested`.
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd ui && flutter test test/overlay_test.dart test/tool_view_test.dart` and `cd runtime-js && npm test`. Expected: FAIL.
 
-- [ ] **Step 3: Implement it.** Regenerate the frb bindings per the 1c rulings.
+- [ ] **Step 3: Implement it.** Regenerate frb per the 1c rulings.
 
 - [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
 
-- [ ] **Step 5: Commit.** Run `git add runtime-js/src/ui-feed.ts runtime-js/test/ui-feed.test.mjs runtime-js/src/builtins/codemode/package.json core/pidroid-core/src/ui ui/lib/conversation ui/lib/src/rust ui/test/overlay_test.dart ui/test/tool_view_test.dart core/pidroid-core/tests/tool_views.rs core/pidroid-core/src/frb_generated.rs && git commit -m "feat(ui): codemode tool view; nested approvals under the codemode row"`.
+- [ ] **Step 5: Commit.** Run `git add runtime-js/src/ui-feed.ts runtime-js/test/ui-feed.test.mjs runtime-js/src/builtins/codemode/package.json core/pidroid-core/src/ui core/pidroid-core/src/frb_generated.rs ui/lib/conversation ui/lib/src/rust ui/test/overlay_test.dart ui/test/tool_view_test.dart core/pidroid-core/tests/tool_views.rs && git commit -m "feat(ui): codemode tool view; nested approvals under the codemode row"`.
 
 ---
 
-### Task 6: Entry criterion on the desktop: replay after a kill, responsive agent
+### Task 9: Entry criterion on the desktop: replay after a kill, responsive agent
 
 **Files:**
-- Modify:
-  - `core/pidroid-core/tests/codemode.rs`;
-  - `core/pidroid-core/src/agent.rs` (`AgentConfig.codemode_budget`, `#[cfg(feature = "test-hooks")]`, passed to `CodemodeHost::new`).
+- Modify: `core/pidroid-core/tests/codemode.rs`, `core/pidroid-core/src/agent.rs` (`AgentConfig.codemode_budget`, test-hooks only).
 
 **Interfaces:**
-- **Consumes:**
-  - `restart(dir, cfg)` and `start` (the `tests/approvals.rs` pattern);
-  - `debug_count` (Task 3);
-  - nested parking (Task 4).
-- **Produces:** the tests below. Nothing new in the product.
+- **Consumes:** `restart` and `start` (the `tests/approvals.rs` pattern); `debug_count`; Tasks 6–7.
 
 - [ ] **Step 1: Write the failing tests.**
   - `kill_while_parked_replays_after_answer`.
-    - The script: `const n = await tools.debug_count({}); const w = await tools.write({path:"/files/r.md", content: String(n)}); return [n, Math.random(), Date.now()]`.
-    - Drop the agent while `write` is parked.
-    - Answer `Allow once` while the agent is stopped (as `answer_while_stopped_delivered_on_boot`), then restart.
-    - Expected: the run ends `Script completed`, `/workspace/debug-count.txt` has **1** line, and `/files/r.md` is `1`.
-  - `kill_mid_call_does_not_rerun_finished_calls`. Two `debug_count` calls, then a `web_fetch` to a `ScriptedServer` route that stalls. Drop the agent mid-fetch and restart. Expected: the count file has 2 lines and the script completes.
+    - The script: `const n = await tools.debug_count({}); await tools.write({path:"/files/r.md", content: String(n)}); return [n, Math.random(), Date.now()]`.
+    - Kill while `write` is parked, answer `Allow once` while stopped, then restart.
+    - Expected: `Script completed`, the count file has 1 line, and `/files/r.md` is `1`.
+  - `kill_mid_call_does_not_rerun_finished_calls`.
   - `replay_keeps_clock_and_randomness`.
-    - The script returns `Math.random()` and `Date.now()` before and after a parked call, then is killed and restarted.
-    - Expected: the first-run values, which the test reads from the journal's start (`startedAt`, `seed`) through `debug` inspection, equal the values in the final result. The value after the call equals the journal entry's `at`.
-  - `stop_while_nested_parked_ends_vm_and_card`: Stop while parked. The approval is cancelled, no `pidroid-codemode` thread is left after 1 s (the test counts threads by name under `/proc/self/task/*/comm`), and no notice is added.
-  - `agent_stays_responsive_while_script_spins`.
-    - Conversation A runs `for(;;){}` with `codemode_budget` set so the spin lasts at least 3 s.
-    - Meanwhile conversation B's turn (a plain answer) settles, and 20 `App::status()` calls each return within 200 ms.
-    - A's result is `Script failed` with `interrupt budget` in its text.
-  - `fingerprint_change_refuses_resume`. Kill while parked, then restart with a different `codemode_budget`. The call ends with `The script cannot resume: the sandbox changed since it started` (upstream `codemode.test.ts` L822).
+  - `stop_while_nested_parked_ends_vm_and_card`: the approval is cancelled, no `pidroid-codemode` thread is left after 1 s, and no notice is added.
+  - `agent_stays_responsive_while_script_spins`: B's turn settles meanwhile, and 20 `App::status()` calls each return within 200 ms.
+  - `fingerprint_change_refuses_resume`: restart with another `codemode_budget`. Expect `The script cannot resume: the sandbox changed since it started` (upstream `codemode.test.ts` L822).
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --features test-hooks --test codemode`. Expected: FAIL (`codemode_budget` unknown).
 
-- [ ] **Step 3: Implement the test hook.** Change no product code unless a test shows a defect. Fix any defect in its owning file, with this task's commit.
+- [ ] **Step 3: Implement the test hook.** Fix any defect a test shows in its owning file, in this commit.
 
 - [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
 
@@ -522,85 +716,79 @@ Everything above that layer is upstream's.
 
 ---
 
-### Task 7: Agent docs and spec text
+### Task 10: Agent docs and spec text
 
 **Files:**
-- Modify:
-  - `runtime-js/agent-docs/docs/codemode.md`;
-  - `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` (§7.3 step 7, §7.8 table note, §8 "Codemode sandbox");
-  - `runtime-js/test/agent-docs.test.mjs` (or the docs test that already checks agent docs; extend it).
+- Modify: `runtime-js/agent-docs/docs/codemode.md`, `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, the agent-docs test in `runtime-js/test/`.
 
-**Interfaces:**
-- **Consumes:** the caps and copy of this plan.
-- **Produces:** the agent doc served at `/resources/docs/codemode.md`.
-
-- [ ] **Step 1: Write the failing test.** `codemode_doc_matches_pidroid`. The doc has no `Phase 2` and no `## Models` heading. It contains the Copy paragraph, `64 MiB` and `At most two codemode scripts run at once`. Its first line is the 1.7.0 attribution.
+- [ ] **Step 1: Write the failing test.** `codemode_doc_matches_pidroid`. The doc has no `Phase 2` and no `## Models` heading. It contains the Copy paragraph, `64 MiB` and `At most two codemode scripts run at once`, and its first line is the 1.7.0 attribution.
 
 - [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm test`. Expected: FAIL.
 
-- [ ] **Step 3: Edit the doc.**
-  - Remove the Phase 2 note and the `models` row of Globals.
-  - Remove the `models` mention in the intro sentence and the whole "Models" section.
-  - "Call tools" gets the Copy paragraph.
-  - Replace "Limits":
-    - `A script's VM has 64 MiB of memory.` (then upstream's out-of-memory sentence);
+- [ ] **Step 3: Edit the doc and the spec.**
+
+  **Doc.**
+  - Remove the Phase 2 note, every `models` mention, the Models section and the `codemode.mode` paragraph.
+  - Add the Copy paragraph.
+  - Limits:
+    - `A script's VM has 64 MiB of memory.`;
     - `At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running.`;
     - `A script that computes without calling a tool stops after a fixed amount of work and fails with a timeout.`;
-    - keep the last two upstream bullets.
-  - Remove the `codemode.mode` settings paragraph (PiDroid has no such setting).
-  - Add one line: `Scripts run in UTC: Date shows UTC whatever the phone's time zone.`
+    - keep the last two upstream bullets;
+    - `Scripts run in UTC: Date shows UTC whatever the phone's time zone.`
 
   **Spec.**
-  - §7.3 step 7's last sentence becomes `Nested calls inside codemode go through steps 1–5 like any call: a capability that asks parks the nested call on its card, and the script waits (owner, 2026-12-02, single path).`
-  - §7.8 gains, under the table, `Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on the native sandbox runtime (spike record in the 2c plan).`
-  - §8 "Codemode sandbox" is changed to match.
+  - §7.3 step 7 becomes: `A capability a tool call needs while running is asked by the core: the host call files the approval card itself (per redirect hop, the local-network card included) and waits for the answer; Allow proceeds, Deny fails with CapabilityDenied. A host call of no tool call (hooks, background tasks) fails with CapabilityRequired and a notice. Nested calls, codemode's included, go through steps 1–5 like any call (owner, 2026-12-02).`
+  - §7.7: requests name their call by the standard `signal`; `pidroid:html` is listed; `pidroidContext` is gone.
+  - §7.8 adds: `Chosen in plan 2c: A′, the upstream RemoteCodemodeSandbox and prelude on the native sandbox runtime (spike record in the 2c plan).`
+  - §7.1 adds: `A run whose live tool calls all wait on the user counts as idle; with no UI attached the Harness is closed cleanly so waiting counts no restarts (plan 2c Task 7).`
 
 - [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
 
-- [ ] **Step 5: Commit.** Run `git add runtime-js/agent-docs/docs/codemode.md runtime-js/test/agent-docs.test.mjs docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md && git commit -m "docs(codemode): PiDroid's codemode page; spec §7.3 and §7.8 follow plan 2c"`.
+- [ ] **Step 5: Commit.** Run `git add runtime-js/agent-docs/docs/codemode.md runtime-js/test docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md && git commit -m "docs(codemode): PiDroid's codemode page; spec follows plan 2c"`.
 
 ---
 
-### Task 8: Emulator journeys and the entry criterion record
+### Task 11: Emulator journeys and the entry criterion record
 
 **Files:**
 - Modify:
-  - `ui/android/app/src/debug/java/app/pidroid/debug/{SelfTest.kt,MockServer.kt}`;
-  - `core/pidroid-core/src/jni/debug.rs` (ops `codemodeProbe` and `debugCountValue`);
-  - `core/pidroid-core/src/runtime/codemode_vm.rs` (`CODEMODE_INTERRUPT_BUDGET` from the measurement);
+  - `ui/android/app/src/debug/java/app/pidroid/debug/{SelfTest,MockServer}.kt`;
+  - `core/pidroid-core/src/jni/debug.rs`;
+  - `core/pidroid-core/src/runtime/codemode_vm.rs` (the budget);
   - `ui/integration_test/app_test.dart`;
   - `scripts/emulator-selftest.sh`;
   - `docs/testing/user-journeys.md`;
   - `ui/android/README.md`;
-  - this plan ("Spike record", "Entry criterion record").
+  - `runtime-js/agent-docs/examples/extensions/fetch-page/` (new);
+  - this plan.
 
 **Interfaces:**
 - **Consumes:** everything above; `kill_resume_via_alarm`'s pending-state pattern (`SelfTest.kt` L617–700).
 - **Produces:**
-  - **`codemodeProbe`** runs `spawn_vm` directly. It logs `codemode_polls_per_s=<n>` (5 s of `for(;;){}`) and `codemode_roundtrip_ms=<n>` (50 sequential `echo` calls answered in Rust).
-  - **`MockServer`** markers:
-    - `CODEMODE_KILL_MARKER` answers with a `codemode` call whose script is Task 6's `kill_while_parked_replays_after_answer` script, writing under `/files`;
-    - `CODEMODE_SPIN_MARKER` answers with `for(;;){}`.
-  - **Self-tests:**
-    - `codemode_kill_replay` in suite `lifecycle`, after `kill_resume_via_alarm`. It submits the kill marker, waits for the pending approval, records the state, and kills the process as that test does. On restart it answers `Allow once` with the debug `answer` op. **Pass:** the transcript's codemode result starts `Script completed`, `debugCountValue` is `1`, and it is answered within 90 s of the restart.
-    - `codemode_spin_responsive` in suite `core`: submit the spin marker, then measure 20 `Native.status()` calls. **Pass:** each is under 250 ms, and the spin ends within 20 s.
+  - **Debug ops.** `codemodeProbe` logs `codemode_polls_per_s` and `codemode_roundtrip_ms`. `debugCountValue` returns the count.
+  - **MockServer markers.** `CODEMODE_KILL_MARKER` gives Task 9's kill script. `CODEMODE_SPIN_MARKER` gives `for(;;){}`.
+  - **`codemode_kill_replay`** (suite `lifecycle`).
+    - Submit the kill marker and wait for the pending approval, with the UI detached.
+    - Wait until `AgentService.running` is false, the wakelock is released and the agent is suspended, within 60 s (owner answer 2).
+    - Kill the process, restart it, and answer `Allow once` with the debug `answer` op.
+    - **Pass:** `Script completed`, `debugCountValue == 1`, and the answer within 90 s of the restart.
+  - **`codemode_spin_responsive`** (suite `core`). **Pass:** each of 20 `Native.status()` calls takes under 250 ms, and the spin ends within 20 s.
   - **Journeys:**
-    - J24, "A codemode script asks on the card": integration test `ui:codemode_card_in_chat`. The mock model calls `codemode` with one `web_fetch` to the mock origin. The card appears under the `Run script` row; tap **Allow this page**. The row then shows `1 tool call` and `web_fetch ok`.
-    - J25, "A codemode script survives a kill": native `lifecycle` `codemode_kill_replay`.
-  - **README:** Pixel checklist item 37, "Codemode (plan 2c)": `selftest/core` and `selftest/lifecycle` on the Pixel. Read `codemode_polls_per_s` and `codemode_roundtrip_ms`; pass when both codemode tests pass.
+    - J24, "A codemode script asks on the card" (`ui:codemode_card_in_chat`).
+    - J25, "A script waiting on you lets PiDroid stop, then resumes" (`lifecycle` `codemode_kill_replay`).
+    - J26, "An extension's plain fetch asks on the card" (`ui:extension_fetch_card`). The shipped example `fetch-page`, a copy of `web_fetch` with no approval code, is proposed and installed. Its first request and its redirect each show a card.
+  - **README:** Pixel checklist item 37 (`core` and `lifecycle`; read both codemode figures).
 
-- [ ] **Step 1: Write the failing tests:** the two self-tests, J24's integration test, and `debug.rs` `codemode_ops_parse`.
+- [ ] **Step 1: Write the failing tests:** the self-tests, the J24 and J26 integration tests, and `codemode_ops_parse`.
 
 - [ ] **Step 2: Run them and confirm they fail.** Run `scripts/emulator-selftest.sh core`. Expected: FAIL (`unknown op "codemodeProbe"`).
 
-- [ ] **Step 3: Implement it and measure.**
-  - Set `CODEMODE_INTERRUPT_BUDGET` to 10 × `codemode_polls_per_s` (emulator), rounded down to 10,000s. The fingerprint changes; nothing stored needs it, since this is pre-release.
-  - Add J24 and J25 to `docs/testing/user-journeys.md`, with their rows in the coverage table.
-  - Add `codemode_card_in_chat` to the script's `ui` list.
+- [ ] **Step 3: Implement it and measure.** Set `CODEMODE_INTERRUPT_BUDGET` to 10 × emulator `codemode_polls_per_s`, rounded down to 10,000s. Add J24–J26 and their coverage rows.
 
-- [ ] **Step 4: Verify.** Run `scripts/emulator-selftest.sh core`, `scripts/emulator-selftest.sh lifecycle` and `scripts/emulator-selftest.sh ui` (run.cloud, API 36, runcloud CLI per `CLAUDE.md`). Expected: `SELFTEST DONE … failed=0` for each. Fill in "Entry criterion record" and the budget in "Spike record". Run `scripts/test.sh`. Expected: PASS.
+- [ ] **Step 4: Verify.** Run `scripts/emulator-selftest.sh core`, `lifecycle` and `ui` (run.cloud, API 36, runcloud CLI). Expected: `failed=0` each. Fill in both records, then run `scripts/test.sh`. Expected: PASS.
 
-- [ ] **Step 5: Commit.** Run `git add ui/android/app/src/debug/java/app/pidroid/debug/SelfTest.kt ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt core/pidroid-core/src/jni/debug.rs core/pidroid-core/src/runtime/codemode_vm.rs ui/integration_test/app_test.dart scripts/emulator-selftest.sh docs/testing/user-journeys.md ui/android/README.md docs/superpowers/plans/2026-12-02-pidroid-v2-phase2c-codemode.md && git commit -m "test(android): codemode journeys and the Phase 2 codemode entry criterion"`.
+- [ ] **Step 5: Commit.** Run `git add ui/android/app/src/debug/java/app/pidroid/debug/SelfTest.kt ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt core/pidroid-core/src/jni/debug.rs core/pidroid-core/src/runtime/codemode_vm.rs ui/integration_test/app_test.dart scripts/emulator-selftest.sh docs/testing/user-journeys.md ui/android/README.md runtime-js/agent-docs/examples/extensions/fetch-page docs/superpowers/plans/2026-12-02-pidroid-v2-phase2c-codemode.md && git commit -m "test(android): codemode and extension-fetch journeys; Phase 2 codemode entry criterion"`.
 
 ---
 
@@ -613,7 +801,7 @@ Everything above that layer is upstream's.
 | P3 timezone independence | — | |
 | P4 nothing un-virtualized | — | |
 | P5 limits; desktop polls/s | — | |
-| Emulator polls/s → `CODEMODE_INTERRUPT_BUDGET` | — | Task 8 |
+| Emulator polls/s → `CODEMODE_INTERRUPT_BUDGET` | — | Task 11 |
 | Decision | — | A′ or stop |
 
 ## Entry criterion record
@@ -624,42 +812,86 @@ Everything above that layer is upstream's.
 | The agent stays responsive meanwhile | `core` `codemode_spin_responsive`; desktop `agent_stays_responsive_while_script_spins` | — | — | — |
 | Same, on the Pixel 10 Pro | Pixel checklist item 37 | owner | owner | — |
 
+## Known gaps after 2c
+
+- **`device` built-in tools** still declare in code (Audit row). Moving them to the manifest needs a `{conversationId}` template placeholder (`notify`). That is a small follow-up plan.
+
 ## Owner questions
 
-1. **Should extension tools also get a "pause and ask" helper, like `web_fetch`'s redirect hops?**
-   - **What this plan already does.** A tool call a codemode script makes asks on the in-chat card and waits. This needs no helper: Pi Durable already runs PiDroid's approval check on these inner calls (cross-check row 2). Extensions that declare their capabilities in their manifest already get the card the same way.
-   - **The open case:** an extension that finds out *while running* that it needs something new, such as a URL it only learns from a page. Today such a call fails with "CapabilityRequired", and the agent must ask with `request_grant` and try again.
-   - **Recommended: not now.** Keep the failure plus `request_grant` for that rare case. Revisit when an extension that needs it exists.
-   - **Alternative:** add a small `pidroid:approvals` helper that lets an extension's tool pause on the card mid-run, as `web_fetch` does for each redirect. Cost: a new extension API that must be documented, mocked for extension tests, and kept stable (about one extra task).
-2. **While a script waits for your answer on a card, should PiDroid keep running in the background?**
-   - **Recommended: yes, like any running turn.** The existing 60-minute background cap and its **Keep going** notification apply. If Android stops PiDroid anyway, the script resumes where it was once you answer. No new code.
-   - **Alternative:** treat a script waiting on a card as fully paused, so Android may stop PiDroid at once to save battery. The script would rely on resuming after a restart every time. Cost: new logic that tells "waiting on you" apart from "working" for scripts, and a risk of pausing real work by mistake.
-3. **Which time zone do scripts see?**
-   - **Recommended: UTC,** as upstream Pi does. A script that was interrupted resumes correctly even if the phone's time zone changed meanwhile (travel, daylight saving). The cost: a script that works out "today" near midnight may get the UTC date, unless the agent passes the local date in.
-   - **Alternative:** the phone's own time zone. Dates in scripts match what you see, but an interrupted script cannot resume if the time zone changed before it restarted; it fails and the agent must run it again.
+1. **Extension tools and the "pause and ask" helper.** Answered 2026-12-02 (below); refined by answer 4.
+2. **Keep running in the background while a script waits on a card?** Answered 2026-12-02 (below).
+3. **Which time zone do scripts see?** Answered 2026-12-02 (below).
+4. **Should a plain web request from an extension wait for your answer?** Answered by owner direction 4 (below).
+5. **May PiDroid's own machinery keep private access?**
+   - Some built-ins are part of PiDroid itself, not tools an extension could replace: the approval gate, extension install, the tool-result stamp, the conversation list, standing instructions, the chat UI pipeline, codemode's sandbox, and image fitting. They use private APIs (Audit table).
+   - **Recommended:** let them keep private access. Only tool extensions such as `web_fetch` must be buildable by anyone. Replacing the gate or the installer from an extension would let an extension switch off your approvals.
+   - **Alternative:** make public APIs for these too. That is a large, open-ended job, and some of it would weaken the security model.
+6. **What if PiDroid is stopped while a tool that cannot safely run twice waits on your card?**
+   - A tool can declare that it is safe to run again from the start (most tools that only read, such as `web_fetch`). If PiDroid stops while such a tool waits on a card, it runs again later and picks up your answer without asking twice.
+   - A tool that is not marked safe cannot be rerun (the upstream rule, and the default for extensions). If PiDroid is stopped while it waits, the call fails with "interrupted", and the agent has to try again, which asks again. PiDroid itself never stops such a call: it does not suspend while one waits. Android may still stop PiDroid in the background.
+   - **Recommended:** accept this. Tell extension authors to declare what they need in advance (that card comes before the tool runs and survives any stop) or to mark read-only tools safe.
+   - **Alternative:** keep PiDroid running in the background while such a tool waits. That goes against "fully pause" for these calls only, and the awake cap would still pause it after a while.
+7. **Should a tool be able to ask, while it runs, for something its install card did not list?**
+   - The card always shows exactly what is asked and which tool asks, and you decide each time. PiDroid does not compare requests with the extension's declared list (that per-extension check was deferred, OD-14).
+   - **Recommended:** allow it in 2c. A web tool cannot list every page or redirect in advance, and the card is still your control.
+   - **Alternative:** refuse any ask not covered by the extension's declared list, with patterns such as "any web page by GET". That is the deferred per-extension enforcement. It needs a manifest format change plus Rust checks: about one more task.
+8. **Must an extension pass the call's signal to its web requests?**
+   - PiDroid has to know which tool call a request belongs to, to show the card under that call. JavaScript in PiDroid has no way to find that out on its own, so a request names its call with the standard `signal` option (`fetch(url, { signal: context.abortSignal })`), which well-written tools pass anyway so that Stop cancels them.
+   - A request without it belongs to no call: it gets no card and is refused, with a notice in the Inbox, as today.
+   - **Recommended:** require the signal and say so in the extension guide and the error text.
+   - **Alternative:** guess the call when the extension has exactly one call running. It works in simple cases, but it is wrong as soon as two calls run at once. Then a card could appear under the wrong call.
+
+## Owner answers (2026-12-02, binding)
+
+1. "Our built-in extensions should be built the same way that external extensions would be built. web_fetch shouldn't be a special case. In other words, it should be possible to build a completely new replacement for the web_fetch extension that does the same thing but is not built-in, and it should work. Related to this, our web_fetch permission requests shouldn't be special from other network requests. They should be treated no different as any other extension trying to reach an address on the network. They should all go through the same permission and pop-up card flows."
+2. "No, fully pause."
+3. UTC, as recommended.
+4. "Why does the extension need to know anything about redirect permissions at all? Shouldn't the extension be able to use standard APIs (e.g. fetch) and have the permission prompts show automatically by the PiDroid core?"
+   - Design that follows: plain `fetch`, follow mode; the core files the card and the host call waits; waiting calls count as waiting on the user; a rerun reuses the stored answer.
+   - Applied in "Core asks vs. the tool park" and Tasks 4–7.
 
 ## Self-review
 
-- **Spec and overview coverage:**
+- **Spec, overview and owner-answer coverage:**
 
   | Item | Task |
   |---|---|
-  | Spike A′ vs B, with deterministic-mode checks (overview §2c; 2a Owner answer 5) | 1 |
-  | Script VM on its own thread, tool calls relayed, agent responsive (§7.8) | 1, 2, 6 |
-  | Upstream journal, fingerprint and replay, unmodified (§7.8 A, overview A′) | 2, 3, 6 |
-  | Entry criterion: replays after a kill while the agent stays responsive (§7.8) | 6 (desktop), 8 (emulator, Pixel) |
-  | Nested calls and approvals: single path (owner 2026-12-02; supersedes §7.3 step 7) | 4, 7 |
-  | Codemode tool view | 5 |
-  | Codemode the default for chaining tools on cloud models (§7.8) | 3 |
-  | `docs/codemode.md` loses its Phase 2 note | 7 |
-  | Unit, integration, emulator journeys | 1, 2, 4–6 (unit/integration), 8 (J24, J25) |
+  | Spike A′ vs B with deterministic-mode checks | 1 |
+  | VM on its own thread, relayed calls, responsive agent (§7.8) | 1, 2, 9 |
+  | Upstream journal, fingerprint and replay, unmodified | 2, 3, 9 |
+  | Entry criterion: replay after a kill, agent responsive (§7.8) | 9 (desktop), 11 (emulator, Pixel) |
+  | Single path for nested calls | 4, 6 |
+  | Owner 1: internal APIs audited | Audit section |
+  | Owner 1: one network flow for every extension | 4, 5 |
+  | Owner 1: `web_fetch` on public APIs, plus the copy acceptance test | 5, 11 (J26) |
+  | Owner 1: the Rust rule stated | "The rule Rust applies today, and after this plan" |
+  | Owner 2: "waiting on you" idle, resume after a kill, no restart-limit loss | 7, 9, 11 |
+  | Owner 3: UTC | 1, 10 |
+  | Owner 4: plain `fetch`, core-filed cards, rerun matching, park only where needed, non-network capabilities | "Core asks vs. the tool park", 4, 5, 7 |
+  | Codemode tool view | 8 |
+  | Codemode default for chaining on cloud models (§7.8) | 3 |
+  | `docs/codemode.md` | 10 |
+  | Unit, integration, emulator journeys | 1–9, 11 |
 
 - **Type consistency:**
-  - `VmStart`/`VmMessage`/`VmReply`/`VmLimits`/`spawn_vm` (Task 1) are used by `CodemodeHost` (Task 2) and `codemodeProbe` (Task 8).
-  - `createSandbox`/`pidroidRemote` (Task 2) are used by `Codemode` (Task 3) and `conformance.ts`.
-  - `Broker::gate` without `nested` and `gateCall` (Task 4) are used by the approvals built-in and `web_fetch`.
-  - `isParked` (Task 4) and `FeedSlot.nestedTaskIds`/`UiSlot.nested_task_ids`/`ChatRow.approvals` (Task 5) are used by the overlay.
-  - `debug_count` (Task 3) is used in Tasks 6 and 8.
-  - `codemode_budget` (Task 6) is test-hooks only.
-- **Review Focus:** each item has its test in its owning task (Tasks 1, 4, 5, 6).
-- **Proportion:** signatures, values, copy and test names. The only code is the tool view JSON, which is exact data.
+  - The VM types (Task 1) are used by Tasks 2 and 11.
+  - `createSandbox` (Task 2) is used by Task 3 and `conformance.ts`.
+  - The following come from Task 4:
+    - `Broker::gate` without `nested`;
+    - `file_approval`;
+    - `Broker::ask`;
+    - `waiting_tasks`, `waitingChanged` and `leaseOf`.
+  - They are used by Tasks 5–7.
+  - The signal binding (Task 5) is used by the shim only.
+  - `isParked` (Task 6) and `isWaitingOnUser`/`reportedWake` (Task 7) are separate rules over `pi.live` and `inspect()`, both taking the blocked set.
+  - `nestedTaskIds` and `ChatRow.approvals` (Task 8).
+  - `debug_count` (Task 3) is used by Tasks 7, 9 and 11.
+  - `codemode_budget` (Task 9).
+- **Removed, with no compatibility path:**
+  - `pidroidContext`;
+  - `web_fetch`'s hop loop and gate imports;
+  - `declareWebFetch`;
+  - the `nested` key;
+  - the manual-mode `pin_hop` map.
+- **Review Focus:** each item has its test in its owning task (Tasks 1, 4, 5, 6, 7, 8, 9, 11).
+- **Proportion:** signatures, values, copy and test names. The only code is the tool view JSON and two signatures.
