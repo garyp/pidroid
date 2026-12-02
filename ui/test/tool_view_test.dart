@@ -258,6 +258,56 @@ void main() {
     }
   });
 
+  // Review Minor 2: a running script's row is an unstamped slot whose details the feed
+  // built from its nested calls; the built-in view stands in for it by tool name.
+  testWidgets('live_codemode_slot_uses_view', (tester) async {
+    await tester.pumpWidget(
+      withSurfaceServices(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ToolRow(
+                row: ChatRow(
+                  slot: UiSlot(
+                    callId: 'm1',
+                    taskId: '10',
+                    nestedTaskIds: const ['11'],
+                    name: 'codemode',
+                    status: 'running',
+                    detailsJson: jsonEncode({
+                      'calls': [
+                        {'name': 'read', 'args': '{}', 'status': 'ok'},
+                        {
+                          'name': 'web_fetch',
+                          'args': '{}',
+                          'status': 'sleeping',
+                        },
+                      ],
+                      'callSummary': '2 tool calls',
+                    }),
+                    truncatedBytes: 0,
+                  ),
+                ),
+                views: builtViews(),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Run script'), findsOneWidget);
+    expect(find.text('2 tool calls'), findsOneWidget);
+    final view = find.byType(ToolViewSurface);
+    for (final text in ['read', 'ok', 'web_fetch', 'sleeping']) {
+      expect(
+        find.descendant(of: view, matching: find.text(text)),
+        findsOneWidget,
+        reason: text,
+      );
+    }
+  });
+
   testWidgets('request_grant_row_uses_view', (tester) async {
     const item = UiItem(
       key: 'tool:g1',

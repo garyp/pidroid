@@ -226,19 +226,42 @@ function callSummary(n: number): string {
   return n === 1 ? "1 tool call" : `${n} tool calls`;
 }
 
+/** `s` with lone surrogates as U+FFFD, or `s` itself when it is not a string. */
+function wellFormed(s: unknown): unknown {
+  return typeof s === "string" ? s.replace(LONE_SURROGATE, "\uFFFD") : s;
+}
+
 /**
  * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.7.0
- * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are.
+ * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. Upstream's
+ * `cut` (`codemode.js` L51–54) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
+ * drop the whole details, so lone surrogates in them become U+FFFD.
  */
 function withCallSummary(details: unknown): unknown {
   const calls = (details as { calls?: unknown } | null | undefined)?.calls;
   if (!Array.isArray(calls)) return details;
-  return { ...(details as object), callSummary: callSummary(calls.length) };
+  const rows = calls.map(c =>
+    c !== null && typeof c === "object" && !Array.isArray(c)
+      ? {
+          ...c,
+          ...("args" in c ? { args: wellFormed(c.args) } : {}),
+          ...("error" in c ? { error: wellFormed(c.error) } : {}),
+        }
+      : c,
+  );
+  return { ...(details as object), calls: rows, callSummary: callSummary(calls.length) };
 }
 
-/** `text` cut as upstream cuts a details row's arguments (`codemode.js` L51–54 `cut`). */
+/**
+ * `text` cut as upstream cuts a details row's arguments (`codemode.js` L51–54 `cut`: 197 units and `...`), except that
+ * a cut that would end on the high half of a surrogate pair ends one unit earlier (review Minor 1).
+ */
 function previewArgs(text: string): string {
-  return text.length > ARGS_PREVIEW_CHARS ? `${text.slice(0, ARGS_PREVIEW_CHARS - 3)}...` : text;
+  if (text.length <= ARGS_PREVIEW_CHARS) return text;
+  let end = ARGS_PREVIEW_CHARS - 3;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${text.slice(0, end)}...`;
 }
 
 /** A nested call's compact JSON arguments, or `""` when they do not serialize. */
@@ -295,7 +318,11 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   if (e.kind === TOOL_RESULT && m.role === "toolResult") {
     const text = cut.text(joinText(m.content, true));
     const stamp = stampOf(m.details, cut);
-    const details = cut.json(m.toolName === CODEMODE ? withCallSummary(m.details) : m.details);
+    const codemode = m.toolName === CODEMODE ? withCallSummary(m.details) : undefined;
+    let details = cut.json(codemode ?? m.details);
+    // Details over the cap are dropped; a codemode result keeps its call count for the row's summary (review Minor 3).
+    const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
+    if (details === undefined && typeof summary === "string") details = { callSummary: summary };
     return {
       id: String(e.id),
       role: "toolResult",

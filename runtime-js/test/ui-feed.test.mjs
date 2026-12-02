@@ -388,6 +388,40 @@ test("codemode_slot_details_synthesized_from_nested", () => {
   assert.equal(fetch.details, undefined);
 });
 
+// Task 8 review Minor 1: a cut at 197 units that would end on the high half of an emoji backs off one unit, so the
+// details hold no lone surrogate (which `Cut.json` would drop with the whole details).
+test("codemode_args_cut_keeps_surrogate_pairs", () => {
+  // `{"url":"` is 8 units: 188 x's put an emoji's high half at unit 196, the last one the cut keeps.
+  const url = "x".repeat(188) + "😀".repeat(10);
+  const [slot] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url } }] }).slots;
+  assert.ok(slot.details, "details kept");
+  const args = slot.details.calls[0].args;
+  assert.equal(args, `${JSON.stringify({ url }).slice(0, 196)}...`);
+  assert.equal(args.length, 199);
+  // One unit later, the pair fits whole.
+  const later = "x".repeat(187) + "😀".repeat(10);
+  const [s2] = shapeLive({ run, tools: [top("running")], nestedTools: [{ ...nested(11, 10, "running"), arguments: { url: later } }] }).slots;
+  assert.equal(s2.details.calls[0].args.length, 200);
+  // A done result whose upstream rows were cut mid-pair keeps its details: lone surrogates become U+FFFD.
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const calls = [{ id: 1, name: "web_fetch", args: `${'{"url":"' + "x".repeat(188)}\uD83D...`, status: "ok", error: "bad \uDE00" }];
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  assert.ok(done.details, "details kept");
+  assert.equal(done.details.calls[0].args, `${'{"url":"' + "x".repeat(188)}�...`);
+  assert.equal(done.details.calls[0].error, "bad �");
+  assert.equal(done.details.callSummary, "1 tool call");
+});
+
+// Task 8 review Minor 3: a codemode result whose details are over the cap keeps its call count.
+test("codemode_result_over_cap_keeps_summary", () => {
+  const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
+  const calls = Array.from({ length: 400 }, (_, i) => ({ id: i, name: "read", args: "a".repeat(200), status: "ok" }));
+  const [done] = shapeEntries([toolResult("e1", "ok", { toolName: "codemode", details: { calls, ...stamp } })]);
+  assert.deepEqual(done.details, { callSummary: "400 tool calls" });
+  assert.ok(done.truncatedBytes > 64 * KIB);
+  assert.deepEqual([done.ext, done.ver], ["codemode", "1.0.0"]);
+});
+
 test("codemode_result_gets_call_summary", () => {
   const calls = [
     { id: 1, name: "read", args: "{}", status: "ok" },
