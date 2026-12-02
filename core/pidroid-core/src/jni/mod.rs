@@ -170,6 +170,8 @@ fn init(
     agent.shared = Some(bridge.clone());
     // HTML to text and image prepare: the isolated `ConvertService` process (convert.rs).
     agent.converter = bridge.clone();
+    // Codemode scripts: each in a fresh isolated `CodemodeService` process (codemode.rs).
+    agent.codemode_spawner = Arc::new(bridge.codemode_spawner());
     // `pidroid:device`: share sheets and agent notifications (DeviceProvider.kt).
     agent.device = Some(bridge.clone());
     // Surface media are staged in `<cacheDir>/media/` (media.rs).

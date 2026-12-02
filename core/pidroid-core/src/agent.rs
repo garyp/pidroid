@@ -64,6 +64,7 @@ use crate::gateway::ModelBudget;
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 use crate::device::{Device, DeviceHost, NotifyWindow};
+use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
 use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
@@ -268,6 +269,10 @@ pub struct AgentConfig {
     /// current executable ([`ChildRunner::beside_current_exe`]). Android passes its isolated
     /// service.
     pub converter: Arc<dyn Converter>,
+    /// Where codemode scripts run ([`crate::codemode`]): each in a fresh child process; default
+    /// a `pidroid-codemode` child from next to the current executable
+    /// ([`ChildSpawner::beside_current_exe`]). Android passes its isolated `CodemodeService`.
+    pub codemode_spawner: Arc<dyn CodemodeSpawner>,
     /// The device actions of `pidroid:device` ([`crate::device`]): Android passes its
     /// `DeviceProvider`; `None` (the default) makes every `device_call` fail
     /// `Unsupported: no device provider`.
@@ -336,6 +341,7 @@ impl AgentConfig {
             close_timeout: CLOSE_TIMEOUT,
             shared: None,
             converter: Arc::new(ChildRunner::beside_current_exe()),
+            codemode_spawner: Arc::new(ChildSpawner::beside_current_exe()),
             device: None,
             conversation: None,
             cache_dir: std::env::temp_dir(),
@@ -541,6 +547,8 @@ struct Settings {
     shared: Option<Arc<dyn SharedFs>>,
     /// The converter of every runtime's `html_text` and `image_prepare`.
     converter: Arc<dyn Converter>,
+    /// Starts the codemode children of every runtime's `codemode_*` host functions.
+    codemode_spawner: Arc<dyn CodemodeSpawner>,
     /// The platform's device actions, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
@@ -744,6 +752,7 @@ impl Agent {
             debug_tools: false,
             shared: cfg.shared,
             converter: cfg.converter,
+            codemode_spawner: cfg.codemode_spawner,
             device: cfg.device,
             notify_window: Arc::new(NotifyWindow::default()),
             media: crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
@@ -1930,6 +1939,16 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     host.extend(sqlite.clone().host_fns());
     host.extend(vfs.clone().host_fns());
     host.extend(settings.broker.host_fns());
+    // Codemode's remote, one per runtime: its runs, and so their children, end with it.
+    host.extend(
+        CodemodeHost::new(
+            wire::MAX_CODEMODE_VMS,
+            wire::VmLimits::default(),
+            wire::CODEMODE_COMPUTE_MS,
+            settings.codemode_spawner.clone(),
+        )
+        .host_fns(),
+    );
     host.extend(settings.diag.clone().host_fns());
     host.extend(crate::html_text::host_fns(settings.converter.clone()));
     host.extend(crate::images::host_fns(settings.converter.clone()));

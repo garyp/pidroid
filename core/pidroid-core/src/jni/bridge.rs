@@ -530,8 +530,7 @@ pub struct AndroidCodemodeSpawner {
 }
 
 impl AndroidBridge {
-    /// The codemode spawner over the same `HostBridge` (plan 2c Task 2 hands it to the host).
-    #[allow(dead_code)]
+    /// The codemode spawner over the same `HostBridge` (`AgentConfig::codemode_spawner`).
     pub fn codemode_spawner(&self) -> AndroidCodemodeSpawner {
         AndroidCodemodeSpawner {
             vm: self.vm.clone(),

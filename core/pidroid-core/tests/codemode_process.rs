@@ -377,17 +377,20 @@ fn caps_are_checked_again_in_the_core() {
     let items: Vec<VmMessage> = std::iter::once(started())
         .chain((0..100_001).map(|_| text("x".into())))
         .collect();
-    let cases: Vec<(&str, Vec<VmMessage>, usize)> = vec![
+    // Each case: its messages, how many are forwarded, and the phrase its breach names.
+    let cases: Vec<(&str, Vec<VmMessage>, usize, &str)> = vec![
         (
             "args",
             vec![started(), call(0, over(MAX_CODEMODE_MESSAGE_BYTES))],
             1,
+            "its call's arguments is",
         ),
         // 16 MiB of arguments in all is allowed; the 17th call goes past it.
         (
             "args-per-run",
             calls,
             1 + MAX_CODEMODE_CALL_BYTES_PER_RUN / mib,
+            "its calls' arguments total more than",
         ),
         (
             "value",
@@ -396,6 +399,7 @@ fn caps_are_checked_again_in_the_core() {
                 done(&over(MAX_CODEMODE_MESSAGE_BYTES), "[]", None),
             ],
             1,
+            "its return value is",
         ),
         (
             "error",
@@ -404,11 +408,13 @@ fn caps_are_checked_again_in_the_core() {
                 done("", "", Some(over(MAX_CODEMODE_MESSAGE_BYTES))),
             ],
             1,
+            "its error is",
         ),
         (
             "writes",
             vec![started(), done("1", &over(MAX_CODEMODE_WRITES_BYTES), None)],
             1,
+            "its store writes is",
         ),
         // 9 Mi characters twice: past 16 Mi in all.
         (
@@ -419,8 +425,14 @@ fn caps_are_checked_again_in_the_core() {
                 text("x".repeat(9 * mib)),
             ],
             2,
+            "its output is more than",
         ),
-        ("output-items", items, 1 + 100_000),
+        (
+            "output-items",
+            items,
+            1 + 100_000,
+            "its output is more than",
+        ),
         // Fields an honest VM sets only from the start or from a fixed set.
         (
             "call-name",
@@ -434,6 +446,7 @@ fn caps_are_checked_again_in_the_core() {
                 },
             ],
             1,
+            "a call to a Tool the script was not given",
         ),
         (
             "call-global",
@@ -447,6 +460,7 @@ fn caps_are_checked_again_in_the_core() {
                 },
             ],
             1,
+            "a call to a Global the script was not given",
         ),
         (
             "image-type",
@@ -460,6 +474,7 @@ fn caps_are_checked_again_in_the_core() {
                 },
             ],
             1,
+            "an image whose type is not one of",
         ),
         (
             "crash",
@@ -470,6 +485,7 @@ fn caps_are_checked_again_in_the_core() {
                 },
             ],
             1,
+            "its crash message is",
         ),
         (
             "fingerprint",
@@ -477,15 +493,17 @@ fn caps_are_checked_again_in_the_core() {
                 fingerprint: over(MAX_CODEMODE_FINGERPRINT_BYTES),
             }],
             0,
+            "its fingerprint is",
         ),
     ];
-    for (name, messages, forwarded_count) in cases {
+    for (name, messages, forwarded_count, phrase) in cases {
         let (forwarded, end, pid) = run_messages(name, &messages);
         let RunEnd::Sandbox { message } = &end else {
             panic!("{name}: expected a sandbox failure: {end:?}");
         };
         assert!(
-            message.contains("more than") || message.contains("not"),
+            message.starts_with("the script's process broke the protocol: ")
+                && message.contains(phrase),
             "{name}: {message}"
         );
         assert_eq!(forwarded.len(), forwarded_count, "{name}");

@@ -1,8 +1,9 @@
-//! Codemode (plan 2c). This task (1b) holds the process side: every script's VM runs in a
-//! process of its own (owner answer 9), which the core kills outright. QuickJS polls for
-//! interrupts only between bytecode jumps and calls, so a C built-in such as `JSON.stringify` or
-//! `join` on a huge array cannot be stopped from another thread (spike record P5), and a thread
-//! cannot be killed. Task 2 adds the run logic (`CodemodeHost`, its host functions).
+//! Codemode (plan 2c). Every script's VM runs in a process of its own (owner answer 9), which
+//! the core kills outright ([`CodemodeProcess`], Task 1b). QuickJS polls for interrupts only
+//! between bytecode jumps and calls, so a C built-in such as `JSON.stringify` or `join` on a huge
+//! array cannot be stopped from another thread (spike record P5), and a thread cannot be killed.
+//! [`CodemodeHost`] (Task 2) serves upstream's `RemoteCodemodeSandbox` over those processes, as
+//! three host functions.
 //!
 //! The pattern is the isolated converter's ([`crate::convert`]):
 //! - **desktop, the CLI and tests:** [`ChildSpawner`], the `pidroid-codemode` binary of the
@@ -20,15 +21,19 @@
 
 mod child;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+
+use crate::runtime::{json_host_fn, HostFn, HostTable};
 
 pub use child::{ChildSpawner, CHILD_EXE};
 /// The frames and the VM's message types (the `pidroid-codemode` crate's, without its VM).
@@ -37,8 +42,9 @@ pub use pidroid_codemode::wire;
 use wire::{
     compute_timeout_message, encode_frame, read_frame, ChildFrame, FrameError, HostFrame,
     StartFrame, VmCallTarget, VmLimits, VmMessage, VmOutputItem, VmReply, VmStart,
-    CODEMODE_IMAGE_TYPES, MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_FINGERPRINT_BYTES,
-    MAX_CODEMODE_MESSAGE_BYTES, MAX_CODEMODE_RECORD_BYTES, MAX_CODEMODE_WRITES_BYTES,
+    CODEMODE_ADMISSION_WAIT, CODEMODE_FLUSH_CHARS, CODEMODE_FLUSH_ITEMS, CODEMODE_IMAGE_TYPES,
+    MAX_CODEMODE_CALL_BYTES_PER_RUN, MAX_CODEMODE_FINGERPRINT_BYTES, MAX_CODEMODE_MESSAGE_BYTES,
+    MAX_CODEMODE_RECORD_BYTES, MAX_CODEMODE_REPLY_BYTES, MAX_CODEMODE_WRITES_BYTES,
     MAX_FRAME_BYTES,
 };
 
@@ -226,6 +232,8 @@ struct State {
     /// The start's tool and global names: the only names a call may carry.
     tool_names: HashSet<String>,
     global_names: HashSet<String>,
+    /// Run once the run has ended and its child is reaped ([`CodemodeProcess::on_end`]).
+    on_end: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl State {
@@ -373,6 +381,9 @@ impl Inner {
         let _ = self.writer.send(WriteCmd::Close);
         if let Some(mut killer) = st.killer.take() {
             killer.kill();
+        }
+        if let Some(on_end) = st.on_end.take() {
+            on_end();
         }
         self.emit(ProcessEvent::End(end));
         self.changed.notify_all();
@@ -666,6 +677,7 @@ impl CodemodeProcess {
                 output_items: 0,
                 tool_names,
                 global_names,
+                on_end: None,
             }),
             changed: Condvar::new(),
             spawner,
@@ -736,15 +748,35 @@ impl CodemodeProcess {
     /// Stops the run: sends `stop`, then kills and reaps the child; the run ends
     /// [`RunEnd::Stopped`]. Nothing happens once it has ended.
     pub fn stop(&self) {
+        self.halt();
+    }
+
+    /// [`CodemodeProcess::stop`]: true when the run was still going (and so ends
+    /// [`RunEnd::Stopped`]), false when it had already ended.
+    fn halt(&self) -> bool {
         let inner = &self.inner;
         let mut st = inner.lock();
         if st.ended {
-            return;
+            return false;
         }
         if let Ok(stop) = encode_frame(&HostFrame::Stop {}) {
             let _ = inner.writer.send(WriteCmd::Frame(Arc::new(stop)));
         }
         inner.finish(&mut st, RunEnd::Stopped);
+        true
+    }
+
+    /// Runs `f` once, when the run has ended and its child has been reaped (before its
+    /// [`ProcessEvent::End`] is handed out, whether or not anyone takes it); at once if it
+    /// already has. A second call replaces the first's `f`.
+    pub fn on_end(&self, f: impl FnOnce() + Send + 'static) {
+        let mut st = self.inner.lock();
+        if st.ended {
+            drop(st);
+            f();
+        } else {
+            st.on_end = Some(Box::new(f));
+        }
     }
 
     /// The current child's process id, when the spawner knows it (desktop); `None` after the
@@ -796,6 +828,447 @@ impl Drop for CodemodeProcess {
     }
 }
 
+// ---- The remote: `CodemodeHost` and its host functions (plan 2c Task 2) ----
+
+/// Why a run got no VM: every one of the host's `max_vms` was busy for
+/// [`CODEMODE_ADMISSION_WAIT`] (plan 2c, "Caps and values").
+pub fn admission_timeout_message(wait: Duration) -> String {
+    format!("no free codemode worker within {} s", wait.as_secs())
+}
+
+/// The failure a budget trip becomes, as `inline.js` L43–48 reports it.
+pub fn budget_timeout_message(budget: u64) -> String {
+    format!("Execution exceeded its interrupt budget of {budget}")
+}
+
+/// The remote side of upstream's `RemoteCodemodeSandbox` (pi-codemode 1.7.0
+/// `dist/runtime/remote.js`): a port of `serveCodemodeRemote` (L12–98) over
+/// [`CodemodeProcess`], reached by the agent bundle's `CodemodeRemote` adapter
+/// (`runtime-js/src/codemode-remote.ts`) through three host functions:
+///
+/// - **`codemode_execute({ request })` → `{ run }`.** `request` is upstream's
+///   `CodemodeRemoteRequest`. The run waits up to [`CODEMODE_ADMISSION_WAIT`] for one of
+///   `max_vms` slots, caps its interrupt budget and heap at the host's limits as `serveCodemodeRemote`
+///   L13–21 does, and starts a [`CodemodeProcess`]. A run that gets no slot, or whose child does not
+///   start, reports `failure` kind `sandbox`, as upstream's failed launch does (L96).
+/// - **`codemode_next({ run })` → `{ batch, messages } | { end: true }`.** The next batch of
+///   upstream `CodemodeRemoteMessage`s, cut as `remote.js` L59–83 cuts the `exchange` calls: outputs
+///   and `started` are buffered and go with the next `call` or `idle`, or alone at
+///   [`CODEMODE_FLUSH_ITEMS`] items or [`CODEMODE_FLUSH_CHARS`] characters; the terminal message goes
+///   with what is buffered. A budget trip ([`RunEnd::Finished`] with `exhausted`, `inline.js` L43–48)
+///   and the compute limit become `failure` kind `timeout`; a broken, dead or refused child becomes
+///   `failure` kind `sandbox`, as a rejected RPC does upstream (`remote.d.ts` L38–39). A stopped run
+///   ends with no terminal message, as `end(undefined)` does (L36–46). After the last batch, `end`.
+/// - **`codemode_reply({ run, batch, reply })` → `{}`.** The client's `CodemodeRemoteReply` to that
+///   batch: `null` is ignored (L48); a `result` goes to the VM; `stop` kills the child at once.
+///   Upstream stops a remote VM only at its next exchange (`remote.d.ts` L31–36); the kill is
+///   PiDroid's stricter version. A reply that does not parse, is over
+///   [`MAX_CODEMODE_REPLY_BYTES`], or answers no call waiting in its batch stops the run with
+///   `failure` kind `sandbox`. Replies are applied in the order the host functions are called.
+///
+/// A run's slot is released when its child has been reaped, whether or not its end was read. An
+/// unknown run is refused (`BadHandle`), which rejects the adapter's `execute` and so fails the
+/// execution as `kind: "sandbox"` (`remote.js` L142–145). Dropping the host (with the runtime that
+/// holds its host functions) stops every run.
+pub struct CodemodeHost {
+    slots: Arc<tokio::sync::Semaphore>,
+    limits: VmLimits,
+    compute_ms: u64,
+    spawner: Arc<dyn CodemodeSpawner>,
+    admission_wait: Duration,
+    runs: Mutex<HashMap<u64, Arc<Run>>>,
+    last_run: AtomicU64,
+}
+
+/// `CodemodeRemoteRequest` (`remote.d.ts` L45–49).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteRequest {
+    data: VmStart,
+    #[serde(default)]
+    interrupt_budget: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct ExecuteArgs {
+    request: RemoteRequest,
+}
+
+#[derive(Deserialize)]
+struct NextArgs {
+    run: u64,
+}
+
+#[derive(Deserialize)]
+struct ReplyArgs {
+    run: u64,
+    batch: u64,
+    reply: Value,
+}
+
+/// One execution on the remote.
+struct Run {
+    /// `None` when the run got no slot or its child did not start (`control.failed` says why).
+    process: Option<CodemodeProcess>,
+    /// The run's interrupt budget, after the host's cap.
+    budget: u64,
+    /// Deterministic mode: the VM's first message must be `started`.
+    deterministic: bool,
+    control: Mutex<Control>,
+    reader: tokio::sync::Mutex<Reader>,
+}
+
+#[derive(Default)]
+struct Control {
+    /// Why the host ended the run: reported as its `failure` kind `sandbox`.
+    failed: Option<String>,
+    /// The client said `stop`: nothing more is reported (`end(undefined)`).
+    stopping: bool,
+    /// Batches holding a call, by number, with the call's id: each takes one result.
+    waiting: HashMap<u64, u32>,
+}
+
+#[derive(Default)]
+struct Reader {
+    buffered: Vec<Value>,
+    /// Characters (UTF-16 code units) of the buffered outputs (`remote.js` L66).
+    chars: usize,
+    batches: u64,
+    /// Whether a message of the VM was seen.
+    seen: bool,
+    /// The last batch, or the end, was handed out.
+    over: bool,
+}
+
+fn failure(kind: &str, message: impl Into<String>) -> Value {
+    json!({ "type": "failure", "error": { "kind": kind, "message": message.into() } })
+}
+
+fn end_value() -> Value {
+    json!({ "end": true })
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+impl Run {
+    fn without_process(why: String) -> Self {
+        Self {
+            process: None,
+            budget: 0,
+            deterministic: false,
+            control: Mutex::new(Control {
+                failed: Some(why),
+                ..Control::default()
+            }),
+            reader: tokio::sync::Mutex::new(Reader::default()),
+        }
+    }
+
+    fn control(&self) -> MutexGuard<'_, Control> {
+        self.control.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends the run as a `sandbox` failure with `why`, unless it has already ended or stopped:
+    /// then its own end stands.
+    fn fail(&self, why: String) {
+        let Some(process) = &self.process else {
+            return;
+        };
+        // Held across the stop: `next` reads `failed` only after the end, under this lock.
+        let mut control = self.control();
+        if control.failed.is_some() || control.stopping {
+            return;
+        }
+        control.failed = Some(why);
+        if !process.halt() {
+            control.failed = None;
+        }
+    }
+
+    /// The batch of everything buffered; `call` is the id of the call it carries.
+    fn batch(&self, reader: &mut Reader, call: Option<u32>) -> Value {
+        reader.batches += 1;
+        let batch = reader.batches;
+        if let Some(id) = call {
+            self.control().waiting.insert(batch, id);
+        }
+        reader.chars = 0;
+        let messages = std::mem::take(&mut reader.buffered);
+        json!({ "batch": batch, "messages": messages })
+    }
+
+    /// The run's next batch, or its end (`remote.js` L59–83).
+    async fn next(&self) -> Value {
+        let mut reader = self.reader.lock().await;
+        loop {
+            if reader.over {
+                return end_value();
+            }
+            let event = match &self.process {
+                Some(process) => process.next().await,
+                None => None,
+            };
+            let message = match event {
+                Some(ProcessEvent::Message(message)) => message,
+                Some(ProcessEvent::End(end)) => return self.last(&mut reader, Some(end)),
+                None => return self.last(&mut reader, None),
+            };
+            if self.control().stopping {
+                continue;
+            }
+            let first = !reader.seen;
+            reader.seen = true;
+            if first && self.deterministic && !matches!(message, VmMessage::Started { .. }) {
+                // `vm.js` L262–268 posts the fingerprint before anything else in deterministic
+                // mode; a host replaying the script compares it first.
+                self.fail(
+                    "the script's process broke the protocol: its first message is not `started`"
+                        .into(),
+                );
+                continue;
+            }
+            let value = serde_json::to_value(&message).expect("messages always serialize");
+            match &message {
+                VmMessage::Output { item } => {
+                    reader.chars += match item {
+                        VmOutputItem::Text { text, .. } => utf16_len(text),
+                        VmOutputItem::Image { data, .. } => utf16_len(data),
+                    };
+                    reader.buffered.push(value);
+                    if reader.buffered.len() >= CODEMODE_FLUSH_ITEMS
+                        || reader.chars >= CODEMODE_FLUSH_CHARS
+                    {
+                        return self.batch(&mut reader, None);
+                    }
+                }
+                // Sent at once: a host replaying a script waits for it (`remote.js` L75–79).
+                VmMessage::Call { id, .. } => {
+                    reader.buffered.push(value);
+                    return self.batch(&mut reader, Some(*id));
+                }
+                VmMessage::Idle { .. } => {
+                    reader.buffered.push(value);
+                    return self.batch(&mut reader, None);
+                }
+                // `started`; a terminal message comes only with the end ([`RunEnd::Finished`]).
+                _ => reader.buffered.push(value),
+            }
+        }
+    }
+
+    /// The last batch, holding the run's terminal message, or `end` when it has none.
+    fn last(&self, reader: &mut Reader, end: Option<RunEnd>) -> Value {
+        reader.over = true;
+        let failed = self.control().failed.take();
+        let terminal = match (failed, end) {
+            (Some(why), _) => Some(failure("sandbox", why)),
+            (None, None | Some(RunEnd::Stopped)) => None,
+            // Whatever the VM said last, a run past its budget was interrupted (`inline.js`
+            // L42–48).
+            (
+                None,
+                Some(RunEnd::Finished {
+                    exhausted: true, ..
+                }),
+            ) => Some(failure("timeout", budget_timeout_message(self.budget))),
+            (None, Some(RunEnd::Finished { message, .. })) => {
+                Some(serde_json::to_value(&message).expect("messages always serialize"))
+            }
+            (None, Some(RunEnd::Timeout { message })) => Some(failure("timeout", message)),
+            (None, Some(RunEnd::Sandbox { message })) => Some(failure("sandbox", message)),
+        };
+        match terminal {
+            Some(terminal) => {
+                reader.buffered.push(terminal);
+                self.batch(reader, None)
+            }
+            None => end_value(),
+        }
+    }
+
+    /// The client's reply to batch `batch` (`remote.js` L47–58).
+    fn reply(&self, batch: u64, reply: Value) {
+        let Some(process) = &self.process else {
+            return;
+        };
+        if reply.is_null() {
+            return;
+        }
+        let size = reply.to_string().len();
+        if size > MAX_CODEMODE_REPLY_BYTES {
+            return self.fail(format!(
+                "the reply to batch {batch} is {size} bytes, more than the limit of {MAX_CODEMODE_REPLY_BYTES}"
+            ));
+        }
+        match reply.get("type").and_then(Value::as_str) {
+            Some("stop") => {
+                let mut control = self.control();
+                if control.failed.is_none() && !control.stopping {
+                    control.stopping = process.halt();
+                }
+                return;
+            }
+            Some("result") => {}
+            // serde does not check a struct's tag.
+            _ => {
+                return self.fail(format!(
+                    "the reply to batch {batch} does not parse: it is not a result or a stop"
+                ))
+            }
+        }
+        let result: VmReply = match serde_json::from_value(reply) {
+            Ok(result) => result,
+            Err(e) => {
+                return self.fail(format!("the reply to batch {batch} does not parse: {e}"));
+            }
+        };
+        let mut control = self.control();
+        if control.failed.is_some() || control.stopping {
+            return;
+        }
+        if control.waiting.remove(&batch) != Some(result.id) {
+            drop(control);
+            return self.fail(format!(
+                "the reply to batch {batch} answers no call waiting in it (call {})",
+                result.id
+            ));
+        }
+        // Under the lock: results reach the child in the order the replies came.
+        process.deliver(result);
+    }
+}
+
+impl CodemodeHost {
+    /// A remote running at most `max_vms` children at once, each under `limits` (a request may
+    /// lower its budget and heap, never raise them) and a compute time of `compute_ms`
+    /// ([`wire::CODEMODE_COMPUTE_MS`] in production), started by `spawner`.
+    pub fn new(
+        max_vms: usize,
+        limits: VmLimits,
+        compute_ms: u64,
+        spawner: Arc<dyn CodemodeSpawner>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(max_vms)),
+            limits,
+            compute_ms,
+            spawner,
+            admission_wait: CODEMODE_ADMISSION_WAIT,
+            runs: Mutex::new(HashMap::new()),
+            last_run: AtomicU64::new(0),
+        })
+    }
+
+    /// `codemode_execute`, `codemode_next` and `codemode_reply` (the type's doc).
+    pub fn host_fns(self: &Arc<Self>) -> HostTable {
+        let mut t = HostTable::new();
+        let host = self.clone();
+        let execute: HostFn = json_host_fn(move |json: String| {
+            let host = host.clone();
+            async move { host.execute(&json).await }
+        });
+        t.insert("codemode_execute".into(), execute);
+        let host = self.clone();
+        let next: HostFn = json_host_fn(move |json: String| {
+            let host = host.clone();
+            async move { host.next(&json).await }
+        });
+        t.insert("codemode_next".into(), next);
+        let host = self.clone();
+        // Applied when called, not when polled: replies keep the order the bundle sent them in.
+        let reply: HostFn = json_host_fn(move |json: String| {
+            let res = host.reply(&json);
+            async move { res }
+        });
+        t.insert("codemode_reply".into(), reply);
+        t
+    }
+
+    fn runs(&self) -> MutexGuard<'_, HashMap<u64, Arc<Run>>> {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run(&self, id: u64) -> Result<Arc<Run>, String> {
+        self.runs()
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| format!("BadHandle: no codemode run {id}"))
+    }
+
+    async fn execute(&self, json: &str) -> Result<String, String> {
+        let ExecuteArgs { request } = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad codemode_execute arguments: {e}"))?;
+        // `serveCodemodeRemote` L13–21: the request may lower the budget and the heap.
+        let max_budget = self.limits.interrupt_budget;
+        let budget = request
+            .interrupt_budget
+            .map_or(max_budget, |b| (b.max(0.0) as u64).min(max_budget));
+        let mut start = request.data;
+        let max_heap = self.limits.heap_bytes;
+        start.memory_limit_bytes = Some(start.memory_limit_bytes.map_or(max_heap, |m| m.min(max_heap)));
+        let limits = VmLimits {
+            interrupt_budget: budget,
+            ..self.limits
+        };
+        let deterministic = start.deterministic.is_some();
+        let run = match tokio::time::timeout(
+            self.admission_wait,
+            self.slots.clone().acquire_owned(),
+        )
+        .await
+        {
+            Err(_) => Run::without_process(admission_timeout_message(self.admission_wait)),
+            Ok(Err(_)) => Run::without_process("codemode is closed".into()),
+            Ok(Ok(slot)) => {
+                let spawner = self.spawner.clone();
+                let compute_ms = self.compute_ms;
+                let started = tokio::task::spawn_blocking(move || {
+                    CodemodeProcess::start(spawner, start, limits, compute_ms)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("starting the script's process panicked: {e}")));
+                match started {
+                    Ok(process) => {
+                        // The slot is free again once the child has been reaped.
+                        process.on_end(move || drop(slot));
+                        Run {
+                            process: Some(process),
+                            budget,
+                            deterministic,
+                            control: Mutex::new(Control::default()),
+                            reader: tokio::sync::Mutex::new(Reader::default()),
+                        }
+                    }
+                    Err(e) => Run::without_process(e),
+                }
+            }
+        };
+        let id = self.last_run.fetch_add(1, Ordering::Relaxed) + 1;
+        self.runs().insert(id, Arc::new(run));
+        Ok(json!({ "run": id }).to_string())
+    }
+
+    async fn next(&self, json: &str) -> Result<String, String> {
+        let NextArgs { run: id } = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad codemode_next arguments: {e}"))?;
+        let run = self.run(id)?;
+        let out = run.next().await;
+        if out.get("end").is_some() {
+            self.runs().remove(&id);
+        }
+        Ok(out.to_string())
+    }
+
+    fn reply(&self, json: &str) -> Result<String, String> {
+        let ReplyArgs { run, batch, reply } = serde_json::from_str(json)
+            .map_err(|e| format!("BadHandle: bad codemode_reply arguments: {e}"))?;
+        self.run(run)?.reply(batch, reply);
+        Ok("{}".into())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -842,5 +1315,409 @@ mod tests {
                 message: compute_timeout_message(60_000)
             }))
         );
+    }
+}
+
+/// [`CodemodeHost`] through its host functions, over real `pidroid-codemode` children (built by
+/// `scripts/test.sh` before these tests run).
+#[cfg(all(test, unix))]
+mod host_tests {
+    use super::*;
+    use crate::runtime::Message;
+
+    fn spawner() -> Arc<dyn CodemodeSpawner> {
+        let spawner = ChildSpawner::beside_current_exe();
+        assert!(
+            spawner.exe().is_file(),
+            "{} is missing: run `cargo build -p pidroid-codemode --bins` (scripts/test.sh does)",
+            spawner.exe().display()
+        );
+        Arc::new(spawner)
+    }
+
+    fn host(max_vms: usize, limits: VmLimits, compute_ms: u64) -> (Arc<CodemodeHost>, HostTable) {
+        let host = CodemodeHost::new(max_vms, limits, compute_ms, spawner());
+        let table = host.host_fns();
+        (host, table)
+    }
+
+    async fn call(t: &HostTable, name: &str, args: Value) -> Result<Value, String> {
+        let f = t.get(name).expect("a codemode host function").clone();
+        let m = f(Message::json(args.to_string())).await?;
+        Ok(serde_json::from_str(&m.json).unwrap())
+    }
+
+    /// A request for `code` with the tool `wait`; deterministic (seed 1, clock at 0) when asked.
+    fn request(code: &str, deterministic: bool, budget: Option<f64>) -> Value {
+        let mut request = json!({
+            "data": {
+                "code": code,
+                "tools": [{ "name": "wait", "jsName": "wait", "description": "" }],
+                "globals": [],
+                "store": {},
+            }
+        });
+        if deterministic {
+            request["data"]["deterministic"] = json!({ "startedAt": 0, "seed": 1 });
+        }
+        if let Some(budget) = budget {
+            request["interruptBudget"] = json!(budget);
+        }
+        json!({ "request": request })
+    }
+
+    async fn execute(t: &HostTable, request: Value) -> u64 {
+        call(t, "codemode_execute", request).await.unwrap()["run"]
+            .as_u64()
+            .unwrap()
+    }
+
+    async fn next(t: &HostTable, run: u64) -> Value {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            call(t, "codemode_next", json!({ "run": run })),
+        )
+        .await
+        .expect("a batch within 20 s")
+        .unwrap()
+    }
+
+    async fn reply(t: &HostTable, run: u64, batch: &Value, reply: Value) {
+        let args = json!({ "run": run, "batch": batch["batch"], "reply": reply });
+        assert_eq!(call(t, "codemode_reply", args).await.unwrap(), json!({}));
+    }
+
+    /// The batch's messages' types.
+    fn types(batch: &Value) -> Vec<String> {
+        batch["messages"]
+            .as_array()
+            .unwrap_or_else(|| panic!("not a batch: {batch}"))
+            .iter()
+            .map(|m| m["type"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn last_message(batch: &Value) -> Value {
+        batch["messages"].as_array().unwrap().last().unwrap().clone()
+    }
+
+    fn pid(host: &CodemodeHost, run: u64) -> u32 {
+        host.run(run).unwrap().process.as_ref().unwrap().pid().unwrap()
+    }
+
+    fn alive(pid: u32) -> bool {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+
+    fn sigkill(pid: u32) {
+        // SAFETY: a plain kill(2) on a child this test started.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    }
+
+    /// A run of `await tools.wait(1)` that has sent its call: the run and that batch.
+    async fn waiting_run(t: &HostTable) -> (u64, Value) {
+        let run = execute(t, request("await tools.wait(1); return 2", false, None)).await;
+        let batch = next(t, run).await;
+        assert_eq!(types(&batch), ["call"], "{batch}");
+        (run, batch)
+    }
+
+    /// `remote.js` L5–6, L64–70: outputs go out in batches of 1,000, or of 1 Mi characters.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn output_flushes_at_1000_items() {
+        let (_host, t) = host(2, VmLimits::default(), 30_000);
+        let run = execute(
+            &t,
+            request(
+                "for (let i = 0; i < 2500; i++) console.log(i); return 'ok'",
+                false,
+                None,
+            ),
+        )
+        .await;
+        let first = next(&t, run).await;
+        assert_eq!(types(&first), vec!["output"; 1000]);
+        assert_eq!(
+            first["messages"][999],
+            json!({ "type": "output", "item": { "type": "text", "text": "999", "console": true } })
+        );
+        assert_eq!(types(&next(&t, run).await), vec!["output"; 1000]);
+        let last = next(&t, run).await;
+        let mut want = vec!["output"; 500];
+        want.push("done");
+        assert_eq!(types(&last), want);
+        assert_eq!(last_message(&last)["value"], json!("\"ok\""));
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+
+        // 600 Ki characters each: two pass 1 Mi.
+        let run = execute(
+            &t,
+            request("for (let i = 0; i < 3; i++) text('x'.repeat(600 * 1024))", false, None),
+        )
+        .await;
+        assert_eq!(types(&next(&t, run).await), ["output", "output"]);
+        assert_eq!(types(&next(&t, run).await), ["output", "done"]);
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+    }
+
+    /// Two VMs at once: a third execution waits until one is free.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn third_execution_waits_for_a_slot() {
+        let (_host, t) = host(2, VmLimits::default(), 30_000);
+        let (a, a_call) = waiting_run(&t).await;
+        let (b, _) = waiting_run(&t).await;
+        let t2 = t.clone();
+        let third = tokio::spawn(async move {
+            execute(&t2, request("return 3", false, None)).await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!third.is_finished(), "a third run started with two running");
+        reply(&t, a, &a_call, json!({ "type": "stop" })).await;
+        let c = tokio::time::timeout(Duration::from_secs(10), third)
+            .await
+            .expect("the third run starts once a slot is free")
+            .unwrap();
+        assert_eq!(last_message(&next(&t, c).await)["type"], "done");
+        assert_eq!(next(&t, a).await, json!({ "end": true }));
+        let b_call = json!({ "batch": 1 });
+        reply(&t, b, &b_call, json!({ "type": "stop" })).await;
+    }
+
+    /// No slot within 60 s: the run fails as a sandbox error (plan 2c, "Caps and values").
+    #[tokio::test(start_paused = true)]
+    async fn admission_times_out_after_60s() {
+        let (host, t) = host(1, VmLimits::default(), 30_000);
+        let _held = host.slots.clone().try_acquire_owned().unwrap();
+        let began = tokio::time::Instant::now();
+        let run = execute(&t, request("return 1", false, None)).await;
+        assert!(began.elapsed() >= Duration::from_secs(60), "{:?}", began.elapsed());
+        let batch = next(&t, run).await;
+        assert_eq!(
+            batch["messages"],
+            json!([failure("sandbox", "no free codemode worker within 60 s")])
+        );
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+        // Ended and gone.
+        assert!(call(&t, "codemode_next", json!({ "run": run }))
+            .await
+            .unwrap_err()
+            .contains("no codemode run"));
+    }
+
+    /// A reply that does not parse, answers no waiting call or is too large stops the run with
+    /// `failure` kind `sandbox`, and its child is gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bad_reply_stops_run() {
+        let (host, t) = host(2, VmLimits::default(), 30_000);
+        let big = "x".repeat(MAX_CODEMODE_REPLY_BYTES);
+        let cases = [
+            ("parse", json!({ "type": "result", "id": "one", "ok": true }), None, "does not parse"),
+            ("type", json!({ "type": "nope", "id": 1, "ok": true }), None, "does not parse"),
+            ("id", json!({ "type": "result", "id": 7, "ok": true }), None, "answers no call"),
+            ("batch", json!({ "type": "result", "id": 1, "ok": true }), Some(99), "answers no call"),
+            (
+                "size",
+                json!({ "type": "result", "id": 1, "ok": true, "payload": big }),
+                None,
+                "more than the limit of 4194304",
+            ),
+        ];
+        for (name, bad, batch_number, why) in cases {
+            let (run, mut batch) = waiting_run(&t).await;
+            let pid = pid(&host, run);
+            if let Some(n) = batch_number {
+                batch["batch"] = json!(n);
+            }
+            reply(&t, run, &batch, bad).await;
+            assert!(!alive(pid), "{name}: the child is gone");
+            let last = next(&t, run).await;
+            let message = last_message(&last);
+            assert_eq!(message["error"]["kind"], "sandbox", "{name}: {last}");
+            assert!(
+                message["error"]["message"].as_str().unwrap().contains(why),
+                "{name}: {last}"
+            );
+            assert_eq!(next(&t, run).await, json!({ "end": true }), "{name}");
+        }
+        // An unknown run is refused.
+        let err = call(
+            &t,
+            "codemode_reply",
+            json!({ "run": 999, "batch": 1, "reply": { "type": "stop" } }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("BadHandle: no codemode run 999"), "{err}");
+    }
+
+    /// The slot is free as soon as the child has been reaped, whether or not the run's end was
+    /// read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slot_released_when_child_reaped() {
+        let (host, t) = host(1, VmLimits::default(), 30_000);
+        let (a, a_call) = waiting_run(&t).await;
+        let a_pid = pid(&host, a);
+        reply(&t, a, &a_call, json!({ "type": "stop" })).await;
+        assert!(!alive(a_pid));
+        // The first run's end is not read before the second starts.
+        let b = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute(&t, request("return 1", false, None)),
+        )
+        .await
+        .expect("the slot was released with the child");
+        assert_eq!(last_message(&next(&t, b).await)["type"], "done");
+        assert_eq!(next(&t, a).await, json!({ "end": true }));
+
+        // A run that finishes by itself frees its slot too.
+        let c = execute(&t, request("return 1", false, None)).await;
+        let c_pid = pid(&host, c);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while alive(c_pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            execute(&t, request("return 1", false, None)),
+        )
+        .await
+        .expect("the finished run's slot was released");
+    }
+
+    /// The interrupt budget, capped at the host's (`serveCodemodeRemote` L13–14), ends a spin as
+    /// `failure` kind `timeout` with upstream's message (`inline.js` L43–48): a typed flag, not
+    /// the VM's crash text.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn budget_trip_is_timeout_failure() {
+        let limits = VmLimits {
+            interrupt_budget: 2_000,
+            ..VmLimits::default()
+        };
+        let (_host, t) = host(2, limits, 30_000);
+        for (deterministic, asked, budget) in [
+            (false, Some(1e9), 2_000),
+            (false, None, 2_000),
+            (false, Some(500.0), 500),
+            (true, None, 2_000),
+        ] {
+            let run = execute(&t, request("for (;;) {}", deterministic, asked)).await;
+            let last = next(&t, run).await;
+            assert_eq!(
+                last_message(&last),
+                failure("timeout", budget_timeout_message(budget)),
+                "{last}"
+            );
+            if deterministic {
+                assert_eq!(types(&last), ["started", "failure"]);
+                let fingerprint = last["messages"][0]["fingerprint"].as_str().unwrap();
+                assert!(fingerprint.ends_with(", budget 2000"), "{fingerprint}");
+            }
+            assert_eq!(next(&t, run).await, json!({ "end": true }));
+        }
+    }
+
+    /// Native work past the compute time: `failure` kind `timeout`, and the child is gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compute_limit_is_timeout_failure() {
+        let (host, t) = host(2, VmLimits::default(), 1_000);
+        let run = execute(&t, request("new Array(2 ** 32 - 1).join('')", true, None)).await;
+        let pid = pid(&host, run);
+        let last = next(&t, run).await;
+        assert_eq!(
+            last_message(&last),
+            failure("timeout", compute_timeout_message(1_000)),
+            "{last}"
+        );
+        assert!(!alive(pid));
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+    }
+
+    /// `stop` kills the child before the reply returns, and the run ends with no message.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_reply_kills_child() {
+        let (host, t) = host(2, VmLimits::default(), 30_000);
+        let (run, batch) = waiting_run(&t).await;
+        let pid = pid(&host, run);
+        reply(&t, run, &batch, json!({ "type": "stop" })).await;
+        assert!(!alive(pid));
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+    }
+
+    /// A child that dies by itself is re-run once; a second death fails the run as `sandbox`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn child_death_is_sandbox_failure() {
+        let (host, t) = host(2, VmLimits::default(), 30_000);
+        let run = execute(&t, request("await tools.wait(1); return 2", true, None)).await;
+        assert_eq!(types(&next(&t, run).await), ["started", "call"]);
+        assert_eq!(types(&next(&t, run).await), ["idle"]);
+        let first = pid(&host, run);
+        sigkill(first);
+        let process = host.run(run).unwrap();
+        let process = process.process.as_ref().unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match process.pid() {
+                    Some(p) if p != first => break p,
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            }
+        })
+        .await
+        .expect("the run goes on in a fresh child");
+        sigkill(second);
+        let last = next(&t, run).await;
+        assert_eq!(
+            last["messages"],
+            json!([failure("sandbox", STOPPED_UNEXPECTEDLY)])
+        );
+        assert!(!alive(second));
+        assert_eq!(next(&t, run).await, json!({ "end": true }));
+    }
+
+    /// Deterministic mode: a child whose first message is not `started` is killed and the run
+    /// fails as `sandbox` (Task 1b review M4).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_message_must_be_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let frames = dir.path().join("frames");
+        let output = VmMessage::Output {
+            item: VmOutputItem::Text {
+                text: "early".into(),
+                console: None,
+            },
+        };
+        std::fs::write(&frames, encode_frame(&ChildFrame::Msg(output)).unwrap()).unwrap();
+        let exe = dir.path().join("fake");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\n/bin/cat '{}'; exec /bin/sleep 30\n",
+                frames.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = CodemodeHost::new(
+            1,
+            VmLimits::default(),
+            30_000,
+            Arc::new(ChildSpawner::new(&exe)),
+        );
+        let t = host.host_fns();
+        let run = execute(&t, request("return 1", true, None)).await;
+        let pid = pid(&host, run);
+        let last = next(&t, run).await;
+        assert_eq!(
+            last["messages"],
+            json!([failure(
+                "sandbox",
+                "the script's process broke the protocol: its first message is not `started`"
+            )])
+        );
+        assert!(!alive(pid));
     }
 }
