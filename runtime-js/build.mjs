@@ -134,30 +134,26 @@ fs.writeFileSync("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\
 
 // The codemode prelude stays out of the agent bundle: it runs only in the codemode child, and scripts/test.sh checks
 // that libpidroid_core.so has none of it. The codemode built-in imports only `RemoteCodemodeSandbox` (pi-codemode
-// 1.7.0 `/portable`), but its `remote.js` imports `vm.js` for `serveCodemodeRemote` (unused: Rust serves), and two
-// module-level expressions keep the 17 KB prelude although nothing reads it:
-// - `vm.js` L54 `const PRELUDE_HASH = fnv1a(PRELUDE_SOURCE);`, a call; `fnv1a` is a pure string hash, so it is
-//   annotated `/* @__PURE__ */`;
-// - `prelude-source.js` builds `PRELUDE_SOURCE` with a template literal whose substitutions esbuild cannot prove
-//   side-effect free, so the module is replaced by its own exports, evaluated here (all numbers and strings, as
-//   `dist/codemode-prelude.js` above is), as literals.
-// esbuild then drops both. The build fails if either file changes shape upstream.
-const PRELUDE_HASH_LINE = "const PRELUDE_HASH = fnv1a(PRELUDE_SOURCE);";
+// 1.7.0 `/portable`), but `remote.js` imports `vm.js` for `serveCodemodeRemote` (unused: Rust serves), and `vm.js`
+// hashes `PRELUDE_SOURCE` at module load (L54), which keeps the prelude (and `quickjs-wasi`'s constants) alive.
+// pi-codemode's package.json sets no `sideEffects`; this plugin says, for those two files only, what that field would
+// (esbuild's plugin `sideEffects: false`), so esbuild drops them when none of their exports is used. Upstream text is
+// not touched. If upstream ever makes one of their exports live, the check after the build fails.
+const NO_SIDE_EFFECTS = /pi-codemode[\\/]dist[\\/]runtime[\\/](vm|prelude-source)\.js$/;
 const unusedPrelude = {
   name: "unused-codemode-prelude",
   setup(b) {
-    b.onLoad({ filter: /pi-codemode[\\/]dist[\\/]runtime[\\/]vm\.js$/ }, args => {
-      const source = fs.readFileSync(args.path, "utf8");
-      if (!source.includes(PRELUDE_HASH_LINE)) throw new Error(`${args.path} no longer has: ${PRELUDE_HASH_LINE}`);
-      return { contents: source.replace(PRELUDE_HASH_LINE, "const PRELUDE_HASH = /* @__PURE__ */ fnv1a(PRELUDE_SOURCE);"), loader: "js" };
-    });
-    b.onLoad({ filter: /pi-codemode[\\/]dist[\\/]runtime[\\/]prelude-source\.js$/ }, async args => {
-      const exports = await import(pathToFileURL(args.path).href);
-      const lines = Object.entries(exports).map(([key, value]) => {
-        if (typeof value !== "string" && typeof value !== "number") throw new Error(`${args.path}: ${key} is a ${typeof value}`);
-        return `export const ${key} = ${JSON.stringify(value)};`;
+    b.onResolve({ filter: /(^|\/)(vm|prelude-source)\.js$/ }, async args => {
+      // The inner `b.resolve` comes back through this hook; let it fall through to esbuild's own resolver.
+      if (args.pluginData?.unusedPrelude) return undefined;
+      const resolved = await b.resolve(args.path, {
+        kind: args.kind,
+        importer: args.importer,
+        resolveDir: args.resolveDir,
+        pluginData: { unusedPrelude: true },
       });
-      return { contents: lines.join("\n"), loader: "js" };
+      if (resolved.errors.length > 0 || !NO_SIDE_EFFECTS.test(resolved.path)) return undefined;
+      return { path: resolved.path, sideEffects: false };
     });
   },
 };
@@ -178,3 +174,7 @@ const result = await build({
   plugins: [pidroidModules({ roots: ["src/builtins"] }), unusedPrelude],
 });
 fs.writeFileSync(`dist/${name}.meta.json`, JSON.stringify(result.metafile));
+// Fails fast instead of at the Android library check (scripts/test.sh): the prelude must not be in the bundle.
+if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) {
+  throw new Error(`dist/${name}.mjs contains the codemode prelude, which only the codemode child may hold`);
+}

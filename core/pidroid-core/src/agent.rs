@@ -303,7 +303,8 @@ pub struct AgentConfig {
     #[cfg(feature = "test-hooks")]
     pub debug_ui_window_min: Option<u32>,
     /// Test-only: the runtime also installs its debug tools (`debug_image`: a VFS image file
-    /// as an unfitted image block, for the `fit-images` extension's test).
+    /// as an unfitted image block, for the `fit-images` extension's test; `debug_count`: appends
+    /// a line to `/workspace/debug-count.txt` and returns its line count, for codemode's tests).
     #[cfg(feature = "test-hooks")]
     pub debug_tools: bool,
     /// Test-only: host -> address pairs the egress's SSRF resolver answers instead of a real

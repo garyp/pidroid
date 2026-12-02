@@ -4,10 +4,11 @@
 // `CodemodeHost`). Upstream's other end, `serveCodemodeRemote` (remote.js L12–98), is ported to Rust; this adapter
 // only carries upstream's plain-data messages across the host boundary (`remote.d.ts` L16–29):
 //
-//     codemode_execute({ request })          -> { run }
+//     codemode_execute({ request, ticket? }) -> { run } | { cancelled: true }
 //     codemode_next({ run })                 -> { batch, messages } | { end: true }
 //     codemode_reply({ run, batch, reply })  -> {}
-//     codemode_stop({ run })                 -> { stopped }   (PiDroid's own: kills the run's child at once)
+//     codemode_stop({ run } | { ticket })    -> { stopped }   (PiDroid's own: kills the run's child at once, or
+//                                                             cancels an execution still waiting for a slot)
 //
 // Each batch is one upstream `exchange`. It is started without being awaited, so concurrent tool calls stay concurrent
 // (remote.d.ts L27–29), and its reply goes back once it settles: a rejected exchange is answered `stop`, and `null` (a
@@ -31,10 +32,15 @@ export const CODEMODE_HEAP_BYTES = 64 * 1024 * 1024;
 
 type Next = { batch: number; messages: CodemodeRemoteMessage[] } | { end: true };
 
+/** The last admission ticket: each `codemode_execute` that can be stopped carries a new one. */
+let lastTicket = 0;
+
 /**
  * One execution on Rust's remote. Each signal in `stops` that fires kills the run's child at once
- * (`codemode_stop`): upstream stops a remote VM only at its next exchange (`remote.d.ts` L31–36), so a script that
- * computes without calling a tool would otherwise run on until the compute limit (Task 2 review M1).
+ * (`codemode_stop({ run })`): upstream stops a remote VM only at its next exchange (`remote.d.ts` L31–36), so a script
+ * that computes without calling a tool would otherwise run on until the compute limit (Task 2 review M1). While the
+ * execution still waits for a slot, the signal cancels the admission instead (`codemode_stop({ ticket })`), so no
+ * child is started for it (Task 3 review M1); an execution whose signal fired before it began is not sent at all.
  */
 function execute(
   request: Parameters<CodemodeRemote["execute"]>[0],
@@ -47,11 +53,29 @@ function execute(
       hostCall("codemode_reply", { run, batch, reply }).catch(reject);
     };
     void (async () => {
-      const { run } = await hostCall<{ run: number }>("codemode_execute", { request });
+      if (stops.some(signal => signal.aborted)) return;
+      let admitted: { run: number } | { cancelled: true };
+      if (stops.length === 0) {
+        admitted = await hostCall<{ run: number }>("codemode_execute", { request });
+      } else {
+        const ticket = ++lastTicket;
+        // Registered by Rust when called, so a stop from here on finds it; a stop after the admission finds nothing.
+        const cancel = (): void => void hostCall("codemode_stop", { ticket }).catch(() => {});
+        for (const signal of stops) signal.addEventListener("abort", cancel, { once: true });
+        try {
+          admitted = await hostCall<{ run: number } | { cancelled: true }>("codemode_execute", { request, ticket });
+        } finally {
+          for (const signal of stops) signal.removeEventListener("abort", cancel);
+        }
+      }
+      // Stopped while queued: upstream's execution has already finished, so returning reports nothing.
+      if ("cancelled" in admitted) return;
+      const { run } = admitted;
       // The run may have ended meanwhile: Rust then stops nothing, or refuses a run whose end was read.
       const stop = (): void => void hostCall("codemode_stop", { run }).catch(() => {});
       for (const signal of stops) signal.addEventListener("abort", stop, { once: true });
       try {
+        // Also a signal that fired after the admission ended, before the listeners above.
         if (stops.some(signal => signal.aborted)) stop();
         for (;;) {
           const next = await hostCall<Next>("codemode_next", { run });

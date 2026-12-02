@@ -846,7 +846,7 @@ pub fn budget_timeout_message(budget: u64) -> String {
 /// [`CodemodeProcess`], reached by the agent bundle's `CodemodeRemote` adapter
 /// (`runtime-js/src/codemode-remote.ts`) through three host functions:
 ///
-/// - **`codemode_execute({ request })` → `{ run }`.** `request` is upstream's
+/// - **`codemode_execute({ request, ticket? })` → `{ run } | { cancelled: true }`.** `request` is upstream's
 ///   `CodemodeRemoteRequest`. The run waits up to [`CODEMODE_ADMISSION_WAIT`] for one of
 ///   `max_vms` slots, caps its interrupt budget and heap at the host's limits as `serveCodemodeRemote`
 ///   L13–21 does, and starts a [`CodemodeProcess`]. A run that gets no slot, or whose child does not
@@ -867,7 +867,9 @@ pub fn budget_timeout_message(budget: u64) -> String {
 ///   `failure` kind `sandbox`. Replies are applied in the order the host functions are called.
 /// - **`codemode_stop({ run })` → `{ stopped }`.** Kills the run's child at once, whatever it is
 ///   doing, and ends the run as a `stop` reply does; `stopped` is false when the run had already
-///   ended. The bundle calls it when the execution's abort signal fires (the tool call's Stop),
+///   ended. **`codemode_stop({ ticket })`** cancels an execution still waiting for a slot, named by
+///   the `ticket` its `codemode_execute` carried: that call then returns `{ cancelled: true }`, with
+///   no slot taken and no child started; `stopped` is false once the admission has ended. The bundle calls it when the execution's abort signal fires (the tool call's Stop),
 ///   because a script that computes without calling a tool has no pending exchange for upstream's
 ///   `stop` reply to reach (Task 2 review M1). Not upstream protocol: `CodemodeRemote.execute`
 ///   gets no signal (`remote.d.ts` L67–69).
@@ -885,6 +887,8 @@ pub struct CodemodeHost {
     admission_wait: Duration,
     runs: Mutex<HashMap<u64, Arc<Run>>>,
     last_run: AtomicU64,
+    /// Admissions still waiting for a slot, by ticket: sending cancels one.
+    queued: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
 }
 
 /// `CodemodeRemoteRequest` (`remote.d.ts` L45–49).
@@ -899,6 +903,10 @@ struct RemoteRequest {
 #[derive(Deserialize)]
 struct ExecuteArgs {
     request: RemoteRequest,
+    /// The bundle's number for this admission, which `codemode_stop({ ticket })` cancels while
+    /// the run waits for a slot.
+    #[serde(default)]
+    ticket: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -906,9 +914,14 @@ struct NextArgs {
     run: u64,
 }
 
+/// Exactly one of `run` (a started run) and `ticket` (an admission still waiting for a slot).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StopArgs {
-    run: u64,
+    #[serde(default)]
+    run: Option<u64>,
+    #[serde(default)]
+    ticket: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -916,6 +929,12 @@ struct ReplyArgs {
     run: u64,
     batch: u64,
     reply: Value,
+}
+
+/// `codemode_execute`'s arguments, its ticket registered.
+struct Admission {
+    request: RemoteRequest,
+    cancel: Option<(u64, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 /// One execution on the remote.
@@ -1181,6 +1200,7 @@ impl CodemodeHost {
             admission_wait: CODEMODE_ADMISSION_WAIT,
             runs: Mutex::new(HashMap::new()),
             last_run: AtomicU64::new(0),
+            queued: Mutex::new(HashMap::new()),
         })
     }
 
@@ -1188,9 +1208,11 @@ impl CodemodeHost {
     pub fn host_fns(self: &Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
         let host = self.clone();
+        // The ticket is registered when called, so a stop right after the call finds it.
         let execute: HostFn = json_host_fn(move |json: String| {
             let host = host.clone();
-            async move { host.execute(&json).await }
+            let args = host.admit(&json);
+            async move { host.execute(args?).await }
         });
         t.insert("codemode_execute".into(), execute);
         let host = self.clone();
@@ -1227,9 +1249,31 @@ impl CodemodeHost {
             .ok_or_else(|| format!("BadHandle: no codemode run {id}"))
     }
 
-    async fn execute(&self, json: &str) -> Result<String, String> {
-        let ExecuteArgs { request } = serde_json::from_str(json)
+    fn queued(&self) -> MutexGuard<'_, HashMap<u64, tokio::sync::oneshot::Sender<()>>> {
+        self.queued.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Parses `codemode_execute`'s arguments and registers its ticket, if any.
+    fn admit(&self, json: &str) -> Result<Admission, String> {
+        let ExecuteArgs { request, ticket } = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad codemode_execute arguments: {e}"))?;
+        let cancel = match ticket {
+            None => None,
+            Some(t) => {
+                let mut queued = self.queued();
+                if queued.contains_key(&t) {
+                    return Err(format!("BadHandle: codemode ticket {t} is already waiting"));
+                }
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                queued.insert(t, tx);
+                Some((t, rx))
+            }
+        };
+        Ok(Admission { request, cancel })
+    }
+
+    async fn execute(&self, admission: Admission) -> Result<String, String> {
+        let Admission { request, cancel } = admission;
         // `serveCodemodeRemote` L13–21: the request may lower the budget and the heap.
         let max_budget = self.limits.interrupt_budget;
         let budget = request
@@ -1243,12 +1287,24 @@ impl CodemodeHost {
             ..self.limits
         };
         let deterministic = start.deterministic.is_some();
-        let run = match tokio::time::timeout(
-            self.admission_wait,
-            self.slots.clone().acquire_owned(),
-        )
-        .await
-        {
+        let admitted = tokio::time::timeout(self.admission_wait, self.slots.clone().acquire_owned());
+        let admitted = match cancel {
+            None => admitted.await,
+            Some((ticket, cancelled)) => {
+                let out = tokio::select! {
+                    out = admitted => Some(out),
+                    // A dropped sender (the host going away) cancels too.
+                    _ = cancelled => None,
+                };
+                self.queued().remove(&ticket);
+                match out {
+                    Some(out) => out,
+                    // Stopped while queued: no slot taken, no child started.
+                    None => return Ok(json!({ "cancelled": true }).to_string()),
+                }
+            }
+        };
+        let run = match admitted {
             Err(_) => Run::without_process(admission_timeout_message(self.admission_wait)),
             Ok(Err(_)) => Run::without_process("codemode is closed".into()),
             Ok(Ok(slot)) => {
@@ -1299,9 +1355,17 @@ impl CodemodeHost {
     }
 
     fn stop(&self, json: &str) -> Result<String, String> {
-        let StopArgs { run } = serde_json::from_str(json)
+        let args: StopArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad codemode_stop arguments: {e}"))?;
-        let stopped = self.run(run)?.stop();
+        let stopped = match (args.run, args.ticket) {
+            (Some(run), None) => self.run(run)?.stop(),
+            // Gone when the admission has ended (admitted, timed out or cancelled): nothing to stop.
+            (None, Some(ticket)) => self
+                .queued()
+                .remove(&ticket)
+                .is_some_and(|cancel| cancel.send(()).is_ok()),
+            _ => return Err("BadHandle: codemode_stop takes one of run and ticket".into()),
+        };
         Ok(json!({ "stopped": stopped }).to_string())
     }
 }
@@ -1708,6 +1772,68 @@ mod host_tests {
         .await
         .expect("the stopped run's slot was released");
         assert_eq!(last_message(&next(&t, b).await)["type"], "done");
+    }
+
+    /// Task 3 review M3: stopping one run leaves a concurrent one alone; it finishes `done`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_leaves_other_runs_alone() {
+        let (host, t) = host(2, VmLimits::default(), 30_000);
+        let (a, a_call) = waiting_run(&t).await;
+        let a_pid = pid(&host, a);
+        let b = execute(&t, request("new Array(2 ** 32 - 1).join('')", false, None)).await;
+        let b_pid = pid(&host, b);
+        let out = call(&t, "codemode_stop", json!({ "run": b })).await.unwrap();
+        assert_eq!(out, json!({ "stopped": true }));
+        assert!(!alive(b_pid));
+        assert!(alive(a_pid), "the other run's child was killed");
+        let id = last_message(&a_call)["id"].clone();
+        reply(
+            &t,
+            a,
+            &a_call,
+            json!({ "type": "result", "id": id, "ok": true, "payload": "1" }),
+        )
+        .await;
+        let last = next(&t, a).await;
+        assert_eq!(last_message(&last)["type"], "done", "{last}");
+        assert_eq!(last_message(&last)["value"], json!("2"));
+        assert_eq!(next(&t, b).await, json!({ "end": true }));
+    }
+
+    /// Task 3 review M1: an execution stopped while it waits for a slot returns `cancelled`,
+    /// starts no child and takes no slot: the run queued behind it gets the slot.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_cancels_queued_execution() {
+        let (_host, t) = host(1, VmLimits::default(), 30_000);
+        let (a, a_call) = waiting_run(&t).await;
+        let mut queued = request("return 1", false, None);
+        queued["ticket"] = json!(7);
+        let t2 = t.clone();
+        let cancelled = tokio::spawn(async move { call(&t2, "codemode_execute", queued).await });
+        let t3 = t.clone();
+        let behind = tokio::spawn(async move { execute(&t3, request("return 3", false, None)).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!cancelled.is_finished() && !behind.is_finished());
+        let out = call(&t, "codemode_stop", json!({ "ticket": 7 })).await.unwrap();
+        assert_eq!(out, json!({ "stopped": true }));
+        let got = tokio::time::timeout(Duration::from_secs(5), cancelled)
+            .await
+            .expect("the queued execution returns at once")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, json!({ "cancelled": true }));
+        // The ticket is gone; a second stop stops nothing.
+        let again = call(&t, "codemode_stop", json!({ "ticket": 7 })).await.unwrap();
+        assert_eq!(again, json!({ "stopped": false }));
+        // The slot goes to the run queued behind, not to the cancelled one.
+        reply(&t, a, &a_call, json!({ "type": "stop" })).await;
+        let c = tokio::time::timeout(Duration::from_secs(5), behind)
+            .await
+            .expect("the run behind gets the slot")
+            .unwrap();
+        assert_eq!(last_message(&next(&t, c).await)["value"], json!("3"));
+        let both = call(&t, "codemode_stop", json!({ "run": c, "ticket": 1 })).await;
+        assert!(both.unwrap_err().starts_with("BadHandle"));
     }
 
     /// A child that dies by itself is re-run once; a second death fails the run as `sandbox`.

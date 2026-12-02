@@ -141,7 +141,7 @@ fn calls(details: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// One script chains four calls, each fed by the last: three `debug_count`s, then `read`.
+/// One script chains four calls in sequence: three `debug_count`s, then `read` of the file they wrote.
 #[tokio::test(flavor = "multi_thread")]
 async fn script_chains_tools() {
     let _serial = SERIAL.lock().await;
