@@ -1287,7 +1287,7 @@ void journeys() {
       tester,
       inSheet(
         anyText(
-          "This conversation's model claude-gone is no longer available; choose another",
+          "This conversation's model is no longer available; choose another",
         ),
       ),
     );

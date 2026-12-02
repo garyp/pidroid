@@ -308,8 +308,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   Then Settings → **Default model** → `Claude Sonnet 5.5`, `medium`; a new conversation.
 - **Expected:** the line reads `Claude Sonnet 5.5 · thinking high`; both probes are found in the
   request; after the answer the line ends `/ 1M`. The unlisted model never falls back: Send opens
-  the required picker with Rust's reason (`This conversation's model claude-gone is no longer
-  available; choose another`); after a pick and **Continue** the message is sent. Settings showed
+  the required picker with Rust's reason (`This conversation's model is no longer available;
+  choose another`); after a pick and **Continue** the message is sent. Settings showed
   `Claude Haiku 5.5` (the chat pickers changed only their conversations); after the pick it
   shows `Claude Sonnet 5.5` and `medium`, and the new conversation's request names
   `claude-sonnet-5-5`.

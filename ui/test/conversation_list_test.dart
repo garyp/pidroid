@@ -103,7 +103,7 @@ void main() {
     tester,
   ) async {
     const reason =
-        'The default model claude-gone is no longer available; choose another';
+        'The default model is no longer available; choose another';
     final gateway = FakeGateway()
       ..failOn['newConversation'] = const UiError(
         code: 'model_unavailable',

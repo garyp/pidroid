@@ -195,7 +195,9 @@ pub enum AppError {
     /// pi-ai no longer lists the model: the stored default's (`default`, refused by
     /// [`App::new_conversation`]) or the conversation's (refused before its input is
     /// admitted). The user picks another (UI code `model_unavailable`); nothing falls back.
-    #[error("{}", model_unavailable_text(.model_id, *.default))]
+    /// The text names no model: the id is runtime-reported, and this text shows in trusted
+    /// chrome (final review #2).
+    #[error("{}", model_unavailable_text(*.default))]
     ModelUnavailable { model_id: String, default: bool },
 }
 
@@ -222,11 +224,11 @@ pub(crate) fn model_unavailable(e: AgentError, default: bool) -> AppError {
     }
 }
 
-fn model_unavailable_text(model_id: &str, default: bool) -> String {
+fn model_unavailable_text(default: bool) -> &'static str {
     if default {
-        format!("The default model {model_id} is no longer available; choose another")
+        "The default model is no longer available; choose another"
     } else {
-        format!("This conversation's model {model_id} is no longer available; choose another")
+        "This conversation's model is no longer available; choose another"
     }
 }
 

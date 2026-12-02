@@ -273,7 +273,7 @@ void main() {
       ..modelsResult = [haikuModel, sonnetModel]
       ..failOnce['sendUiMessage'] = const UiError(
         code: 'model_unavailable',
-        message: "This conversation's model claude-gone is no longer available; choose another",
+        message: "This conversation's model is no longer available; choose another",
       );
     await pumpHome(tester, gateway, [saveSurface()]);
     gateway.calls.clear();

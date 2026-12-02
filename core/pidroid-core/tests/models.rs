@@ -332,7 +332,7 @@ async fn unavailable_default_needs_a_pick() {
     assert_eq!(ui.code, "model_unavailable");
     assert_eq!(
         ui.message,
-        "The default model claude-gone is no longer available; choose another"
+        "The default model is no longer available; choose another"
     );
     assert!(bodies(&server).is_empty());
 
@@ -370,6 +370,13 @@ async fn unavailable_conversation_model_needs_a_pick() {
     assert_eq!(
         unavailable(app.submit_text("hi", vec![]).await),
         ("claude-gone".to_owned(), false)
+    );
+    // Rust's text, shown outside the agent-content frame: no runtime-reported model id.
+    let ui = pidroid_core::ui::api::UiError::from(app.submit_text("hi", vec![]).await.unwrap_err());
+    assert_eq!(ui.code, "model_unavailable");
+    assert_eq!(
+        ui.message,
+        "This conversation's model is no longer available; choose another"
     );
     assert!(bodies(&server).is_empty());
     let t = app

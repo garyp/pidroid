@@ -16,7 +16,7 @@ import 'fake_gateway.dart';
 
 const _gone = UiError(
   code: 'model_unavailable',
-  message: "This conversation's model claude-gone is no longer available; choose another",
+  message: "This conversation's model is no longer available; choose another",
 );
 
 /// The stats line's text (one `Text` in the agent box).
@@ -269,7 +269,7 @@ void main() {
     tester,
   ) async {
     const reason =
-        'The default model claude-gone is no longer available; choose another';
+        'The default model is no longer available; choose another';
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
       ..failOnce['newConversation'] = const UiError(
