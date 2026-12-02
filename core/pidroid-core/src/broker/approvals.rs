@@ -47,7 +47,7 @@ pub struct PendingApproval {
     /// page request (`net` with [`Params::Net`], method `GET`) and not `local_network`.
     pub site_allowed: bool,
     /// A redirect hop to a device on the user's local network (a private, loopback or
-    /// link-local address, from another origin; see [`Broker::pin_hop`]): the card takes only
+    /// link-local address, from another origin; see the egress module docs): the card takes only
     /// `Allow(Once)` and `Deny(Once)`, and its description says where the hop goes.
     pub local_network: bool,
 }
@@ -252,7 +252,7 @@ impl Broker {
     ///   grant no longer covers the request is followed by a new attempt. A nested call (a
     ///   codemode script's) asks like any call.
     /// - At [`MAX_PENDING`] pending approvals, `Required` instead: the only `Required`.
-    /// - A redirect hop pinned as local (a local-network hop, [`Broker::pin_hop`], or stored on
+    /// - A redirect hop pinned as local (a local-network hop egress pinned, or stored on
     ///   this task's approval) is allowed only by this task's local-network approval for it,
     ///   answered `Allow(Once)`, while its lease lives: no other grant or lease covers it, so it
     ///   asks on a card marked `local_network` (a deny still wins). The approval stores the
@@ -369,9 +369,6 @@ impl Broker {
         }
     }
 
-    /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
-    /// found it; `None` takes the call's own ([`Broker::hop_pin`]: in memory, or stored on
-    /// this task's approval for `req`).
     /// Whether request `req` of tool call `task_id` is denied now (a deny grant, default or
     /// answer to this task's approval for it), as [`Broker::file_approval`] would find, filing
     /// nothing.
@@ -388,6 +385,9 @@ impl Broker {
         ))
     }
 
+    /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
+    /// found it; `None` takes the call's own ([`Broker::hop_pin`]: stored on this task's
+    /// approval for `req`).
     fn plan_request(
         &self,
         tx: &Connection,
@@ -816,8 +816,8 @@ impl Broker {
         tokens.by_token.get(token).cloned()
     }
 
-    /// Ends task `task_id` (its tool call ended): its lease token, its leases (ruling O9) and
-    /// its pinned redirect hops end, and its pending approvals are cancelled, so they leave the
+    /// Ends task `task_id` (its tool call ended): its lease token and its leases (ruling O9)
+    /// end, and its pending approvals are cancelled, so they leave the
     /// pending list (and its cap) and are never delivered. A host call of it still waiting on a
     /// card ends `CapabilityRequired` ([`Broker::ask`]). Returns how many approvals it
     /// cancelled.
@@ -827,7 +827,6 @@ impl Broker {
             if let Some(token) = tokens.by_task.remove(task_id) {
                 tokens.by_token.remove(&token);
             }
-            tokens.local_hops.remove(task_id);
         }
         self.end_waiters(|w| w.task == task_id);
         let now = self.clock.now_ms();

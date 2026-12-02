@@ -81,19 +81,6 @@ declareCapabilities(
   args => (typeof args.reason === "string" ? args.reason : undefined),
 );
 
-/**
- * `web_fetch` (Task 8): `net:<origin>` for a GET of the exact URL, normalized as `fetch` and Rust's egress will see it,
- * so an `Allow once` lease on the call covers that one fetch (and no redirect to another URL). A URL that does not
- * parse, or is not http(s), declares nothing; the tool then refuses it without fetching.
- */
-export function declareWebFetch(args: JsonObject): CapabilityRequestJson[] {
-  if (typeof args.url !== "string" || !URL.canParse(args.url)) return [];
-  const url = new URL(args.url);
-  if (url.protocol !== "https:" && url.protocol !== "http:") return [];
-  return [{ kind: "net", origin: url.origin, method: "GET", url: url.href }];
-}
-declareCapabilities("web_fetch", declareWebFetch);
-
 // `update_surface_data` (the a2ui built-in) writes pinned surfaces' data: `surface:write` (default allow, spec §7.4).
 declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
 
@@ -101,10 +88,11 @@ declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
  * The tool call each `Context` belongs to (ruling O9), named by the lease token Rust's broker minted when the gate let
  * the call run. Durable passes the same `Context` to `beforeTool` and to `HarnessOptions.env` for that call's
  * `execute` (pi-durable 1.6.1 `dist/harness/types.d.ts`, `ToolExecutionApi`), so the gate binds the token here and
- * `vfsEnv`, the `pidroid:*` modules and the global `fetch` (through `pidroidContext`) read it: every host call of the
- * call names it, and Rust lets that call's leases cover them. A task id names nothing in Rust, so code that knows only
- * the task id gets no lease. Parallel calls have their own contexts; nothing global is shared. A re-run that skips
- * `beforeTool` is bound by `ensureBound` when its `execute` starts.
+ * `vfsEnv` reads it. `execute` itself gets a per-call child of that Context (`stampTool`), bound here too, so the
+ * `pidroid:*` modules name the call by the Context the tool passes them; the global `fetch` names it by the child's
+ * signal (`bindSignal`). Every host call of the call names it, and Rust lets that call's leases cover them. A task id
+ * names nothing in Rust, so code that knows only the task id gets no lease. Parallel calls have their own contexts;
+ * nothing global is shared. A re-run that skips `beforeTool` is bound by `ensureBound` when its `execute` starts.
  */
 const calls = new WeakMap<Context, string>();
 
@@ -116,6 +104,17 @@ export function bindCall(context: Context, lease: string): void {
 /** The lease token of the tool call `context` is bound to, if any. */
 export function callOf(context: Context): string | undefined {
   return calls.get(context);
+}
+
+/**
+ * The tool call each signal names (plan 2c Task 5, owner answer 8): the signal of a tool call's own `Context`, which
+ * `stampTool` binds to the call's lease token. The fetch shim names a request's call by its signal through this.
+ */
+const signals = new WeakMap<AbortSignal, string>();
+
+/** Binds `signal` to the tool call lease token `lease`. */
+export function bindSignal(signal: AbortSignal, lease: string): void {
+  signals.set(signal, lease);
 }
 
 /**
@@ -167,12 +166,12 @@ export async function ensureBound(taskId: string, tool: string, context: Context
   holdLease(taskId, gate.lease);
 }
 
-// The fetch shim (core/pidroid-core/src/shims/globals.js) names a fetch's call by its `init.pidroidContext`, through
-// this lookup. The setter is callable once and then deleted, and this module runs while the bundle loads, before any
-// extension: no later code can replace the lookup.
-const setCallLookup = (globalThis as { __pidroidSetCallLookup?: (lookup: (context: object) => string | undefined) => void })
+// The fetch shim (core/pidroid-core/src/shims/globals.js) names a fetch's call by the request's signal, through this
+// lookup (the shim follows the sources of an `AbortSignal.any` itself). The setter is callable once and then deleted,
+// and this module runs while the bundle loads, before any extension: no later code can replace the lookup.
+const setCallLookup = (globalThis as { __pidroidSetCallLookup?: (lookup: (signal: object) => string | undefined) => void })
   .__pidroidSetCallLookup;
-if (typeof setCallLookup === "function") setCallLookup(context => callOf(context as Context));
+if (typeof setCallLookup === "function") setCallLookup(signal => signals.get(signal as AbortSignal));
 
 type DenyReason = "default" | "grant" | "answer";
 
@@ -197,9 +196,9 @@ export type GateOutcome =
   | { kind: "refused"; text: string };
 
 /**
- * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), shared by the `beforeTool`
- * gate (builtins/approvals) and a tool that gates its own later steps (`web_fetch`'s redirect hops). A nested call
- * (a codemode script's) asks like any call (plan 2c).
+ * One `broker_check` pass for tool call `taskId` of `tool` using `requests` (spec §7.3), for the `beforeTool` gate
+ * (builtins/approvals) and `ensureBound`; internal to the approvals machinery, never a tool's. A nested call (a
+ * codemode script's) asks like any call (plan 2c).
  * - `allow` runs the call under the lease token Rust returned (the caller binds it with `bindCall`);
  * - `ask` parks it on `ApprovalSignal` under the approval's id; every wake asks Rust again, so an answer never runs a
  *   call by itself;

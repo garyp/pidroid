@@ -109,6 +109,7 @@ A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in direc
 | `@a2ui/agent` | A2UI catalogs and `validatePayload`, for tool views and generated UI |
 | `pidroid:surface` | Refresh the data of surfaces the user pinned to Home |
 | `pidroid:device` | Share a file or text through Android's share sheet; post a notification |
+| `pidroid:html` | Convert an HTML page to plain text |
 
 The exact API of each package is in its sources under `/resources/src/<package>/`: `README.md` first, then the `.d.ts` types next to the compiled `.js`. Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`) is the reference for everything this page summarizes.
 
@@ -135,7 +136,20 @@ await share({ path: "/files/report.pdf" }, context);        // or { text, title?
 await notify({ title: "Backup done", text: "12 files copied." }, context);
 ```
 
-Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool. Pass the tool call's `context` to every `pidroid:*` call made inside a tool, and to `fetch` as `pidroidContext` in its options (`fetch(url, { signal: context.abortSignal, pidroidContext: context })`): the core then counts the approval the user gave that call.
+Both resolve with `{ shown: "activity" | "notification" }`: while the app is in the background, a share becomes a notification the user taps. Opening links goes through the built-in `open_url` tool.
+
+`pidroid:html`:
+
+```typescript
+import { toText } from "pidroid:html";
+
+// The page's UTF-8 bytes to plain text of at most 64 KiB; converted outside the runtime, within a deadline.
+const converted = await toText(bytes, 64 * 1024);
+if ("error" in converted) return { output: [{ type: "text", text: converted.error }], isError: true };
+// converted.text, and converted.cut when it was cut at the limit
+```
+
+Inside a tool, pass the call's `context` to every `pidroid:*` call, and the call's signal to every `fetch` (`fetch(url, { signal: context.abortSignal })`, or a signal made from it with `AbortSignal.any`, such as one adding `AbortSignal.timeout(ms)`): that is how the core knows which call a request belongs to, so it counts the approvals the user gave that call and asks on that call's card when a request needs the user. A request without them belongs to no call: it gets no card and fails with `CapabilityRequired`, and the user finds a notice in the Inbox. Passing the signal also lets Stop cancel the request.
 
 ### Tool parameter schemas
 
@@ -305,7 +319,7 @@ Every side effect of a tool is a host call that the core checks against the user
 4. The answer creates a grant for exactly the parameters on the card, once, for an hour, or always.
 5. The core matches every later host call against the grants themselves; the gate is only flow control.
 6. On wake, Durable runs the hooks again, then `execute()` once.
-7. A capability missing inside `execute()` (one not declared, or found at run time, such as the next page's URL) fails that host call with `CapabilityRequired: <capability>`, never a park. Return it to the model as an error: it can ask for the capability with the `request_grant` tool, which goes through steps 1 to 5, and retry. Hooks and background tasks never park; they fail, and the user grants the capability from Settings (or you ask ahead with `request_grant`).
+7. Requests your tool makes while running need no approval code. Pass the call's signal to them (fetch(url, { signal: context.abortSignal })): a request PiDroid has not allowed then shows the user an approval card, including one per redirect, and waits for the answer. Allow lets it proceed; Deny makes it fail with CapabilityDenied. A request without the signal is not part of any call and fails with CapabilityRequired. If PiDroid stops while a request waits, a tool marked replay: "safe" runs again from the start and its identical request reuses the answer; other tools end interrupted. Declare what you know in advance in pidroid.capabilities: its card comes before your tool runs.
 
 Declarations are lists of capability requests per tool, keyed by the tool's name (one of the extension's own tools):
 
@@ -327,7 +341,7 @@ Each request has the shape in the table below, with these rules:
 - **`fs`:** `path` is resolved like the file tools resolve it (relative to the working directory). `mount` may be left out: it is the mount the path is under.
 - **`net`:** `url` is normalized and must be `http` or `https`. `origin` may be left out: it is the URL's origin. A `method` needs a `url`.
 - **Literal values are checked at install**, the same way the core checks a request: a path must be absolute and inside its mount, a URL on its origin, a name made of letters, digits, `.`, `_` and `-`.
-- **Unfillable requests are dropped.** A missing or non-string argument, a non-http(s) URL or a path outside every mount drops that request. The call then runs undeclared, and its host call fails with `CapabilityRequired`.
+- **Unfillable requests are dropped.** A missing or non-string argument, a non-http(s) URL or a path outside every mount drops that request. The call then runs without it, and the request asks on the call's card when the tool makes it (step 7).
 
 The capability requests and their defaults:
 

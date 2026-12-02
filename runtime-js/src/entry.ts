@@ -11,6 +11,7 @@ import * as chordContext from "@earendil-works/chord/context";
 import * as a2uiAgent from "@a2ui/agent";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
+import { bind as bindHtml } from "./pidroid/html.ts";
 import { compileUi } from "./builtins/a2ui/compile.ts";
 
 export {
@@ -72,12 +73,14 @@ export const virtualModules: Record<string, object> = Object.freeze({
  * `pidroidBind("<module>", "<ext>")`, with the name from the verified manifest (the built-ins get theirs from
  * build-plugin.mjs).
  */
-export function pidroidBind(module: "surface" | "device", ext: string): object {
+export function pidroidBind(module: "surface" | "device" | "html", ext: string): object {
   switch (module) {
     case "surface":
       return bindSurface(ext);
     case "device":
       return bindDevice(ext);
+    case "html":
+      return bindHtml(ext);
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);
   }

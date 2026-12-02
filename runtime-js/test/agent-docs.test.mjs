@@ -19,7 +19,10 @@ test("extensions_doc_matches_the_loader", () => {
   const specs = [...Object.keys(map.virtual), ...Object.keys(map.pidroid).map(m => `pidroid:${m}`)];
   assert.ok(specs.length > 5);
   for (const spec of specs) assert.ok(imports.includes(`| \`${spec}\` |`), `${spec} is not in the Available Imports table`);
-  assert.ok(doc.includes("pidroidContext"));
+  // Plan 2c Task 5 (owner answer 8): a request names its call by the call's signal; a request without it gets no card.
+  assert.ok(doc.includes("fetch(url, { signal: context.abortSignal })"));
+  assert.ok(doc.includes("A request without the signal is not part of any call and fails with CapabilityRequired."));
+  assert.ok(!doc.includes("pidroidContext"));
   assert.ok(!/provisional/i.test(doc));
 });
 

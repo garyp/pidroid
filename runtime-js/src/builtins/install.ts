@@ -2,9 +2,20 @@
 // version in its details, `"_pidroid": {"ext", "ver"}`, which the UI uses to pick the tool's view. The stamp is added
 // last, so a tool cannot set another extension's. Installed extensions (src/extensions.ts) are stamped the same way and
 // share `toolOwners`.
+//
+// Each run of a stamped tool gets its own child of the call's `Context` (chord 1.7.0 `withCancel`,
+// `dist/context/index.d.ts` L31–35: "an independently cancellable child context"), bound to the call's lease token, so
+// a request made with the child's signal (`fetch(url, { signal: context.abortSignal })`) or with the child itself (the
+// `pidroid:*` modules) names the call; it is cancelled when the run settles. chord has no ambient context and quickjs-ng
+// no `AsyncContext`, so the signal is how a request names its call (plan 2c, owner answer 8).
+//
+// A built-in declares its tools' capabilities as an installed extension does: `pidroid.capabilities` in its
+// `package.json`, filled per call by `fillRequests` (extensions.ts).
 import type { Extension, Registry, ToolExecutionApi, ToolRegistration } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { ensureBound } from "../approvals.ts";
+import { withCancel } from "@earendil-works/chord/context";
+import { bindCall, bindSignal, declareCapabilities, ensureBound, leaseOf } from "../approvals.ts";
+import { fillRequests } from "../extensions.ts";
 
 export type JsonObject = { [key: string]: JsonValue };
 
@@ -24,32 +35,56 @@ export function stampDetails(details: unknown, ext: string, ver: string): JsonOb
 /**
  * `tool`, with its result details and each `api.details()` update stamped. A park passes through unchanged. A run that
  * skipped `beforeTool` (a rerun after a restart, a wake from a park) gets its call's lease token first
- * (`ensureBound`), so its requests still name the call.
+ * (`ensureBound`), so its requests still name the call. `execute` runs with a child of `context` whose signal and
+ * itself name the call (above); the child is cancelled when the run settles.
  */
 export function stampTool(tool: ToolRegistration, ext: string, ver: string): ToolRegistration {
   return {
     ...tool,
     execute: async (args, api, context) => {
       await ensureBound(String(api.taskId), tool.name, context);
-      // Whether this run reported details: the last report (already stamped) is the result's details then.
-      let reported = false;
-      const stampedApi: ToolExecutionApi = {
-        ...api,
-        details: (value, ctx) => {
-          reported = true;
-          return api.details(stampDetails(value, ext, ver), ctx);
-        },
-      };
-      const result = await tool.execute(args, stampedApi, context);
-      // pi-durable 1.6.1: a park is tagged (`kind: "sleep" | "wait"`); a result has no `kind`.
-      if ("kind" in result) return result;
-      if (result.details !== undefined) return { ...result, details: stampDetails(result.details, ext, ver) };
-      // Reported in this run, or (resumed after a park) maybe before it: Durable keeps the last report, which went
-      // through the stamping `details()`. Only a fresh run that reported nothing gets the bare stamp.
-      if (reported || api.wake !== undefined) return result;
-      return { ...result, details: stampDetails(undefined, ext, ver) };
+      const child = withCancel(context);
+      const lease = leaseOf(String(api.taskId));
+      if (lease !== undefined) {
+        bindCall(child.context, lease);
+        // Always set: `withCancel` gives the child a signal of its own.
+        if (child.context.abortSignal !== undefined) bindSignal(child.context.abortSignal, lease);
+      }
+      try {
+        return await stamped(tool, ext, ver, args, api, child.context);
+      } finally {
+        child.cancel();
+      }
     },
   };
+}
+
+/** One run of `tool` with its details stamped (`stampTool`). */
+async function stamped(
+  tool: ToolRegistration,
+  ext: string,
+  ver: string,
+  args: Parameters<ToolRegistration["execute"]>[0],
+  api: ToolExecutionApi,
+  context: Parameters<ToolRegistration["execute"]>[2],
+): ReturnType<ToolRegistration["execute"]> {
+  // Whether this run reported details: the last report (already stamped) is the result's details then.
+  let reported = false;
+  const stampedApi: ToolExecutionApi = {
+    ...api,
+    details: (value, ctx) => {
+      reported = true;
+      return api.details(stampDetails(value, ext, ver), ctx);
+    },
+  };
+  const result = await tool.execute(args, stampedApi, context);
+  // pi-durable 1.6.1: a park is tagged (`kind: "sleep" | "wait"`); a result has no `kind`.
+  if ("kind" in result) return result;
+  if (result.details !== undefined) return { ...result, details: stampDetails(result.details, ext, ver) };
+  // Reported in this run, or (resumed after a park) maybe before it: Durable keeps the last report, which went
+  // through the stamping `details()`. Only a fresh run that reported nothing gets the bare stamp.
+  if (reported || api.wake !== undefined) return result;
+  return { ...result, details: stampDetails(undefined, ext, ver) };
 }
 
 /**
@@ -64,9 +99,24 @@ export function ownerOf(name: string): { ext: string; ver: string } | undefined 
   return toolOwners.get(name);
 }
 
-/** Installs built-in `extension` (named `ext`) at `version`, with every tool stamped. */
-export function installBuiltin(registry: Registry, ext: string, version: string, extension: Extension): void {
+/** What `installBuiltin` reads from a built-in's `package.json`. */
+export type BuiltinManifest = { version: string; pidroid?: { capabilities?: Record<string, unknown[]> } & Record<string, unknown> };
+
+/**
+ * Installs built-in `extension` (named `ext`) from its `package.json` `pkg`: at its version, with every tool stamped
+ * and each tool in `pidroid.capabilities` declared as an installed extension's is (`fillRequests`).
+ */
+export function installBuiltin(registry: Registry, ext: string, pkg: BuiltinManifest, extension: Extension): void {
   if (extension.name !== ext) throw new Error(`built-in ${ext} is named ${extension.name}`);
+  const version = pkg.version;
+  const capabilities = pkg.pidroid?.capabilities ?? {};
+  const tools = new Set((extension.tools ?? []).map(t => t.name));
+  for (const tool of Object.keys(capabilities)) {
+    if (!tools.has(tool)) throw new Error(`built-in ${ext}: capabilities name "${tool}", which it does not define`);
+  }
   for (const t of extension.tools ?? []) toolOwners.set(t.name, { ext, ver: version });
   registry.install({ ...extension, tools: extension.tools?.map(t => stampTool(t, ext, version)) });
+  for (const [tool, templates] of Object.entries(capabilities)) {
+    declareCapabilities(tool, (args, cwd) => fillRequests(templates, args, cwd));
+  }
 }

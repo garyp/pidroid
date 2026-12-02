@@ -921,7 +921,7 @@ async fn request_grant_deny_once() {
 const PAGE: &str = "http://page.test";
 
 /// An extension whose one tool, `get_page` (`replay`: `"safe"` or `"unsafe"`), declares
-/// nothing and fetches `PAGE/a`, naming its call with `pidroidContext`.
+/// nothing and fetches `PAGE/a`, naming its call with its signal.
 fn fetcher(replay: &str) -> pidroid_core::ext::Snapshot {
     common::inline(
         "fetcher",
@@ -936,8 +936,7 @@ export const E = defineExtension({{
     parameters: obj({{}}),
     replay: "{replay}",
     execute: async (_args, _api, context) => {{
-      const init = {{ signal: context.abortSignal, pidroidContext: context }};
-      const r = await fetch("{PAGE}/a", init as RequestInit);
+      const r = await fetch("{PAGE}/a", {{ signal: context.abortSignal }});
       return {{ output: [{{ type: "text", text: `${{r.status}} ${{await r.text()}}` }}] }};
     }},
   }})],

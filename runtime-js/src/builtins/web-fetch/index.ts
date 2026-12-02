@@ -1,8 +1,16 @@
-// The `web-fetch` built-in (plan 1d Task 8): `web_fetch` GETs one URL through the global `fetch`, which is Rust's
-// egress (grants, the SSRF filter, every redirect hop checked there), and returns the response as
-// text: `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text outside the runtime and
-// the core (host call `html_text`, core/pidroid-core/src/html_text.rs: html2text in a process Rust kills after a
-// deadline; Task 8b); `text/*`, JSON and XML go as-is; any other type is only counted.
+// The `web-fetch` built-in (plan 1d Task 8; plan 2c Task 5): `web_fetch` GETs one URL through the global `fetch`, which
+// is Rust's egress (grants, the SSRF filter, every redirect hop checked there), and returns the response as text:
+// `HTTP <status> <final url> (<content type>)`, then the body. HTML is converted to text outside the runtime and the
+// core (`pidroid:html`, over Rust's `html_text`: html2text in a process Rust kills after a deadline; Task 8b);
+// `text/*`, JSON and XML go as-is; any other type is only counted.
+//
+// Built exactly as an installed extension would be (plan 2c, owner answer 1): it imports only the import map
+// (pi-durable, pi-schema, chord types and `pidroid:html`; build-plugin.mjs checks it), declares its URL in its
+// `package.json` (`pidroid.capabilities`), and contains no approval or redirect code. It passes the call's signal to
+// `fetch` (`signal: context.abortSignal`), which names the call to Rust, and follows redirects (the default `redirect:
+// "follow"`): Rust follows them, checks each hop, and asks the user on the call's card for any hop no grant covers,
+// another origin's or a device on the local network included, while the fetch waits (core egress module docs). A
+// non-built-in copy of this file behaves the same (core/pidroid-core/tests/ext_web_fetch_copy.rs).
 //
 // Why our own: pi-durable 1.6.1 ships no fetch tool (`dist/tools/index.d.ts`: read, write, edit, bash, powershell), nor
 // does pi-coding-agent 1.6.1 (`dist/core/tools/`) or pi-ai (upstream-pi.md §1, "web-fetch"). The tool follows their
@@ -14,31 +22,11 @@
 // slice) and kept only up to `maxBytes`; the whole HTML body read goes to Rust, which returns at most the output budget
 // (or a short error when the page is too complex to convert in time); a text body decodes only what fits the budget. No
 // page content is parsed in JS.
-//
-// The call names its tool call in `fetch` by its `Context` (`pidroidContext`, ruling O9): the shim looks up the call's
-// lease token, so an `Allow once` lease on this call covers the fetch. That lease is for the exact URL (1a Ruling B3): a
-// redirect, even to another path on the same origin, is a new URL. So Rust follows no redirect here (`redirect:
-// "manual"`): it returns the 3xx with a checked, absolute `Location`, and each hop is gated like the first URL
-// (`gateCall`, the `beforeTool` gate's broker pass) and may park on its own card. The park is Durable's tool park
-// (pi-durable 1.7.0 README "Tools that park"; `ToolPark` in `dist/harness/types.d.ts`): `{ kind: "sleep", signals,
-// checkpoint }`, on the same `ApprovalSignal` the gate parks on, with the hop and the redirect count as the checkpoint.
-// Once woken, `execute()` runs again from the checkpoint and Rust decides again. A hop Rust pinned to a device on the
-// local network asks on a local-network card (core egress module docs). Rust still authorizes and SSRF-filters every
-// hop's `fetch_open`, whatever this loop gated.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Context } from "@earendil-works/chord/context";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { ApprovalSignal, bindCall, declareWebFetch, gateCall } from "../../approvals.ts";
-import { hostCall } from "../../host.ts";
-
-/** Most redirects one call follows, as Rust's egress (`MAX_REDIRECTS`). */
-export const MAX_REDIRECTS = 10;
-/** The statuses whose `Location` is a redirect hop (Rust's egress, `fetch`). */
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-
-/** Where the hop loop is: the URL to fetch next, and how many redirects led there. */
-type Hop = { url: string; redirects: number };
+import { toText } from "pidroid:html";
 
 /** `maxBytes` when the call gives none, and the most it may ask for. */
 export const DEFAULT_BODY_BYTES = 1024 * 1024;
@@ -208,7 +196,7 @@ const parameters = obj({
   ),
 });
 
-const webFetch = defineTool<typeof parameters, JsonValue, Hop>({
+const webFetch = defineTool<typeof parameters, JsonValue>({
   name: "web_fetch",
   description:
     "Fetch a web page or other URL with HTTP GET and return its status line and body as text. " +
@@ -226,33 +214,14 @@ const webFetch = defineTool<typeof parameters, JsonValue, Hop>({
       return failed(`Only http and https URLs can be fetched: ${args.url}`);
     }
     const limit = bodyLimit(args.maxBytes);
-    let hop: Hop = api.checkpoint ?? { url: url.href, redirects: 0 };
     let res: Response;
-    for (;;) {
-      // Hop 0 of a fresh call was gated by `beforeTool` already: the same lease again, no new card.
-      const requests = declareWebFetch({ url: hop.url });
-      if (requests.length === 0) return failed(`Only http and https URLs can be fetched: ${hop.url}`);
-      const gate = await gateCall(String(api.taskId), "web_fetch", requests, undefined);
-      if (gate.kind === "ask") {
-        return { kind: "sleep", signals: [ApprovalSignal.key(gate.approvalId)], checkpoint: hop };
-      }
-      if (gate.kind === "refused") return failed(gate.text);
-      bindCall(context, gate.lease);
-      try {
-        // `pidroidContext`: the egress shim passes the call's lease token to Rust as `fetch_open`'s `call`, so this
-        // call's leases count. `manual`: Rust returns a redirect instead of following it.
-        const init = { method: "GET", redirect: "manual", signal: context.abortSignal, pidroidContext: context };
-        res = await fetch(hop.url, init as RequestInit);
-      } catch (e) {
-        if (context.abortSignal?.aborted) throw e;
-        return failed(errorText(e));
-      }
-      const location = REDIRECT_STATUSES.has(res.status) ? res.headers.get("location") : null;
-      if (location === null) break;
-      // Nothing stays open while the next hop is gated (or parked).
-      await res.body?.cancel().catch(() => {});
-      if (hop.redirects === MAX_REDIRECTS) return failed(`more than ${MAX_REDIRECTS} redirects`);
-      hop = { url: location, redirects: hop.redirects + 1 };
+    try {
+      // The call's signal names the call (so its approvals count, and a request that needs the user asks on its card)
+      // and lets Stop cancel the request.
+      res = await fetch(url.href, { signal: context.abortSignal });
+    } catch (e) {
+      if (context.abortSignal?.aborted) throw e;
+      return failed(errorText(e));
     }
     const header = res.headers.get("content-type");
     const mime = mimeType(header);
@@ -279,10 +248,7 @@ const webFetch = defineTool<typeof parameters, JsonValue, Hop>({
         out.push(new TextDecoder().decode(body.data.subarray(0, MAX_OUTPUT_BYTES), { stream: true }));
       } else {
         // Rust converts in a separate process and returns no more than the budget can hold, or why it could not.
-        const converted = await hostCall<{ text: string; cut: boolean } | { error: string }>("html_text", {
-          html: body.data,
-          maxBytes: MAX_OUTPUT_BYTES,
-        });
+        const converted = await toText(body.data, MAX_OUTPUT_BYTES);
         if ("error" in converted) {
           // The page is not shown: an error result the model can act on (another URL, or a smaller `maxBytes`).
           out.push(converted.error);

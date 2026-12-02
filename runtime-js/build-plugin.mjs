@@ -15,6 +15,7 @@ const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src
 export const PIDROID_MODULES = {
   surface: ["ext", "update"],
   device: ["ext", "share", "notify", "open"],
+  html: ["ext", "toText"],
 };
 
 /** `^[a-z0-9-]{1,64}$`: the extension names (directory names under a root). */
@@ -76,6 +77,54 @@ export function pidroidModules({ roots }) {
       });
     },
   };
+}
+
+/**
+ * The built-in tool extensions built exactly as an installed extension would be (plan 2c, owner answer 1): each may
+ * import only the import map (`virtual` specs and `pidroid:*`) and its own files, so a copy of it installed through the
+ * ordinary path works the same. The "core-only by design" built-ins (plan 2c Audit) are not listed.
+ */
+export const PUBLIC_BUILTINS = ["web-fetch"];
+
+/**
+ * Fails, naming each import, unless every module of the extension in `dir` imports only `virtualSpecs`, the
+ * `pidroid:*` modules and files under `dir`, as the loader of installed extensions allows (`import type` is erased, so
+ * it is not checked). Bundles `dir/index.ts` with esbuild for that; nothing is written.
+ */
+export async function checkPublicImports(dir, virtualSpecs) {
+  const absDir = path.resolve(dir);
+  const allowed = new Set([...virtualSpecs, ...Object.keys(PIDROID_MODULES).map(m => `pidroid:${m}`)]);
+  const bad = [];
+  await build({
+    entryPoints: [path.join(absDir, "index.ts")],
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "neutral",
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "public-imports",
+        setup(b) {
+          b.onResolve({ filter: /.*/ }, async args => {
+            if (args.kind === "entry-point") return undefined;
+            const from = path.relative(absDir, args.importer);
+            if (allowed.has(args.path)) return { path: args.path, external: true };
+            if (args.path.startsWith(".")) {
+              const target = path.resolve(args.resolveDir, args.path);
+              const rel = path.relative(absDir, target);
+              if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) return undefined;
+            }
+            bad.push(`${path.basename(absDir)}/${from} imports ${args.path}`);
+            return { path: args.path, external: true };
+          });
+        },
+      },
+    ],
+  });
+  if (bad.length > 0) {
+    throw new Error(`a built-in built as an installed extension imports outside the import map:\n${bad.join("\n")}`);
+  }
 }
 
 /**

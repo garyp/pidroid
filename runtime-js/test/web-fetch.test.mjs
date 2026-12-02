@@ -1,6 +1,6 @@
-// The `web-fetch` built-in (plan 1d Task 8): the capability it declares and its output helpers. The fetch goes through
-// Rust egress and HTML is converted in Rust (`html_text`), so both are tested in core/pidroid-core/tests/web_fetch.rs
-// and src/html_text.rs.
+// The `web-fetch` built-in (plan 1d Task 8; plan 2c Task 5): the capability its manifest declares, its imports and its
+// output helpers. The fetch goes through Rust egress and HTML is converted in Rust (`html_text`), so both are tested in
+// core/pidroid-core/tests/web_fetch.rs (and ext_web_fetch_copy.rs, its installed copy) and src/html_text.rs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
+import { checkPublicImports, pidroidModules } from "../build-plugin.mjs";
 
 const bundled = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "web-fetch-")), "web-fetch.mjs");
 await build({
@@ -15,6 +16,7 @@ await build({
     contents: [
       'export * from "./src/builtins/web-fetch/index.ts";',
       'export { declarationOf } from "./src/approvals.ts";',
+      'export { installBuiltin } from "./src/builtins/install.ts";',
       'export { RequestGrant } from "./src/builtins/request-grant/index.ts";',
     ].join("\n"),
     resolveDir: ".",
@@ -27,10 +29,16 @@ await build({
   platform: "neutral",
   mainFields: ["module", "main"],
   logLevel: "silent",
+  plugins: [pidroidModules({ roots: ["src/builtins"] })],
 });
 const m = await import(pathToFileURL(bundled).href);
+const pkg = JSON.parse(fs.readFileSync("src/builtins/web-fetch/package.json", "utf8"));
 
+// The declaration comes from the manifest, as an installed extension's does (`fillRequests`), not from code.
 test("declares_exact_get", () => {
+  assert.deepEqual(pkg.pidroid.capabilities, { web_fetch: [{ kind: "net", method: "GET", url: "{args.url}" }] });
+  assert.equal(m.declarationOf("web_fetch"), undefined, "nothing declares it in code");
+  m.installBuiltin({ install: () => {} }, "web-fetch", pkg, m.WebFetch);
   const declare = m.declarationOf("web_fetch").declare;
   assert.deepEqual(declare({ url: "https://Example.com:443/a b?q=1#f" }, "/workspace"), [
     { kind: "net", origin: "https://example.com", method: "GET", url: "https://example.com/a%20b?q=1#f" },
@@ -109,9 +117,25 @@ test("description_asks_in_chat", () => {
   assert.doesNotMatch(description, /request_grant/);
 });
 
-test("max_redirects_matches_egress", () => {
-  // core/pidroid-core/src/egress/mod.rs `MAX_REDIRECTS`.
-  assert.equal(m.MAX_REDIRECTS, 10);
+// Plan 2c Task 5: `web-fetch` imports only the import map, as an installed extension must; the build fails otherwise.
+test("web_fetch_imports_only_public", async () => {
+  const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
+  await checkPublicImports("src/builtins/web-fetch", Object.keys(map.virtual));
+  const source = fs.readFileSync("src/builtins/web-fetch/index.ts", "utf8");
+  const specs = [...source.matchAll(/^import (?:type )?.* from "([^"]+)";$/gm)].map(x => x[1]);
+  assert.deepEqual(specs.filter(s => s.startsWith("pidroid:")), ["pidroid:html"]);
+  for (const internal of ["gateCall", "bindCall", "ApprovalSignal", "declareCapabilities", "hostCall", "pidroidContext", '"manual"', "checkpoint"]) {
+    assert.ok(!source.includes(internal), `no approval, host or redirect code: ${internal}`);
+  }
+  // A copy that reaches into the bundle's internals fails the check, naming the import.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "web-fetch-copy-"));
+  fs.writeFileSync(path.join(dir, "index.ts"), 'import { gateCall } from "../../approvals.ts";\nimport { x } from "./lib.ts";\nexport const g = [gateCall, x];\n');
+  fs.writeFileSync(path.join(dir, "lib.ts"), 'import { hostCall } from "some-package";\nexport const x = hostCall;\n');
+  await assert.rejects(checkPublicImports(dir, Object.keys(map.virtual)), e => {
+    assert.match(e.message, /index\.ts imports \.\.\/\.\.\/approvals\.ts/);
+    assert.match(e.message, /lib\.ts imports some-package/);
+    return true;
+  });
 });
 
 test("request_grant_description_ahead_only", () => {

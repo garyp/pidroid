@@ -75,7 +75,7 @@ function bootRegistry() {
     parameters: m.obj({ path: m.str() }),
     execute: async () => ({ output: [] }),
   });
-  m.installBuiltin(registry, "fs-tools", "1.0.0", m.defineExtension({ name: "fs-tools", tools: [write] }));
+  m.installBuiltin(registry, "fs-tools", { version: "1.0.0" }, m.defineExtension({ name: "fs-tools", tools: [write] }));
   registry.install(m.Stamp);
   m.bindRegistry(registry, m.Stamp);
   return registry;
@@ -174,7 +174,11 @@ test("import_map_matches_the_bundle_namespaces", async () => {
   specs.forEach((s, i) => {
     assert.deepEqual(map.virtual[s], ns.names[i].filter(n => n !== "default").sort(), s);
   });
-  assert.deepEqual(map.pidroid, { surface: ["ext", "update"], device: ["ext", "share", "notify", "open"] });
+  assert.deepEqual(map.pidroid, {
+    surface: ["ext", "update"],
+    device: ["ext", "share", "notify", "open"],
+    html: ["ext", "toText"],
+  });
   // The bundle's `virtualModules` serves exactly these specs.
   const entry = fs.readFileSync("src/entry.ts", "utf8");
   for (const s of specs) assert.ok(entry.includes(`${JSON.stringify(s)}:`), s);

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PIDROID_MODULES, checkBuiltins, collectToolViews, pidroidModules } from "./build-plugin.mjs";
+import { PIDROID_MODULES, PUBLIC_BUILTINS, checkBuiltins, checkPublicImports, collectToolViews, pidroidModules } from "./build-plugin.mjs";
 import { buildResources } from "./scripts/resources.mjs";
 
 const conformance = process.argv.includes("--conformance");
@@ -117,6 +117,8 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const exportNames = async spec => Object.keys(await import(spec)).filter(n => n !== "default" && IDENTIFIER.test(n)).sort();
 const importMap = { virtual: {}, pidroid: PIDROID_MODULES, test: { vitest: VITEST_EXPORTS } };
 for (const spec of VIRTUAL_SPECS) importMap.virtual[spec] = await exportNames(spec);
+// The built-in tools built like any extension import only the map (plan 2c Global Constraints), or the build fails.
+for (const dir of PUBLIC_BUILTINS) await checkPublicImports(`src/builtins/${dir}`, VIRTUAL_SPECS);
 for (const spec of TEST_SPECS) importMap.test[spec] = await exportNames(spec);
 // The API stamp (plan 2b "Caps and values"): the bundled packages' installed versions and a hash of the map, which
 // Rust compares with each installed version's to know whether its tests passed against this bundle.

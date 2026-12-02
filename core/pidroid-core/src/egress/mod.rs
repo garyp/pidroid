@@ -25,15 +25,18 @@
 //! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (the
 //! lease token [`Broker::gate`] minted for it; a task id names nothing); every hop is then
 //! authorized for that call, so a lease of the call covers each hop it matches, of every fetch
-//! of the call. Plain `fetch()` names none; the shim's `fetch` looks up the token of the call
-//! whose `Context` is `init.pidroidContext` (the `web_fetch` built-in passes it).
+//! of the call. The shim's `fetch` names the call by the request's `signal` (plan 2c Task 5,
+//! owner answer 8): the signal of a tool call's `Context`, or one `AbortSignal.any` derived from
+//! exactly one call's. A fetch without it names none.
 //!
 //! **Asking** (plan 2c, owner answer 4). Every check of a hop (`net`, `model`,
 //! `secret:<name>:inject`) goes through [`Broker::ask`]: for a fetch that names a live tool
 //! call, a check that needs the user files the call's approval card for exactly that request and
 //! the hop waits for the answer (Allow proceeds, Deny fails `CapabilityDenied`). `fetch_abort` of
-//! the fetch's `requestId` ends the wait (`Aborted`); the card stays pending for a rerun of the
-//! call. A fetch that names no call is refused as before, with a notice.
+//! the fetch's `requestId` ends the wait (`Aborted`) and cancels the card, as any aborted host
+//! call's; while the runtime closes the card stays pending for a rerun of the call. A fetch that
+//! names no call gets no card: it is refused as before, with a notice, and its
+//! `CapabilityRequired` text ends with [`NO_CALL_HINT`].
 //!
 //! **Redirect hops** (`fetch_open`'s `redirect`):
 //! - `follow` (the default): Rust follows them. The [`Authorized`] values of one `fetch_open`
@@ -50,24 +53,11 @@
 //!   again. A same-origin hop inside a pinned device keeps the pin and follows the normal rules
 //!   (owner ruling, 2026-12-02). A hop whose approval already stores a pin (a rerun after a
 //!   restart) connects to the stored address, never a fresh DNS answer.
-//! - `manual` (the `web_fetch` built-in): the first response is returned, and a 3xx's
-//!   `Location` is checked as a hop target and made absolute (`manual_location`): ASCII, the
-//!   placeholder rule, http(s). JS then gates the hop (an approval card of its own) and opens
-//!   it with a new `fetch_open`, authorized and SSRF-filtered as every request.
-//!
-//! **Hops to the local network** (owner, 2026-12-02). In `manual` mode, for a fetch that names
-//! a live tool call, Rust resolves the `Location` host (an IP literal, or DNS) when it returns
-//! the 3xx. If every address is in a blocked range ([`is_blocked`]), it pins the first for that
-//! hop URL in that call ([`Broker::pin_hop`], local). The gate then asks for the hop on a
-//! local-network card that no grant covers, and the hop's `fetch_open` is authorized only by
-//! that card's `Allow(Once)` ([`Broker::authorize_local_hop`]) and connects to exactly the
-//! pinned address, past the SSRF filter, never resolving the name again (no DNS rebinding).
-//! A hop whose name resolved to a public address is not pinned: the SSRF filter still blocks
-//! it at connect if it resolves to a private one then. Direct requests are not pinned.
-//!
-//! A redirect to the same origin as the URL that returned it (inside a device the user already
-//! reached) is not a local-network hop (owner ruling, 2026-12-02): it follows the normal page
-//! and site rules. If that URL was pinned, the hop is pinned, not local, to the same address.
+//! - `manual` (the Fetch standard's): the first response is returned, and a 3xx's `Location`
+//!   is checked as a hop target and made absolute (`manual_location`): ASCII, the placeholder
+//!   rule, http(s). Nothing is resolved or pinned: a fetch of it is an ordinary new request,
+//!   authorized and SSRF-filtered as every request. Direct requests are never pinned, so a
+//!   request straight to a private address is blocked by the SSRF filter.
 //!
 //! Host functions (see [`Egress::host_fns`]):
 //!
@@ -133,6 +123,10 @@ use crate::runtime::{refuse_bufs, HostFn, Message};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
+/// Added to a `CapabilityRequired` refusal of a fetch that names no live tool call (owner
+/// answer 8): such a request gets no card, only an Inbox notice.
+pub const NO_CALL_HINT: &str = " (the request names no tool call, so PiDroid could not ask \
+    the user; inside a tool, pass the call's signal: fetch(url, { signal: context.abortSignal }))";
 /// Request headers Rust controls itself; JS-supplied ones are dropped (fetch's forbidden
 /// request headers that matter for the wire format and routing). `accept-encoding` is among
 /// them because the client does not decompress, so JS must never ask for an encoding.
@@ -798,7 +792,10 @@ impl Inner {
     }
 
     /// [`Broker::ask`] for `req` of `who`, the wait ended by `cancelled` turning `true`
-    /// (`fetch_abort`): dropping the broker's future stops its wait, and the card stays pending.
+    /// (`fetch_abort`): the fetch fails `Aborted` and its card is cancelled, as an aborted VFS,
+    /// device or surface host call's is, except while the runtime closes, when the card stays
+    /// pending for the call's rerun ([`Broker::ask_watching`]). A refusal for no live call says
+    /// how a request names its call.
     async fn ask(
         &self,
         req: &CapabilityRequest,
@@ -806,20 +803,23 @@ impl Inner {
         pin: Option<HopPin>,
         cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<Authorized, EgressError> {
-        let asked = self.broker.ask(req, who.ext, who.call, pin);
-        match cancelled {
-            None => Ok(asked.await?),
-            Some(rx) => tokio::select! {
-                r = asked => Ok(r?),
-                _ = rx.wait_for(|c| *c) => Err(EgressError::Aborted("fetch was aborted".into())),
-            },
+        let aborted = || cancelled.as_ref().is_some_and(|rx| *rx.borrow());
+        let watch = self.broker.abort_watch(cancelled.as_deref().cloned());
+        match self.broker.ask_watching(req, who.ext, who.call, pin, watch).await {
+            Ok(auth) => Ok(auth),
+            Err(_) if aborted() => Err(EgressError::Aborted("fetch was aborted".into())),
+            Err(CapabilityError::Required(m))
+                if who.call.and_then(|c| self.broker.lease_task(c)).is_none() =>
+            {
+                Err(EgressError::CapabilityRequired(format!("{m}{NO_CALL_HINT}")))
+            }
+            Err(e) => Err(e.into()),
         }
     }
 
     /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`. A
     /// pinned local-network hop (`pin`) is authorized only by its own card's lease; a pinned
-    /// same-origin hop by the `net:` rule, and either connects to its pinned address. A hop
-    /// handed to `manual` mode's JS ([`Broker::pin_hop`]) does not ask: `web_fetch` gates it.
+    /// same-origin hop by the `net:` rule, and either connects to its pinned address.
     #[allow(clippy::too_many_arguments)]
     async fn authorize_hop(
         &self,
@@ -837,7 +837,7 @@ impl Inner {
         };
         // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
-        if let (Some(p @ HopPin { ip, local: true }), Some(call)) = (pin, who.call) {
+        if let (Some(p @ HopPin { ip, local: true }), Some(_)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
                     origin: origin.clone(),
@@ -848,12 +848,9 @@ impl Inner {
                 },
             )
             .map_err(invalid)?;
-            let auth = if self.broker.is_manual_hop(call, req.url.as_str()) {
-                self.broker.authorize_local_hop(&net, who.ext, call)?
-            } else {
-                self.ask(&net, who, Some(p), cancelled.as_deref_mut())
-                    .await?
-            };
+            let auth = self
+                .ask(&net, who, Some(p), cancelled.as_deref_mut())
+                .await?;
             auths.push(auth);
             return Ok(HopOrigin(origin, metered, Some(ip)));
         }
@@ -955,11 +952,6 @@ impl Inner {
         };
         let url =
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
-        // A local-network hop this call was handed in `manual` mode (see the module docs).
-        let pin = match who.call {
-            Some(c) => self.broker.hop_address(c, url.as_str())?,
-            None => None,
-        };
         let mut headers = Vec::new();
         for pair in &a.headers {
             match pair.as_array().map(Vec::as_slice) {
@@ -992,7 +984,7 @@ impl Inner {
         // This fetch's authorizations; never leave this call (ruling B3).
         let mut auths = Vec::new();
         let mut origin = self
-            .prepare_hop(&mut req, &mut auths, who, pin, cancelled.as_mut())
+            .prepare_hop(&mut req, &mut auths, who, None, cancelled.as_mut())
             .await?;
         req.headers.retain(|h| {
             !FORBIDDEN_REQUEST_HEADERS
@@ -1015,7 +1007,7 @@ impl Inner {
                 break resp;
             }
             if manual {
-                hop = Some(self.manual_location(&req.url, &location, &origin, who).await?);
+                hop = Some(self.manual_location(&req.url, &location, &origin, who)?);
                 break resp;
             }
             drop(resp);
@@ -1060,11 +1052,9 @@ impl Inner {
 
     /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked
     /// as a hop target and made absolute: the placeholder rule (audited), ASCII, and http(s)
-    /// (else `OriginNotAllowed`). For a fetch that names a live tool call, a target on another
-    /// origin whose host resolves only to blocked addresses is pinned, local, to the first of
-    /// them; a target on the same origin as a pinned `base` is pinned, not local, to its
-    /// address ([`Broker::pin_hop`]; see the module docs). Nothing is connected to.
-    async fn manual_location(
+    /// (else `OriginNotAllowed`). Nothing is resolved, pinned or connected to: a fetch of it is
+    /// a new request.
+    fn manual_location(
         &self,
         base: &Url,
         raw: &HeaderValue,
@@ -1079,21 +1069,11 @@ impl Inner {
         let next = base
             .join(location)
             .map_err(|e| EgressError::Network(format!("bad redirect location: {e}")))?;
-        let Some(next_origin) = origin_of(&next) else {
+        if origin_of(&next).is_none() {
             return Err(EgressError::OriginNotAllowed(format!(
                 "unsupported scheme {}",
                 next.scheme()
             )));
-        };
-        // A test-only rewrite stands for a public origin: never resolved, never pinned.
-        if let (Some(call), false) = (who.call, self.rewrites.contains_key(&next_origin)) {
-            if next_origin == origin.0 {
-                if let Some(ip) = origin.2 {
-                    self.broker.pin_hop(call, next.as_str(), ip, false);
-                }
-            } else if let Some(ip) = self.local_address(&next).await {
-                self.broker.pin_hop(call, next.as_str(), ip, true);
-            }
         }
         Ok(next)
     }

@@ -930,6 +930,16 @@ async fn net_needs_grant() {
             .starts_with(&format!("CapabilityRequired: net:{o}")),
         "{v}"
     );
+    // Owner answer 8: the fetch names no tool call (no signal), so no card; the text says how
+    // a tool names its call.
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap()
+            .ends_with(pidroid_core::egress::NO_CALL_HINT),
+        "{v}"
+    );
+    assert!(broker.pending().unwrap().is_empty());
     assert!(server.requests().is_empty());
 
     grant(&broker, net(&o), Mode::Allow, GrantScope::Always);
@@ -1099,13 +1109,23 @@ fn ok_routes(path: &'static str, n: usize) -> (&'static str, Vec<Vec<Step>>) {
     (path, scripts)
 }
 
-/// JS `get(url, call, init)`: `fetch(url, init)` naming tool call lease token `call` through
-/// `pidroidContext` (the lookup set here, as the bundle sets it), and `{url, status, text}` of
-/// its response, or the refusal text.
-const FOLLOW: &str = r#"globalThis.__pidroidSetCallLookup((c) => c.call);
+/// JS `get(url, call, init)`: `fetch(url, init)` naming tool call lease token `call` by a signal
+/// bound to it (the lookup set here, as the bundle sets it), and `{url, status, text}` of its
+/// response, or the refusal text. `signalOf(call)` is that signal.
+const FOLLOW: &str = r#"const bound = new Map();
+  const tokens = new WeakMap();
+  globalThis.__pidroidSetCallLookup((s) => tokens.get(s));
+  function signalOf(call) {
+    if (!bound.has(call)) {
+      const c = new AbortController();
+      bound.set(call, c);
+      tokens.set(c.signal, call);
+    }
+    return bound.get(call).signal;
+  }
   async function get(url, call, init = {}) {
     try {
-      const res = await fetch(url, { ...init, pidroidContext: { call } });
+      const res = await fetch(url, { ...init, signal: signalOf(call) });
       return { url: res.url, status: res.status, text: await res.text() };
     } catch (e) { return String(e.message); }
   }"#;
@@ -1329,7 +1349,7 @@ async fn manual_returns_3xx_only() {
         &o,
         &format!(
             r#"{FOLLOW}
-               const res = await fetch(origin + "/a", {{ redirect: "manual", pidroidContext: {{ call: {k} }} }});
+               const res = await fetch(origin + "/a", {{ redirect: "manual", signal: signalOf({k}) }});
                await res.body?.cancel();
                return {{ status: res.status, location: res.headers.get("location") }};"#
         ),
@@ -1707,7 +1727,7 @@ async fn read_and_abort_refuse_buffers() {
     }
 }
 
-// ---- Single-path approvals: `redirect: "manual"` (the `web_fetch` hop loop) ----
+// ---- `redirect: "manual"` (the Fetch standard's) and redirect hops ----
 
 /// `redirect: "manual"` returns the 3xx itself, with its `Location` made absolute; nothing is
 /// followed.
@@ -1780,34 +1800,6 @@ async fn bad_redirect_mode_refused() {
     assert!(server.requests().is_empty());
 }
 
-/// JS `hop(url, call)`: one raw `fetch_open` of `url` with `redirect: "manual"`, naming tool
-/// call `call`; `{status, location}` of its response (body aborted), or the refusal text.
-/// `get(url, call)`: the same, following, and the body as text.
-const RAW_HOP: &str = r#"async function hop(url, call) {
-    const arg = { method: "GET", url, headers: [], body: null, call, redirect: "manual" };
-    try {
-      const [json] = await __host.fetch_open(JSON.stringify(arg), []);
-      const res = JSON.parse(json);
-      await __host.fetch_abort(JSON.stringify({ id: res.id }), []);
-      const loc = res.headers.find(([k]) => k === "location");
-      return { status: res.status, location: loc === undefined ? null : loc[1] };
-    } catch (e) { return String(e.message); }
-  }
-  async function get(url, call) {
-    const arg = { method: "GET", url, headers: [], body: null, call };
-    try {
-      const [json] = await __host.fetch_open(JSON.stringify(arg), []);
-      const res = JSON.parse(json);
-      let text = "";
-      for (;;) {
-        const [j, bufs] = await __host.fetch_read(JSON.stringify({ id: res.id }), []);
-        if (JSON.parse(j).done) break;
-        text += String.fromCharCode(...new Uint8Array(bufs[0]));
-      }
-      return text;
-    } catch (e) { return String(e.message); }
-  }"#;
-
 /// An egress over `broker` with `dns` overrides.
 fn egress_dns(broker: Arc<Broker>, dns: &[(&str, &str)]) -> Arc<Egress> {
     Arc::new(Egress::new(EgressConfig {
@@ -1832,12 +1824,12 @@ fn hop_request(url: &str) -> CapabilityRequest {
     .unwrap()
 }
 
-/// Owner answer 1: a manual redirect to a private literal is returned (no connect yet) and
-/// pinned for the call. Its hop then asks on a local-network card that no site grant covers
-/// and that takes only `Allow(Once)` or `Deny(Once)`; before the answer the hop's
-/// `fetch_open` is refused, after `Allow(Once)` it connects to the pinned address.
+/// Plan 2c Task 5 (preflight F1): with the `web_fetch` hop loop gone, a manual redirect's
+/// `Location` is not resolved or pinned, even to a private literal, and asks nothing. A fetch of
+/// it is an ordinary new request: no grant covers it, so it asks a page card (not a
+/// local-network one), and once allowed connects to the origin the user approved.
 #[tokio::test]
-async fn manual_redirect_to_private_literal_pinned() {
+async fn manual_location_fetch_is_an_ordinary_request() {
     let local = ScriptedServer::start(vec![ok_route("/x")]).await;
     let target = format!("{}/x", local.origin());
     assert!(target.starts_with("http://127.0.0.1:"), "{target}");
@@ -1847,8 +1839,62 @@ async fn manual_redirect_to_private_literal_pinned() {
     )])
     .await;
     let o = page.origin();
-    let broker = granted_broker(&[]);
-    let k = lease_net(&broker, "t1", &o);
+    let broker = granted_broker(&[&o]);
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[]);
+    let v = run(
+        egress.clone().host_fns(),
+        &o,
+        &format!(
+            r#"{FOLLOW}
+               const res = await fetch(origin + "/a", {{ redirect: "manual", signal: signalOf({k}) }});
+               await res.body?.cancel();
+               return {{ status: res.status, location: res.headers.get("location") }};"#
+        ),
+    )
+    .await;
+    assert_eq!(v, json!({"status": 302, "location": target}));
+    assert!(broker.pending().unwrap().is_empty(), "nothing asked");
+    let src = format!(r#"{FOLLOW} return await get({target:?}, {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.host_fns(), &o, &src),
+        answer_cards(
+            &broker,
+            1,
+            ApprovalAnswer::Allow(GrantScope::Once),
+            |card| {
+                assert!(local.requests().is_empty(), "no connect before the card");
+                assert!(
+                    !card.local_network && card.site_allowed && card.once_allowed,
+                    "{card:?}"
+                );
+                assert!(
+                    !card.description.contains("local network"),
+                    "{}",
+                    card.description
+                );
+            }
+        ),
+    );
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    assert_eq!(cards[0].request, hop_request(&target));
+    assert_eq!(local.requests().len(), 1);
+}
+
+/// Owner answer 1 and controller rulings 2 and 3, in `follow` mode for a private literal: the
+/// hop's local-network card takes only `Allow(Once)` or `Deny(Once)`, a site grant for the
+/// device does not cover it, and a Deny is `CapabilityDenied` with nothing sent there.
+#[tokio::test]
+async fn follow_hop_to_private_literal_card_takes_once_or_deny() {
+    let local = ScriptedServer::start(vec![ok_route("/x")]).await;
+    let target = format!("{}/x", local.origin());
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, target.clone())]],
+    )])
+    .await;
+    let o = page.origin();
+    let broker = granted_broker(&[&o]);
     // A site grant for the local origin does not cover the pinned hop.
     grant(
         &broker,
@@ -1856,71 +1902,53 @@ async fn manual_redirect_to_private_literal_pinned() {
         Mode::Allow,
         GrantScope::Always,
     );
+    let k = live_call(&broker, "t1");
     let egress = egress_dns(broker.clone(), &[]);
-    let v = run(
-        egress.clone().host_fns(),
-        &o,
-        &format!(
-            r#"{RAW_HOP}
-               return {{ hop: await hop(origin + "/a", {k}), early: await get({target:?}, {k}) }};"#
-        ),
-    )
-    .await;
-    assert_eq!(v["hop"], json!({"status": 302, "location": target}));
-    assert!(
-        v["early"]
-            .as_str()
-            .unwrap()
-            .starts_with("CapabilityRequired: net:http://127.0.0.1:"),
-        "{v}"
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.host_fns(), &o, &src),
+        answer_cards(&broker, 1, ApprovalAnswer::Deny(GrantScope::Once), |card| {
+            assert!(
+                card.local_network && !card.site_allowed && card.once_allowed,
+                "{card:?}"
+            );
+            assert!(
+                card.description.starts_with(
+                    "This redirect goes to a device on your local network (127.0.0.1). "
+                ),
+                "{}",
+                card.description
+            );
+            for answer in [
+                ApprovalAnswer::AllowSite(GrantScope::Once),
+                ApprovalAnswer::Allow(GrantScope::OneHour),
+                ApprovalAnswer::Allow(GrantScope::Always),
+                ApprovalAnswer::Deny(GrantScope::Always),
+            ] {
+                let err = broker.answer(&card.id, answer).unwrap_err();
+                assert!(
+                    err.to_string().contains("local network"),
+                    "{answer:?}: {err}"
+                );
+            }
+        }),
     );
-    assert!(local.requests().is_empty(), "no connect before the card");
-    let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
-    else {
-        panic!("expected Ask");
-    };
-    let card = broker.pending().unwrap().pop().unwrap();
-    assert_eq!(card.id, approval_id);
-    assert!(card.local_network && !card.site_allowed && card.once_allowed);
+    let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
     assert!(
-        card.description
-            .starts_with("This redirect goes to a device on your local network (127.0.0.1). "),
-        "{}",
-        card.description
+        msg.starts_with(&format!(
+            "CapabilityDenied: net:{} GET {target}",
+            local.origin()
+        )),
+        "{msg}"
     );
-    for answer in [
-        ApprovalAnswer::AllowSite(GrantScope::Once),
-        ApprovalAnswer::Allow(GrantScope::OneHour),
-        ApprovalAnswer::Allow(GrantScope::Always),
-        ApprovalAnswer::Deny(GrantScope::Always),
-    ] {
-        let err = broker.answer(&approval_id, answer).unwrap_err();
-        assert!(
-            err.to_string().contains("local network"),
-            "{answer:?}: {err}"
-        );
-    }
-    broker
-        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
-        .unwrap();
-    let GateVerdict::Allow { lease } = broker.gate("t1", "web_fetch", &req, None).unwrap() else {
-        panic!("expected Allow");
-    };
-    assert_eq!(json!(lease).to_string(), k);
-    let v = run(
-        egress.host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await get({target:?}, {k});"#),
-    )
-    .await;
-    assert_eq!(v, json!("ok"));
-    assert_eq!(local.requests().len(), 1);
+    assert_eq!(cards[0].request, hop_request(&target));
+    assert!(local.requests().is_empty(), "nothing sent to the device");
 }
 
-/// Final review T10 R1: the card of a same-origin hop inside a pinned private device keeps its
-/// normal page and site options (it is not `local_network`), and its description still says the
-/// hop goes to a device on the local network, so the user sees that before granting the site.
+/// Final review T10 R1, in `follow` mode: the card of a same-origin hop inside a pinned private
+/// device keeps its normal page and site options (it is not `local_network`), and its
+/// description still says the hop goes to a device on the local network, so the user sees that
+/// before granting the site. A page that is not pinned keeps its plain description.
 #[tokio::test]
 async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
     let local = ScriptedServer::start(vec![
@@ -1937,73 +1965,49 @@ async fn same_origin_hop_inside_pinned_device_card_names_the_device() {
     .await;
     let o = page.origin();
     let broker = granted_broker(&[]);
-    let k = lease_net(&broker, "t1", &o);
+    let k = live_call(&broker, "t1");
     let egress = egress_dns(broker.clone(), &[]);
-    let v = run(
-        egress.clone().host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await hop(origin + "/a", {k});"#),
-    )
-    .await;
-    assert_eq!(v, json!({"status": 302, "location": target}));
-    let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
-    else {
-        panic!("expected Ask");
-    };
-    broker
-        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
-        .unwrap();
-    assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None).unwrap(),
-        GateVerdict::Allow { .. }
-    ));
-    // The device's own redirect stays inside it: pinned to the same address, not local.
-    let v = run(
-        egress.host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await hop({target:?}, {k});"#),
-    )
-    .await;
-    assert_eq!(v, json!({"status": 302, "location": next}));
-    let req = [hop_request(&next)];
-    assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None).unwrap(),
-        GateVerdict::Ask { .. }
-    ));
-    let card = broker.pending().unwrap().pop().unwrap();
-    assert!(
-        !card.local_network && card.site_allowed && card.once_allowed,
-        "{card:?}"
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.host_fns(), &o, &src),
+        answer_cards(&broker, 3, ApprovalAnswer::Allow(GrantScope::Once), |_| {}),
     );
+    assert_eq!(v["text"], json!("ok"), "{v}");
+    let requests: Vec<&CapabilityRequest> = cards.iter().map(|c| &c.request).collect();
+    assert_eq!(
+        requests,
+        vec![
+            &hop_request(&format!("{o}/a")),
+            &hop_request(&target),
+            &hop_request(&next)
+        ]
+    );
+    let shape = |c: &PendingApproval| (c.local_network, c.site_allowed, c.once_allowed);
+    // The plain page.
+    assert_eq!(shape(&cards[0]), (false, true, true));
     assert!(
-        card.description
-            .starts_with("This redirect goes to a device on your local network (127.0.0.1). "),
+        !cards[0].description.contains("local network"),
         "{}",
-        card.description
+        cards[0].description
     );
-    // A page that is not pinned keeps its plain description.
-    let plain = [hop_request(&format!("{o}/a"))];
-    assert!(matches!(
-        broker.gate("t2", "web_fetch", &plain, None).unwrap(),
-        GateVerdict::Ask { .. }
-    ));
-    let card = broker
-        .pending()
-        .unwrap()
-        .into_iter()
-        .find(|c| c.task_id == "t2")
-        .unwrap();
-    assert!(
-        !card.description.contains("local network"),
-        "{}",
-        card.description
-    );
+    // The hop into the device, then the device's own redirect.
+    assert_eq!(shape(&cards[1]), (true, false, true));
+    assert_eq!(shape(&cards[2]), (false, true, true));
+    for card in &cards[1..] {
+        assert!(
+            card.description
+                .starts_with("This redirect goes to a device on your local network (127.0.0.1). "),
+            "{}",
+            card.description
+        );
+    }
+    let paths: Vec<String> = local.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/x", "/y"]);
 }
 
-/// Final review T10 R3: a storage error while the pin of a hop is looked up (after a restart,
-/// from the stored approval) is a `Storage` error, not a "no pinned address" permission denial.
-/// It still fails closed: nothing is sent.
+/// Final review T10 R3, in `follow` mode: a storage error while a hop's stored pin is looked
+/// up is a `Storage` error, not a "no pinned address" permission denial. It still fails
+/// closed: nothing is sent to the hop.
 #[tokio::test]
 async fn hop_pin_storage_error_is_not_a_denial() {
     let local = ScriptedServer::start(vec![ok_route("/x")]).await;
@@ -2024,109 +2028,116 @@ async fn hop_pin_storage_error_is_not_a_denial() {
         },
         Arc::new(pidroid_core::broker::SystemClock),
     );
-    let k = lease_net(&broker, "t1", &o);
-    // A restart forgets the in-memory pin: the lookup must read the stored approval.
+    grant(&broker, net(&o), Mode::Allow, GrantScope::Always);
+    let k = live_call(&broker, "t1");
     let egress = egress_dns(broker.clone(), &[]);
-    // Break the table the lookup reads.
+    // Break the column the pin lookup reads (the grants and leases still read fine).
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch("ALTER TABLE approvals RENAME TO approvals_gone")
+        .execute_batch("ALTER TABLE approvals RENAME COLUMN pinned_ip TO pinned_gone")
         .unwrap();
-    let v = run(
-        egress.host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await get({target:?}, {k});"#),
-    )
-    .await;
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let v = run(egress.host_fns(), &o, &src).await;
     let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
     assert!(msg.starts_with("Storage: "), "{msg}");
     assert!(local.requests().is_empty(), "failed closed");
 }
 
-/// No DNS rebinding: a hop to a hostname that resolves to a private address is pinned to that
-/// address when the 3xx is returned, and once its card is allowed the hop connects there even
-/// though the name now resolves elsewhere (and the SSRF filter would refuse the name).
+/// A followed hop whose host resolves to a public address is not pinned: it asks an ordinary
+/// page card, and the SSRF filter still checks the address it connects to, so a name that
+/// resolves to a private address by then is blocked.
 #[tokio::test]
-async fn manual_redirect_rebinding_uses_pinned_address() {
-    let local = ScriptedServer::start(vec![ok_route("/x")]).await;
-    let target = format!("http://lan.test:{}/x", port(&local.origin()));
-    let page = ScriptedServer::start(vec![(
-        "/a",
-        vec![vec![Step::Redirect(302, target.clone())]],
-    )])
-    .await;
+async fn follow_public_hop_not_pinned() {
+    let target = "http://public.test:9/x";
+    let page =
+        ScriptedServer::start(vec![("/a", vec![vec![Step::Redirect(302, target.into())]])]).await;
     let o = page.origin();
-    let broker = granted_broker(&[]);
-    let k = lease_net(&broker, "t1", &o);
-    let egress = egress_dns(broker.clone(), &[("lan.test", "127.0.0.1")]);
-    let v = run(
-        egress.clone().host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await hop(origin + "/a", {k});"#),
-    )
-    .await;
-    assert_eq!(v, json!({"status": 302, "location": target}));
-    // The name now resolves to a public address.
-    egress.debug_set_dns("lan.test", vec!["1.2.3.4".parse().unwrap()]);
-    let req = [hop_request(&target)];
-    let GateVerdict::Ask { approval_id } = broker.gate("t1", "web_fetch", &req, None).unwrap()
-    else {
-        panic!("expected Ask");
-    };
-    let card = broker.pending().unwrap().pop().unwrap();
-    assert!(card.local_network, "{card:?}");
-    assert!(
-        card.description
-            .starts_with("This redirect goes to a device on your local network (lan.test). "),
-        "{}",
-        card.description
-    );
-    broker
-        .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
-        .unwrap();
-    assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None).unwrap(),
-        GateVerdict::Allow { .. }
-    ));
-    let v = tokio::time::timeout(
-        Duration::from_secs(10),
-        run(
-            egress.host_fns(),
-            &o,
-            &format!(r#"{RAW_HOP} return await get({target:?}, {k});"#),
+    let broker = granted_broker(&[&o]);
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("public.test", "1.2.3.4")]);
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.clone().host_fns(), &o, &src),
+        answer_cards(
+            &broker,
+            1,
+            ApprovalAnswer::Allow(GrantScope::Once),
+            |card| {
+                assert!(!card.local_network && card.site_allowed, "{card:?}");
+                assert!(
+                    !card.description.contains("local network"),
+                    "{}",
+                    card.description
+                );
+                egress.debug_set_dns("public.test", vec!["10.0.0.1".parse().unwrap()]);
+            }
         ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(v, json!("ok"));
-    assert_eq!(local.requests().len(), 1);
+    );
+    let msg = v.as_str().unwrap_or_else(|| panic!("{v}"));
+    assert!(msg.starts_with("SsrfBlocked: public.test"), "{msg}");
+    assert_eq!(cards[0].request, hop_request(target));
 }
 
-/// A hop whose host resolves to a public address is not pinned: a grant covers it as any page,
-/// with no card. (A direct request keeps its rules: the `ssrf_*` tests above.)
+/// Task 4 review R3: aborting a fetch that waits on its card cancels the card (as an aborted
+/// VFS, device or surface host call's), so a later answer runs nothing, though the call itself
+/// is still live; while the runtime closes the card stays pending for the call's rerun.
 #[tokio::test]
-async fn manual_redirect_public_not_pinned() {
-    let page = ScriptedServer::start(vec![(
-        "/a",
-        vec![vec![Step::Redirect(302, "http://public.test/x".into())]],
-    )])
-    .await;
-    let o = page.origin();
-    let broker = granted_broker(&["http://public.test"]);
-    let k = lease_net(&broker, "t1", &o);
-    let egress = egress_dns(broker.clone(), &[("public.test", "1.2.3.4")]);
-    let v = run(
-        egress.host_fns(),
-        &o,
-        &format!(r#"{RAW_HOP} return await hop(origin + "/a", {k});"#),
-    )
-    .await;
-    assert_eq!(v["status"], json!(302));
-    // The site grant covers the (unpinned) hop: no card.
-    let req = [hop_request("http://public.test/x")];
-    assert!(matches!(
-        broker.gate("t1", "web_fetch", &req, None).unwrap(),
-        GateVerdict::Allow { .. }
-    ));
-    assert!(broker.pending().unwrap().is_empty());
+async fn fetch_abort_cancels_card_unless_closing() {
+    for closing in [false, true] {
+        let other = ScriptedServer::start(vec![ok_route("/b")]).await;
+        let page = ScriptedServer::start(vec![(
+            "/a",
+            vec![vec![Step::Redirect(302, "http://b.test/b".into())]],
+        )])
+        .await;
+        let rewrites = vec![
+            ("http://a.test".to_string(), page.origin()),
+            ("http://b.test".to_string(), other.origin()),
+        ];
+        let broker = granted_broker(&["http://a.test"]);
+        let k = live_call(&broker, "t1");
+        broker.set_closing(closing);
+        let mut host = host_broker(broker.clone(), vec![], rewrites);
+        // `card_filed()` resolves once the hop's card is pending.
+        let b = broker.clone();
+        let filed: HostFn = pidroid_core::runtime::json_host_fn(move |_| {
+            let b = b.clone();
+            async move {
+                while b.pending().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok("null".to_string())
+            }
+        });
+        host.insert("card_filed".into(), filed);
+        let src = format!(
+            r#"{FOLLOW}
+               const c = new AbortController();
+               const signal = AbortSignal.any([signalOf({k}), c.signal]);
+               __host.card_filed("null").then(() => c.abort());
+               try {{ await fetch("http://a.test/a", {{ signal }}); return "ok"; }}
+               catch (e) {{ return String(e.name); }}"#
+        );
+        let v = run(host, "http://a.test", &src).await;
+        assert_eq!(v, json!("AbortError"), "closing {closing}");
+        let card = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if broker.waiting_tasks().is_empty() {
+                    return broker.pending().unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if closing {
+            assert_eq!(card.len(), 1, "kept for the rerun");
+            assert_eq!(card[0].request, hop_request("http://b.test/b"));
+        } else {
+            assert!(card.is_empty(), "cancelled: {card:?}");
+        }
+        let token: String = serde_json::from_str(&k).unwrap();
+        assert!(broker.lease_task(&token).is_some(), "the call is live");
+        assert!(other.requests().is_empty());
+    }
 }

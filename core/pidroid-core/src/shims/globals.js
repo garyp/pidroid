@@ -280,6 +280,9 @@
 
   const kCreate = Symbol("create");
   const kAbort = Symbol("abort");
+  // Each signal `AbortSignal.any` made, with the signals it was made from (as given, not flattened): the fetch shim
+  // follows them to name a request's tool call (below). Private to this file, so no script can add to it.
+  const anySources = new WeakMap();
   class AbortSignal extends EventTarget {
     #aborted = false;
     #reason = undefined;
@@ -312,6 +315,7 @@
     static any(signals) {
       const s = new AbortSignal(kCreate);
       signals = [...signals];
+      anySources.set(s, signals);
       const done = signals.find((x) => x.aborted);
       if (done !== undefined) {
         s[kAbort](done.reason);
@@ -1278,12 +1282,15 @@
   // A body nobody reads to the end or cancels is released when it is collected.
   const unreadBodies = new FinalizationRegistry(fetchAbort);
 
-  // The tool call a fetch belongs to is named by `init.pidroidContext` (not in the Fetch standard): the tool call's
-  // chord `Context`. The bundle's approvals module registers, once, a lookup from a context to the call's lease token
-  // (`__pidroidSetCallLookup`, deleted on its first call), and the token goes to Rust as `fetch_open`'s `call`, so that
-  // call's leases cover the fetch (ruling O9). Rust minted the token; a task id or any other string names nothing.
-  // Any other init key is ignored. JS is not a hard boundary until the Phase 4 process split: code that holds another
-  // call's `Context` (a hook sees it) can still name that call.
+  // The tool call a fetch belongs to is named by the request's `signal` (plan 2c, owner answer 8): `init.signal`, or a
+  // `Request`'s own. The bundle's approvals module registers, once, a lookup from a signal to the lease token of the
+  // tool call it is bound to (`__pidroidSetCallLookup`, deleted on its first call), and the token goes to Rust as
+  // `fetch_open`'s `call`, so that call's leases cover the fetch and a request that needs the user asks on its card.
+  // A signal `AbortSignal.any` made follows the signals it was made from: the bound signals reached (a bound signal's
+  // own sources are not followed) must all name one call, so `AbortSignal.any([context.abortSignal,
+  // AbortSignal.timeout(ms)])` names the call, and a signal made from two calls' names none. Rust minted the token; a
+  // task id or any other string names nothing. No other init key names a call. JS is not a hard boundary until the
+  // Phase 4 process split: code that holds another call's signal (a hook sees its `Context`) can still name that call.
   let callLookup;
   let lookupSet = false;
   define("__pidroidSetCallLookup", (lookup) => {
@@ -1294,16 +1301,29 @@
     if (typeof lookup !== "function") throw new TypeError("__pidroidSetCallLookup needs a function");
     callLookup = lookup;
   });
-  const callOf = (context) => {
-    if (callLookup === undefined || context === null || typeof context !== "object") return undefined;
-    const call = callLookup(context);
-    return typeof call === "string" ? call : undefined;
+  /** Most signals followed to name one request's call; past it, the request names none. */
+  const MAX_SIGNALS_FOLLOWED = 1024;
+  const callOf = (signal) => {
+    if (callLookup === undefined || signal === null || typeof signal !== "object") return undefined;
+    const calls = new Set();
+    const seen = new Set();
+    const todo = [signal];
+    while (todo.length > 0) {
+      const s = todo.pop();
+      if (s === null || typeof s !== "object" || seen.has(s)) continue;
+      if (seen.size === MAX_SIGNALS_FOLLOWED) return undefined;
+      seen.add(s);
+      const call = callLookup(s);
+      if (typeof call === "string") calls.add(call);
+      else for (const x of anySources.get(s) ?? []) todo.push(x);
+    }
+    return calls.size === 1 ? [...calls][0] : undefined;
   };
 
   async function fetch(input, init) {
-    const call = callOf(init?.pidroidContext);
     const req = new Request(input, init);
     const signal = req[kSignal];
+    const call = callOf(signal);
     signal?.throwIfAborted();
     const body = req.body === null ? null : await req[kConsume]();
     signal?.throwIfAborted();

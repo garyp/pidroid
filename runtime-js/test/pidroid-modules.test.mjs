@@ -91,7 +91,7 @@ async function stampedTool(execute) {
   useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
   const { installBuiltin } = await bundleAndImport('export { installBuiltin } from "./src/builtins/install.ts";\n', "install.ts");
   let installed;
-  installBuiltin({ install: e => (installed = e) }, "e", "1.0.0", { name: "e", tools: [{ name: "t", execute }] });
+  installBuiltin({ install: e => (installed = e) }, "e", { version: "1.0.0" }, { name: "e", tools: [{ name: "t", execute }] });
   return installed.tools[0];
 }
 
@@ -146,6 +146,50 @@ test("builtin_names_must_agree", async () => {
   assert.deepEqual(tools.stamp, []);
   await assert.rejects(checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["z", "y"] })), /built-in y: package\.json name/);
   await assert.rejects(checkBuiltins(builtinsRoot({ y: ["y", "other"] })), /built-in y: index\.ts must export one extension named "y"/);
+});
+
+// Plan 2c Task 5 (preflight F7): a stamped tool runs with a child of its call's Context, bound to the call's lease
+// token as itself and by its signal, so `pidroid:device` (by the Context) and `fetch` (by the signal, through the shim's
+// lookup) both name the call; the child is cancelled when the run settles.
+test("stamped_run_names_its_call_by_context_and_signal", async () => {
+  let lookup;
+  globalThis.__pidroidSetCallLookup = f => {
+    delete globalThis.__pidroidSetCallLookup;
+    lookup = f;
+  };
+  installFakeHost();
+  const calls = [];
+  useHost({
+    broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []],
+    device_call: async json => {
+      calls.push(JSON.parse(json));
+      return [JSON.stringify({ shown: "sheet" }), []];
+    },
+  });
+  const { installBuiltin, bindDevice } = await bundleAndImport(
+    'export { installBuiltin } from "./src/builtins/install.ts";\n' + 'export { bind as bindDevice } from "./src/pidroid/device.ts";\n',
+    "named.ts",
+  );
+  assert.equal(typeof lookup, "function", "the approvals module registered the lookup");
+  let seen;
+  const execute = async (_args, _api, ctx) => {
+    seen = ctx;
+    await bindDevice("e").share({ text: "hi" }, ctx);
+    return { output: [] };
+  };
+  let installed;
+  installBuiltin({ install: e => (installed = e) }, "e", { version: "1.0.0" }, { name: "e", tools: [{ name: "t", execute }] });
+  const parent = new AbortController();
+  const context = { abortSignal: parent.signal, value: () => undefined };
+  await installed.tools[0].execute({}, { taskId: 7, wake: undefined, details: async () => {} }, context);
+  assert.notEqual(seen, context, "the tool runs with a child Context");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].call, "k", "pidroid:device names the call by the child Context");
+  assert.equal(lookup(seen.abortSignal), "k", "the child's signal names the call");
+  assert.equal(lookup(parent.signal), undefined, "the parent's signal names nothing");
+  assert.equal(seen.abortSignal.aborted, true, "the child is cancelled once the run settled");
+  assert.equal(parent.signal.aborted, false);
+  useHost({});
 });
 
 test("stamp_unbound_run_ends_when_its_gate_fails", async () => {

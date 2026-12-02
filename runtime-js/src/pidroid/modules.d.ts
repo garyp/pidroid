@@ -5,6 +5,11 @@ declare module "pidroid:surface" {
   export const ext: Surface["ext"];
   export const update: Surface["update"];
 }
+declare module "pidroid:html" {
+  type Html = ReturnType<typeof import("./html.ts").bind>;
+  export const ext: Html["ext"];
+  export const toText: Html["toText"];
+}
 declare module "pidroid:device" {
   type Device = ReturnType<typeof import("./device.ts").bind>;
   export const ext: Device["ext"];

@@ -190,9 +190,6 @@ pub(crate) struct LiveCall {
 struct LeaseTokens {
     by_token: HashMap<String, LiveCall>,
     by_task: HashMap<String, String>,
-    /// Task → redirect hop URL → the private address it was pinned to
-    /// ([`Broker::pin_hop`]), until [`Broker::cancel_task`].
-    local_hops: HashMap<String, HashMap<String, HopPin>>,
 }
 
 /// The host calls waiting on a card, by a key of their own.
@@ -389,7 +386,22 @@ impl Broker {
         pin: Option<HopPin>,
         abort: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
-        let mut aborted = self.watch_abort(abort);
+        let aborted = self.watch_abort(abort);
+        self.ask_watching(req, ext, call, pin, aborted).await
+    }
+
+    /// [`Broker::ask`] for a host call that `aborted` aborts (egress: the fetch's
+    /// `fetch_abort`, [`Broker::abort_watch`]): when it fires while the host call waits, the
+    /// wait ends `CapabilityRequired: `[`ABORTED_BEFORE_ANSWER`] and its card is cancelled
+    /// ([`Broker::abandon`]: kept while the runtime closes, for the call's rerun).
+    pub(crate) async fn ask_watching(
+        self: &Arc<Self>,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: Option<&str>,
+        pin: Option<HopPin>,
+        mut aborted: AbortWatch,
+    ) -> Result<Authorized, CapabilityError> {
         let mut may_file = true;
         loop {
             if aborted.is_aborted() {
@@ -598,6 +610,17 @@ impl Broker {
         }
     }
 
+    /// The abort switch of a host call that its caller aborts by turning `rx` `true` (egress's
+    /// `fetch_abort` of the fetch's `requestId`), for [`Broker::ask_watching`].
+    /// `None`: it cannot be aborted.
+    pub(crate) fn abort_watch(self: &Arc<Self>, rx: Option<watch::Receiver<bool>>) -> AbortWatch {
+        AbortWatch {
+            broker: self.clone(),
+            id: None,
+            rx,
+        }
+    }
+
     /// Aborts the host call with abort id `id` (`broker_abort`, sent when its JS caller's
     /// signal aborts): a wait on a card ends and the card is cancelled. An id not registered
     /// yet is remembered (at most [`MAX_EARLY_ABORTS`]), so a host call that registers later
@@ -734,85 +757,6 @@ impl Broker {
         }
     }
 
-    /// Pins redirect hop `url` (a `Location` egress returned to tool call `call`, in `manual`
-    /// mode) to `ip`, the private address egress connects to for it.
-    /// - `local` (a hop from another origin into a private address): from then on, in that
-    ///   call, [`Broker::gate`] asks for `url` on a local-network card that no grant, site grant
-    ///   or other lease covers, and egress connects to exactly `ip` once that card is allowed
-    ///   ([`Broker::authorize_local_hop`]).
-    /// - not `local` (a same-origin redirect inside a pinned device): the hop follows the
-    ///   normal page and site rules, and egress connects to `ip`, the earlier hop's address.
-    ///
-    /// A URL already pinned keeps its first address (a non-local pin becomes local, never the
-    /// reverse). Returns `false` (nothing pinned) when `call` names no live task. The key is
-    /// the exact URL, so any later fetch of that URL in the call (not only the hop's) is the
-    /// pinned hop. The gate stores the pin on the hop's approval row, so it outlives a restart
-    /// ([`Broker::hop_address`]).
-    pub(crate) fn pin_hop(&self, call: &str, url: &str, ip: IpAddr, local: bool) -> bool {
-        let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(task) = tokens.by_token.get(call).map(|c| c.task.clone()) else {
-            return false;
-        };
-        let pin = tokens
-            .local_hops
-            .entry(task)
-            .or_default()
-            .entry(url.to_owned())
-            .or_insert(HopPin { ip, local });
-        pin.local |= local;
-        true
-    }
-
-    /// The pin of redirect hop `url` of the tool call lease token `call` names: the in-memory
-    /// pin, else (after a restart) the one stored on this call's approval for a GET of `url`,
-    /// which is pinned again in memory. A pinned hop with no valid stored address is refused
-    /// `CapabilityDenied`; a storage error is refused as [`EgressError::Storage`] (both fail
-    /// closed, but only the first is a permission decision).
-    pub(crate) fn hop_address(
-        &self,
-        call: &str,
-        url: &str,
-    ) -> Result<Option<HopPin>, EgressError> {
-        let task = {
-            let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = tokens.by_token.get(call).map(|c| c.task.clone()) else {
-                return Ok(None);
-            };
-            if let Some(pin) = tokens.local_hops.get(&task).and_then(|h| h.get(url)) {
-                return Ok(Some(*pin));
-            }
-            task
-        };
-        let Some(req) = url::Url::parse(url).ok().and_then(|u| {
-            let origin = crate::egress::origin_of(&u)?;
-            CapabilityRequest::new(
-                capability::Capability::Net { origin },
-                Params::Net {
-                    method: "GET".into(),
-                    url: url.to_owned(),
-                },
-            )
-            .ok()
-        }) else {
-            return Ok(None);
-        };
-        let unpinned =
-            || EgressError::CapabilityDenied(format!("{}: no pinned address", describe(&req)));
-        match self.policy.with_tx(|tx| stored_pin(tx, &task, &request_json(&req))) {
-            Ok(StoredPin::Public) => Ok(None),
-            Ok(StoredPin::Pinned(pin)) => {
-                let mut tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-                let hops = tokens.local_hops.entry(task).or_default();
-                Ok(Some(*hops.entry(url.to_owned()).or_insert(pin)))
-            }
-            Ok(StoredPin::Unpinned) => Err(unpinned()),
-            Err(e) => {
-                log::error!(target: "pidroid::broker", "local hop lookup failed closed: {e}");
-                Err(EgressError::Storage(e.to_string()))
-            }
-        }
-    }
-
     /// The pin stored on the approval of the tool call lease token `call` names for exactly
     /// `req` (a redirect hop of `follow` mode, after a restart): egress connects to that
     /// address, never to a fresh DNS answer (plan 2c F15). `None` when `call` names no live
@@ -840,54 +784,19 @@ impl Broker {
         }
     }
 
-    /// Whether `req` is a pinned redirect hop of task `task_id`, and its pin: the in-memory one
-    /// ([`Broker::pin_hop`]), else the one stored on this task's approval for exactly `req` (a
-    /// restart), read in `c`.
+    /// Whether `req` is a pinned redirect hop of task `task_id`, and its pin: the one stored on
+    /// this task's approval for exactly `req` (egress's `follow` loop stored it when it asked),
+    /// read in `c`.
     fn hop_pin(
         &self,
         c: &Connection,
         task_id: &str,
         req: &CapabilityRequest,
     ) -> Result<StoredPin, PolicyError> {
-        let Params::Net { url, .. } = req.params() else {
+        if !matches!(req.params(), Params::Net { .. }) {
             return Ok(StoredPin::Public);
-        };
-        let memory = {
-            let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-            tokens.local_hops.get(task_id).and_then(|h| h.get(url)).copied()
-        };
-        match memory {
-            Some(pin) => Ok(StoredPin::Pinned(pin)),
-            None => stored_pin(c, task_id, &request_json(req)),
         }
-    }
-
-    /// Whether `url` is a redirect hop handed to `manual` mode's JS in the tool call lease
-    /// token `call` names ([`Broker::pin_hop`], in memory; [`Broker::hop_address`] pins a stored
-    /// one again): its JS gates it, so egress authorizes it without asking.
-    pub(crate) fn is_manual_hop(&self, call: &str, url: &str) -> bool {
-        let tokens = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        tokens
-            .by_token
-            .get(call)
-            .and_then(|c| tokens.local_hops.get(&c.task))
-            .is_some_and(|h| h.contains_key(url))
-    }
-
-    /// [`Broker::authorize`] for a local-network redirect hop ([`Broker::pin_hop`]): allowed
-    /// only by the opened lease that an `Allow(Once)` answer to this call's local-network card
-    /// for exactly `req` minted. No other grant or lease counts; a deny still wins.
-    pub(crate) fn authorize_local_hop(
-        &self,
-        req: &CapabilityRequest,
-        ext: Option<&str>,
-        call: &str,
-    ) -> Result<Authorized, CapabilityError> {
-        let task = self.lease_task(call);
-        match self.decide(req, task.as_deref(), true) {
-            Ok(auth) => Ok(auth),
-            Err(mode) => Err(self.refusal(req, mode == Mode::Deny, ext, task.is_none())),
-        }
+        stored_pin(c, task_id, &request_json(req))
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
@@ -1079,7 +988,7 @@ impl Broker {
     }
 }
 
-/// A redirect hop's pin ([`Broker::pin_hop`], or egress's `follow` loop): the address egress
+/// A redirect hop's pin (egress's `follow` loop, or stored on an approval): the address egress
 /// connects to, and whether the hop is a local-network hop (its own card, Once only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HopPin {
@@ -1087,7 +996,7 @@ pub struct HopPin {
     pub local: bool,
 }
 
-/// Whether a request is a pinned redirect hop ([`Broker::pin_hop`], or stored on an approval).
+/// Whether a request is a pinned redirect hop (stored on an approval).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoredPin {
     /// Not pinned.

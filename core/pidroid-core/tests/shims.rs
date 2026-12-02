@@ -562,7 +562,7 @@ async fn buf_codecs_agree() {
     );
 }
 
-// ---- fetch names its call by context ----
+// ---- fetch names its call by its signal ----
 
 /// A shims-only runtime whose `fetch_open` records its arguments and refuses.
 fn recording_fetch() -> (RuntimeHandle, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
@@ -604,31 +604,37 @@ async fn pidroid_call_key_is_ignored() {
     assert!(seen[0].get("call").is_none(), "{seen:?}");
 }
 
-/// `init.pidroidContext` names the call through the lookup registered once (by the bundle's
-/// approvals module); the setter is gone after its first use.
+/// A request's signal names the call through the lookup registered once (by the bundle's
+/// approvals module): `init.signal`, a `Request`'s own, or an `AbortSignal.any` made from exactly
+/// one call's signal. `pidroidContext` names nothing (plan 2c Task 5); the setter is gone after
+/// its first use.
 #[tokio::test]
-async fn pidroid_context_names_the_call() {
+async fn signal_names_the_call() {
     let (rt, seen) = recording_fetch();
     let k = "0123456789abcdef0123456789abcdef";
     let v = run_in(
         &rt,
         &format!(
-            r#"const ctx = {{}};
+            r#"const call = new AbortController();
                const set = globalThis.__pidroidSetCallLookup;
-               set(c => (c === ctx ? "{k}" : undefined));
-               const refused = async (init) => {{
-                 try {{ await fetch("http://a.test/", init); return "ok"; }}
+               set(s => (s === call.signal ? "{k}" : undefined));
+               const refused = async (input, init) => {{
+                 try {{ await fetch(input, init); return "ok"; }}
                  catch (e) {{ return String(e.message); }}
                }};
-               const named = await refused({{ pidroidContext: ctx }});
-               const other = await refused({{ pidroidContext: {{}} }});
+               const u = "http://a.test/";
+               const named = await refused(u, {{ signal: call.signal }});
+               await refused(new Request(u, {{ signal: call.signal }}));
+               await refused(u, {{ signal: AbortSignal.any([call.signal, AbortSignal.timeout(60000)]) }});
+               await refused(u, {{ signal: new AbortController().signal }});
+               await refused(u, {{ pidroidContext: {{ abortSignal: call.signal }} }});
                let again;
                try {{ globalThis.__pidroidSetCallLookup(() => "x"); again = "no-throw"; }}
                catch (e) {{ again = e instanceof TypeError ? "TypeError" : String(e); }}
                let direct;
                try {{ set(() => "x"); direct = "set"; }} catch (e) {{ direct = String(e); }}
-               const after = await refused({{ pidroidContext: {{}} }});
-               return {{ named, other, again, direct, gone: !("__pidroidSetCallLookup" in globalThis), after }};"#
+               await refused(u, {{ signal: new AbortController().signal }});
+               return {{ named, again, direct, gone: !("__pidroidSetCallLookup" in globalThis) }};"#
         ),
     )
     .await;
@@ -638,12 +644,20 @@ async fn pidroid_context_names_the_call() {
         v["direct"].as_str().unwrap().starts_with("TypeError"),
         "{v}"
     );
+    assert!(
+        v["named"]
+            .as_str()
+            .unwrap()
+            .starts_with("CapabilityRequired:"),
+        "{v}"
+    );
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3, "{seen:?}");
-    assert_eq!(seen[0]["call"], json!(k));
-    assert!(seen[1].get("call").is_none(), "{seen:?}");
-    // The setter captured before its first call cannot replace the lookup either.
-    assert!(seen[2].get("call").is_none(), "{seen:?}");
+    let calls: Vec<Option<&str>> = seen.iter().map(|o| o["call"].as_str()).collect();
+    assert_eq!(
+        calls,
+        vec![Some(k), Some(k), Some(k), None, None, None],
+        "{seen:?}"
+    );
 }
 
 /// The host table has no prototype: a getter planted on `Object.prototype` for a host function

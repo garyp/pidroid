@@ -252,26 +252,26 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   const registry = createRegistry();
   bootRegistry = registry;
   // First, so no other extension's hook sees a call before the gate does.
-  installBuiltin(registry, "approvals", approvalsPkg.version, Approvals);
+  installBuiltin(registry, "approvals", approvalsPkg, Approvals);
   // Right after the gate: every later extension's `afterTool` sees a tool result's images fitted to the model's limits
   // (pi-durable README "Tools", `dist/images/fit.d.ts`), whichever tool made them.
   registry.install(createFitImagesExtension(hostImageProcessor));
   // Images stored as references, each request's put back within a budget (Task 11b); right after `fit-images`, so
   // its `afterTool` sees fitted images.
   registry.install(createImageBudget((path, maxBytes) => refitAttachment(path, maxBytes, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT)));
-  installBuiltin(registry, "fs-tools", fsToolsPkg.version, FsTools);
-  installBuiltin(registry, "request-grant", requestGrantPkg.version, RequestGrant);
-  installBuiltin(registry, "docs", docsPkg.version, Docs);
-  installBuiltin(registry, "a2ui", a2uiPkg.version, A2ui);
-  installBuiltin(registry, "user-instructions", userInstructionsPkg.version, UserInstructions);
-  installBuiltin(registry, "fs-search", fsSearchPkg.version, FsSearch);
-  installBuiltin(registry, "web-fetch", webFetchPkg.version, WebFetch);
+  installBuiltin(registry, "fs-tools", fsToolsPkg, FsTools);
+  installBuiltin(registry, "request-grant", requestGrantPkg, RequestGrant);
+  installBuiltin(registry, "docs", docsPkg, Docs);
+  installBuiltin(registry, "a2ui", a2uiPkg, A2ui);
+  installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
+  installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
+  installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
   // On by default (plan 2c Task 3): every model PiDroid offers is a cloud model.
-  installBuiltin(registry, "codemode", codemodePkg.version, Codemode);
-  installBuiltin(registry, "device", devicePkg.version, Device);
-  installBuiltin(registry, "conversation-meta", conversationMetaPkg.version, ConversationMetaExtension);
-  installBuiltin(registry, "attachments", attachmentsPkg.version, Attachments);
-  installBuiltin(registry, "extension-install", extensionInstallPkg.version, ExtensionInstall);
+  installBuiltin(registry, "codemode", codemodePkg, Codemode);
+  installBuiltin(registry, "device", devicePkg, Device);
+  installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
+  installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
+  installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
   if (cfg.debugTools === true) registry.install(DebugTools);
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).

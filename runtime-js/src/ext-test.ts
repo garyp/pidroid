@@ -12,6 +12,7 @@ import * as piAiModels from "@earendil-works/pi-ai/models";
 import * as piAiFaux from "@earendil-works/pi-ai/providers/faux";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindSurface } from "./pidroid/surface.ts";
+import { bind as bindHtml } from "./pidroid/html.ts";
 import { expect, vi } from "./expect.ts";
 
 /** A case's timeout when `it` is given none (vitest's `testTimeout`). */
@@ -80,9 +81,9 @@ const mocks = new Map<string, object>();
 /**
  * Extension `ext`'s mock of `pidroid:<module>`, one instance per (module, ext), so the extension's code and its test
  * share it. Its keys are the real binding's (`bind` makes no host call): `ext`, and a `vi.fn` per function resolving
- * `{ shown: "sheet" }` (device) or `{ updated: 0 }` (surface).
+ * `{ shown: "sheet" }` (device), `{ updated: 0 }` (surface) or `{ text: "", cut: false }` (html).
  */
-export function pidroidMock(module: "surface" | "device", ext: string): object {
+export function pidroidMock(module: "surface" | "device" | "html", ext: string): object {
   const key = `${module}@${ext}`;
   const found = mocks.get(key);
   if (found !== undefined) return found;
@@ -94,6 +95,9 @@ export function pidroidMock(module: "surface" | "device", ext: string): object {
       break;
     case "device":
       [real, result] = [bindDevice(ext), () => ({ shown: "sheet" })];
+      break;
+    case "html":
+      [real, result] = [bindHtml(ext), () => ({ text: "", cut: false })];
       break;
     default:
       throw new Error(`unknown module pidroid:${String(module)}`);

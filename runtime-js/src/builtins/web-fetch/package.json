@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "pidroid": {
+    "capabilities": {
+      "web_fetch": [{ "kind": "net", "method": "GET", "url": "{args.url}" }]
+    },
     "toolViews": {
       "web_fetch": {
         "displayName": "Fetch web page",
