@@ -144,13 +144,25 @@ export function leaseOf(taskId: string): string | undefined {
  * `dist/harness/tool.js`, the `execute` recovery phase) and a wake from a tool park run `execute()` without
  * `beforeTool`, so the call gets its token here, from the same gate pass with nothing declared: it opens the call's
  * leases, among them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds
- * on it. Rust still authorizes every host call.
+ * on it. Rust still authorizes every host call. A gate that fails or does not let the call run throws (logged).
  */
 export async function ensureBound(taskId: string, tool: string, context: Context): Promise<void> {
   if (callOf(context) !== undefined) return;
-  // A gate that cannot answer leaves the call unbound: its requests then name no call, and Rust refuses them.
-  const gate = await gateCall(taskId, tool, [], undefined).catch(() => undefined);
-  if (gate?.kind !== "run") return;
+  // A gate that cannot answer ends the run with that error, logged: running unbound, the call's requests would name no
+  // call, and each refusal would add an Inbox notice for a call that is live.
+  let gate: GateOutcome;
+  try {
+    gate = await gateCall(taskId, tool, [], undefined);
+  } catch (e) {
+    const why = e instanceof Error ? e.message : String(e);
+    console.error(`pidroid: the approval gate of ${tool} (${taskId}) failed: ${why}`);
+    throw new Error(`CapabilityRequired: the call's approval gate failed: ${why}`);
+  }
+  if (gate.kind !== "run") {
+    const why = gate.kind === "refused" ? gate.text : `CapabilityRequired: the gate asked for call ${taskId}`;
+    console.error(`pidroid: the approval gate of ${tool} (${taskId}) did not let it run: ${why}`);
+    throw new Error(why);
+  }
   bindCall(context, gate.lease);
   holdLease(taskId, gate.lease);
 }

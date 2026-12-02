@@ -13,8 +13,10 @@
 //! host call, a check that needs the user for a live call files that call's approval card
 //! ([`Broker::ask_pass`]) and fails with [`FsError::ask`] set, before any effect. The host
 //! function waits for the answer ([`Broker::wait_answer`]) and runs the operation once more. Each
-//! distinct request may ask once per host call (a move asks for both of its paths); one that
-//! asks again fails `CapabilityRequired`. A watch's recheck never asks.
+//! distinct request may ask once per host call (a move asks for both of its paths); one still
+//! not allowed after its wait fails `CapabilityRequired` and files no second card. A watch's
+//! recheck never asks. A host call whose JS caller aborts (its `abortId`, `broker_abort`)
+//! stops waiting, its card is cancelled, and the operation is not run again.
 //!
 //! | Function | Capability |
 //! |---|---|
@@ -47,7 +49,7 @@ use serde_json::{json, Value};
 
 use crate::boundary::Bufs;
 use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount, Params};
-use crate::broker::{ApprovalId, AskPass, Broker};
+use crate::broker::{ApprovalId, AskPass, Broker, ABORTED_BEFORE_ANSWER};
 use crate::datadir::DataDir;
 use crate::host_args::{self, lenient, safe_uint};
 use crate::runtime::{refuse_bufs, HostFn, HostTable, Message};
@@ -281,13 +283,14 @@ impl Vfs {
                     Err(e) => Err(e),
                     Ok(args) => {
                         let attempt_vfs = vfs.clone();
-                        let state = (Bufs::new(msg.bufs), args);
                         let attempt = move |(bufs, args): &mut (Bufs, Value)| {
                             let value = op(&attempt_vfs, args, bufs)?;
                             let out = std::mem::replace(bufs, Bufs::new(Vec::new()));
                             Ok((value, out.into_outbound()))
                         };
-                        run_asking(&vfs.broker, state, attempt).await
+                        let abort = args.get("abortId").and_then(Value::as_str).map(str::to_owned);
+                        let state = (Bufs::new(msg.bufs), args);
+                        run_asking(&vfs.broker, abort.as_deref(), state, attempt).await
                     }
                 };
                 Ok(match res {
@@ -351,19 +354,22 @@ impl Vfs {
             },
         )
         .map_err(|e| FsError::invalid(e.to_string()))?;
-        if !ASKING.get() {
+        let key = format!("CapabilityRequired: {} {}", req.capability(), r.vfs);
+        // Asking, and whether this host call already waited on `req` (it files no second card).
+        let asking = ASKING.with_borrow(|a| a.as_ref().map(|asked| !asked.contains(&key)));
+        let Some(may_file) = asking else {
             return self
                 .broker
                 .authorize(&req, None, call)
                 .map(|_| ())
                 .map_err(|e| FsError::permission_denied(e.to_string()));
-        }
-        match self.broker.ask_pass(&req, None, call, None) {
+        };
+        match self.broker.ask_pass(&req, None, call, None, may_file) {
             Ok(_) => Ok(()),
             Err(AskPass::Refused(e)) => Err(FsError::permission_denied(e.to_string())),
             Err(AskPass::Wait(id)) => Err(FsError {
                 code: "permission_denied",
-                message: format!("CapabilityRequired: {} {}", req.capability(), r.vfs),
+                message: key,
                 ask: Some(id),
             }),
         }
@@ -432,30 +438,34 @@ impl Vfs {
 }
 
 thread_local! {
-    /// Whether [`Vfs::authorize`] asks on this thread now ([`asking`]).
-    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether [`Vfs::authorize`] asks on this thread now ([`asking`]): `Some` with the
+    /// requests (their `CapabilityRequired` text) this host call already waited on.
+    static ASKING: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Runs `f` with [`Vfs::authorize`] asking on this thread (a host call's blocking work).
-pub(crate) fn asking<T>(f: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
+/// Runs `f` with [`Vfs::authorize`] asking on this thread (a host call's blocking work);
+/// `asked` are the requests the host call already waited on, which file no second card.
+pub(crate) fn asking<T>(asked: Vec<String>, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Vec<String>>);
     impl Drop for Reset {
         fn drop(&mut self) {
-            ASKING.set(self.0);
+            ASKING.set(self.0.take());
         }
     }
-    let _reset = Reset(ASKING.replace(true));
+    let _reset = Reset(ASKING.replace(Some(asked)));
     f()
 }
 
 /// Runs `attempt` on `state` on the blocking pool, [`asking`]. When it fails with
 /// [`FsError::ask`] set, waits for that approval's answer ([`Broker::wait_answer`]) and runs it
 /// again: each distinct request once (plan 2c F4: a move may ask for both of its paths), so a
-/// request that asks again (its answer did not allow it) fails `CapabilityRequired`, as does a
-/// wait that ends without an answer. A request is told apart by its error text, which names its
-/// capability and path ([`Vfs::authorize`]).
+/// request still not allowed after its wait fails `CapabilityRequired` without a second card,
+/// as does a wait that ends without an answer. A request is told apart by its error text, which
+/// names its capability and path ([`Vfs::authorize`]). `abort`: the host call's `abortId`; an
+/// abort ends the wait, cancels the card ([`Broker::wait_or_abort`]) and runs nothing more.
 pub(crate) async fn run_asking<S, T>(
-    broker: &Broker,
+    broker: &Arc<Broker>,
+    abort: Option<&str>,
     state: S,
     attempt: impl Fn(&mut S) -> Result<T, FsError> + Clone + Send + 'static,
 ) -> Result<T, FsError>
@@ -465,10 +475,17 @@ where
 {
     let mut state = state;
     let mut asked: Vec<String> = Vec::new();
+    let mut aborted = broker.watch_abort(abort);
     loop {
+        if aborted.is_aborted() {
+            return Err(FsError::permission_denied(format!(
+                "CapabilityRequired: {ABORTED_BEFORE_ANSWER}"
+            )));
+        }
         let f = attempt.clone();
+        let before = asked.clone();
         let task = tokio::task::spawn_blocking(move || {
-            let res = asking(|| f(&mut state));
+            let res = asking(before, || f(&mut state));
             (res, state)
         });
         let (res, back) = match task.await {
@@ -488,7 +505,7 @@ where
             return Err(FsError::permission_denied(request));
         }
         broker
-            .wait_answer(&id)
+            .wait_or_abort(&id, &mut aborted)
             .await
             .map_err(|e| FsError::permission_denied(e.to_string()))?;
         asked.push(request);

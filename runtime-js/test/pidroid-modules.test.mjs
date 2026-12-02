@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { pidroidModules } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 /** Bundles `contents` (a TS module resolved from the package root) for Node and imports it. */
 async function bundleAndImport(contents, sourcefile) {
@@ -85,6 +86,9 @@ test("stamp_details_shapes", async () => {
 
 /** Installs a one-tool extension through `installBuiltin` and returns the stamped tool. */
 async function stampedTool(execute) {
+  // `stampTool` binds an unbound run through the gate (`ensureBound`): a gate that lets every call run.
+  installFakeHost();
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
   const { installBuiltin } = await bundleAndImport('export { installBuiltin } from "./src/builtins/install.ts";\n', "install.ts");
   let installed;
   installBuiltin({ install: e => (installed = e) }, "e", "1.0.0", { name: "e", tools: [{ name: "t", execute }] });
@@ -142,4 +146,16 @@ test("builtin_names_must_agree", async () => {
   assert.deepEqual(tools.stamp, []);
   await assert.rejects(checkBuiltins(builtinsRoot({ x: ["x", "x"], y: ["z", "y"] })), /built-in y: package\.json name/);
   await assert.rejects(checkBuiltins(builtinsRoot({ y: ["y", "other"] })), /built-in y: index\.ts must export one extension named "y"/);
+});
+
+test("stamp_unbound_run_ends_when_its_gate_fails", async () => {
+  const tool = await stampedTool(async () => ({ output: [] }));
+  useHost({
+    broker_check: async () => {
+      throw new Error("Storage: policy.db is locked");
+    },
+  });
+  await assert.rejects(tool.execute({}, fakeApi(undefined).api, {}), /^Error: CapabilityRequired: the call's approval gate failed: Storage/);
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "deny", capability: "x", reason: "default" }), []] });
+  await assert.rejects(tool.execute({}, fakeApi(undefined).api, {}), /^Error: CapabilityDenied: Not allowed: x/);
 });

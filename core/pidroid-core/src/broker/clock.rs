@@ -58,14 +58,14 @@ impl Clock for SystemClock {
 }
 
 /// Test-only: a clock that moves only when told to.
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 #[derive(Debug, Default)]
 pub struct ManualClock {
     ms: std::sync::atomic::AtomicU64,
     offset: std::sync::atomic::AtomicI32,
 }
 
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 impl ManualClock {
     /// A clock at `ms`, with offset 0 (UTC).
     pub fn new(ms: u64) -> Self {
@@ -87,7 +87,7 @@ impl ManualClock {
     }
 }
 
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 impl Clock for ManualClock {
     fn now_ms(&self) -> u64 {
         self.ms.load(std::sync::atomic::Ordering::SeqCst)

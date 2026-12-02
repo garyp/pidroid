@@ -344,22 +344,23 @@ impl Broker {
                 }
             }
             Outcome::Asked { first, created } => {
-                self.filed(created);
+                self.filed(created, None);
                 GateVerdict::Ask { approval_id: first }
             }
         })
     }
 
     /// After a commit that filed `created` approvals: the approval list changed, and each is
-    /// audited as `ApprovalRequested`.
-    pub(super) fn filed(&self, created: Vec<(ApprovalId, String)>) {
+    /// audited as `ApprovalRequested`, under extension `ext` when an extension's host call filed
+    /// it.
+    pub(super) fn filed(&self, created: Vec<(ApprovalId, String)>, ext: Option<&str>) {
         if created.is_empty() {
             return;
         }
         self.changed();
         for (id, capability) in created {
             self.policy.record(AuditEvent {
-                ext: None,
+                ext: ext.map(str::to_owned),
                 kind: AuditKind::ApprovalRequested {
                     id: id.0,
                     capability,
@@ -371,6 +372,22 @@ impl Broker {
     /// Plans request `req` of tool call `task_id`, in `tx`. `pin` is the hop's pin as egress
     /// found it; `None` takes the call's own ([`Broker::hop_pin`]: in memory, or stored on
     /// this task's approval for `req`).
+    /// Whether request `req` of tool call `task_id` is denied now (a deny grant, default or
+    /// answer to this task's approval for it), as [`Broker::file_approval`] would find, filing
+    /// nothing.
+    pub(super) fn denied_now(
+        &self,
+        tx: &Connection,
+        task_id: &str,
+        req: &CapabilityRequest,
+        pin: Option<HopPin>,
+    ) -> Result<bool, PolicyError> {
+        Ok(matches!(
+            self.plan_request(tx, task_id, req, pin)?,
+            Planned::Denied(_)
+        ))
+    }
+
     fn plan_request(
         &self,
         tx: &Connection,
@@ -759,6 +776,12 @@ struct TaskEndedArgs {
     task_id: String,
 }
 
+/// `broker_abort` arguments: the aborted host call's `abortId`.
+#[derive(serde::Deserialize)]
+struct AbortArgs {
+    id: String,
+}
+
 impl Broker {
     /// The lease token of task `task_id`, a call of `tool`: its existing one (with the tool
     /// recorded first), or a new one (128 random bits, 32 hex digits).
@@ -886,8 +909,9 @@ impl Broker {
         })
     }
 
-    /// The approval host functions: `broker_check` (the `beforeTool` gate) and
-    /// `broker_task_ended` (a gated tool call ended; see [`Broker::cancel_task`]).
+    /// The approval host functions: `broker_check` (the `beforeTool` gate),
+    /// `broker_task_ended` (a gated tool call ended; see [`Broker::cancel_task`]) and
+    /// `broker_abort` (a host call's caller aborted; see [`Broker::abort_host_call`]).
     pub(crate) fn host_fns(self: &Arc<Self>) -> HostTable {
         let mut t = HostTable::new();
         let b = self.clone();
@@ -905,6 +929,17 @@ impl Broker {
             async move { res }
         });
         t.insert("broker_task_ended".into(), ended);
+        let b = self.clone();
+        let abort: HostFn = json_host_fn(move |json: String| {
+            let res = serde_json::from_str::<AbortArgs>(&json)
+                .map_err(|e| format!("BadHandle: bad broker_abort arguments: {e}"))
+                .map(|a| {
+                    b.abort_host_call(&a.id);
+                    "null".to_string()
+                });
+            async move { res }
+        });
+        t.insert("broker_abort".into(), abort);
         t
     }
 }

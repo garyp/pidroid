@@ -10,7 +10,10 @@
 //! answer, then authorizes again. The waiter ends `CapabilityRequired` when the call ends
 //! ([`Broker::cancel_task`]) or the runtime closes ([`Broker::release_waiters`]); the approval
 //! is kept for a rerun then, unless the call ended. A host call of no call is refused with a
-//! notice, as by `authorize`.
+//! notice, as by `authorize`. A host call aborted while it waits (Stop: `broker_abort` of its
+//! `abortId`) stops waiting and cancels its card, so an answer can never run it; while the
+//! runtime closes ([`Broker::set_closing`]) the card is kept for the rerun. The broker's
+//! `policy.db` work for a waiting host call runs on the blocking pool.
 
 mod approvals;
 pub mod capability;
@@ -18,8 +21,9 @@ mod clock;
 mod grants;
 pub mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -34,7 +38,7 @@ pub use approvals::{
 use capability::{
     default_mode, CapabilityRequest, Defaults, Mode, Params,
 };
-#[cfg(feature = "test-hooks")]
+#[cfg(any(test, feature = "test-hooks"))]
 pub use clock::ManualClock;
 pub use clock::{local_day, Clock, SystemClock};
 use grants::{request_from_json, request_json, Leases};
@@ -85,6 +89,15 @@ pub const LEASE_MS: u64 = 600_000;
 /// runtime closed.
 pub const ENDED_BEFORE_ANSWER: &str = "the call ended before the user answered";
 
+/// Why a host call waiting on a card stopped: it was aborted (`broker_abort`).
+pub const ABORTED_BEFORE_ANSWER: &str = "the call was aborted before the user answered";
+
+/// Most aborts kept for host calls that have not registered yet ([`Broker::abort_host_call`]).
+const MAX_EARLY_ABORTS: usize = 256;
+
+/// Longest `abortId` accepted.
+const MAX_ABORT_ID: usize = 64;
+
 /// Most `CapabilityRequired` notices a local day; one `CapabilityOverflow` notice stands for
 /// the rest.
 pub const MAX_CAPABILITY_NOTICES: usize = 50;
@@ -111,6 +124,58 @@ pub struct Broker {
     waiters: Mutex<Waiters>,
     /// The tasks of [`Broker::waiters`], sorted ([`Broker::waiting_tasks`]).
     waiting: watch::Sender<Vec<String>>,
+    /// The abort switches of host calls that may wait ([`Broker::watch_abort`]).
+    aborts: Mutex<Aborts>,
+    /// The runtime is closing ([`Broker::set_closing`]): an aborted wait keeps its card.
+    closing: AtomicBool,
+}
+
+/// Abort id → switch, and the ids aborted before their host call registered.
+#[derive(Default)]
+struct Aborts {
+    by_id: HashMap<String, watch::Sender<bool>>,
+    early: VecDeque<String>,
+}
+
+/// The abort switch of one host call ([`Broker::watch_abort`]); unregistered when dropped.
+pub(crate) struct AbortWatch {
+    broker: Arc<Broker>,
+    id: Option<String>,
+    rx: Option<watch::Receiver<bool>>,
+}
+
+impl AbortWatch {
+    /// Whether the host call was aborted.
+    pub(crate) fn is_aborted(&self) -> bool {
+        self.rx.as_ref().is_some_and(|rx| *rx.borrow())
+    }
+
+    /// Resolves when the host call is aborted; never without an abort id.
+    async fn aborted(&mut self) {
+        match self.rx.as_mut() {
+            Some(rx) => {
+                if rx.wait_for(|a| *a).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+impl Drop for AbortWatch {
+    fn drop(&mut self) {
+        if let Some(id) = &self.id {
+            self.broker.lock_aborts().by_id.remove(id);
+        }
+    }
+}
+
+/// Runs `f` on the blocking pool: `policy.db` work off the runtime's async threads.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("broker task failed: {e}"))
 }
 
 /// The tool call a lease token names: its task, and the tool it calls (the card's).
@@ -186,6 +251,8 @@ impl Broker {
             leases: Mutex::default(),
             waiters: Mutex::default(),
             waiting: watch::Sender::new(Vec::new()),
+            aborts: Mutex::default(),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -292,32 +359,55 @@ impl Broker {
     /// - A deny (an answer, a grant or a default) is `CapabilityDenied`.
     /// - [`Filed::Full`], or no live call, is `CapabilityRequired`; only the no-call refusal adds
     ///   an Inbox notice, as `authorize`.
-    /// - A second card for the same request in one `ask` (its answer did not allow it) is
-    ///   `CapabilityRequired`.
+    /// - After one wait, the request is decided once more and never files another card: a
+    ///   request still not allowed is `CapabilityRequired`.
     /// - The wait ends `CapabilityRequired: `[`ENDED_BEFORE_ANSWER`] on [`Broker::cancel_task`]
-    ///   and [`Broker::release_waiters`]. Dropping the future (an abort) ends the wait; the
-    ///   approval stays pending for a rerun of the call, whose identical request finds it.
+    ///   and [`Broker::release_waiters`]. Dropping the future ends the wait; the approval stays
+    ///   pending for a rerun of the call, whose identical request finds it.
     ///
     /// `pin`: the redirect hop's pin, as egress found it (see [`Broker::gate`] for local hops);
-    /// a new approval stores it.
+    /// a new approval stores it. The `policy.db` work runs on the blocking pool.
     pub async fn ask(
-        &self,
+        self: &Arc<Self>,
         req: &CapabilityRequest,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
     ) -> Result<Authorized, CapabilityError> {
-        let mut waited = false;
+        self.ask_until(req, ext, call, pin, None).await
+    }
+
+    /// [`Broker::ask`] for a host call with abort id `abort` (its `abortId`): when
+    /// [`Broker::abort_host_call`] names it while it waits, the wait ends
+    /// `CapabilityRequired: `[`ABORTED_BEFORE_ANSWER`] and its card is cancelled
+    /// ([`Broker::abandon`]), so a later answer runs nothing.
+    pub(crate) async fn ask_until(
+        self: &Arc<Self>,
+        req: &CapabilityRequest,
+        ext: Option<&str>,
+        call: Option<&str>,
+        pin: Option<HopPin>,
+        abort: Option<&str>,
+    ) -> Result<Authorized, CapabilityError> {
+        let mut aborted = self.watch_abort(abort);
+        let mut may_file = true;
         loop {
-            match self.ask_pass(req, ext, call, pin) {
+            if aborted.is_aborted() {
+                return Err(CapabilityError::Required(ABORTED_BEFORE_ANSWER.into()));
+            }
+            let pass = {
+                let b = self.clone();
+                let (req, ext, call) = (req.clone(), ext.map(str::to_owned), call.map(str::to_owned));
+                blocking(move || b.ask_pass(&req, ext.as_deref(), call.as_deref(), pin, may_file))
+                    .await
+                    .map_err(CapabilityError::Denied)?
+            };
+            match pass {
                 Ok(auth) => return Ok(auth),
                 Err(AskPass::Refused(e)) => return Err(e),
-                Err(AskPass::Wait(_)) if waited => {
-                    return Err(CapabilityError::Required(describe(req)));
-                }
                 Err(AskPass::Wait(id)) => {
-                    self.wait_answer(&id).await?;
-                    waited = true;
+                    self.wait_or_abort(&id, &mut aborted).await?;
+                    may_file = false;
                 }
             }
         }
@@ -325,12 +415,15 @@ impl Broker {
 
     /// One pass of [`Broker::ask`], with no wait: authorized, refused, or the approval to wait
     /// on (filed now, or already pending). For the VFS, which checks inside blocking work.
+    /// `may_file`: false after a wait in the same host call, when a request still not allowed
+    /// is refused `CapabilityRequired` (no notice) instead of filing a card nothing waits on.
     pub(crate) fn ask_pass(
         &self,
         req: &CapabilityRequest,
         ext: Option<&str>,
         call: Option<&str>,
         pin: Option<HopPin>,
+        may_file: bool,
     ) -> Result<Authorized, AskPass> {
         let live = call.and_then(|t| self.lease_call(t));
         let local = pin.is_some_and(|p| p.local);
@@ -346,6 +439,14 @@ impl Broker {
         let Some(live) = live else {
             return Err(refused(false, true));
         };
+        if !may_file {
+            // Decided once more after a wait: a deny answer to the card is `CapabilityDenied`.
+            let denied = self
+                .policy
+                .with_tx(|tx| self.denied_now(tx, &live.task, req, pin))
+                .unwrap_or(true);
+            return Err(refused(denied, false));
+        }
         let task = Some(live.task.as_str());
         let filed = self
             .policy
@@ -358,7 +459,7 @@ impl Broker {
             Ok(Filed::Full) => Err(refused(false, false)),
             Ok(Filed::Pending { id, created }) => {
                 if created {
-                    self.filed(vec![(id.clone(), req.capability().to_string())]);
+                    self.filed(vec![(id.clone(), req.capability().to_string())], ext);
                 }
                 Err(AskPass::Wait(id))
             }
@@ -369,23 +470,55 @@ impl Broker {
         }
     }
 
+    /// [`Broker::wait_answer`], ended early when `aborted` fires: then the card is abandoned
+    /// ([`Broker::abandon`]) and the wait fails `CapabilityRequired:
+    /// `[`ABORTED_BEFORE_ANSWER`]. An abort wins over an answer that arrives at the same time.
+    pub(crate) async fn wait_or_abort(
+        self: &Arc<Self>,
+        id: &ApprovalId,
+        aborted: &mut AbortWatch,
+    ) -> Result<(), CapabilityError> {
+        let waited = {
+            let wait = self.wait_answer(id);
+            tokio::pin!(wait);
+            tokio::select! {
+                biased;
+                () = aborted.aborted() => None,
+                r = &mut wait => Some(r),
+            }
+        };
+        match waited {
+            Some(r) => r,
+            None => {
+                let (b, id) = (self.clone(), id.clone());
+                let _ = blocking(move || b.abandon(&id)).await;
+                Err(CapabilityError::Required(ABORTED_BEFORE_ANSWER.into()))
+            }
+        }
+    }
+
     /// Waits for the answer to approval `id` (one of a live call's, filed by
     /// [`Broker::ask_pass`]), then opens the `once` lease an allow minted: `Ok` once it is
     /// answered (allow or deny; authorizing again decides), `CapabilityRequired:
     /// `[`ENDED_BEFORE_ANSWER`] when its call ended, it was cancelled, or the runtime closed.
     /// Counted in [`Broker::waiting_tasks`] while it waits; dropping the future stops waiting.
-    pub(crate) async fn wait_answer(&self, id: &ApprovalId) -> Result<(), CapabilityError> {
+    pub(crate) async fn wait_answer(self: &Arc<Self>, id: &ApprovalId) -> Result<(), CapabilityError> {
         let ended = || CapabilityError::Required(ENDED_BEFORE_ANSWER.into());
-        let row = |tx: &Connection| -> Result<Option<(String, Option<String>)>, PolicyError> {
-            Ok(tx
-                .query_row(
-                    "SELECT task_id, answer FROM approvals WHERE id = ?1",
-                    [&id.0],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?)
+        let read = || {
+            let (b, id) = (self.clone(), id.clone());
+            blocking(move || {
+                b.policy.with_tx(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT task_id, answer FROM approvals WHERE id = ?1",
+                            [&id.0],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+                        )
+                        .optional()?)
+                })
+            })
         };
-        let Some((task, _)) = self.policy.with_tx(|tx| row(tx)).map_err(|_| ended())? else {
+        let Some((task, _)) = read().await.map_err(|_| ended())?.map_err(|_| ended())? else {
             return Err(ended());
         };
         // Registered before the answer is read, so an answer stored in between wakes it.
@@ -406,9 +539,9 @@ impl Broker {
         };
         let guard = WaitGuard { broker: self, key };
         self.waiting_changed();
-        let answer = self
-            .policy
-            .with_tx(|tx| row(tx))
+        let answer = read()
+            .await
+            .map_err(|_| ended())?
             .map_err(|_| ended())?
             .and_then(|r| r.1);
         let woken = match answer.as_deref() {
@@ -421,8 +554,9 @@ impl Broker {
             return Err(ended());
         }
         let now = self.clock.now_ms();
-        self.policy
-            .with_tx(|tx| {
+        let (b, id) = (self.clone(), id.clone());
+        blocking(move || {
+            b.policy.with_tx(|tx| {
                 tx.execute(
                     "UPDATE grants SET expires_ms = ?2 WHERE approval = ?1 AND scope = 'once' \
                      AND expires_ms IS NULL AND consumed = 0",
@@ -431,6 +565,90 @@ impl Broker {
                 Ok(())
             })
             .map_err(|e| CapabilityError::Denied(format!("{}: {e}", id.0)))
+        })
+        .await
+        .map_err(CapabilityError::Denied)?
+    }
+
+    /// Registers the abort switch of a host call with abort id `id` (none: it cannot be
+    /// aborted). An id aborted before it registered starts aborted.
+    pub(crate) fn watch_abort(self: &Arc<Self>, id: Option<&str>) -> AbortWatch {
+        let id = id.filter(|i| !i.is_empty() && i.len() <= MAX_ABORT_ID);
+        let Some(id) = id else {
+            return AbortWatch {
+                broker: self.clone(),
+                id: None,
+                rx: None,
+            };
+        };
+        let mut aborts = self.lock_aborts();
+        let early = match aborts.early.iter().position(|e| e == id) {
+            Some(i) => {
+                aborts.early.remove(i);
+                true
+            }
+            None => false,
+        };
+        let (tx, rx) = watch::channel(early);
+        aborts.by_id.insert(id.to_owned(), tx);
+        AbortWatch {
+            broker: self.clone(),
+            id: Some(id.to_owned()),
+            rx: Some(rx),
+        }
+    }
+
+    /// Aborts the host call with abort id `id` (`broker_abort`, sent when its JS caller's
+    /// signal aborts): a wait on a card ends and the card is cancelled. An id not registered
+    /// yet is remembered (at most [`MAX_EARLY_ABORTS`]), so a host call that registers later
+    /// starts aborted.
+    pub fn abort_host_call(&self, id: &str) {
+        if id.is_empty() || id.len() > MAX_ABORT_ID {
+            return;
+        }
+        let mut aborts = self.lock_aborts();
+        if let Some(tx) = aborts.by_id.get(id) {
+            tx.send_replace(true);
+            return;
+        }
+        if aborts.early.len() == MAX_EARLY_ABORTS {
+            aborts.early.pop_front();
+        }
+        aborts.early.push_back(id.to_owned());
+    }
+
+    /// Whether the runtime is closing: from just before the harness closes until the next
+    /// runtime is built. While it is, an aborted wait keeps its card for the call's rerun.
+    pub fn set_closing(&self, closing: bool) {
+        self.closing.store(closing, Ordering::SeqCst);
+    }
+
+    /// Cancels approval `id` that an aborted host call was waiting on, when it is still
+    /// unanswered, no other host call waits on it, and the runtime is not closing: a card no
+    /// call waits on must not let an answer run anything.
+    fn abandon(&self, id: &ApprovalId) {
+        if self.closing.load(Ordering::SeqCst)
+            || self.lock_waiters().by_key.values().any(|w| w.approval == *id)
+        {
+            return;
+        }
+        let now = self.clock.now_ms() as i64;
+        let cancelled = self.policy.with_tx(|tx| {
+            Ok(tx.execute(
+                "UPDATE approvals SET answer = 'cancelled', answered_ms = ?2, delivered = 1 \
+                 WHERE id = ?1 AND answer IS NULL",
+                rusqlite::params![id.0, now],
+            )?)
+        });
+        match cancelled {
+            Ok(n) if n > 0 => self.changed(),
+            Ok(_) => {}
+            Err(e) => log::error!(target: "pidroid::broker", "cancelling {} failed: {e}", id.0),
+        }
+    }
+
+    fn lock_aborts(&self) -> std::sync::MutexGuard<'_, Aborts> {
+        self.aborts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Wakes the host calls waiting on approval `id`: it was just answered (stored).
@@ -950,5 +1168,100 @@ fn describe(req: &CapabilityRequest) -> String {
         Params::Fs { path } => format!("{cap} {path}"),
         Params::Net { method, url } => format!("{cap} {method} {url}"),
         Params::Device { args } => format!("{cap} {args}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capability::Capability;
+    use super::*;
+
+    fn broker() -> (tempfile::TempDir, Arc<Broker>) {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
+        let clock = Arc::new(ManualClock::new(1_795_780_800_000));
+        (dir, Broker::new(policy, Defaults::default(), clock))
+    }
+
+    fn files_write(path: &str) -> CapabilityRequest {
+        CapabilityRequest::new(
+            Capability::Fs {
+                mount: capability::Mount::Files,
+                op: capability::FsOp::Write,
+            },
+            Params::Fs { path: path.into() },
+        )
+        .unwrap()
+    }
+
+    fn live(b: &Broker, task: &str) -> String {
+        match b.gate(task, "write", &[], None).unwrap() {
+            GateVerdict::Allow { lease } => lease,
+            v => panic!("expected Allow, got {v:?}"),
+        }
+    }
+
+    /// Fix round 1 M3: after a wait, a request still not allowed files no second card.
+    #[test]
+    fn pass_after_wait_files_no_card() {
+        let (_dir, b) = broker();
+        let lease = live(&b, "t1");
+        let res = b.ask_pass(&files_write("/files/a"), None, Some(&lease), None, false);
+        assert!(
+            matches!(res, Err(AskPass::Refused(CapabilityError::Required(_)))),
+            "{:?}",
+            res.err().map(|e| matches!(e, AskPass::Wait(_)))
+        );
+        assert!(b.pending().unwrap().is_empty());
+        assert!(b.policy.notices().unwrap().is_empty(), "a live call adds no notice");
+    }
+
+    async fn ask_aborted(b: &Arc<Broker>, task: &str, abort: &str, path: &str) {
+        let lease = live(b, task);
+        let mut waiting = b.subscribe_waiting();
+        let asker = {
+            let (b, abort, req) = (b.clone(), abort.to_owned(), files_write(path));
+            tokio::spawn(async move { b.ask_until(&req, None, Some(&lease), None, Some(&abort)).await })
+        };
+        let task = task.to_owned();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            waiting.wait_for(|t| t.contains(&task)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        b.abort_host_call(abort);
+        match asker.await.unwrap() {
+            Err(CapabilityError::Required(m)) => assert_eq!(m, ABORTED_BEFORE_ANSWER),
+            other => panic!("expected an aborted wait: {other:?}"),
+        }
+        assert!(b.waiting_tasks().is_empty());
+    }
+
+    /// Fix round 1 M1: an aborted wait cancels its card (an answer can run nothing), unless
+    /// the runtime is closing, when the card is kept for the rerun.
+    #[tokio::test]
+    async fn abort_cancels_card_unless_closing() {
+        let (_dir, b) = broker();
+        ask_aborted(&b, "t1", "a1", "/files/a").await;
+        assert!(b.pending().unwrap().is_empty(), "the card is cancelled");
+        b.set_closing(true);
+        ask_aborted(&b, "t2", "a2", "/files/b").await;
+        assert_eq!(b.pending().unwrap().len(), 1, "kept for the rerun");
+    }
+
+    /// An abort that arrives before its host call registers still ends the wait.
+    #[tokio::test]
+    async fn early_abort_ends_the_wait() {
+        let (_dir, b) = broker();
+        b.abort_host_call("early");
+        let lease = live(&b, "t1");
+        let err = b
+            .ask_until(&files_write("/files/a"), None, Some(&lease), None, Some("early"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CapabilityError::Required(m) if m == ABORTED_BEFORE_ANSWER));
+        assert!(b.pending().unwrap().is_empty());
     }
 }

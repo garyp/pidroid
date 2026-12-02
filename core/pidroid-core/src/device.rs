@@ -348,20 +348,24 @@ struct Prepared {
     req: CapabilityRequest,
     ext: String,
     call: Option<String>,
+    /// The host call's `abortId` ([`Broker::abort_host_call`]).
+    abort: Option<String>,
     device: Arc<dyn Device>,
 }
 
 impl DeviceHost {
     async fn call(&self, json: &str) -> Result<Value, String> {
         let p = self.prepare(json)?;
+        // An abort while it waits cancels the card: the action never runs.
+        let abort = p.abort.clone();
         self.broker
-            .ask(&p.req, Some(&p.ext), p.call.as_deref(), None)
+            .ask_until(&p.req, Some(&p.ext), p.call.as_deref(), None, abort.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         let host = self.clone();
         // A shared file's `fs:<mount>:read` may ask too: the step runs again once answered.
-        let res = crate::vfs::run_asking(&self.broker, p, move |p: &mut Prepared| host.finish(p))
-            .await;
+        let finish = move |p: &mut Prepared| host.finish(p);
+        let res = crate::vfs::run_asking(&self.broker, abort.as_deref(), p, finish).await;
         match res {
             Ok(done) => done,
             Err(e) => Err(fs_text(e)),
@@ -398,6 +402,7 @@ impl DeviceHost {
             req,
             ext,
             call: a.call,
+            abort: v.get("abortId").and_then(Value::as_str).map(str::to_owned),
             device,
         })
     }

@@ -22,14 +22,20 @@ export async function hostCall<T>(name: string, args: unknown): Promise<T> {
 /**
  * `hostCall`, rejecting with `signal`'s reason as soon as `signal` aborts. A host call of a tool call may wait on the
  * user's approval card in Rust (plan 2c Task 4); an aborted call (Stop, the runtime closing) must not wait for that.
- * Rust ends the wait itself when the call ends; a result that arrives later is dropped.
+ * The call carries an `abortId`, and an abort sends `broker_abort` with it: Rust stops waiting and cancels the card,
+ * so a later answer runs nothing (while the runtime closes, Rust keeps the card for the call's rerun). `args` must be
+ * a plain object.
  */
-export async function hostCallUntil<T>(name: string, args: unknown, signal: AbortSignal | undefined): Promise<T> {
+export async function hostCallUntil<T>(name: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return hostCall<T>(name, args);
   signal.throwIfAborted();
-  const call = hostCall<T>(name, args);
+  const abortId = crypto.randomUUID();
+  const call = hostCall<T>(name, { ...args, abortId });
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
+    const onAbort = () => {
+      hostCall("broker_abort", { id: abortId }).catch(() => undefined);
+      reject(signal.reason);
+    };
     signal.addEventListener("abort", onAbort, { once: true });
     call.then(
       v => {

@@ -2076,3 +2076,52 @@ async fn fs_move_asks_for_both_paths() {
     assert!(!f.vfs_dir().join("files/a").exists());
     assert_eq!(std::fs::read(f.vfs_dir().join("files/b")).unwrap(), b"a");
 }
+
+/// Fix round 1 M1: a write aborted while it waits on its card (its caller's signal sent
+/// `broker_abort` with the write's `abortId`) stops waiting and its card is cancelled, so an
+/// `Allow` answer can no longer run it: nothing is written.
+#[tokio::test]
+async fn fs_abort_then_allow_writes_nothing() {
+    let f = Fixture::new().await;
+    let k = live_call(&f.agent, "t1").await;
+    let args = json!({"path": "/files/a", "data": {"$buf": 0}, "append": false, "call": k, "abortId": "w1"});
+    let abort = async {
+        let card = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                if let Some(card) = f.agent.approvals().pending().unwrap().pop() {
+                    return card;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        f.agent
+            .debug_host_call(
+                "broker_abort",
+                Message::json(json!({"id": "w1"}).to_string()),
+            )
+            .await
+            .unwrap();
+        card
+    };
+    let (written, card) = tokio::join!(f.call_bufs("vfs_write", args, vec![b"x".to_vec()]), abort);
+    assert_err(
+        written,
+        "permission_denied",
+        "CapabilityRequired: the call was aborted before the user answered",
+    );
+    assert!(
+        f.agent.approvals().pending().unwrap().is_empty(),
+        "card cancelled"
+    );
+    assert!(f
+        .agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!f.vfs_dir().join("files/a").exists(), "nothing written");
+    assert!(f.agent.notices().unwrap().is_empty());
+}

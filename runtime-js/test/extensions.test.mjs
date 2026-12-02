@@ -154,7 +154,10 @@ test("install_extension_stamps_results", async () => {
   registry.install(m.Stamp);
   m.installExtension("stamped", "3.1.0", [{ A: ext("stamped", ["s"]) }], {});
   const tool = registry.snapshot().extension("stamped").tools[0];
-  const result = await tool.execute({}, { details: () => {} }, undefined);
+  // `stampTool` binds the unbound run through the gate (`ensureBound`).
+  useHost({ broker_check: async () => [JSON.stringify({ verdict: "allow", lease: "k" }), []] });
+  const result = await tool.execute({}, { details: () => {} }, {});
+  useHost({});
   assert.deepEqual(result.details, { _pidroid: { ext: "stamped", ver: "3.1.0" } });
 });
 

@@ -1566,6 +1566,9 @@ impl Agent {
         self.waiting.abort();
         let mut p = self.parts.write().await;
         let bound = self.settings.close_timeout;
+        // The harness aborts its running calls: a host call waiting on a card keeps the card for
+        // the call's rerun.
+        p.broker.set_closing(true);
         let closed = if p.sqlite.is_none() {
             Ok(())
         } else {
@@ -1821,6 +1824,18 @@ async fn rebuild(p: &mut Parts, settings: &Settings, generation: u64) -> Result<
     let t0 = Instant::now();
     log::warn!(target: "pidroid::agent", "runtime poisoned; restarting it");
     note_trip(settings, p, false);
+    // Stop the old harness first (bounded; a poisoned runtime answers at once), as `Agent::close`
+    // does: its calls are aborted and nothing more is committed, so a host call waiting on a
+    // card, released next by `close_parts`, reruns in the new runtime instead of failing.
+    p.broker.set_closing(true);
+    if p.sqlite.is_some() {
+        let bound = settings.close_timeout;
+        match tokio::time::timeout(bound, p.rt.call(MODULE, "close", "[]".into())).await {
+            Ok(Ok(_) | Err(RuntimeError::Poisoned)) => {}
+            Ok(Err(e)) => log::warn!(target: "pidroid::agent", "closing the old harness: {e}"),
+            Err(_) => log::warn!(target: "pidroid::agent", "the old harness did not close within {bound:?}"),
+        }
+    }
     close_parts(p).await?;
     let mut fresh = build_parts(settings, generation + 1)
         .await
@@ -1916,6 +1931,8 @@ async fn build_parts(settings: &Settings, generation: u64) -> Result<Parts, Agen
         let mut parts = boot_parts(settings, generation).await?;
         if load_extensions(settings, &parts).await {
             finish_parts(settings, &parts).await;
+            // A new runtime: a host call aborted from now on cancels its card.
+            settings.broker.set_closing(false);
             return Ok(parts);
         }
         note_trip(settings, &parts, true);
@@ -3040,9 +3057,11 @@ fn surface_update_fn(
             let req = CapabilityRequest::new(Capability::Surface, Params::None)
                 .map_err(|e| format!("invalid: {e}"))?;
             let ext = known.check(args.ext.as_deref())?;
-            // A live call's request that needs the user asks on its card and waits.
+            // A live call's request that needs the user asks on its card and waits; an abort
+            // (its `abortId`) cancels the card, so the update never runs.
+            let abort = v.get("abortId").and_then(Value::as_str);
             broker
-                .ask(&req, Some(ext), args.call.as_deref(), None)
+                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
                 .await
                 .map_err(|e| e.to_string())?;
             let now_ms = clock.now_ms();
