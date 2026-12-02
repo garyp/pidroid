@@ -330,8 +330,9 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-11-28, run.cloud API 36): `ui` 25 of 25 pass (after the J14 fix); `all` 38 of 38
-pass.
+Last runs (2026-12-02, run.cloud API 36, after the UX batch): `ui` 32 of 32 pass; `all` 41 of 41
+pass; `notify` 5 of 5 pass (the three notification actions). Before: 2026-11-28, `ui` 25 of 25,
+`all` 38 of 38.
 
 | Journey | Before | After (test) |
 |---|---|---|
@@ -369,6 +370,12 @@ pass.
 - A drive that waits while the app is in the background can meet Android's cached-app freezer
   (`ActivityManager: freezing … app.pidroid.debug`); an approval notification was once missing
   from the shade that way. A rerun passed.
+- A notification action tapped right after the shade opened once landed on the wrong button
+  ("Deny" answered as "Allow once" while the shade and the heads-up still moved): the drives now
+  wait 2 s after `shade` (2026-12-02).
+- One `ui` run (2026-12-02) stalled in `shared_folder` after the folder picker's ALLOW: the app
+  logged nothing more and run.cloud ended the idle session after 10 minutes. The runs before and
+  after passed it; not reproduced.
 
 ### Not automated on run.cloud (owner's Pixel checklist, `ui/android/README.md`)
 
