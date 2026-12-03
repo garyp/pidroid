@@ -13,7 +13,8 @@ import 'trusted_frame.dart';
 ///
 /// Top to bottom: Rust's one line (the host bold where Rust places it), the detail fields (a
 /// page's URL, once), the agent's words, one small duration choice, the site hint on a page
-/// card, and the buttons. The duration applies to whichever Allow is tapped.
+/// card, and the buttons. The duration applies to whichever Allow is tapped; Deny is Once
+/// unless the user picked a duration on this card (ruling Final I1).
 class ApprovalCard extends StatefulWidget {
   const ApprovalCard({
     super.key,
@@ -35,8 +36,13 @@ class ApprovalCard extends StatefulWidget {
 }
 
 class _ApprovalCardState extends State<ApprovalCard> {
-  /// The duration every answer on this card gives.
+  /// The duration every Allow on this card gives.
   late UiScope _scope;
+
+  /// The user picked a duration on this card: Deny gives [_scope] too. Until then Deny is
+  /// Once, so one tap never blocks a site or capability for longer than this request (the
+  /// 1-hour preselect, D1, is for Allow only).
+  bool _picked = false;
 
   /// An answer is in flight or has been given; every button stays disabled.
   bool _busy = false;
@@ -66,6 +72,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
     super.didUpdateWidget(old);
     if (old.approval.id != widget.approval.id) {
       _scope = _defaultScope(widget.approval);
+      _picked = false;
       _busy = false;
       _error = null;
     } else if (!widget.approval.onceAllowed &&
@@ -82,7 +89,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
       _error = null;
     });
     try {
-      await widget.onAnswer(allow, _scope, reach);
+      final scope = allow || _picked ? _scope : UiScope.once;
+      await widget.onAnswer(allow, scope, reach);
       // Answered: the card leaves when the approval leaves the pending list.
     } on UiError catch (e) {
       if (e.code == 'already_answered' || !mounted) return;
@@ -218,7 +226,8 @@ class _ApprovalCardState extends State<ApprovalCard> {
           ),
           if (!a.localNetwork) ...[
             const SizedBox(height: 16),
-            // One small choice, for whichever Allow is tapped (owner).
+            // One small choice, for whichever Allow is tapped (owner), and for Deny once
+            // picked.
             Align(
               alignment: AlignmentDirectional.centerEnd,
               child: SegmentedButton<UiScope>(
@@ -242,7 +251,10 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 showSelectedIcon: false,
                 onSelectionChanged: _busy
                     ? null
-                    : (s) => setState(() => _scope = s.single),
+                    : (s) => setState(() {
+                        _scope = s.single;
+                        _picked = true;
+                      }),
               ),
             ),
           ],

@@ -324,7 +324,8 @@ void main() {
     expect(durations(tester).style?.visualDensity, VisualDensity.compact);
   });
 
-  // D1 (owner): a web page card starts at 1 hour, for every Allow.
+  // D1 (owner): a web page card starts at 1 hour, for every Allow; Deny stays Once unless the
+  // user picks a duration on the card (ruling Final I1).
   testWidgets('web_card_defaults_to_one_hour', (tester) async {
     for (final (label, reach) in [
       ('Allow page', UiReach.page),
@@ -344,9 +345,47 @@ void main() {
       await tester.tap(inCard(find.text(label)));
       await tester.pumpAndSettle();
       expect(answers, [
-        (label != 'Deny', UiScope.oneHour, reach),
+        (
+          label != 'Deny',
+          label == 'Deny' ? UiScope.once : UiScope.oneHour,
+          reach,
+        ),
       ], reason: label);
     }
+  });
+
+  // Ruling Final I1: a single Deny tap never blocks a site (or a capability) for longer than
+  // this request; a duration the user picks on the card applies to Deny too.
+  testWidgets('deny_is_once_unless_duration_picked', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
+    Future<void> deny(UiApproval approval, List<String> picks) async {
+      await pumpCard(tester, netApproval());
+      await pumpCard(
+        tester,
+        approval,
+        onAnswer: (a, s, r) async => answers.add((a, s, r)),
+        size: const Size(400, 1200),
+      );
+      for (final p in picks) {
+        await tester.tap(inCard(find.text(p)));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(inCard(find.text('Deny')));
+      await tester.pumpAndSettle();
+    }
+
+    await deny(googleApproval(), []);
+    await deny(fsApproval(onceAllowed: false), []);
+    await deny(googleApproval(), ['Always']);
+    await deny(googleApproval(), ['Once', '1 hour']);
+    await deny(fsApproval(onceAllowed: false), ['Always']);
+    expect(answers, [
+      (false, UiScope.once, UiReach.page),
+      (false, UiScope.once, UiReach.page),
+      (false, UiScope.always, UiReach.page),
+      (false, UiScope.oneHour, UiReach.page),
+      (false, UiScope.always, UiReach.page),
+    ]);
   });
 
   testWidgets('once_hidden_when_not_allowed', (tester) async {
