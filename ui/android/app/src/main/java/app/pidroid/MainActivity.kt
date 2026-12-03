@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.view.WindowManager
 import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,8 +32,6 @@ class MainActivity : FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         // A share chooser starts only from a resumed activity (DeviceProvider).
         ResumedActivity.track(this)
-        // No screenshots or recents thumbnails (the provider key and passphrase fields are in Flutter).
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         // Registered on every create, before STARTED, so a picker's answer reaches a recreated
         // activity too (J2, J3).
         host.pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree(), host::onTreePicked)

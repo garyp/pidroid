@@ -9,7 +9,6 @@ import android.os.Process
 import android.text.InputType
 import android.util.Log
 import android.view.Gravity
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -193,7 +192,6 @@ class RestoreActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         archive = File(intent.getStringExtra(Restore.EXTRA_ARCHIVE) ?: run { finish(); return })
         val dp = resources.displayMetrics.density
         pass = EditText(this).apply {

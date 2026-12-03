@@ -301,8 +301,9 @@ adb logcat -s flutter | grep PidroidTest   # each cold start runs the six tests:
 22. **Intent routes:** `adb shell am start -n app.pidroid.dev/app.pidroid.MainActivity --es
     app.pidroid.route export:content://x`, cold (after force-stop) and warm, must **not** open
     the passphrase prompt; `--es app.pidroid.route inbox` opens the Inbox.
-23. **FLAG_SECURE:** screenshots and Recents thumbnails of the key page and the passphrase
-    dialog are blank.
+23. **Screenshots allowed (owner, 2026-12-03):** no screen sets `FLAG_SECURE`. Screenshots and
+    Recents thumbnails of every screen, the key page, the passphrase dialog and `RestoreActivity`
+    included, show the screen; the key and passphrase fields show only dots (obscured text).
 24. **`POST_NOTIFICATIONS`:** on a fresh install the first run shows the permission dialog
     (Android stops asking after two refusals).
 25. **Approval notifications:** with the app in the background, start a turn that needs an
