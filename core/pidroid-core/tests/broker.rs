@@ -332,8 +332,12 @@ fn lease_covers_redirect_hops() {
     let first = net_url(origin, "https://a.example/start");
     let auth = b.authorize(&first, None, Some(&k)).unwrap();
     let hop = net_url(origin, "https://a.example/next");
-    assert!(b.covered_by(&auth, &hop));
-    assert!(!b.covered_by(&auth, &net_url("https://b.example", "https://b.example/x")));
+    assert!(b.covered_by(&auth, &hop, false));
+    assert!(!b.covered_by(
+        &auth,
+        &net_url("https://b.example", "https://b.example/x"),
+        false
+    ));
     b.authorize(&hop, None, Some(&k)).unwrap();
     assert!(required(b.authorize(&hop, None, None)));
 }
@@ -1852,8 +1856,10 @@ fn allow_subdomains_once_is_lease() {
     let html = page("https://html.duckduckgo.com/?q=a");
     assert!(b.authorize(&html, None, Some(&k)).is_ok());
     let auth = b.authorize(&a, None, Some(&k)).unwrap();
-    assert!(b.covered_by(&auth, &html));
-    assert!(!b.covered_by(&auth, &page("https://duckduckgo.net/")));
+    assert!(b.covered_by(&auth, &html, false));
+    // Never for a hop pinned to a device's address (Task 5 review, Important 1).
+    assert!(!b.covered_by(&auth, &html, true));
+    assert!(!b.covered_by(&auth, &page("https://duckduckgo.net/"), false));
     assert!(required(b.authorize(&html, None, None)));
     assert!(required(b.authorize(
         &page("https://duckduckgo.net/"),
@@ -2055,4 +2061,44 @@ fn subdomains_target_only_on_registrable_origin() {
     admin
         .set(spec(net("https://example.com:8443"), Mode::Allow))
         .unwrap();
+}
+
+/// Task 5 review, Important 1: a `Subdomains` grant never applies to a hop pinned to a
+/// device's address: a pinned (not local) hop asks on its own card, and once its pin is stored
+/// on the task's approval, even a check that names no pin does not count the grant.
+#[tokio::test]
+async fn subdomain_grant_never_applies_to_pinned_hop() {
+    let f = fixture();
+    let b = &f.broker;
+    grant(b, net(DDG), Target::Subdomains, Mode::Allow);
+    let lan = page("https://lan.duckduckgo.com/x");
+    let GateVerdict::Allow { lease } = b.gate("t1", "write", &[], None).unwrap() else {
+        panic!("expected Allow");
+    };
+    assert_eq!(
+        b.check(&lan, Some(&lease)),
+        Mode::Allow,
+        "unpinned: covered"
+    );
+    let mut waiting = b.subscribe_waiting();
+    let pin = HopPin {
+        ip: "192.168.1.2".parse().unwrap(),
+        local: false,
+    };
+    let _asker = {
+        let (b, req, lease) = (b.clone(), lan.clone(), lease.clone());
+        tokio::spawn(async move { b.ask(&req, None, Some(&lease), Some(pin)).await })
+    };
+    waiting
+        .wait_for(|t| t == &["t1".to_string()])
+        .await
+        .unwrap();
+    let cards = b.pending().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0].request, lan);
+    assert_eq!(
+        b.check(&lan, Some(&lease)),
+        Mode::Ask,
+        "the stored pin counts"
+    );
 }

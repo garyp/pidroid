@@ -883,7 +883,10 @@ impl Inner {
             },
         )
         .map_err(invalid)?;
-        if !auths.iter().any(|a| self.broker.covered_by(a, &net)) {
+        if !auths
+            .iter()
+            .any(|a| self.broker.covered_by(a, &net, pin.is_some()))
+        {
             auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
         Ok(HopOrigin(origin, metered, pin.map(|p| p.ip)))

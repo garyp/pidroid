@@ -142,8 +142,14 @@ impl Grant {
     /// Whether this grant decides `req` (preflight P1): a grant of `req`'s own capability whose
     /// target covers it, or a [`Target::Subdomains`] grant of another capability (the
     /// registrable domain's) that covers it. Any other grant of the registrable domain's
-    /// capability (an exact site, a deny) never reaches a subdomain.
-    pub(crate) fn applies_to(&self, req: &CapabilityRequest) -> bool {
+    /// capability (an exact site, a deny) never reaches a subdomain. `pinned`: `req` is a
+    /// redirect hop pinned to a device's address (local-network or a same-origin hop inside
+    /// one); a [`Target::Subdomains`] grant, made for a public site, never applies to it (Task 5
+    /// review, Important 1).
+    pub(crate) fn applies_to(&self, req: &CapabilityRequest, pinned: bool) -> bool {
+        if pinned && self.target == Target::Subdomains {
+            return false;
+        }
         (self.capability == *req.capability() || self.target == Target::Subdomains)
             && self.target.covers(req, &self.capability)
     }
@@ -311,6 +317,16 @@ pub(crate) enum Leases<'a> {
     OfCall(&'a str),
 }
 
+impl<'a> Leases<'a> {
+    /// The tool call (task id) these leases belong to, if any.
+    pub(crate) fn task(self) -> Option<&'a str> {
+        match self {
+            Self::None => None,
+            Self::Opened(call) | Self::OfCall(call) => Some(call),
+        }
+    }
+}
+
 /// The unconsumed, unexpired grants for `cap`: every lasting one, and the leases `leases`
 /// selects. A lease is a `once` grant minted by an approval; it belongs to that approval's
 /// task. A `once` grant without an approval belongs to no task and matches nothing.
@@ -336,16 +352,17 @@ pub(crate) fn live_grants(
 
 /// [`live_grants`] for request `req`: those of its capability and, for a `net` page request
 /// whose registrable domain's origin ([`site::subdomain_origin`]) is another one, that origin's
-/// too, where a [`Target::Subdomains`] grant lives. [`decide`] keeps only the grants that
-/// apply ([`Grant::applies_to`]).
+/// too, where a [`Target::Subdomains`] grant lives; not for a `pinned` hop, to which no such
+/// grant applies. [`decide`] keeps only the grants that apply ([`Grant::applies_to`]).
 pub(crate) fn request_grants(
     c: &Connection,
     req: &CapabilityRequest,
     now_ms: u64,
     leases: Leases<'_>,
+    pinned: bool,
 ) -> Result<Vec<Grant>, PolicyError> {
     let mut grants = live_grants(c, req.capability(), now_ms, leases)?;
-    if let Some(domain) = subdomain_capability(req) {
+    if let Some(domain) = subdomain_capability(req).filter(|_| !pinned) {
         grants.extend(live_grants(c, &domain, now_ms, leases)?);
     }
     Ok(grants)
@@ -371,10 +388,18 @@ pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, Poli
 /// capability-wide ask; otherwise `None`, and the default decides. Deny and ask grants are
 /// always capability-wide ([`GrantAdmin::set`]). Only grants that apply to `req`
 /// ([`Grant::applies_to`]) count, so of the registrable domain's grants
-/// ([`request_grants`]) only a [`Target::Subdomains`] allow can decide a subdomain's request.
-pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
-    let applicable =
-        |mode: Mode| grants.iter().filter(move |g| g.mode == mode && g.applies_to(req));
+/// ([`request_grants`]) only a [`Target::Subdomains`] allow can decide a subdomain's request,
+/// and none a `pinned` hop's.
+pub(crate) fn decide<'a>(
+    grants: &'a [Grant],
+    req: &CapabilityRequest,
+    pinned: bool,
+) -> Option<&'a Grant> {
+    let applicable = |mode: Mode| {
+        grants
+            .iter()
+            .filter(move |g| g.mode == mode && g.applies_to(req, pinned))
+    };
     applicable(Mode::Deny)
         .next()
         .or_else(|| applicable(Mode::Allow).max_by_key(|g| (g.scope != GrantScope::Once, g.id)))

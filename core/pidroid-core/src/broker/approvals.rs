@@ -463,7 +463,7 @@ impl Broker {
         } else {
             Leases::OfCall(task_id)
         };
-        match self.evaluate(tx, req, leases)? {
+        match self.evaluate(tx, req, leases, pin.is_some())? {
             (Mode::Allow, _) if !local => return Ok(Planned::Runs),
             (Mode::Deny, None) => return Ok(Planned::Denied(DenyReason::Default)),
             (Mode::Deny, Some(_)) => return Ok(Planned::Denied(DenyReason::Grant)),

@@ -271,7 +271,7 @@ impl Broker {
         let task = call.and_then(|t| self.lease_task(t));
         let leases = task.as_deref().map_or(Leases::None, Leases::Opened);
         self.policy
-            .with_tx(|tx| Ok(self.evaluate(tx, req, leases)?.0))
+            .with_tx(|tx| Ok(self.evaluate(tx, req, leases, false)?.0))
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "check failed closed: {e}");
                 Mode::Deny
@@ -293,7 +293,7 @@ impl Broker {
         call: Option<&str>,
     ) -> Result<Authorized, CapabilityError> {
         let task = call.and_then(|t| self.lease_task(t));
-        match self.decide(req, task.as_deref(), false) {
+        match self.decide(req, task.as_deref(), None) {
             Ok(auth) => Ok(auth),
             Err(deny) => Err(self.refusal(req, deny, ext, task.is_none())),
         }
@@ -302,23 +302,25 @@ impl Broker {
     /// The decision on host call `req` of task `task` (its opened leases count), with no side
     /// effect: `Ok` when allowed, else `Err(None)` when it asks, or `Err(Some(reason))` when it
     /// is denied (a deny grant, or the default; a storage error is the default's deny).
-    /// `local`: `req` is a local-network hop, allowed only by the opened lease that an
-    /// `Allow(Once)` answer to this task's local-network card for exactly `req` minted; no
-    /// other grant or lease counts, and a deny still wins.
+    /// `pin`: `req` is a redirect hop pinned to that address (no `Subdomains` grant applies,
+    /// [`Broker::evaluate`]). A local-network hop (`local`) is allowed only by the opened
+    /// lease that an `Allow(Once)` answer to this task's local-network card for exactly `req`
+    /// minted; no other grant or lease counts, and a deny still wins.
     fn decide(
         &self,
         req: &CapabilityRequest,
         task: Option<&str>,
-        local: bool,
+        pin: Option<HopPin>,
     ) -> Result<Authorized, Option<DenyReason>> {
         let now = self.clock.now_ms() as i64;
+        let (local, pinned) = (pin.is_some_and(|p| p.local), pin.is_some());
         let decided = self.policy.with_tx(|tx| {
             if !local {
                 let leases = task.map_or(Leases::None, Leases::Opened);
-                let (mode, grant) = self.evaluate(tx, req, leases)?;
+                let (mode, grant) = self.evaluate(tx, req, leases, pinned)?;
                 return Ok((mode, grant.map(|g| g.id)));
             }
-            if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None)? {
+            if let (Mode::Deny, grant) = self.evaluate(tx, req, Leases::None, true)? {
                 return Ok((Mode::Deny, grant.map(|g| g.id)));
             }
             let Some(task) = task else {
@@ -442,12 +444,11 @@ impl Broker {
         may_file: bool,
     ) -> Result<Authorized, AskPass> {
         let live = call.and_then(|t| self.lease_call(t));
-        let local = pin.is_some_and(|p| p.local);
         let refused = |deny: Option<DenyReason>, notice: bool| {
             AskPass::Refused(self.refusal(req, deny, ext, notice))
         };
         let task = live.as_ref().map(|c| c.task.as_str());
-        match self.decide(req, task, local) {
+        match self.decide(req, task, pin) {
             Ok(auth) => return Ok(auth),
             Err(Some(reason)) => return Err(refused(Some(reason), task.is_none())),
             Err(None) => {}
@@ -469,7 +470,7 @@ impl Broker {
             .with_tx(|tx| self.file_approval(tx, &live.task, &live.tool, req, pin, None));
         match filed {
             Ok(Filed::Runs) => self
-                .decide(req, task, local)
+                .decide(req, task, pin)
                 .map_err(|deny| refused(deny, false)),
             Ok(Filed::Denied(reason)) => Err(refused(Some(reason), false)),
             Ok(Filed::Full) => Err(refused(None, false)),
@@ -806,19 +807,21 @@ impl Broker {
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
     /// grant that call used, even if that grant has since expired or ended: a grant of its
-    /// capability, or a `Subdomains` grant of its registrable domain ([`Grant::applies_to`]).
-    /// A deny that applies to `req` still wins.
-    pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest) -> bool {
-        let Some(id) = auth.grant_id else {
-            return self.check(req, None) == Mode::Allow;
-        };
+    /// capability, or a `Subdomains` grant of its registrable domain ([`Grant::applies_to`]),
+    /// never for a `pinned` hop (one pinned to a device's address). A deny that applies to
+    /// `req` still wins.
+    pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest, pinned: bool) -> bool {
         self.policy
             .with_tx(|tx| {
-                if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
+                let (mode, _) = self.evaluate(tx, req, Leases::None, pinned)?;
+                let Some(id) = auth.grant_id else {
+                    return Ok(mode == Mode::Allow);
+                };
+                if mode == Mode::Deny {
                     return Ok(false);
                 }
                 Ok(grants::grant_by_id(tx, id)?
-                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req)))
+                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req, pinned)))
             })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "covered_by failed closed: {e}");
@@ -838,14 +841,18 @@ impl Broker {
 
     /// The mode for `req` and the grant that decided it, counting the lasting grants and the
     /// leases `leases` selects, of its capability and of its registrable domain's
-    /// ([`grants::request_grants`]). A default `Deny` (anything outside the spec's table) is
-    /// final: no grant opens it. A request that does not survive re-validation unchanged is
+    /// ([`grants::request_grants`]). `pinned`: `req` is a redirect hop pinned to a device's
+    /// address; no [`Target::Subdomains`] grant applies to it, nor to a request with a pin
+    /// stored on the leases' task's approval for it (looked up only when such a grant would
+    /// decide). A default `Deny` (anything outside
+    /// the spec's table) is final: no grant opens it. A request that does not survive re-validation unchanged is
     /// denied (defence in depth: construction already validates).
     fn evaluate(
         &self,
         c: &Connection,
         req: &CapabilityRequest,
         leases: Leases<'_>,
+        pinned: bool,
     ) -> Result<(Mode, Option<Grant>), PolicyError> {
         let revalidated = CapabilityRequest::new(req.capability().clone(), req.params().clone());
         if revalidated.ok().as_ref() != Some(req) {
@@ -856,9 +863,22 @@ impl Broker {
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
-        let live = grants::request_grants(c, req, self.clock.now_ms(), leases)?;
-        Ok(match grants::decide(&live, req) {
-            Some(g) => (g.mode, Some(g.clone())),
+        let decided = |pinned: bool| -> Result<Option<Grant>, PolicyError> {
+            let live = grants::request_grants(c, req, self.clock.now_ms(), leases, pinned)?;
+            Ok(grants::decide(&live, req, pinned).cloned())
+        };
+        let mut grant = decided(pinned)?;
+        // Fail closed: before a `Subdomains` grant allows a request of a task, a pin stored on
+        // the task's approval for it counts though the caller gave none.
+        if !pinned && grant.as_ref().is_some_and(|g| g.target == Target::Subdomains) {
+            if let Some(task) = leases.task() {
+                if self.hop_pin(c, task, req)? != StoredPin::Public {
+                    grant = decided(true)?;
+                }
+            }
+        }
+        Ok(match grant {
+            Some(g) => (g.mode, Some(g)),
             None => (default, None),
         })
     }

@@ -1236,6 +1236,92 @@ async fn subdomain_grant_covers_duckduckgo_redirect() {
     assert_eq!((ddg.requests().len(), html.requests().len()), (1, 1));
     assert!(agent.notices().unwrap().is_empty());
     within("close", agent.close()).await.unwrap();
+    assert_eq!(approvals_filed(dir.path()), 1, "exactly one card was filed");
+}
+
+/// How many approval cards the stopped agent in `dir` filed, answered or not.
+fn approvals_filed(dir: &Path) -> i64 {
+    rusqlite::Connection::open(dir.join("policy/policy.db"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM approvals", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Task 5 fix round 1: a "site and subdomains" grant never applies to a hop pinned to a LAN
+/// device. `www.example.com` (granted by the subdomain grant on `example.com`) redirects to
+/// `lan.example.com`, which resolves to a loopback address: its local-network card is allowed
+/// once. The device then redirects inside its own origin (pinned, not `local_network`): the
+/// subdomain grant, which the fetch was authorized with, must not cover that hop, so it asks
+/// on a card of its own; nothing reaches `/y` before that answer.
+#[tokio::test]
+async fn subdomain_grant_does_not_cover_pinned_hop() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = ScriptedServer::start(vec![
+        (
+            "/x",
+            vec![vec![Step::Redirect(307, "/y".into()), Step::End]],
+        ),
+        ("/y", vec![page("text/plain", b"nas".to_vec())]),
+    ])
+    .await;
+    let port = local.origin().rsplit(':').next().unwrap().to_string();
+    let www = format!("http://www.example.com:{port}");
+    let lan = format!("http://lan.example.com:{port}");
+    let model = model(&[fetch_call(&format!("{www}/a"))]).await;
+    let pages = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(302, format!("{lan}/x")), Step::End]],
+    )])
+    .await;
+    let mut cfg = test_config(dir.path(), &model.origin());
+    cfg.origin_rewrites.push((www.clone(), pages.origin()));
+    cfg.debug_dns_overrides = vec![("lan.example.com".into(), "127.0.0.1".parse().unwrap())];
+    let agent = start(cfg).await;
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: net(&format!("http://example.com:{port}")),
+            target: Target::Subdomains,
+            mode: Mode::Allow,
+            scope: GrantScope::OneHour,
+        })
+        .unwrap();
+    let card = submit_parks_on_hop(&agent).await;
+    assert!(card.local_network && card.domain.is_none(), "{card:?}");
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(&lan, &format!("{lan}/x"))
+    );
+    agent
+        .approvals()
+        .answer(&card.id, ApprovalAnswer::Allow(GrantScope::Once))
+        .await
+        .unwrap();
+    let (wake, cards) = answering(
+        &agent,
+        agent.resume(),
+        &[ApprovalAnswer::Allow(GrantScope::Once)],
+        |_, hop| {
+            assert!(!hop.local_network && hop.domain.is_none(), "{hop:?}");
+            assert_eq!(
+                card_fields(&hop.request),
+                page_fields(&lan, &format!("{lan}/y"))
+            );
+            let paths: Vec<String> = local.requests().into_iter().map(|r| r.path).collect();
+            assert_eq!(paths, vec!["/x"], "nothing sent to /y before its answer");
+        },
+    )
+    .await;
+    wake.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert_eq!(cards.len(), 1);
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        &format!("HTTP 200 {lan}/y (text/plain)\nnas")
+    );
+    within("close", agent.close()).await.unwrap();
+    assert_eq!(approvals_filed(dir.path()), 2);
 }
 
 /// "Allow this site" stays on its origin: the redirect to the subdomain asks on a second card,
