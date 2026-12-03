@@ -104,6 +104,11 @@ fn no_core_json(error: Option<&str>) -> String {
 /// provider's (`MockServer` serves them under `/page/`).
 const MOCK_PAGE_ORIGIN: &str = "http://page.test";
 
+/// A site and its subdomain, rewritten to the mock too, for the "site and subdomains" journey
+/// (`MockServer` redirects `example.com`'s `/page/sub.html` to `www.example.com`): unlike
+/// `.test`, `example.com` is a registrable domain under the Public Suffix List.
+const MOCK_SUBDOMAIN_ORIGINS: [&str; 2] = ["http://example.com", "http://www.example.com"];
+
 /// `{"dataDir","cacheDir","paused","mockOrigin"?}`.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,12 +183,17 @@ fn init(
     agent.cache_dir = cfg.cache_dir.clone();
     if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start. The test
-        // web pages' origin goes to the mock too (it serves them under `/page/`), so the debug
+        // web pages' origins go to the mock too (it serves them under `/page/`), so the debug
         // build's `web_fetch` journeys run through the real egress without the network.
         agent.origin_rewrites = vec![
             (agent.provider.origin.clone(), to.clone()),
-            (MOCK_PAGE_ORIGIN.to_string(), to),
+            (MOCK_PAGE_ORIGIN.to_string(), to.clone()),
         ];
+        agent.origin_rewrites.extend(
+            MOCK_SUBDOMAIN_ORIGINS
+                .iter()
+                .map(|origin| (origin.to_string(), to.clone())),
+        );
         agent.retry_base_delay_ms = Some(100);
     }
     // The debug APK's agent has the test-only tools (`debug_count`, `debug_image`), so a

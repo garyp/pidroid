@@ -49,8 +49,15 @@ import org.json.JSONObject
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
  *   token are answered 500 (one run's first attempt and Durable's 3 retries), later ones normally.
  *
- * Paths under `/page/` serve the test web pages ([PAGES]) and redirects ([REDIRECTS]); the debug core rewrites the origin
- * `http://page.test` to this server, so `web_fetch` reaches them through Rust's egress.
+ * A surface's action turn is `<ui_action>{json}</ui_action>`: the A2UI action message as JSON, its
+ * `<` escaped and the quotes of its strings escaped too, so a marker inside it would not read as
+ * one. For such a turn the journey markers are read from the frame's `action.userMessage`
+ * instead ([markerText]): a surface's button whose event carries
+ * `userMessage = "pidroid-call:<tool> <json>"` makes the mock call `<tool>` when tapped.
+ *
+ * Paths under `/page/` serve the test web pages ([PAGES]) and redirects ([REDIRECTS]); the debug core rewrites the origins
+ * `http://page.test`, `http://example.com` and `http://www.example.com` to this server, so `web_fetch` reaches them
+ * through Rust's egress.
  */
 class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCloseable {
     companion object {
@@ -115,11 +122,15 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         /**
          * Redirects under `/page/` (served as `302 Found` with that `Location`): `moved.html` within
          * the site, `lan.html` to this server by its loopback address (another origin than
-         * `http://page.test`, on the local network: the in-chat local-network card).
+         * `http://page.test`, on the local network: the in-chat local-network card), `sub.html`
+         * (fetched as `http://example.com/page/sub.html`) to a subdomain of its site, which a
+         * "site and subdomains" grant covers (`example.com` is in the Public Suffix List's reach;
+         * `.test` is not).
          */
         val REDIRECTS = mapOf(
             "moved.html" to "/page/article.html",
             "lan.html" to "http://127.0.0.1:$PORT/page/article.html",
+            "sub.html" to "http://www.example.com/page/article.html",
         )
 
         private fun sseEvent(type: String, data: JSONObject) = "event: $type\ndata: $data\n\n"
@@ -229,6 +240,25 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
 
         private fun events(sse: String): List<ByteArray> =
             sse.split("\n\n").filter { it.isNotBlank() }.map { "$it\n\n".toByteArray() }
+
+        /**
+         * The text journey markers are read from: [text], or for a surface's action turn
+         * (`<ui_action>{json}</ui_action>`, see the class doc) the action's `userMessage` (empty when
+         * it has none or the frame does not parse).
+         */
+        fun markerText(text: String): String {
+            val framed = text.trim()
+            val open = "<ui_action>"
+            val close = "</ui_action>"
+            if (!framed.startsWith(open) || !framed.endsWith(close)) return text
+            return try {
+                JSONObject(framed.substring(open.length, framed.length - close.length))
+                    .optJSONObject("a2ui")?.optJSONArray("messages")?.optJSONObject(0)
+                    ?.optJSONObject("action")?.optString("userMessage", "") ?: ""
+            } catch (e: JSONException) {
+                ""
+            }
+        }
 
         /** The content of the request's last message, as JSON text, when it is a user message. */
         private fun lastUserContent(body: String): String? = lastUser(body)?.opt("content")?.toString()
@@ -362,7 +392,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             }
             if ((0 until content.length()).any { content.optJSONObject(it)?.optString("type") == "tool_result" }) return null
         }
-        val text = textOf(content)
+        val text = markerText(textOf(content))
         Regex(Regex.escape(CALL_MARKER) + "([a-z_]+) (\\{[^\\n]*\\})").find(text)?.let { m ->
             val input = try {
                 JSONObject(m.groupValues[2])

@@ -5,7 +5,8 @@ test that walks each one end to end. A journey test drives the real UI on a run.
 emulator (API 36) against the real Rust core, the real JS runtime (Pi Durable 1.6.1 on QuickJS),
 the real isolated converter and the real Android host. Only the model and the external web are
 mocked, by the debug build's in-app server on `127.0.0.1:18080` (`MockServer.kt`; the debug core
-rewrites the provider's origin and `http://page.test` to it).
+rewrites the provider's origin, `http://page.test`, `http://example.com` and
+`http://www.example.com` to it).
 
 Sources: `ui/android/README.md`, the plans and rulings in `docs/superpowers/plans/` (1c, 1d), spec
 §7.1, §7.3, §7.4 and §7.6 (`docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`),
@@ -26,8 +27,14 @@ and the UI code in `ui/lib/`.
   - `pidroid-fail-runs:<token>`: the first 4 requests (one run and Durable's 3 retries) get 500.
   - the plan 1c/1d markers `pidroid-tool-write`, `pidroid-render-ui`, `pidroid-grep`.
 
+  A surface's action turn reaches the model as `<ui_action>{json}</ui_action>`, where a marker's
+  quotes are escaped: for such a turn the mock reads the markers from the frame's
+  `action.userMessage`, so a surface button whose event carries
+  `userMessage = "pidroid-call:<tool> <json>"` scripts the answer to its tap.
+
   The test web server serves `/page/article.html` and redirects `/page/moved.html` there
-  (`302 Found`, `MockServer.REDIRECTS`). One debug hook drops a model: the test channel's
+  (`302 Found`, `MockServer.REDIRECTS`), `/page/lan.html` to the mock's loopback address and
+  `/page/sub.html` to `http://www.example.com/page/article.html`. One debug hook drops a model: the test channel's
   `debugCall configureModelUnchecked` sets a conversation's stored model to an id pi-ai does not
   list, as a model pi-ai later dropped would be.
 - **Navigation.** The app bar's hamburger (tooltip `Open navigation menu`, with the approvals
@@ -73,7 +80,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** key set; no grant for the path.
 - **Steps:** a turn whose model calls `write` on a `/files` path; the trusted approval card shows
-  inline under the tool row; answer **Allow** (scope Once), or **Always** then **Allow**, or
+  inline under the tool row: one line (`write wants to …`, the tool's name as code), one duration
+  choice (**Once**, **1 hour**, **Always**; Once preselected) that applies to whichever Allow is
+  tapped, then **Deny** and **Allow**. Answer **Allow** (Once), or **Always** then **Allow**, or
   **Deny**. After Always, the same write again; then Settings → Permissions → **Revoke**; then
   the write once more.
 - **Expected:** Allow once: the write runs once and the answer follows. Always: the next same
@@ -135,10 +144,12 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** a page on the test web server.
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/article.html`; the
-  card asks for `net:http://page.test` and offers **Allow this page** and **Allow this site**;
-  **Allow this page**.
+  card reads `web_fetch wants to open a page on page.test` (`web_fetch` as code, the host bold),
+  shows the URL once, and offers **Once** / **1 hour** / **Always** (1 hour preselected on a page
+  card) and **Deny**, **Allow page**, **Allow site** (no **Allow site and subdomains**: `.test`
+  is not a registrable domain); pick **Once**, then **Allow page**.
 - **Expected:** the answer carries the page as text (`HTTP 200 …`, the heading, the paragraph,
-  the list) and none of its script or style text.
+  the list) and none of its script or style text; no grant is left (Once).
 - **Crosses:** JS (`web-fetch` built-in) → core egress (grant, SSRF filter, origin rewrite to the
   local server) → Android `ConvertService` (isolated process, html2text) → JS → mock model.
 
@@ -147,24 +158,40 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** no grant for `http://page.test` (the test revokes J23's 1-hour page grant
   on `article.html`, the redirect's target, in Settings → Permissions).
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/moved.html` (a `302`
-  to `/page/article.html`); the card shows `"Allow this site" covers any request to
-  http://page.test for 1 hour, not just this page.` (the site answer's default duration);
-  **Allow this page** (Once, the default), then **Allow this page** on the hop's card. Then,
-  with the grants revoked, the same fetch: **Allow this site** (1 hour, the default). Then a
+  to `/page/article.html`); the card shows `Site options allow any request, not just this page.`
+  and no **Allow site and subdomains**; **Once**, then **Allow page**, and the same on the hop's
+  card. Then, with the grants revoked, the same fetch: **1 hour**, then **Allow site**. Then a
   `web_fetch` of `http://page.test/page/lan.html` (a `302` to
   `http://127.0.0.1:18080/page/article.html`, the mock by its loopback address): **Allow once**
   on its card.
 - **Expected:** with the page answer, the redirect raises a second card for `…/article.html` in
-  the chat (Allow this page, then the answer carries `heron`), and the Inbox stays empty. With
-  the site answer (1 hour), the redirect is followed with no second card. The redirect to
-  127.0.0.1 (another origin, at a private address) asks on a local-network card, even with the
-  site grant: it reads `This redirect goes to a device on your local network (127.0.0.1).` and
-  offers only **Deny** and **Allow once** (no scope, no site); Allow once fetches the article
-  (`heron`).
+  the chat (Allow page, then the answer carries `heron`), and the Inbox stays empty. With the
+  site answer (1 hour), the redirect is followed with no second card. The redirect to 127.0.0.1
+  (another origin, at a private address) asks on a local-network card, even with the site grant:
+  it reads `web_fetch wants to open a page on a device on your local network: 127.0.0.1:18080`
+  and offers only **Deny** and **Allow once** (no duration, no page or site); Allow once fetches
+  the article (`heron`).
 - **Crosses:** UI (`ApprovalCard`, `answer_approval(…, site)`) → core broker (`AllowSite`: a
   `net:<origin>` grant; the local-network approval) → egress (manual redirects: the hop's
   `Location` returned, a private target pinned) → JS `web_fetch` hop loop → Durable tool park
   → mock web server.
+
+### J8c. Allow a site and its subdomains; a redirect to a subdomain
+
+- **Preconditions:** no grant for `example.com` (fresh install). `.test` is not in the Public
+  Suffix List, so this journey uses `example.com`, a registrable domain, which the debug core
+  sends to the mock.
+- **Steps:** a turn whose model calls `web_fetch` on `http://example.com/page/sub.html` (a `302`
+  to `http://www.example.com/page/article.html`); the card; **1 hour**, then **Allow site and
+  subdomains**.
+- **Expected:** the card reads `web_fetch wants to open a page on example.com`, shows the URL
+  once and offers **Allow site and subdomains** (its hint: `"And subdomains" covers all of
+  example.com.`); after it the answer carries `heron` and no second card shows: the grant covers
+  the hop to `www.example.com`.
+- **Crosses:** UI (`ApprovalCard`, `UiReach.siteAndSubdomains`) → frb `answer_approval` → core
+  broker (`AllowSubdomains`, a `Target::Subdomains` grant bounded by the PSL, `psl` 2.1.270) →
+  egress (the hop checked against the grant; origin rewrite to the mock) → JS `web_fetch` hop
+  loop → mock web server.
 
 ### J9. Attach photos (including HEIC) and a file in the composer
 
@@ -180,17 +207,39 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (`fitImage`) → core image prepare → Android `PlatformImages` (`MediaMetadataRetriever`) and
   `ConvertService` → mock model.
 
-### J10. `render_ui` surface: inline, action, pin to Home, action from Home, a checklist
+### J10. `render_ui` surface: inline, action, pin to Home, action from Home, a checklist, an update in place
 
 - **Steps:** a turn whose model calls `render_ui`; the surface draws inline; **Pin to Home**;
   Home shows it; tap its button on Home. (J10b) In a new conversation, a surface with a bound
   `CheckBox("Milk", $/milk)`; tap `Milk`; send `hello`; then send a 200-line message and drag
-  the feed on it.
+  the feed on it. (J10c) In a new conversation, a `tracker` surface whose **Add task** event
+  answers with a `render_ui` update of the same surface; pin it; tap **Add task** on Home.
 - **Expected:** the surface inline and on Home; the action becomes a turn marked `Action`
   (`Action: sign_in`) in its conversation. (J10b) The box checks, and stays checked after the
-  next answer; the long message has no scroll box of its own: the drag moves the feed.
-- **Crosses:** JS (`a2ui` built-in, `@a2ui/agent` compile) → core (surfaces store, size limits) →
-  UI (`a2ui_flutter`, PiDroid catalog) → frb `submit_ui_message` → JS.
+  next answer; the long message has no scroll box of its own: the drag moves the feed. (J10c)
+  `render_ui` updates any surface in place: Home's pinned copy and the chat's one tracker both
+  show the new task, and the update's row reads `Updated "tracker" above`.
+- **Crosses:** JS (`a2ui` built-in, `@a2ui/agent` compile, the canvas rebuilt from the
+  conversation's earlier renders) → core (surfaces store, size limits, `surface_apply` to the
+  pinned copies) → UI (`a2ui_flutter`, PiDroid catalog, `surfaceTracks`) → frb
+  `submit_ui_message` → JS.
+
+### J10c. Update a surface in place, in the chat and on Home
+
+- **Preconditions:** key set; a new conversation.
+- **Steps:** a turn whose model calls `render_ui` with a `tracker` surface (a title, a `List`
+  over `$/tasks` holding `First`, and an **Add task** button whose `Event("add_task", userMessage=…)`
+  carries `pidroid-call:render_ui {"ui":"<a2ui>…surface(\"tracker\")…$/tasks/1 = {\"title\": \"Second\"}…</a2ui>"}`);
+  **Pin to Home**; the drawer → Home; tap **Add task** on the pinned copy.
+- **Expected:** the action's turn answers with the update (`Tool result: Updated in place:
+  tracker. Pinned copies on Home updated: 1.`); Home shows `Second`; the conversation still has
+  one tracker surface, now showing `Second`, an `Updated "tracker" above` row under the update's
+  call, and no `Replaced below`.
+- **Crosses:** UI Home (`SurfaceView`, the action with its `userMessage`) → frb
+  `submit_ui_message` → JS (`uiTurn`, the `<ui_action>` frame) → mock model (the marker from
+  `action.userMessage`) → JS `render_ui` (canvas state rebuilt, `updateDataModel`) → core
+  `surface_apply` (the pinned copy, `SurfaceStore::apply_messages`) → UI (Home watch, the chat's
+  `surfaceTracks`).
 
 ### J11. Open a link from a surface (link card)
 
@@ -328,11 +377,10 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J23. Permission request, then fetch
 
-- **Preconditions:** no grant for `http://page.test` (J8's **Allow this page** was Once, the
-  card's default for a request that may be allowed once).
+- **Preconditions:** no grant for `http://page.test` (J8's **Allow page** was Once).
 - **Steps:** a turn whose model calls `request_grant` for `net` on
-  `http://page.test/page/article.html` with a reason; the card's **Allow this page** (1 hour,
-  the default); then a `web_fetch` of that page.
+  `http://page.test/page/article.html` with a reason; the card's **1 hour** (a `request_grant`
+  card takes no Once), then **Allow page**; then a `web_fetch` of that page.
 - **Expected:** `Tool result: The user answered. Retry the original call. If they allowed only
   that page, other URLs still need approval.`; the row reads `Permission request` and shows
   `Asked for net:http://page.test`, not its raw JSON; the fetch answers (`heron`) with no card.
@@ -372,7 +420,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (plain `fetch` with the call's signal and `pidroid:html`; no approval code, no declared
   capability) to `/workspace/ext-drafts/fetch-page`; `propose_extension`; Inbox → **Install**;
   then a turn whose model calls `fetch_page` on `http://page.test/page/moved.html` (a redirect to
-  `article.html`); **Allow this page** on each card.
+  `article.html`); **Once**, then **Allow page**, on each card.
 - **Expected:** the install card reads `Install fetch-page 1.0.0?` and `Tests: passed: 1 test …`;
   the first request asks on the call's card in the chat (`moved.html`), and the redirect it
   follows asks on a second card (`article.html`); the answer holds `HTTP 200` and the page's
@@ -382,13 +430,36 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   → UI (Inbox install card, chat cards) → mock web server → `pidroid:html` (the isolated
   converter).
 
+### J27. An expanded tool row shows the whole call
+
+- **Preconditions:** key set.
+- **Steps:** a turn whose model calls `read` on `/resources/skills/a2ui/SKILL.md`; the row's
+  **Show output**.
+- **Expected:** no card (`/resources` is readable); expanded, the row shows the call one
+  argument per line (`path: /resources/skills/a2ui/SKILL.md`), the output and the facts line,
+  and none of PiDroid's internals (no `_pidroid`). Thinking rows (collapsed, above their answer)
+  are not walked on the emulator: the mock sends no thinking blocks, so they stay covered by the
+  desktop test `thinking_shows_in_feed` (`core/pidroid-core/tests/ui_conversation.rs`) and the
+  widget tests.
+- **Crosses:** JS (upstream `read`, the row's view) → core VFS (`/resources`) → frb conversation
+  watch → UI (`ToolRow`, `argsLines`, `detailsFacts`).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-03, run.cloud API 36, plan 2c Task 11 fix round 1): `ui` 34 of 34 in one
+Last runs (2026-12-03, run.cloud API 36, app-test fix-ups Task 7): `ui` 37 of 37 in two runs in a
+row, all 17 drives OK (new: J27 `tool_row_and_thinking`, J8c `web_subdomain_grant_redirect`, J10c
+`surface_updates_in_place`; J3, J8, J8b, J23, J24 and J26 on the new card; J9 passed both times),
+the second with `RENDER_HISTORY_BYTES` at 128 KiB; the first run of the batch failed 2 tests on
+the test's own waits (J10c read its answer from the chat while Home was shown; J21 did not
+scroll the drawer back up to a row above the ones it had passed), both fixed in the test.
+`all` 44 of 44 (`core` 10 of 10, `lifecycle` 8 of 8; with the 256 KiB cap, which `all` does not
+exercise); `perf` 5 of 5 (`render_history`: rebuild 447 ms for 1 render of 64,758 bytes, 943 ms
+for 2, 1,881 ms for 4, 3,811 ms for 8; the 32 KiB parse 727 to 801 ms). Before (2026-12-03, plan
+2c Task 11 fix round 1): `ui` 34 of 34 in one
 run, all 17 drives OK (J24 `codemode_card_in_chat`, J26 `extension_fetch_card`, and J9 with the
 5 s wait after each pick); `core` 10 of 10; `lifecycle` 8 of 8 (J25 `codemode_kill_replay` with
 nothing keeping the process awake: closed 801 ms after the card). Earlier that day J9 failed
@@ -409,10 +480,12 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
-| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Allow this page) |
+| J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page) |
 | J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card) |
+| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_subdomain_grant_redirect` |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
-| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles` |
+| J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles`; J10c update in place: `ui:surface_updates_in_place` |
+| J10c Update in place, chat and Home | not (new in the app-test fix-ups; desktop `render_ui.rs` `render_ui_update_reaches_pin`) | `ui:surface_updates_in_place` |
 | J11 Link card | partly: `all/device` `open_builds_view_intent` (the intent only) | `ui:surface_link` |
 | J12 Share | partly: `all/device` `share_builds_chooser`, `background_posts_notification` (no turn, no card) | `ui:share_text` |
 | J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
@@ -429,6 +502,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J24 Codemode card in the chat | not (new in plan 2c; desktop `codemode.rs`) | `ui:codemode_card_in_chat` |
 | J25 Codemode waits, stops, resumes | not (new in plan 2c; desktop `kill_while_parked_replays_after_answer`) | `all/lifecycle` `codemode_kill_replay` |
 | J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` |
+| J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | `ui:tool_row_and_thinking` (the tool row; thinking: desktop `thinking_shows_in_feed`) |
 
 ### Run notes
 

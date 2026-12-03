@@ -34,9 +34,11 @@ import 'package:integration_test/integration_test.dart';
 import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_list_page.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
+import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
@@ -53,7 +55,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 34;
+const _expected = 37;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -269,9 +271,10 @@ Future<Finder> cardWith(WidgetTester tester, String text) async {
   return card.first;
 }
 
-/// Taps [label] (`Allow`, `Allow this page`, `Allow this site`, `Deny`) on [card], after
-/// choosing [scope] (`Once`, `1 hour`, `Always`) when given. The Allow buttons are
-/// [FilledButton]s (`FilledButton.tonal` too), Deny an [OutlinedButton].
+/// Taps [label] (`Allow`, `Allow once`, `Allow page`, `Allow site`, `Allow site and
+/// subdomains`, `Deny`) on [card], after choosing [scope] (`Once`, `1 hour`, `Always`) when
+/// given: the card's one duration applies to whichever Allow is tapped, so it is picked first.
+/// The Allow buttons are [FilledButton]s (`FilledButton.tonal` too), Deny an [OutlinedButton].
 Future<void> answerCard(
   WidgetTester tester,
   Finder card,
@@ -585,6 +588,10 @@ Future<void> revokePageTestGrants(WidgetTester tester) async {
   }
   await back(tester);
 }
+
+/// [text] as an A2UI Express string literal (`\\`, `\"` and `\n` escaped).
+String expressString(String text) =>
+    '"${text.replaceAll('\\', r'\\').replaceAll('"', r'\"').replaceAll('\n', r'\n')}"';
 
 /// Sets a text field's text as typing would (no IME: the binding registers no test input).
 void setText(WidgetTester tester, Finder field, String text) {
@@ -1011,6 +1018,37 @@ void journeys() {
     await waitAnswer(tester, before, 'always.md:1: third');
   });
 
+  pidroidTest('tool_row_and_thinking', (tester) async {
+    // J27: an expanded tool row shows the whole call, one `key: value` line per argument, and
+    // none of PiDroid's internals (`_pidroid`). Thinking rows are not walked here: the mock
+    // sends no thinking blocks (desktop `thinking_shows_in_feed`,
+    // core/pidroid-core/tests/ui_conversation.rs).
+    await startApp(tester);
+    await openNewConversation(tester);
+    const path = '/resources/skills/a2ui/SKILL.md';
+    final before = await callTool(tester, 'read', {'path': path});
+    await answerWithoutCard(tester, before, 'Tool result:');
+    final row = find
+        .ancestor(of: anyText('SKILL.md'), matching: find.byType(ToolRow))
+        .first;
+    await waitFor(tester, row, timeout: const Duration(seconds: 5));
+    await tap(
+      tester,
+      find.descendant(of: row, matching: find.byTooltip('Show output')),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: row, matching: anyText('path: $path')),
+      timeout: const Duration(seconds: 5),
+    );
+    if (find
+        .descendant(of: row, matching: anyText('_pidroid'))
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('the expanded row shows "_pidroid"');
+    }
+  });
+
   pidroidTest('web_fetch_html', (tester) async {
     // A page from the test web server (the debug core sends http://page.test to the mock):
     // asks for net:http://page.test, then Rust fetches it and the isolated converter turns the
@@ -1021,7 +1059,8 @@ void journeys() {
       'url': 'http://page.test/page/article.html',
     });
     final card = await cardWith(tester, 'http://page.test');
-    await answerCard(tester, card, 'Allow this page');
+    // Once: no grant is left for page.test (J23 starts without one).
+    await answerCard(tester, card, 'Allow page', scope: 'Once');
     final answer = await waitAnswer(tester, before, 'heron waits by the river');
     for (final want in ['HTTP 200', 'Field notes', 'second item']) {
       if (!answer.contains(want)) throw StateError('no "$want" in: $answer');
@@ -1032,10 +1071,9 @@ void journeys() {
   });
 
   pidroidTest('request_grant_then_fetch', (tester) async {
-    // J23: the agent asks for a page up front (request_grant); the card's "Allow this page"
-    // (1 hour, the default) grants it, and the fetch then runs without asking. No grant for
-    // page.test is left before it: web_fetch_html's "Allow this page" was Once (the card's
-    // default when a request may be allowed once).
+    // J23: the agent asks for a page up front (request_grant); the card's "Allow page" for
+    // 1 hour (request_grant's card takes no Once) grants it, and the fetch then runs without
+    // asking. No grant for page.test is left before it: web_fetch_html's "Allow page" was Once.
     await startApp(tester);
     await openNewConversation(tester);
     const url = 'http://page.test/page/article.html';
@@ -1046,7 +1084,8 @@ void journeys() {
     await answerCard(
       tester,
       await cardWith(tester, 'http://page.test'),
-      'Allow this page',
+      'Allow page',
+      scope: '1 hour',
     );
     await waitAnswer(
       tester,
@@ -1072,11 +1111,11 @@ void journeys() {
 
   pidroidTest('web_site_grant_and_redirect', (tester) async {
     // J8b: a page that redirects within its site. web_fetch asks for each redirect hop that
-    // needs approval on its own card in the chat (the call parks again): "Allow this page"
-    // covers only that page, so the hop to its target raises a second card; "Allow this site"
-    // (1 hour, the card's default) covers the target too, so the redirect is followed with no
-    // second card. A redirect from page.test to a device on the local network (127.0.0.1)
-    // then asks on a local-network card: Allow once or Deny only, even with the site grant.
+    // needs approval on its own card in the chat (the call parks again): "Allow page" (Once)
+    // covers only that page, so the hop to its target raises a second card; "Allow site"
+    // (1 hour) covers the target too, so the redirect is followed with no second card. A
+    // redirect from page.test to a device on the local network (127.0.0.1) then asks on a
+    // local-network card: Allow once or Deny only, even with the site grant.
     // request_grant_then_fetch's 1-hour page grant on the target goes first.
     const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
@@ -1091,11 +1130,18 @@ void journeys() {
       find.descendant(
         of: card,
         matching: anyText(
-          '"Allow this site" covers any request to http://page.test',
+          'Site options allow any request, not just this page.',
         ),
       ),
     );
-    await answerCard(tester, card, 'Allow this page');
+    // `.test` is no registrable domain: no subdomain option.
+    if (find
+        .descendant(of: card, matching: anyText('Allow site and subdomains'))
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('the page.test card offers "Allow site and subdomains"');
+    }
+    await answerCard(tester, card, 'Allow page', scope: 'Once');
     final hop = await cardWith(tester, 'article.html');
     if (find
         .ancestor(
@@ -1106,7 +1152,7 @@ void journeys() {
         .isNotEmpty) {
       throw StateError('the first card is still shown with the hop\'s card');
     }
-    await answerCard(tester, hop, 'Allow this page');
+    await answerCard(tester, hop, 'Allow page', scope: 'Once');
     await waitAnswer(tester, before, 'heron');
     // Asked in the chat: nothing for the Inbox.
     await goTo(tester, 'Inbox');
@@ -1118,7 +1164,7 @@ void journeys() {
     await goTo(tester, 'Chat');
     before = await callTool(tester, 'web_fetch', {'url': moved});
     card = await cardWith(tester, 'moved.html');
-    await answerCard(tester, card, 'Allow this site');
+    await answerCard(tester, card, 'Allow site', scope: '1 hour');
     await waitUntil(
       tester,
       () => find.byType(ApprovalCard).evaluate().isEmpty,
@@ -1133,9 +1179,9 @@ void journeys() {
     });
     card = await cardWith(
       tester,
-      'This redirect goes to a device on your local network (127.0.0.1).',
+      'web_fetch wants to open a page on a device on your local network: 127.0.0.1',
     );
-    for (final absent in ['Allow this site', 'Allow this page', '1 hour']) {
+    for (final absent in ['Allow site', 'Allow page', '1 hour']) {
       if (find
           .descendant(of: card, matching: anyText(absent))
           .evaluate()
@@ -1148,6 +1194,39 @@ void journeys() {
 
     // Later tests start clean.
     await revokePageTestGrants(tester);
+  });
+
+  pidroidTest('web_subdomain_grant_redirect', (tester) async {
+    // J8c: a "site and subdomains" grant. http://example.com/page/sub.html redirects to
+    // http://www.example.com/page/article.html (the debug core sends both origins to the mock;
+    // `.test` is not in the Public Suffix List, `example.com` is a registrable domain). The card
+    // reads `web_fetch wants to open a page on example.com`, shows the URL once and offers
+    // "Allow site and subdomains"; with it (1 hour, picked) the hop to www.example.com is
+    // covered, so no second card shows.
+    const url = 'http://example.com/page/sub.html';
+    await startApp(tester);
+    await openNewConversation(tester);
+    final before = await callTool(tester, 'web_fetch', {'url': url});
+    final card = await cardWith(
+      tester,
+      'web_fetch wants to open a page on example.com',
+    );
+    final urls = find.descendant(of: card, matching: anyText(url)).evaluate();
+    if (urls.length != 1) {
+      throw StateError('the card shows the URL ${urls.length} times');
+    }
+    await answerCard(
+      tester,
+      card,
+      'Allow site and subdomains',
+      scope: '1 hour',
+    );
+    await waitUntil(
+      tester,
+      () => find.byType(ApprovalCard).evaluate().isEmpty,
+      'the card answered',
+    );
+    await answerWithoutCard(tester, before, 'heron');
   });
 
   pidroidTest('codemode_card_in_chat', (tester) async {
@@ -1180,7 +1259,7 @@ void journeys() {
         .isEmpty) {
       throw StateError('the card is not under the script\'s row');
     }
-    await answerCard(tester, card, 'Allow');
+    await answerCard(tester, card, 'Allow', scope: 'Once');
     await waitAnswer(tester, before, 'Script completed');
     await waitAnswer(tester, before, 'written');
     // Asked in the chat: nothing for the Inbox.
@@ -1192,8 +1271,8 @@ void journeys() {
     // J26: an installed extension's plain fetch asks on the card. The agent copies the shipped
     // example `fetch-page` (plain `fetch` with the call's signal, no approval code, no declared
     // capability) into its drafts with a script, proposes it, and the user installs it from the
-    // Inbox. Its first request then asks on the call's card ("Allow this page" covers that page
-    // only), and the redirect it follows asks on a second card, as web_fetch's do (J8b).
+    // Inbox. Its first request then asks on the call's card ("Allow page", Once, covers that
+    // page only), and the redirect it follows asks on a second card, as web_fetch's do (J8b).
     const moved = 'http://page.test/page/moved.html';
     await startApp(tester);
     await revokePageTestGrants(tester);
@@ -1239,9 +1318,9 @@ void journeys() {
 
     before = await callTool(tester, 'fetch_page', {'url': moved});
     final card = await cardWith(tester, 'moved.html');
-    await answerCard(tester, card, 'Allow this page');
+    await answerCard(tester, card, 'Allow page', scope: 'Once');
     final hop = await cardWith(tester, 'article.html');
-    await answerCard(tester, hop, 'Allow this page');
+    await answerCard(tester, hop, 'Allow page', scope: 'Once');
     final answer = await waitAnswer(tester, before, 'heron waits by the river');
     if (!answer.contains('HTTP 200')) {
       throw StateError('no "HTTP 200" in: $answer');
@@ -1301,6 +1380,85 @@ void journeys() {
     }
   });
 
+  pidroidTest('surface_updates_in_place', (tester) async {
+    // J10c: render_ui updates a surface in place, in the chat and on its pinned Home copy. The
+    // tracker's `Add task` event carries `userMessage` = a `pidroid-call:render_ui` marker
+    // (the mock reads it from the action turn's `<ui_action>` frame), so the action's answer is
+    // the update `$/tasks/1 = {"title": "Second"}`. Tapped on Home: Home shows `Second`; the
+    // chat keeps one tracker surface, now showing `Second`, and an `Updated "tracker" above`
+    // row, and no `Replaced below`.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const update =
+        '<a2ui>\nsurface("tracker")\n\$/tasks/1 = {"title": "Second"}\n</a2ui>';
+    final userMessage = 'pidroid-call:render_ui ${jsonEncode({'ui': update})}';
+    final ui =
+        '<a2ui>\nsurface("tracker")\nroot = Column([title, list, add])\n'
+        'title = Text("Tasks")\nlist = List(_template(\$/tasks, row))\n'
+        'row = Text(\$title)\n'
+        'add = Button(addLabel, "primary", '
+        'Event("add_task", userMessage=${expressString(userMessage)}))\n'
+        'addLabel = Text("Add task")\n\$/tasks = [{"title": "First"}]\n</a2ui>';
+    var before = await callTool(tester, 'render_ui', {'ui': ui});
+    await waitAnswer(tester, before, 'Tool result: Shown: tracker.');
+    final chat = find.byType(ConversationPage);
+    await waitFor(
+      tester,
+      find.descendant(of: chat, matching: anyText('First')),
+    );
+    await tap(
+      tester,
+      find.descendant(of: chat, matching: find.text('Pin to Home')),
+    );
+    await waitFor(
+      tester,
+      find.text('Pinned to Home'),
+      timeout: const Duration(seconds: 5),
+    );
+
+    await goTo(tester, 'Home');
+    final home = find.byType(HomePage);
+    before = _answers().length;
+    await tap(tester, find.descendant(of: home, matching: anyText('Add task')));
+    // On Home: the answer from the core (the chat is not on screen).
+    const updated =
+        'Tool result: Updated in place: tracker. Pinned copies on Home updated: 1.';
+    await waitUntil(
+      tester,
+      () => _answers().length > before && _answers().last.contains(updated),
+      'the update answered (answers now: ${_answers().skip(before).toList()})',
+      timeout: const Duration(seconds: 30),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: home, matching: anyText('Second')),
+      timeout: const Duration(seconds: 10),
+    );
+
+    await goTo(tester, 'Chat');
+    final surfaces = find.descendant(
+      of: chat,
+      matching: find.byType(InlineSurface),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: surfaces, matching: anyText('Second')),
+    );
+    final n = surfaces.evaluate().length;
+    if (n != 1) throw StateError('the chat shows $n surfaces, not 1');
+    await waitFor(
+      tester,
+      find.descendant(of: chat, matching: find.text('Updated "tracker" above')),
+      timeout: const Duration(seconds: 5),
+    );
+    if (find
+        .descendant(of: chat, matching: find.text('Replaced below'))
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('the chat shows "Replaced below"');
+    }
+  });
+
   pidroidTest('drawer_navigation', (tester) async {
     // J21: every destination from the drawer, with its title in the app bar; the drawer lists
     // the conversations, and a row opens its own entries.
@@ -1327,6 +1485,12 @@ void journeys() {
       await drawerRow(tester, m.title);
     }
     final target = metas.where((m) => m.id == _checkboxConversation).first;
+    // Back to the top: [drawerRow] scrolls down only, and the rows above were passed.
+    await tester.drag(
+      inDrawer(find.byType(Scrollable)).first,
+      const Offset(0, 5000),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
     await tap(tester, await drawerRow(tester, target.title));
     await drawerClosed(tester);
     await waitUntil(
