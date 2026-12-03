@@ -81,6 +81,24 @@ test("codemode_doc_matches_pidroid", () => {
   // the wait for a slot counts against `timeout_ms`.
   assert.ok(page.includes("It includes any wait for a free slot (see [Limits](#limits))"));
   assert.ok(!page.includes("free worker"));
+  // Durable's deadline is wall-clock from the call's start (pi-durable `codemode/codemode.js` L219–224, L255–258).
+  assert.ok(page.includes("for the user's answer on an approval card, and time PiDroid spends stopped all count"));
+});
+
+// Plan 2c (Tasks 5–6, owner answers 4 and 8; Task 10 fix round 1): no agent doc tells the model to retry a tool call
+// after `request_grant`. Tool calls ask on their own card; `request_grant` is for hooks and background tasks.
+test("no_doc_retries_with_request_grant", () => {
+  for (const file of ["agent-docs/README.md", "agent-docs/docs/how-pi-works.md"]) {
+    const text = fs.readFileSync(file, "utf8");
+    assert.ok(text.includes("is only for hooks and background tasks"), file);
+    assert.ok(text.includes("it gets no card, fails with `CapabilityRequired: <capability>`, and leaves a notice in the Inbox"), file);
+    assert.ok(text.includes("do not use it for a tool call or to retry one"), file);
+  }
+  for (const file of ["README.md", "docs/how-pi-works.md", "docs/extensions.md", "docs/codemode.md", "docs/skills.md"]) {
+    const text = fs.readFileSync(`agent-docs/${file}`, "utf8");
+    assert.ok(!/request_grant` tool(, which shows the user a card)?, then (retry|try again)/.test(text), file);
+    assert.ok(!text.includes("is not asked for"), file);
+  }
 });
 
 // Plan 2b Task 6: the "Testing" section names what tests can import (preflight Q13: each spec of the import map's

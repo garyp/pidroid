@@ -104,7 +104,7 @@ See the [README copy](../../../egm-review/context/pi-durable-README.md).
 3. **Rust-enforced security:**
    - every side effect is a capability checked in Rust;
    - secrets never enter the agent runtime;
-   - agent-written scripts (codemode, scratch code, tests) run in a separate sandbox runtime;
+   - agent-written scripts run apart from the agent runtime: scratch code and tests in a separate sandbox runtime, codemode scripts each in their own killable process ([§7.8](#78-code-execution));
    - agent-written extensions run in the untrusted agent runtime, contained by Rust capability checks.
 4. **Skills and TypeScript extensions.** Skills follow agentskills.io `SKILL.md`. Extensions are authored on device by the agent and transpiled there.
 5. **Agent-driven code execution:** codemode, scratch computation and extension tests.
@@ -186,7 +186,7 @@ These are guidelines, revisable during implementation (OD-18).
 | | | extensions + per-extension pidroid:* module instances                              |   | |
 | | +------------------------------------------------------------------------------------+   | |
 | | +---------------------- Sandbox runtime(s): own thread + heap -----------------------+   | |
-| | | Codemode, scratch code, extension tests (native QuickJS)                           |   | |
+| | | Scratch code, extension tests (native QuickJS)                                     |   | |
 | | +------------------------------------------------------------------------------------+   | |
 | +------------------------------------------------------------------------------------------+ |
 +----------------------------------------------------------------------------------------------+
@@ -194,6 +194,11 @@ These are guidelines, revisable during implementation (OD-18).
 +---------- :downloader process -----------+
 | UIDT downloader (Kotlin library)         |
 +------------------------------------------+
+
++---- :codemode process, one per script ----+
+| Codemode script VM (native QuickJS),      |
+| isolatedProcess, pipes to the core only   |
++-------------------------------------------+
 ```
 
 ### 6.2 Key properties
@@ -900,7 +905,7 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 
 The requirements are fixed by this document; the implementation plan settles the mechanism.
 
-- Exact crates: wasmi vs Pulley (only if codemode falls back to option A), `llrt_modules` vs PiDroid's own shims, JSON-Schema code generators, the encryption library.
+- Exact crates: `llrt_modules` vs PiDroid's own shims, JSON-Schema code generators, the encryption library.
 - The codemode default for local models (Phase 3).
 - Visual design details.
 - The default request and byte cap values.
