@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 // Flutter 3.47 deprecated this library for package:material_ui, a separate copy of Material.
-// a2ui_flutter 0.5.0 and flutter_markdown_plus 1.0.12 build on this one, and one Theme must
+// a2ui_flutter 0.6.0 and flutter_markdown_plus 1.0.12 build on this one, and one Theme must
 // reach both, so the app stays on it.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';

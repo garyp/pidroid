@@ -69,7 +69,7 @@ class SurfaceServices extends InheritedWidget {
 /// for [locale], a BCP 47 tag (upstream `basicCatalog(locale:)`; a tag intl has no data for
 /// falls back to `en-US`). `openUrl` calls [openUrl] with what a2ui_core has already checked
 /// (the `http`, `https`, `mailto` and `tel` schemes, within a user activation:
-/// `a2ui_core-0.9.0/lib/src/basic_catalog/function_support.dart`); PiDroid re-checks neither
+/// `a2ui_core-0.10.0/lib/src/basic_catalog/function_support.dart`); PiDroid re-checks neither
 /// and refuses no scheme: every link goes to Rust and the approval card (1d-R28).
 CatalogImplementation pidroidCatalog({
   required OpenUrlCallback openUrl,

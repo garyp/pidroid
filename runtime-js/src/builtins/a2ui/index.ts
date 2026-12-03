@@ -7,7 +7,7 @@
 // loop (`a2ui/docs/site/src/content/docs/guides/agent-integration.mdx`, "Non-streaming generation and validation
 // retry"). `validatePayload` stays for payloads with no parser (tool views at build time, Task 13).
 //
-// A conversation is a canvas (Task 4; `@a2ui/agent` 0.2.1 README "Chat and canvas", L42–60): each call parses against
+// A conversation is a canvas (Task 4; `@a2ui/agent` 0.3.0 README "Chat and canvas", L42–60): each call parses against
 // a `RendererState` rebuilt from the conversation's earlier renders (`setRenderHistory`), so a `surface("id")` scope
 // with no `root =` updates a surface an earlier call created, wherever it is in the conversation. The chat folds those
 // messages into the row that created the surface (Flutter `surfaceTracks`), and `pidroid:surface` `apply()` sends

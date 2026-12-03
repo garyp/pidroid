@@ -55,7 +55,7 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// Focus 5).
 ///
 /// What the surface sends the agent takes upstream's renderer→agent path (plan 1d Task 16):
-/// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.9.0
+/// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.10.0
 /// `processor.dart`) gets each `ActionMessage` and each `ErrorMessage`, and this view sends
 /// its `toJson()` with the host context ([surfaceKey], [conversationId]) through
 /// [Gateway.sendUiMessage]. Actions always go (a refusal shows in a snackbar); renderer

@@ -13,7 +13,7 @@ import '../src/rust/ui/api/types.dart';
 /// (`catalogs/basic/v1/basic_catalog_implementation_guide.md`, "Media URLs (Image, Video,
 /// AudioPlayer)"), checked as upstream's reference `sanitizeMediaUrl` checks them
 /// (`typescript/core/web_core/src/common/sanitize_media_url.ts` on a2ui main, 2026-11-26;
-/// a2ui_flutter 0.5.0 has none): trimmed; only `http:`/`https:` written as `scheme://host`,
+/// a2ui_flutter 0.6.0 has none): trimmed; only `http:`/`https:` written as `scheme://host`,
 /// `data:` and relative paths (a PiDroid file path such as `/files/a.png` is one); never
 /// `//host`, counting `\` as `/` and ignoring tab, CR and LF. Only the first characters are
 /// looked at, so a long `data:` URL costs nothing. False: render nothing, with no error.
