@@ -172,6 +172,34 @@ fn ext_tests(core: &Core) -> Result<Value, String> {
     })
 }
 
+/// `codemodeProbe {spawns?, roundtrips?, referenceBytes?, referenceParts?, stopAfterMs?}`:
+/// codemode's measurements (plan 2c Task 11, [`crate::codemode::probe`]) on the app's own
+/// spawner, the isolated `CodemodeService`: `{spawnMs, spawnMedianMs, roundtripMs, referenceMs,
+/// stopMs, computeMs, ...}`. Blocks for the whole probe (about half a minute on the emulator).
+fn codemode_probe(core: &Core, a: crate::codemode::probe::ProbeArgs) -> Result<Value, String> {
+    let spawner: Arc<dyn crate::codemode::CodemodeSpawner> =
+        Arc::new(core.bridge.codemode_spawner());
+    let probe = crate::codemode::probe::run(spawner, &a)?;
+    serde_json::to_value(probe).map_err(|e| e.to_string())
+}
+
+/// `debugCountValue {}`: how often the test-only `debug_count` tool ran in the app's agent, the
+/// line count of its `/workspace/debug-count.txt` (0 when it never ran): `{count}`.
+fn debug_count_value(core: &Core) -> Result<Value, String> {
+    let path = core
+        .app
+        .cfg
+        .agent
+        .data_dir
+        .join("vfs/workspace/debug-count.txt");
+    let count = match std::fs::read_to_string(&path) {
+        Ok(text) => text.lines().count(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    Ok(json!({ "count": count }))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TranspileArgs {
@@ -268,6 +296,9 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "imagePrepare" => image_prepare(core()?, parse(op, args)?),
         "transpile" => transpile(core()?, parse(op, args)?),
         "extTests" => ext_tests(core()?),
+        "codemodeProbe" => codemode_probe(core()?, parse(op, args)?),
+        "debugCountValue" => debug_count_value(core()?),
+        "suspended" => Ok(json!({ "suspended": core()?.app.debug_suspended() })),
         // Where `inspect_archive` stages: the app sets TMPDIR to its cache dir.
         "tmpdir" => Ok(json!({ "tmpdir": std::env::temp_dir() })),
         _ => Err(format!("unknown op {op:?}")),

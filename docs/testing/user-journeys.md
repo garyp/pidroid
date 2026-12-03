@@ -339,14 +339,62 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** JS (`request-grant` built-in) → core broker (page grant) → UI card → egress →
   mock web server.
 
+### J24. A codemode script asks on the card
+
+- **Preconditions:** key set; no grant for the path.
+- **Steps:** a turn whose model calls `codemode` with a script that `write`s
+  `/files/codemode-j24.md` and returns `written`; the card's **Allow** (Once).
+- **Expected:** the card shows the path, under the script's own row (`Run script`), not in the
+  Inbox; after Allow the script goes on and the answer reads `Script completed` with `written`;
+  the Inbox stays empty (`Nothing needs you.`).
+- **Crosses:** JS (Durable's `codemode`, the `CodemodeRemote` adapter) → core (`CodemodeHost`, a
+  fresh isolated `CodemodeService` process per script, the broker filing the nested call's card)
+  → UI (the card under the row) → core answer → the script's VM.
+
+### J25. A script waiting on you lets PiDroid stop, then resumes
+
+- **Steps:** a turn whose model calls `codemode` with a script that counts once (`debug_count`),
+  then `write`s `/files/r.md` (a card); the UI is detached (Home). Later the process is killed and
+  started again without opening the app; the user answers **Allow once** (the notification
+  action's path).
+- **Expected:** within 60 s of the card the service has stopped, the wakelock is released and the
+  agent is suspended (owner answer 2: fully pause). After the restart and the answer the replayed
+  script completes (`Script completed`, no divergence), `debug_count` ran once in all, and the
+  answer comes within 90 s of the restart.
+- **Crosses:** JS (`isWaitingOnUser`, the wake report) → core (waiting window, clean suspend,
+  `Agent::close`) → Android (`AgentService`, `Waker`) → a process kill → core boot → Durable's
+  codemode journal (replay) → the card's stored answer.
+
+### J26. An extension's plain fetch asks on the card
+
+- **Preconditions:** no grant for `http://page.test`.
+- **Steps:** a script copies the shipped example `/resources/examples/extensions/fetch-page`
+  (plain `fetch` with the call's signal and `pidroid:html`; no approval code, no declared
+  capability) to `/workspace/ext-drafts/fetch-page`; `propose_extension`; Inbox → **Install**;
+  then a turn whose model calls `fetch_page` on `http://page.test/page/moved.html` (a redirect to
+  `article.html`); **Allow this page** on each card.
+- **Expected:** the install card reads `Install fetch-page 1.0.0?` and `Tests: passed: 1 test …`;
+  the first request asks on the call's card in the chat (`moved.html`), and the redirect it
+  follows asks on a second card (`article.html`); the answer holds `HTTP 200` and the page's
+  text (`heron waits by the river`); the Inbox stays empty.
+- **Crosses:** JS (`extension-install`, the extension's `fetch` shim naming its call) → core
+  (snapshot, sandbox tests, install, egress following the redirect, the broker filing each card)
+  → UI (Inbox install card, chat cards) → mock web server → `pidroid:html` (the isolated
+  converter).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-02, run.cloud API 36, after the single-path approvals, Task 11 and its fix
-round): `ui` 32 of 32 pass in one run, all 17 drives OK (J8b with the hop's card and the
+Last runs (2026-12-03, run.cloud API 36, plan 2c Task 11): `core` 10 of 10 and `lifecycle` 8 of
+8 (J25 `codemode_kill_replay`); `ui` 33 of 34 (J24
+`codemode_card_in_chat` and J26 `extension_fetch_card` pass). The one failure, J9
+`attachments_pick_and_send`, fails the same way at the commit before (31 of 32): tapping `plan.txt`
+in the document picker never picks it, on today's run.cloud image. The test now waits 5 s after
+each pick, so the driver no longer picks the HEIC twice. Before (2026-12-02, after the single-path
+approvals, Task 11 and its fix round): `ui` 32 of 32 pass in one run, all 17 drives OK (J8b with the hop's card and the
 local-network card; J4 with "Allow site for 1 hour", its actions by `press`); `notify` 5 of 5
 pass. Before, after the UX batch: `ui` 32 of 32, `all`
 41 of 41; 2026-11-28, `ui` 25 of 25, `all` 38 of 38.
@@ -377,6 +425,9 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J21 Drawer navigation | not (new in the UX batch) | `ui:drawer_navigation`; Back with the drawer: `ui:conversations_manage` |
 | J22 Model picker, stats, default | not (new in the UX batch) | `ui:model_picker_reaches_model`, `ui:model_unavailable_requires_pick`, `ui:settings_default_model` |
 | J23 Permission request, fetch | not (desktop `web_fetch.rs`) | `ui:request_grant_then_fetch` |
+| J24 Codemode card in the chat | not (new in plan 2c; desktop `codemode.rs`) | `ui:codemode_card_in_chat` |
+| J25 Codemode waits, stops, resumes | not (new in plan 2c; desktop `kill_while_parked_replays_after_answer`) | `all/lifecycle` `codemode_kill_replay` |
+| J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` |
 
 ### Run notes
 

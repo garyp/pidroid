@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 pub const CODEMODE_HEAP_BYTES: usize = 64 << 20;
 /// QuickJS's stack guard.
 pub const CODEMODE_STACK_BYTES: usize = 1 << 20;
-/// Interrupt polls a script may use (upstream's `DEFAULT_INTERRUPT_BUDGET`, `inline.js` L3,
-/// until plan 2c Task 11 measures the emulator).
+/// Interrupt polls a script may use (upstream's `DEFAULT_INTERRUPT_BUDGET`, `inline.js` L3). It
+/// is not the time bound ([`CODEMODE_COMPUTE_MS`] is), so plan 2c Task 11 kept upstream's value.
 pub const CODEMODE_INTERRUPT_BUDGET: u64 = 100_000;
 /// VMs that may run at once.
 pub const MAX_CODEMODE_VMS: usize = 2;
@@ -209,8 +209,13 @@ pub const MAX_FRAME_BYTES: usize =
 const _: () = assert!(MAX_FRAME_BYTES >= 2 * MAX_CODEMODE_REPLY_BYTES + (1 << 20));
 /// Compute time a run may use, summed over the run: from its start, or from a delivered result,
 /// until the VM's next `idle` (waits on tools and cards do not count). Past it the core kills the
-/// child and the run fails with [`compute_timeout_message`]. Until plan 2c Task 11 measures it.
-pub const CODEMODE_COMPUTE_MS: u64 = 30_000;
+/// child and the run fails with [`compute_timeout_message`].
+///
+/// The larger of 10 s and five times the emulator's reference workload (16 MiB of tool output
+/// parsed, filtered and stringified: 410 ms, run.cloud API 36, 2026-12-03, plan 2c Task 11),
+/// rounded up to 5 s. Five times covers a phone slower than the emulator and a script that does
+/// the reference work more than once.
+pub const CODEMODE_COMPUTE_MS: u64 = 10_000;
 /// How long past its own count of the compute limit the child exits by itself: a second line if
 /// the core's kill does not land (`ConvertService.WATCHDOG_MARGIN_MS`).
 pub const CODEMODE_WATCHDOG_MARGIN_MS: u64 = 1_000;

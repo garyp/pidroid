@@ -88,6 +88,18 @@ fn failed(res: Result<TestReport, TestError>) -> String {
     }
 }
 
+/// The shipped `fetch-page` example (plan 2c Task 11, journey J26) passes its one test: in the
+/// sandbox `fetch` rejects, and the tool reports that as an error result.
+#[tokio::test]
+async fn fetch_page_example_suite_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = run(&ext_tests(dir.path()), &shipped_example("fetch-page"))
+        .await
+        .unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(report.passed, ["fetch_page > reports a fetch that fails"]);
+}
+
 #[tokio::test]
 async fn reference_suite_passes_within_ten_seconds() {
     let dir = tempfile::tempdir().unwrap();

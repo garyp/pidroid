@@ -25,6 +25,9 @@ object DebugHooks {
     /** No test channel. */
     fun configureEngine(activity: Activity, messenger: BinaryMessenger) {}
 
+    /** A codemode child only ever serves scripts. */
+    fun codemodeIsolationReport(intent: Intent): String? = null
+
     /** The isolated converter never fails on purpose. */
     fun convertCrashMidCall(input: ByteArray): Boolean = false
 }

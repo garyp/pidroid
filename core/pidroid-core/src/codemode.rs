@@ -20,6 +20,8 @@
 //! forwarded.
 
 mod child;
+#[cfg(feature = "test-hooks")]
+pub mod probe;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;

@@ -186,6 +186,13 @@ fn init(
         ];
         agent.retry_base_delay_ms = Some(100);
     }
+    // The debug APK's agent has the test-only tools (`debug_count`, `debug_image`), so a
+    // self-test's codemode script still finds them after a process restart (plan 2c Task 11,
+    // `codemode_kill_replay`). The device build has no test hooks.
+    #[cfg(feature = "test-hooks")]
+    {
+        agent.debug_tools = true;
+    }
     let paused = cfg.paused;
     let mut app_cfg = AppConfig::new(agent, bridge.clone());
     app_cfg.attachments_staging = Some(

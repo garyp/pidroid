@@ -6,14 +6,18 @@ import android.app.ApplicationStartInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.util.Base64
 import android.os.SystemClock
@@ -22,6 +26,8 @@ import androidx.core.app.NotificationCompat
 import app.pidroid.DebugHooks
 import app.pidroid.MainActivity
 import app.pidroid.ResumedActivity
+import app.pidroid.codemode.CodemodeService
+import app.pidroid.codemode.ICodemode
 import app.pidroid.core.Core
 import app.pidroid.core.Native
 import app.pidroid.device.DeviceProvider
@@ -49,6 +55,9 @@ import java.util.zip.DeflaterOutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.TimeZone
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -101,6 +110,9 @@ object SelfTest {
             "turn_against_mock" to ::turnAgainstMock,
             "resources_unpack" to ::resourcesUnpack,
             "ext_tests_in_sandbox" to ::extTestsInSandbox,
+            // Codemode's isolated child processes (plan 2c Task 11).
+            "codemode_child_isolated" to ::codemodeChildIsolated,
+            "codemode_spin_responsive" to ::codemodeSpinResponsive,
         ),
         // `all` runs suites in this order. A test that ends its process continues at the
         // next start (resumePending), which then runs the tests after it.
@@ -157,7 +169,10 @@ object SelfTest {
             "clock_matches_platform" to ::clockMatchesPlatform,
             "boot_rearms_alarm" to ::bootRearmsAlarm,
             "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
-            // Last: it ends the process; the next start finishes it (resumePending).
+            // It ends the process; the run's driver starts the next (plan 2c Task 11). Run
+            // while the suite's activity is in front: its keep-alive service may start only then.
+            "codemode_kill_replay" to ::codemodeKillReplay,
+            // It ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
             // Last: it needs the run's driver (scripts/emulator-selftest.sh) to stop the app.
             "user_stop_pauses" to ::userStopPauses,
@@ -259,6 +274,7 @@ object SelfTest {
         "kill_resume_via_alarm" to ::killResumeContinued,
         "export_inspect_restore" to ::exportInspectRestoreContinued,
         "user_stop_pauses" to ::userStopContinued,
+        "codemode_kill_replay" to ::codemodeKillReplayContinued,
     )
 
     private const val PERF = "perf"
@@ -764,6 +780,243 @@ object SelfTest {
             added.any { it.firstOrNull() == "assistant" }
         }
         check(added == want) { "transcript since the Stop: $added, not $want" }
+    }
+
+    // --- codemode (plan 2c Task 11): suites core and lifecycle ---
+
+    /** The spec §4 / plan 2c Task 11 bound on `Native.status()` while a script spins. */
+    private const val STATUS_MS = 250L
+
+    /** `codemode_stop_ms`'s bound: from Stop until the child's process is gone. */
+    private const val STOP_MS = 500.0
+
+    /** How far past the compute limit the native spin may end (start-up and the kill). */
+    private const val SPIN_SLACK_MS = 2_000L
+
+    /** The approval ids pending in the running agent for [tool]. */
+    private fun pendingFor(tool: String): List<String> {
+        val list = call("pending").getJSONArray("approvals")
+        return (0 until list.length()).map { list.getJSONObject(it) }
+            .filter { it.optString("tool") == tool }.map { it.getString("id") }
+    }
+
+    private fun debugCount(): Int = call("debugCountValue").getInt("count")
+
+    private fun goHome(ctx: Ctx) {
+        ctx.context.startActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }
+
+    /**
+     * Suite `core`: the codemode child's process is sandboxed. The test binds the app's own
+     * `CodemodeService` (the manifest entry every script runs in) with the debug-only extra
+     * [DebugHooks.CODEMODE_ISOLATION_EXTRA]; that process reports, instead of serving a script,
+     * its UID, whether it is isolated, a TCP connect to the in-app mock on 127.0.0.1 and an open
+     * of a file this test wrote in the app's `filesDir` (which the app itself reads). Pass: an
+     * isolated process under a UID and pid not the app's, and both the connect and the open
+     * refused.
+     */
+    private fun codemodeChildIsolated(ctx: Ctx) {
+        val app = ctx.context
+        val probe = File(app.filesDir, "selftest/codemode-isolation.txt")
+        probe.parentFile!!.mkdirs()
+        probe.writeText("app data")
+        check(probe.readText() == "app data") { "the app cannot read its own probe file" }
+        val connected = CompletableFuture<ICodemode>()
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                connected.complete(ICodemode.Stub.asInterface(binder))
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                connected.completeExceptionally(IllegalStateException("disconnected"))
+            }
+        }
+        val executor = Executors.newSingleThreadExecutor()
+        val intent = Intent(app, CodemodeService::class.java)
+            .putExtra(DebugHooks.CODEMODE_ISOLATION_EXTRA, probe.path)
+        try {
+            check(app.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, "codemodeprobe${SystemClock.uptimeMillis()}", executor, conn)) {
+                "bindIsolatedService refused"
+            }
+            val service = connected.get(10, TimeUnit.SECONDS)
+            val (read, write) = ParcelFileDescriptor.createPipe()
+            write.close()
+            val out = read.use { service.open(it) } ?: error("the probe returned no pipe")
+            val report = JSONObject(ParcelFileDescriptor.AutoCloseInputStream(out).use { it.readBytes().decodeToString() })
+            info("codemode_child_isolated", "app uid ${Process.myUid()} pid ${Process.myPid()}; child $report")
+            check(report.getBoolean("isolated")) { "the child is not an isolated process: $report" }
+            check(report.getInt("uid") != Process.myUid() && report.getInt("pid") != Process.myPid()) {
+                "the child runs as the app: $report"
+            }
+            check(report.getString("net").startsWith("refused")) { "the child reached the network: $report" }
+            check(report.getString("data").startsWith("refused")) { "the child opened the app's data: $report" }
+        } finally {
+            try {
+                app.unbindService(conn)
+            } catch (e: IllegalArgumentException) {
+                // Never bound.
+            }
+            executor.shutdown()
+            probe.delete()
+        }
+    }
+
+    /**
+     * Suite `core`: the measurements (debug op `codemodeProbe`, logged as
+     * `codemode_spawn_ms=`, `codemode_roundtrip_ms=`, `codemode_reference_ms=`,
+     * `codemode_stop_ms=`), then a turn whose script spins in native work
+     * ([MockServer.CODEMODE_SPIN_MARKER]). Pass: `codemode_stop_ms` under [STOP_MS]; while the
+     * script spins, each of 20 `Native.status()` calls returns within [STATUS_MS]; the spin ends
+     * (the next model request, carrying the tool's result) within the compute limit plus
+     * [SPIN_SLACK_MS] of the model's call, and the result names the compute limit.
+     */
+    private fun codemodeSpinResponsive(ctx: Ctx) {
+        val probe = call("codemodeProbe")
+        val computeMs = probe.getLong("computeMs")
+        Log.i(TAG, "codemode_spawn_ms=${"%.1f".format(probe.getDouble("spawnMedianMs"))} spawns=${probe.getJSONArray("spawnMs")}")
+        Log.i(TAG, "codemode_roundtrip_ms=${"%.3f".format(probe.getDouble("roundtripMs"))} total=${"%.1f".format(probe.getDouble("roundtripTotalMs"))}")
+        Log.i(
+            TAG,
+            "codemode_reference_ms=${"%.1f".format(probe.getDouble("referenceMs"))} wall=${"%.1f".format(probe.getDouble("referenceWallMs"))} " +
+                "bytes=${probe.getLong("referenceBytes")} payload=${probe.getLong("referencePayloadBytes")} kept=${probe.getLong("referenceKept")}",
+        )
+        Log.i(TAG, "codemode_stop_ms=${"%.1f".format(probe.getDouble("stopMs"))} compute_ms=$computeMs")
+        check(probe.getDouble("stopMs") < STOP_MS) { "codemode_stop_ms ${probe.getDouble("stopMs")}, not under $STOP_MS" }
+
+        storeTestKey()
+        val before = transcript().size
+        val requests = mock().requests.get()
+        var out: JSONObject? = null
+        var error: Throwable? = null
+        val turn = thread(name = "selftest-codemode-spin") {
+            try {
+                out = call("turn", JSONObject().put("text", MockServer.CODEMODE_SPIN_MARKER))
+            } catch (e: Throwable) {
+                error = e
+            }
+        }
+        try {
+            waitFor(20_000, "the model's codemode call") { mock().requests.get() > requests }
+            val called = SystemClock.elapsedRealtime()
+            // The child started and spins.
+            Thread.sleep(1_500)
+            val times = (1..20).map {
+                val t0 = SystemClock.elapsedRealtime()
+                val status = JSONObject(Native.status())
+                val ms = SystemClock.elapsedRealtime() - t0
+                check(status.optString("status") == "running") { "status during the spin: $status" }
+                Thread.sleep(100)
+                ms
+            }
+            check(mock().requests.get() == requests + 1) { "the script ended before the 20 status calls" }
+            info("codemode_spin_responsive", "status ms $times")
+            check(times.all { it < STATUS_MS }) { "a status call took ${times.max()} ms" }
+            waitFor(computeMs + SPIN_SLACK_MS + 10_000, "the spin's end") { mock().requests.get() > requests + 1 }
+            val ended = SystemClock.elapsedRealtime() - called
+            info("codemode_spin_responsive", "the spin ended $ended ms after the call (compute limit $computeMs ms)")
+            check(ended in computeMs..(computeMs + SPIN_SLACK_MS)) {
+                "the spin ended $ended ms after the call, not within $SPIN_SLACK_MS ms past the $computeMs ms limit"
+            }
+        } finally {
+            turn.join(30_000)
+        }
+        error?.let { throw it }
+        val added = transcript().drop(before)
+        val limit = "Execution exceeded its compute time of $computeMs ms"
+        check(added.any { it.firstOrNull() == "assistant" && it.getOrNull(1)?.contains(limit) == true }) {
+            "no \"$limit\" in the answer: $added (turn $out)"
+        }
+    }
+
+    /**
+     * Suite `lifecycle`: a script waiting on its card lets PiDroid stop, then resumes (journey
+     * J25; owner answer 2). The model calls `codemode` with Task 9's kill script
+     * ([MockServer.CODEMODE_KILL_MARKER]): it counts once, then its `write` waits on a card. With
+     * the UI detached (Home), within 60 s the service has stopped, the wakelock is released and
+     * the agent is suspended. The test writes `pending.json`, asks the run's driver to start the
+     * process again (`open pidroid-debug://resume`, not an app open) and kills its process;
+     * [codemodeKillReplayContinued] answers there.
+     */
+    private fun codemodeKillReplay(ctx: Ctx) {
+        storeTestKey()
+        val before = transcript().size
+        val countBefore = debugCount()
+        try {
+            thread(name = "selftest-codemode-kill") {
+                try {
+                    call("turn", JSONObject().put("text", MockServer.CODEMODE_KILL_MARKER))
+                } catch (e: Throwable) {
+                    Log.w(TAG, "the turn to be killed ended: $e")
+                }
+            }
+            // Without it the cached-apps freezer stops this process about 10 s after Home,
+            // before the 30 s suspend (SelfTestKeepAlive; not AgentService).
+            SelfTestKeepAlive.start(ctx.context)
+            goHome(ctx)
+            var cards: List<String> = emptyList()
+            waitFor(30_000, "the script's write card") {
+                cards = pendingFor("write")
+                cards.isNotEmpty()
+            }
+            check(cards.size == 1) { "write cards: $cards" }
+            check(debugCount() == countBefore + 1) { "debug_count ran ${debugCount() - countBefore} times before the card" }
+            val carded = SystemClock.elapsedRealtime()
+            waitFor(
+                60_000,
+                "the agent suspended, the service stopped and the wakelock released",
+                { "service ${AgentService.running}, wakelock ${Waker.wakelockHeld()}, ${call("suspended")}" },
+            ) {
+                !AgentService.running && !Waker.wakelockHeld() && call("suspended").getBoolean("suspended")
+            }
+            info("codemode_kill_replay", "suspended ${SystemClock.elapsedRealtime() - carded} ms after the card")
+            writePending(ctx, "codemode_kill_replay") {
+                put("before", before)
+                put("countBefore", countBefore)
+                put("approval", cards[0])
+                put("killedAtMs", System.currentTimeMillis())
+            }
+            // The driver starts the next process once this one is gone (not an app open).
+            Log.i(TAG, "DRIVE ${System.currentTimeMillis()} sleep 5 ; open pidroid-debug://resume")
+            Process.killProcess(Process.myPid())
+            Thread.sleep(10_000)
+            error("the process survived killProcess")
+        } catch (e: Throwable) {
+            SelfTestKeepAlive.stop(ctx.context)
+            pendingFile(ctx.context).delete()
+            throw e
+        }
+    }
+
+    /**
+     * After the kill: answers the card `Allow once` (`Native.answerApproval`, the notification
+     * action's path). Pass: the replayed script completes (`Script completed`, no divergence),
+     * `debug_count` ran once in all, and the answer is in within [RECOVERY_MS] of the restart.
+     */
+    private fun codemodeKillReplayContinued(ctx: Ctx, state: JSONObject) {
+        val killedAt = state.getLong("killedAtMs")
+        val before = state.getInt("before")
+        val countBefore = state.getInt("countBefore")
+        val id = state.getString("approval")
+        val startedAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime())
+        info("codemode_kill_replay", "process started ${startedAt - killedAt} ms after the kill")
+        waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
+        var answered = JSONObject()
+        waitFor(30_000, "the answer taken", { "$answered" }) {
+            answered = JSONObject(Native.answerApproval(id, true, "once"))
+            answered.optBoolean("ok")
+        }
+        var added: List<List<String>> = emptyList()
+        waitFor(60_000, "the replayed script's result", { "$added" }) {
+            added = transcript().drop(before)
+            added.any { it.firstOrNull() == "assistant" && it.getOrNull(1)?.contains("Script completed") == true }
+        }
+        val answeredAt = System.currentTimeMillis()
+        info("codemode_kill_replay", "restart to answered ${answeredAt - startedAt} ms; transcript since: $added")
+        check(added.none { it.getOrNull(1)?.contains("different path") == true }) { "the replay diverged: $added" }
+        check(debugCount() == countBefore + 1) { "debug_count ran ${debugCount() - countBefore} times, not once" }
+        check(answeredAt - startedAt < RECOVERY_MS) { "answered ${answeredAt - startedAt} ms after the restart, not within $RECOVERY_MS" }
     }
 
     // --- suite saf (/shared over the Storage Access Framework, spec §7.4) ---

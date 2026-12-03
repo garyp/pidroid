@@ -40,6 +40,7 @@ import org.json.JSONObject
  *   that ends the line. The request after it ran ends with that call's `tool_result`, and the
  *   model answers `Tool result: <its text>` (`Tool error: ...` for an error result), so a test
  *   sees what the tool returned, whitespace folded and Markdown marks dropped ([echo]).
+ *   [CODEMODE_KILL_MARKER] and [CODEMODE_SPIN_MARKER] are such calls of `codemode`.
  * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request
  *   holds `<needle>` (the rest of the line) outside its last message (in the system prompt, or
  *   an earlier message), else `Probe missing`.
@@ -74,6 +75,26 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         const val FAIL_MARKER = "pidroid-fail-runs:"
         /** Requests a failing run makes: the first attempt and Durable's 3 retries. */
         const val FAIL_ATTEMPTS = 4
+        /**
+         * The codemode kill journey's text (plan 2c Task 11, `codemode_kill_replay`): the model
+         * calls `codemode` with Task 9's kill script, which counts once (`debug_count`), then
+         * parks on the card of its `write` to `/files/r.md`.
+         */
+        val CODEMODE_KILL_MARKER: String = codemodeCall(
+            "const n = await tools.debug_count({}); " +
+                "await tools.write({path:\"/files/r.md\", content: String(n)}); " +
+                "return [n, Math.random(), Date.now()]",
+        )
+        /**
+         * The codemode spin's text (`codemode_spin_responsive`): a script whose loop body is
+         * native work (`indexOf` over 4 MiB), which only the compute limit ends.
+         */
+        val CODEMODE_SPIN_MARKER: String =
+            codemodeCall("const s = \"a\".repeat(4 << 20); for (;;) s.indexOf(\"x\");")
+
+        /** `pidroid-call:codemode` with [code] as the script ([CALL_MARKER]). */
+        fun codemodeCall(code: String): String = "${CALL_MARKER}codemode ${JSONObject().put("code", code)}"
+
         /** Call ids of [CALL_MARKER] replies start with this. */
         private const val CALL_ID = "toolu_c"
 

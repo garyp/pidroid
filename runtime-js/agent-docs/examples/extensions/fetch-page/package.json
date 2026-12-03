@@ -1,0 +1,13 @@
+{
+  "name": "fetch-page",
+  "version": "1.0.0",
+  "description": "A tool that reads a web page as plain text with the standard fetch; PiDroid asks for each page and redirect.",
+  "type": "module",
+  "pidroid": {
+    "extensions": ["./index.ts"],
+    "test": "./test.ts",
+    "toolViews": {
+      "fetch_page": { "displayName": "Fetch page", "icon": "web", "summary": "{args.url}" }
+    }
+  }
+}

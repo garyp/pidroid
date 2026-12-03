@@ -393,6 +393,13 @@ build unless it says otherwise:
 36. **Extension tests (plan 2b):** `selftest/core` on the Pixel; read `ext_tests_ms` (**Pass:**
     under 10,000 ms). Then propose the example from the agent (item 35) and check that the card
     says `passed: 2 tests in …`.
+37. **Codemode (plan 2c):** `selftest/core` and `selftest/lifecycle` on the Pixel. Read
+    `codemode_spawn_ms` (cold spawn of an isolated child to `started`, median of 10; **Pass:**
+    under 500 ms) and `codemode_reference_ms` with `codemode_stop_ms` (the 16 MiB parse, filter
+    and stringify, and the time from `stop` to the child gone; **Pass:** the reference times 5
+    is under `CODEMODE_COMPUTE_MS`, and stop under 500 ms). `codemode_child_isolated`,
+    `codemode_spin_responsive` and `codemode_kill_replay` pass. Then ask the agent for a script
+    that writes a file and check the card shows under the script's `Run script` row.
 
 ## Attachments
 
@@ -481,7 +488,16 @@ cases the only expected failures), `turn_against_mock` and `resources_unpack` (a
 bundled `/resources` archive into a scratch directory; logs `resources_unpack_ms=<n>`) and
 `ext_tests_in_sandbox` (the shipped `ask-before-sharing` example's own suite in the
 zero-capability sandbox; logs `ext_tests_ms=<n> passed=<p> failed=<f>`; passes with 2 passed,
-0 failed and under 10,000 ms).
+0 failed and under 10,000 ms). Then `codemode_child_isolated` (a debug-only extra on the bind
+intent makes the real `CodemodeService` child report, over its `open` pipe, its uid, pid,
+`Process.isIsolated()`, a socket connect to the mock and an open of a file in the app's data
+dir: isolated, its own uid and pid, both refused) and `codemode_spin_responsive` (the debug op
+`codemodeProbe` logs `codemode_spawn_ms` (median of 10 cold spawns to `started`),
+`codemode_roundtrip_ms` (50 echo calls), `codemode_reference_ms` (16 MiB of JSON parsed,
+filtered and stringified, compute time as the host counts it) and `codemode_stop_ms` (from
+`stop` to the child gone, under 500 ms); then the mock's `CODEMODE_SPIN_MARKER` runs an endless
+script: 20 `Native.status()` calls each answer under 250 ms, and the script ends at
+`CODEMODE_COMPUTE_MS` plus at most 2 s with its compute error).
 
 Suite `lifecycle`: `active_turn_arms_heartbeat` (during a stalled mock turn: service running,
 wakelock held, alarm 59–61 s ahead), `idle_stops_service` (within 5 s of an answer: no service,
@@ -500,6 +516,14 @@ exactly the stalled message and `Hello there.` within 90 s of the kill. Last,
 then to open `pidroid-debug://resume`, which starts the process without opening the app; the
 continuation checks that start is paused (status `paused`, no model request, no service, no
 alarm) for 8 s, then opens `MainActivity`, and the stopped turn is answered.
+Before `kill_resume_via_alarm`, `codemode_kill_replay` (J25): the mock's
+`CODEMODE_KILL_MARKER` runs a script that counts once (`debug_count`) and then writes
+`/files/r.md` (a card); with the UI detached (Home; a debug-only short foreground service,
+`SelfTestKeepAlive`, keeps the cached-apps freezer from stopping the test's process) it checks that within 60 s the service has
+stopped, the wakelock is released and the agent is suspended, then kills its process and asks the
+driver to open `pidroid-debug://resume`. The continuation answers Allow once
+(`Native.answerApproval`, the notification action's path) and checks the replayed script
+completes (`Script completed`), the count rose by exactly one, within 90 s of the restart.
 
 Suite `saf` runs against the debug-only `TestDocumentsProvider` (authority
 `app.pidroid.debug.testdocs`, over `filesDir/testdocs`; the app reaches its own tree without a

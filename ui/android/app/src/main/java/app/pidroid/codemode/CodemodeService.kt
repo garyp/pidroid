@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import app.pidroid.DebugHooks
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -25,11 +26,24 @@ import java.util.concurrent.atomic.AtomicBoolean
 class CodemodeService : Service() {
     private val opened = AtomicBoolean(false)
 
+    /**
+     * Debug builds only: the self-test's isolation report (`DebugHooks.codemodeIsolationReport`),
+     * served by [ICodemode.open] instead of a script. Always null in the device build.
+     */
+    @Volatile
+    private var isolationReport: String? = null
+
     private val binder = object : ICodemode.Stub() {
         override fun open(input: ParcelFileDescriptor): ParcelFileDescriptor {
             if (!opened.compareAndSet(false, true)) {
                 input.close()
                 throw IllegalStateException("this codemode process already serves a script")
+            }
+            isolationReport?.let { report ->
+                input.close()
+                val (read, write) = ParcelFileDescriptor.createPipe()
+                ParcelFileDescriptor.AutoCloseOutputStream(write).use { it.write(report.toByteArray()) }
+                return read
             }
             val (read, write) = ParcelFileDescriptor.createReliablePipe()
             val inFd = input.detachFd()
@@ -42,7 +56,10 @@ class CodemodeService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder = binder
+    override fun onBind(intent: Intent): IBinder {
+        isolationReport = DebugHooks.codemodeIsolationReport(intent)
+        return binder
+    }
 
     companion object {
         /** The serve thread's stack size. */

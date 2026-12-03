@@ -348,7 +348,7 @@ async fn stop_spinning_script(agent: &Agent, request_id: &str) -> Duration {
 
 /// Review Focus 7, Task 2 review M1: Stop kills a script's child within 200 ms although the
 /// script computes natively and has no tool call pending, and frees its slot. Two stops in a
-/// row would hold both slots (`MAX_CODEMODE_VMS`) for up to the 30 s compute limit if they
+/// row would hold both slots (`MAX_CODEMODE_VMS`) for up to the 10 s compute limit if they
 /// leaked; the script after them starts at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn stop_kills_script_mid_native_call() {
@@ -1660,11 +1660,12 @@ async fn agent_stays_responsive_while_script_spins() {
     );
 }
 
-/// A script that counts once, then computes natively for a few seconds and returns the count.
+/// A script that counts once, then computes natively for a few seconds (well under
+/// `CODEMODE_COMPUTE_MS` in a desktop debug build) and returns the count.
 const COUNT_THEN_COMPUTE: &str = r#"const n = await tools.debug_count({});
 const s = "a".repeat(4 << 20);
 let k = 0;
-for (let i = 0; i < 1500; i++) k += s.indexOf("x");
+for (let i = 0; i < 400; i++) k += s.indexOf("x");
 return [n, k];"#;
 
 /// Runs [`COUNT_THEN_COMPUTE`] on `cfg` and kills the agent while the child computes; returns
@@ -1710,7 +1711,7 @@ async fn app_killed_while_child_runs_replays() {
     assert_eq!(results.len(), 1, "{results:?}");
     let text = &results[0];
     assert!(text.starts_with("Script completed"), "{text}");
-    assert!(text.contains("-1500"), "{text}");
+    assert!(text.contains("-400"), "{text}");
     assert_eq!(count_lines(dir.path()), 1, "debug_count ran again");
     assert!(codemode_children().is_empty());
     within("close", agent.close()).await.unwrap();
@@ -1738,4 +1739,58 @@ async fn fingerprint_change_refuses_resume() {
     assert!(text.contains("budget 50000)"), "{text}");
     assert_eq!(count_lines(dir.path()), 1);
     within("close", agent.close()).await.unwrap();
+}
+
+// ---- Plan 2c Task 11: the measurements (`codemodeProbe` on the emulator) ----
+
+/// `codemodeProbe`'s arguments: every one has the plan's value by default, and an unknown key
+/// is refused.
+#[test]
+fn codemode_ops_parse() {
+    use pidroid_core::codemode::probe::ProbeArgs;
+    let defaults: ProbeArgs = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(defaults, ProbeArgs::default());
+    assert_eq!(defaults.spawns, 10);
+    assert_eq!(defaults.roundtrips, 50);
+    assert_eq!(defaults.reference_bytes, 16 << 20);
+    let some: ProbeArgs =
+        serde_json::from_value(json!({"spawns": 3, "referenceBytes": 1024})).unwrap();
+    assert_eq!((some.spawns, some.reference_bytes), (3, 1024));
+    assert_eq!(some.roundtrips, 50);
+    let bad = serde_json::from_value::<ProbeArgs>(json!({"spawn": 3})).unwrap_err();
+    assert!(bad.to_string().contains("unknown field"), "{bad}");
+}
+
+/// The probe on the desktop's `pidroid-codemode` children: every figure is measured and the
+/// reference workload processes the 16 MiB it should. Prints the figures (the emulator's are
+/// the plan's; these only check the probe).
+#[test]
+fn codemode_probe_measures_on_desktop() {
+    use pidroid_core::codemode::probe::{run, ProbeArgs};
+    use pidroid_core::codemode::{ChildSpawner, CodemodeSpawner};
+    let _serial = SERIAL.blocking_lock();
+    let spawner: Arc<dyn CodemodeSpawner> = Arc::new(ChildSpawner::beside_current_exe());
+    let args = ProbeArgs {
+        spawns: 3,
+        ..ProbeArgs::default()
+    };
+    let p = run(spawner, &args).unwrap();
+    println!("{}", serde_json::to_string(&p).unwrap());
+    assert_eq!(p.spawn_ms.len(), 3);
+    assert!(p.spawn_ms.iter().all(|ms| *ms > 0.0), "{p:?}");
+    assert!(
+        p.roundtrip_ms > 0.0 && p.roundtrip_total_ms >= p.roundtrip_ms,
+        "{p:?}"
+    );
+    // 16 MiB in parts that each fit a reply.
+    assert!(p.reference_bytes >= 16 << 20, "{p:?}");
+    assert!(p.reference_payload_bytes <= 4 << 20, "{p:?}");
+    assert!(
+        p.reference_ms > 0.0 && p.reference_ms <= p.reference_wall_ms + 1.0,
+        "{p:?}"
+    );
+    assert!(p.reference_kept > 0 && p.reference_out_chars > 0, "{p:?}");
+    // Desktop: SIGKILL and a wait.
+    assert!(p.stop_ms < 500.0, "{p:?}");
+    assert!(codemode_children().is_empty());
 }

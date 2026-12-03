@@ -556,14 +556,23 @@ while :; do
   fi
   if ! kill -0 "$LOGS_PID" 2>/dev/null; then
     # The follower can end while the session goes on (seen: "terminated" mid-run): follow
-    # again, unless the session itself ended. `--tail` brings back what was logged in between
-    # (lines already seen come again: drives run once, by number).
+    # again, unless the session itself ended. A `--tail` read first brings back what was logged
+    # in between (lines already seen come again: drives run once, by number); the CLI refuses
+    # `--tail` together with `-f` ("--tail cannot be combined with --follow", 0.2.232).
     if [ "$FOLLOWS" -lt 10 ] && ! "$RC" android get "$EMU" --json | node -e '
         const j = JSON.parse(require("fs").readFileSync(0, "utf8"));
         process.exit(j.releasedAt ? 0 : 1);'; then
       FOLLOWS=$((FOLLOWS + 1))
       echo "$(date +%T) the log stream ended; following again ($FOLLOWS)" >&2
-      "$RC" android logs "$EMU" -f --tail 1000 --json >>"$RAW" 2>&1 &
+      # One JSON document, written one entry per line as follow mode writes them.
+      { "$RC" android logs "$EMU" --tail 1000 --json 2>&1 || true; } | node -e '
+        const s = require("fs").readFileSync(0, "utf8");
+        let j;
+        try { j = JSON.parse(s); } catch { process.stdout.write(s); process.exit(0); }
+        const list = Array.isArray(j) ? j
+          : Object.values(j ?? {}).find((v) => Array.isArray(v)) ?? [j];
+        for (const e of list) console.log(JSON.stringify(e));' >>"$RAW"
+      "$RC" android logs "$EMU" -f --json >>"$RAW" 2>&1 &
       LOGS_PID=$!
       continue
     fi

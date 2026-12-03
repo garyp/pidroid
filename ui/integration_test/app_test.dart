@@ -46,13 +46,14 @@ import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
+import 'package:pidroid/trusted/extension_card.dart';
 
 import 'live_binding.dart';
 
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 32;
+const _expected = 34;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1149,6 +1150,108 @@ void journeys() {
     await revokePageTestGrants(tester);
   });
 
+  pidroidTest('codemode_card_in_chat', (tester) async {
+    // J24: a codemode script's nested call asks on the card in the chat, under the script's own
+    // row ("Run script"); Allow (Once) lets the script go on, and it completes.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const path = '/files/codemode-j24.md';
+    final before = await callTool(tester, 'codemode', {
+      'code':
+          'await tools.write({ path: "$path", content: "from a script" }); '
+          'return "written";',
+    });
+    final card = await cardWith(tester, path);
+    // The card's row is the script's: the nearest keyed row around the card holds "Run script".
+    final row = find
+        .ancestor(
+          of: card,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Column &&
+                w.key is ValueKey<String> &&
+                !(w.key! as ValueKey<String>).value.startsWith('approval:'),
+          ),
+        )
+        .first;
+    if (find
+        .descendant(of: row, matching: find.text('Run script'))
+        .evaluate()
+        .isEmpty) {
+      throw StateError('the card is not under the script\'s row');
+    }
+    await answerCard(tester, card, 'Allow');
+    await waitAnswer(tester, before, 'Script completed');
+    await waitAnswer(tester, before, 'written');
+    // Asked in the chat: nothing for the Inbox.
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
+  });
+
+  pidroidTest('extension_fetch_card', (tester) async {
+    // J26: an installed extension's plain fetch asks on the card. The agent copies the shipped
+    // example `fetch-page` (plain `fetch` with the call's signal, no approval code, no declared
+    // capability) into its drafts with a script, proposes it, and the user installs it from the
+    // Inbox. Its first request then asks on the call's card ("Allow this page" covers that page
+    // only), and the redirect it follows asks on a second card, as web_fetch's do (J8b).
+    const moved = 'http://page.test/page/moved.html';
+    await startApp(tester);
+    await revokePageTestGrants(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'codemode', {
+      'code':
+          'const from = "/resources/examples/extensions/fetch-page/"; '
+          'const to = "/workspace/ext-drafts/fetch-page/"; '
+          'for (const f of ["package.json", "index.ts", "test.ts"]) '
+          'await tools.write({ path: to + f, content: await tools.read({ path: from + f }) }); '
+          'return "copied";',
+    });
+    await answerWithoutCard(tester, before, 'copied');
+    before = await callTool(tester, 'propose_extension', {
+      'name': 'fetch-page',
+    });
+    await answerWithoutCard(tester, before, 'Proposed fetch-page 1.0.0');
+    await goTo(tester, 'Inbox');
+    final install = find.ancestor(
+      of: find.text('Install fetch-page 1.0.0?'),
+      matching: find.byType(ExtensionCard),
+    );
+    await waitFor(tester, install);
+    await waitFor(
+      tester,
+      find.descendant(of: install, matching: anyText('Tests: passed: 1 test')),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(
+      tester,
+      find.descendant(
+        of: install,
+        matching: find.widgetWithText(FilledButton, 'Install'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => install.evaluate().isEmpty,
+      'the install card answered',
+      timeout: const Duration(seconds: 30),
+    );
+    await goTo(tester, 'Chat');
+
+    before = await callTool(tester, 'fetch_page', {'url': moved});
+    final card = await cardWith(tester, 'moved.html');
+    await answerCard(tester, card, 'Allow this page');
+    final hop = await cardWith(tester, 'article.html');
+    await answerCard(tester, hop, 'Allow this page');
+    final answer = await waitAnswer(tester, before, 'heron waits by the river');
+    if (!answer.contains('HTTP 200')) {
+      throw StateError('no "HTTP 200" in: $answer');
+    }
+    // Asked in the chat: nothing for the Inbox.
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
+    await revokePageTestGrants(tester);
+  });
+
   pidroidTest('surface_checkbox_toggles', (tester) async {
     // J10b: a bound CheckBox in an inline surface toggles, and keeps its state while the
     // conversation goes on; a long message scrolls the feed (no inner scroll box).
@@ -1786,6 +1889,10 @@ void journeys() {
         'snackbars: ${[for (final e in find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate()) (e.widget as Text).data]})',
         timeout: const Duration(seconds: 30),
       );
+      // Let the driver see this picker gone (it checks every 2 s) before the next one opens:
+      // the next opens in the same folder, so a check that saw it would tap the same file
+      // again (seen 2026-12-03: the HEIC staged twice, plan.txt never).
+      await Future<void>.delayed(const Duration(seconds: 5));
     }
 
     await pick(

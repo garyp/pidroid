@@ -3,10 +3,15 @@ package app.pidroid
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.os.Process
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import org.json.JSONObject
 import app.pidroid.debug.DebugNative
 import app.pidroid.debug.MockServer
 import app.pidroid.debug.SelfTest
@@ -135,6 +140,43 @@ object DebugHooks {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /**
+     * The extra of a self-test's bind of `CodemodeService` (`codemode_child_isolated`, suite
+     * `core`): a file in the app's data that the service's process tries to open.
+     */
+    const val CODEMODE_ISOLATION_EXTRA = "app.pidroid.debug.codemodeIsolation"
+
+    /**
+     * `CodemodeService.onBind`, in the codemode child's own process: for a bind carrying
+     * [CODEMODE_ISOLATION_EXTRA], what the process can reach, as JSON `{uid, pid, isolated, net,
+     * data}`: its UID and pid, `Process.isIsolated()`, the outcome of a TCP connect to the in-app
+     * mock on 127.0.0.1 (`connected`, or `refused: <exception>`) and of opening the extra's file
+     * (`opened`, or `refused: <exception>`). The service then serves this text instead of a
+     * script. Null for any other bind.
+     */
+    fun codemodeIsolationReport(intent: Intent): String? {
+        val dataFile = intent.getStringExtra(CODEMODE_ISOLATION_EXTRA) ?: return null
+        val net = try {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", MockServer.PORT), 2_000) }
+            "connected"
+        } catch (e: Exception) {
+            "refused: $e"
+        }
+        val data = try {
+            FileInputStream(dataFile).use { it.read() }
+            "opened"
+        } catch (e: Exception) {
+            "refused: $e"
+        }
+        return JSONObject()
+            .put("uid", Process.myUid())
+            .put("pid", Process.myPid())
+            .put("isolated", Process.isIsolated())
+            .put("net", net)
+            .put("data", data)
+            .toString()
     }
 
     /** The start of an input that makes the isolated converter die part way (suite `html`). */
