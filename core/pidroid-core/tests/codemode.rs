@@ -1124,10 +1124,11 @@ async fn app_submit_parks(app: &Arc<App>) -> PendingApproval {
     cards.into_iter().next().unwrap()
 }
 
-/// Waits (at most `limit`) until `app` closed its agent for waiting on the user.
+/// Waits (at most `limit`) until `app` closed its agent for waiting on the user and then
+/// applied the plan (the service stops only after the close has returned).
 async fn suspended_within(app: &App, limit: Duration) {
     tokio::time::timeout(limit, async {
-        while !app.debug_suspended() {
+        while !app.debug_suspended() || app.last_plan().is_none_or(|p| p.service) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -1186,12 +1187,12 @@ async fn codemode_waiting_on_card_suspends_before_the_service_stops() {
     assert_eq!(card.tool, "web_fetch");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            // The plan first, then the flag: the flag is set before the close starts and the plan
-            // may drop the service only once the close has finished.
+            // The plan first, then the count: the count goes up once the close has returned, and
+            // the plan may drop the service only after that.
             let off = app.last_plan().is_some_and(|p| !p.service);
-            let suspended = app.debug_suspended();
+            let closed = app.debug_suspend_closes() > 0;
             assert!(
-                !off || suspended,
+                !off || closed,
                 "the service stopped before the agent was closed"
             );
             if off {
@@ -1249,6 +1250,63 @@ async fn codemode_waiting_on_card_suspends_before_the_service_stops() {
     })
     .await;
     assert_eq!(pages.requests().len(), 1);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A plan applied while the close for waiting on the user is still under way (here an alarm,
+/// as also the fresh report's wake change or any kick) keeps the service and the wakelock: the
+/// service stops only after [`pidroid_core::agent::Agent::close`] has returned (re-review of
+/// Task 11 fix round 1). The close is held open by a test gate, as a slow close would be.
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_applied_mid_close_keeps_the_service() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = one_fetch_server(Duration::from_millis(1500)).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let mut cfg = test_config(dir.path(), &server.origin());
+    cfg.debug_tools = true;
+    cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
+    let platform = RecordingPlatform::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut app_cfg = AppConfig::new(cfg, platform.clone());
+    app_cfg.debug_close_gate = Some(gate.clone());
+    let app = App::new(app_cfg);
+    let card = app_submit_parks(&app).await;
+    assert_eq!(card.tool, "web_fetch");
+    within("the close starts", async {
+        while !app.debug_suspended() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(app.debug_suspend_closes(), 0);
+    let held = app.last_plan().expect("a plan was applied");
+    assert!(
+        held.service,
+        "the service runs while the close is under way"
+    );
+    let before = platform.plans.lock().unwrap().len();
+    // Plans applied mid-close: the alarm spawns one (and a wake that reopens after the close).
+    app.alarm();
+    let watch_until = tokio::time::Instant::now() + Duration::from_millis(500);
+    while tokio::time::Instant::now() < watch_until {
+        let applied: Vec<WakePlan> = platform.plans.lock().unwrap()[before..].to_vec();
+        assert!(
+            applied.iter().all(|p| p.service),
+            "a plan without the service was applied mid-close: {applied:?}"
+        );
+        assert_eq!(app.last_plan(), Some(held));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    gate.notify_one();
+    within("the close returns", async {
+        while app.debug_suspend_closes() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    // The alarm's wake reopens the agent once the close has returned; it may close again.
+    gate.notify_one();
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

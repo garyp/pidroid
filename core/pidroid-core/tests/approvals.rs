@@ -1212,8 +1212,9 @@ async fn blocked_fetch_reports_idle_and_suspends() {
     let (app, _platform) = fetcher_app(fetcher_config(dir.path(), &model, &pages));
     let card = app_submit_parks_on_card(&app).await;
     assert_page_card(&card);
+    // Closed, then the plan applied: the service stops only after the close has returned.
     within("suspended", async {
-        while !app.debug_suspended() {
+        while !app.debug_suspended() || app.last_plan().is_none_or(|p| p.service) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

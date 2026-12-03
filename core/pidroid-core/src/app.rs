@@ -73,7 +73,9 @@
 //! harness, then the runtime), and only then applies the plan that stops the service and releases
 //! the wakelock: with neither, Android's cached-apps freezer stops the process about 10 s later,
 //! and it must not land mid-close (plan 2c Task 11 fix round 1, owner ruling; there is no waiting
-//! window). With a UI attached the plan applies at once and the close waits for the UI to go.
+//! window). Every plan pass while the close is under way (an alarm, a kick, the fresh report's
+//! wake change) keeps the last plan, and the pass after the close returns applies the new one
+//! (fix round 2). With a UI attached the plan applies at once and the close waits for the UI to go.
 //! Durable counts no restart for that close (pi-durable 1.7.0
 //! `dist/harness/scheduler.js` L389): the waiting tasks become `pending` again, so Android may
 //! then stop the process as often as it likes without ending them `restart_limit`
@@ -146,6 +148,10 @@ pub struct AppConfig {
     /// Test-only: each boot waits for this gate before [`Agent::start`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Test-only: each close for waiting on the user waits for this gate before
+    /// [`Agent::close`], as a slow close would.
+    #[cfg(feature = "test-hooks")]
+    pub debug_close_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl AppConfig {
@@ -158,6 +164,8 @@ impl AppConfig {
             attachments_staging: None,
             #[cfg(feature = "test-hooks")]
             debug_boot_gate: None,
+            #[cfg(feature = "test-hooks")]
+            debug_close_gate: None,
         }
     }
 }
@@ -356,6 +364,10 @@ pub struct App {
     /// Test-only: this many next resumes fail with `BadResult` ([`App::debug_fail_next_resumes`]).
     #[cfg(feature = "test-hooks")]
     fail_next_resumes: AtomicU32,
+    /// Test-only: closes for waiting on the user that have returned
+    /// ([`App::debug_suspend_closes`]).
+    #[cfg(feature = "test-hooks")]
+    suspend_closes: AtomicU32,
 }
 
 /// The awake cap's state ([`App`] module doc).
@@ -407,6 +419,8 @@ impl App {
             panic_next_resume: AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             fail_next_resumes: AtomicU32::new(0),
+            #[cfg(feature = "test-hooks")]
+            suspend_closes: AtomicU32::new(0),
         })
     }
 
@@ -768,6 +782,13 @@ impl App {
         self.suspended.load(Ordering::SeqCst)
     }
 
+    /// Test-only: how many closes for waiting on the user have returned ([`Agent::close`]
+    /// finished); counted after the close, unlike [`App::debug_suspended`].
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_suspend_closes(&self) -> u32 {
+        self.suspend_closes.load(Ordering::SeqCst)
+    }
+
     /// Test-only: runs `f` on the running agent.
     #[cfg(feature = "test-hooks")]
     pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
@@ -1055,9 +1076,15 @@ impl App {
         *self.approvals.lock().unwrap() = None;
         drop(slot);
         log::info!(target: LOG, "waiting on the user: closing the agent");
+        #[cfg(feature = "test-hooks")]
+        if let Some(gate) = &self.cfg.debug_close_gate {
+            gate.notified().await;
+        }
         if let Err(e) = agent.close().await {
             log::error!(target: LOG, "closing the agent waiting on the user: {e}");
         }
+        #[cfg(feature = "test-hooks")]
+        self.suspend_closes.fetch_add(1, Ordering::SeqCst);
         Suspend::Closed
     }
 
@@ -1173,10 +1200,14 @@ impl App {
                 if !self.suspending.swap(true, Ordering::SeqCst) {
                     rt.spawn(app.suspend_waiting(seen));
                 }
-                if let Some(last) = self.last_plan() {
-                    return last;
-                }
             }
+        }
+        // Kept for every pass while a close is under way or due again, whatever `may_suspend`
+        // says by now (`suspended` is set before the close starts): `suspend_waiting` clears the
+        // flag only after the close has returned, then kicks the next pass. With no plan
+        // applied yet, none is applied.
+        if self.suspending.load(Ordering::SeqCst) {
+            return self.last_plan().unwrap_or(WakePlan::OFF);
         }
         if self.unsettled.load(Ordering::SeqCst) && !next.service {
             self.cfg.platform.backstop(now.saturating_add(HEARTBEAT_MS));
