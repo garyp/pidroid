@@ -62,3 +62,14 @@ Adopt it when released, with secure delete on, and delete the conversation's att
 - **Agent roles.** Named agents: a prompt plus a fixed set of tools and permissions (e.g. a read-only code reviewer, a
   scheduling agent with calendar access), used to start conversations or as subagents of the main agent. Check prior
   art in other apps first.
+
+## Ideas to discuss (owner, 2026-12-03 app test)
+
+- **A surface pane per conversation.** Some surfaces stay inline in the conversation. Others live in a separate
+  pane that belongs to the conversation, where the owner and the agent iterate on them in place, like "artifacts" in
+  other apps (the owner dislikes that name). In the pane the owner can pin and rearrange surfaces: a small
+  interactive dashboard per conversation, alongside the global Home. This comes from the awkwardness of today's
+  flow, where updating an unpinned surface redraws it at the bottom and marks the old one "replaced below".
+- **Template variables in custom instructions.** Instead of hard-coding context such as location and current time,
+  expose them as template variables that the owner's custom instructions (Settings) can insert dynamically. The
+  exact design is open.
