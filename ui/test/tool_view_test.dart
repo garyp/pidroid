@@ -261,6 +261,23 @@ void main() {
         reason: text,
       );
     }
+    // Expanded (review Minors 1 and 3): the tool name and the arguments sit directly
+    // under the header, above the view's components; the facts line does not repeat the
+    // header's call count.
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    final args = find.text('code: await tools.read({path: "/files/a"})');
+    expect(find.text('codemode'), findsOneWidget);
+    expect(args, findsOneWidget);
+    final top = tester.getTopLeft(view).dy;
+    expect(tester.getBottomLeft(find.text('codemode')).dy, lessThan(top));
+    expect(tester.getBottomLeft(args).dy, lessThanOrEqualTo(top));
+    expect(
+      tester.getTopLeft(find.text('Run script')).dy,
+      lessThan(tester.getTopLeft(find.text('codemode')).dy),
+    );
+    expect(find.text('2 tool calls'), findsOneWidget);
+    expect(find.textContaining('call summary'), findsNothing);
   });
 
   // Review Minor 2: a running script's row is an unstamped slot whose details the feed

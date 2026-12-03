@@ -77,7 +77,18 @@ class _ToolRowState extends State<ToolRow> {
           );
     final hasComponents = view?.componentsJson != null;
     final args = argsLines(tool?.argsJson);
-    final facts = detailsFacts(details);
+    // The facts line leaves out what the header's summary already shows (codemode's
+    // `{details.callSummary}`).
+    final facts = detailsFacts(
+      details,
+      skip: {
+        if (view != null)
+          for (final m in RegExp(
+            r'\{details\.([^{}]*)\}',
+          ).allMatches(view.summary))
+            m[1]!,
+      },
+    );
     final headerLines = _expanded ? null : 1;
     final headerOverflow = _expanded ? null : TextOverflow.ellipsis;
     final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
@@ -154,6 +165,22 @@ class _ToolRowState extends State<ToolRow> {
                           ),
                         ],
                       ),
+                      // Expanded, the whole call comes directly under the header, above
+                      // the view's components.
+                      if (_expanded)
+                        for (final (i, line) in [
+                          if (view != null && view.displayName != name) name,
+                          ...args,
+                        ].indexed)
+                          Padding(
+                            padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
+                            child: SelectableText(
+                              line,
+                              style: mono?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                       if (truncated > 0)
                         Text(
                           '$truncated bytes not shown',
@@ -188,19 +215,6 @@ class _ToolRowState extends State<ToolRow> {
                           ),
                         ),
                       if (_expanded) ...[
-                        for (final (i, line) in [
-                          if (view != null && view.displayName != name) name,
-                          ...args,
-                        ].indexed)
-                          Padding(
-                            padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
-                            child: SelectableText(
-                              line,
-                              style: mono?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
                         if (output.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),

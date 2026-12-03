@@ -125,10 +125,13 @@ const _maxFact = 80;
 /// The facts line (Caps and values): the top-level scalars of [detailsJson]'s object, then
 /// the scalars of its top-level objects (one level), as `key value` joined by ` · `. Keys
 /// are humanized (`contentType` is `content type`); keys starting with `_` (PiDroid's
-/// stamp among them) are skipped. `false`, `null`, `""` and a value already shown are
-/// skipped; `true` shows the key alone. Each value is on one line, cut to 80 characters.
+/// stamp among them) are skipped, and so are the top-level keys in [skip] (those the
+/// header's summary already shows). `false`, `null` and `""` are skipped, and so is a
+/// `<key>Text` whose value repeats its sibling `<key>`'s (`statusText` "200" next to
+/// `status` 200: the same fact twice); equal values under other keys are separate facts
+/// (`matches 3 · files 3`). `true` shows the key alone. Each value is on one line, cut to 80 characters.
 /// Null when the details hold no such fact.
-String? detailsFacts(String? detailsJson) {
+String? detailsFacts(String? detailsJson, {Set<String> skip = const {}}) {
   if (detailsJson == null) return null;
   Object? details;
   try {
@@ -138,8 +141,8 @@ String? detailsFacts(String? detailsJson) {
   }
   if (details is! Map<String, dynamic>) return null;
   final facts = <String>[];
-  final shown = <String>{};
-  void add(String key, Object? value) {
+  String asText(Object? v) => oneLine(v is String ? v : jsonEncode(v));
+  void add(String key, Object? value, Map<String, dynamic> siblings) {
     if (key.startsWith('_') || value == null || value == false) return;
     final name = key
         .replaceAllMapped(
@@ -152,8 +155,12 @@ String? detailsFacts(String? detailsJson) {
       if (!facts.contains(name)) facts.add(name);
       return;
     }
-    var text = oneLine(value is String ? value : jsonEncode(value));
-    if (text.isEmpty || !shown.add(text)) return;
+    var text = asText(value);
+    if (text.isEmpty) return;
+    if (key.endsWith('Text')) {
+      final base = siblings[key.substring(0, key.length - 4)];
+      if (base != null && base is! bool && asText(base) == text) return;
+    }
     if (text.length > _maxFact) {
       text = text.substring(0, _maxFact - 1);
       final last = text.codeUnitAt(text.length - 1);
@@ -167,12 +174,16 @@ String? detailsFacts(String? detailsJson) {
 
   bool scalar(Object? v) => v is! Map && v is! List;
   for (final MapEntry(:key, :value) in details.entries) {
-    if (scalar(value)) add(key, value);
+    if (scalar(value) && !skip.contains(key)) add(key, value, details);
   }
-  for (final MapEntry(:key, :value) in details.entries) {
-    if (key.startsWith('_') || value is! Map<String, dynamic>) continue;
-    for (final MapEntry(:key, :value) in value.entries) {
-      if (scalar(value)) add(key, value);
+  for (final MapEntry(key: outer, value: inner) in details.entries) {
+    if (outer.startsWith('_') ||
+        skip.contains(outer) ||
+        inner is! Map<String, dynamic>) {
+      continue;
+    }
+    for (final MapEntry(:key, :value) in inner.entries) {
+      if (scalar(value)) add(key, value, inner);
     }
   }
   return facts.isEmpty ? null : facts.join(' · ');

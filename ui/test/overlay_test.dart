@@ -197,6 +197,25 @@ void main() {
       'truncated · total lines 900',
     );
     expect(detailsFacts('{"_x":1}'), isNull);
+    // Equal values under different keys are different facts (review Minor 2: fs-search).
+    expect(
+      detailsFacts('{"matches":3,"files":3,"truncated":false}'),
+      'matches 3 · files 3',
+    );
+    // A `…Text` key that repeats its sibling's value is the same fact, whatever comes first.
+    expect(detailsFacts('{"statusText":"200","status":200}'), 'status 200');
+    expect(
+      detailsFacts('{"status":404,"statusText":"Not Found"}'),
+      'status 404 · status text Not Found',
+    );
+    // Keys the header's summary already shows are skipped (review Minor 3: codemode).
+    expect(
+      detailsFacts(
+        '{"calls":[],"callSummary":"2 tool calls"}',
+        skip: {'callSummary'},
+      ),
+      isNull,
+    );
     expect(detailsFacts(null), isNull);
     expect(detailsFacts('not json'), isNull);
     expect(detailsFacts('[1,2]'), isNull);
