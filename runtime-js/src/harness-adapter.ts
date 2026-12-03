@@ -22,7 +22,7 @@
 // Waiting on the user (plan 2c Task 7, owner answer 2): a host call waiting on a card, or a script awaiting parked nested
 // calls, keeps its call `running`, so the Harness's wake stays active. The wake reported to Rust (`recheckWake`) is made
 // inactive while every live task waits only on the user (`wake.ts` `isWaitingOnUser`), and `resume` resolves then too,
-// so Rust lets the process stop and, after a while with no UI, closes the agent cleanly (`close`). The report is
+// so Rust lets the process stop and, with no UI, closes the agent cleanly at once (`close`). The report is
 // re-checked on each event that can change it (a `Wake`, Rust's waiting set, an answer, a gate park) and polled every
 // `WAKE_RECHECK_MS` as a backstop: upstream has no task-state event.
 // Rust's awake cap (plan 2a Task 3) pauses the work with `setPaused` (and `BootConfig.paused` for a restarted
@@ -229,11 +229,6 @@ async function recheckAfterPark(taskId: string): Promise<void> {
     if (parkSettled(await h.inspect(BACKGROUND_CONTEXT), taskId)) break;
   }
   if (harness === h) await recheckWake();
-}
-
-/** The tool tasks with a host call waiting on an approval card (`waitingChanged`). */
-export function waitingOnCard(): ReadonlySet<string> {
-  return waitingTasks;
 }
 
 /** Set by the awake cap's pause (`setPaused`): no wake timer, and `resume` enables no scheduling. */
