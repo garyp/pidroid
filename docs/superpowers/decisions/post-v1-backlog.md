@@ -73,3 +73,71 @@ Adopt it when released, with secure delete on, and delete the conversation's att
 - **Template variables in custom instructions.** Instead of hard-coding context such as location and current time,
   expose them as template variables that the owner's custom instructions (Settings) can insert dynamically. The
   exact design is open.
+
+## A2UI features to add (owner, 2026-12-03)
+
+From the A2UI 0.3.0 / a2ui_core 0.10.0 upgrade survey (Task 6b of the app-test fix-ups):
+
+- **Agent calls phone-side functions** (`RendererFunctionCalls`, a2ui.org guides/agent-integration.md). Example: the
+  agent asks the phone for its locale or viewport. Needs a renderer-to-agent response path through Rust, and
+  functions marked `allowedCallers: rendererOrAgent`.
+- **Forms that send their whole data model to the agent** (`sendDataModel: true` with `getRendererDataModel()` /
+  `a2uiRendererDataModel`, guides/client-integration.md and agent-integration.md). First check whether such
+  surfaces reach the agent today.
+- **Async catalog functions** (a2ui_core 0.10.0: a local catalog function may return a `Future`). Example: a
+  component that looks up a file or a permission state through Rust.
+- **Extension macros** (v1's Widget idea, in upstream's form). Extensions declare reusable components (e.g.
+  `TaskList(...)`) built only from standard catalog components. The model sees each macro's signature and calls it
+  in Express; PiDroid expands the call into standard components before storing, rebuilding history or
+  `surface_apply`, so Rust and Flutter don't change. Upstream: a2ui.org guides/macros.md (`@macro`,
+  `MacroExpander`) is Python-only so far; the TypeScript SDK (`@a2ui/agent` 0.3.0) has none, and upstream's
+  conformance suite `conformance/agent/macros/macros.yaml` is the spec to match. Revisit when upstream ships
+  TypeScript macros or an extension needs one. Note: expanded renders are larger, so fewer fit under the 128 KiB
+  render-history cap. v1 reference: `origin/main` `src/agent/widgets/` (Widget, Surface, tree builder).
+- **Extension-owned surfaces and tap handlers.** Let extensions send A2UI themselves, through the same path as
+  `render_ui` (the same catalog, validation, caps, history rebuild and Home pins); extensions trust each other, as
+  everything in the JS runtime already does (spec L335). A surface an extension sends from its own tool call sits in
+  the timeline exactly like the agent's. One sent outside a tool call needs a transcript entry to anchor it (e.g. a
+  Pi custom message). New work: taps on an extension's surface go to an `onAction` handler on that extension instead
+  of a model turn (v1's Widget `onAction`). The handler must be replay-safe under Pi Durable and run when the
+  runtime wakes, because the runtime may be suspended when the tap arrives.
+
+## From the unmerged v1 branches (survey, 2026-12-03)
+
+- **Agent questions.** A tool for the agent to ask the user something (choices, yes/no, text), parked on a Durable
+  signal and shown in the Inbox like approvals. The spec promises "agent questions" in the Inbox (L484), but nothing
+  implements them. Source: v1 `claude/a2ui-agent-docs-nwxzq`, the 2026-06-20 upstream-UI-compat spec, Part D.
+- **Phase 3 (local models) lessons**, for spec §7.5:
+  - the NPU path needs `<uses-native-library>` for the vendor driver (`libedgetpu_litert.so`); without it
+    `Engine.initialize()` aborts the process (v1 `claude/gemma4-npu-runtime-bundle-pmgxoq`,
+    `docs/architecture/local-llm.md` L522);
+  - a model is ready when its file matches the SHA-256 recorded at download, not when a download record says so
+    (v1 `claude/qwen3-download-state-bug-t47ajn`);
+  - the agent prompt needs about 8K context; 2048 overflowed (v1 `claude/local-model-tool-output-h8lm8p`).
+- **Tool views see the row's expanded state**, so a view can show a summary when collapsed and detail when open
+  (v1 a2ui branch spec, Part C). Low priority.
+- **Delete conversation detail:** deleting the open conversation switches to another one first (v1
+  `fix/bug-triage` 8ea77ff).
+
+## Extension UI slots (owner, 2026-12-03)
+
+Let extensions render parts of the app outside the chat with A2UI, instead of PiDroid hard-coding them. First
+example: the conversation's status line (model, context used, etc.), shipped as a built-in extension that a
+third-party one can replace.
+
+- **Inspiration, not a contract.** Pi (not Pi Durable) gives extensions `ctx.ui.setStatus`, `setWidget(key, …,
+  {placement})`, `setFooter` (with a footer data feed: model, context usage), `setHeader`, `setWorkingMessage`,
+  `setTitle` and the `select`/`confirm`/`input` dialogs (pi-coding-agent 1.8.0
+  `dist/core/extensions/types.d.ts` L89-135). PiDroid's API for Pi Durable extensions need not match it.
+- **v1 did this:** `origin/main` `src/agent/widgets/slot-runtime.ts` (`SlotRuntime.setSlot(slot, key, factory)`,
+  overlay with a `done(result)` callback, per-slot `onAction`), slots `header | footer | above-chat | above-input |
+  overlay | sidebar` (`src/pi-rpc/types.ts` L307), design and plan
+  `docs/superpowers/plans/2026-06-02-extension-ui-a2ui-phase-6.md`.
+- **Shape for v2:** named slots in the Flutter app (status line, above/below the composer, the working row, the
+  conversation header; later the surface pane and a Settings section), each holding one A2UI surface per extension
+  key, through the same catalog, validation and caps as chat surfaces. Taps go to the extension's `onAction` (see
+  "Extension-owned surfaces and tap handlers"). Extensions get read-only conversation data (model, context usage)
+  to fill the status line.
+- **To design:** several extensions in one slot (side by side, as Pi's `setStatus` does, or last-wins with a
+  Settings choice); update batching (context usage changes per token); Rust keeps each slot's last surface so it
+  shows while the JS runtime is suspended, as with Home pins; a per-slot height limit.
