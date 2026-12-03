@@ -10,10 +10,14 @@ import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import * as yaml from "js-yaml";
 import { pidroidModules } from "../build-plugin.mjs";
+import { installFakeHost, useHost } from "./fake-host.mjs";
 
 const UPSTREAM = "../core/schema/a2ui/upstream";
 const FIXTURES = "../core/schema/a2ui/fixtures";
 const SKILL_DIR = "dist/resources/skills/a2ui";
+
+// `render_ui` reaches Rust's `surface_apply` through `pidroid:surface`: a fake host answers it (`useHost`).
+installFakeHost();
 
 /** catalog.ts and skill.ts with the upstream pieces the tests use, bundled for Node. */
 const m = await (async () => {
@@ -23,7 +27,7 @@ const m = await (async () => {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, rebuildState, renderHistoryOf, renderText, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
+        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, pagedRenderHistory, rebuildState, renderHistoryOf, renderText, setRenderHistory, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -65,6 +69,9 @@ test("skill_files_written", () => {
   assert.ok(md.startsWith(`---\nname: a2ui\ndescription: ${m.SKILL_DESCRIPTION}\n---\n\n`), md);
   assert.ok(md.includes("Draw UI with the render_ui tool."));
   assert.ok(md.includes("<ui_action>"));
+  // Updates in place use upstream's documented form (a2ui.org guides/agent-integration.md Step 3).
+  assert.ok(md.includes('target it with surface("<id>", update=true) and write only what changes'), md);
+  assert.ok(!md.includes("no root ="), md);
   // core.md is the a2ui-core skill's content, without its frontmatter.
   assert.equal(skill("core.md"), m.generatedSkills().core);
   assert.ok(!skill("core.md").startsWith("---"));
@@ -227,7 +234,7 @@ test("render_ui_rejects_unknown_component", () => {
 // rebuilt from the conversation's earlier renders.
 
 const TRACKER = '<a2ui>\nsurface("tracker")\nroot = Column([title])\ntitle = Text("Tasks")\n$/tasks = [{"title":"One","done":false}]\n</a2ui>';
-const ADD_TWO = '<a2ui>\nsurface("tracker")\n$/tasks/1 = {"title":"Two","done":false}\n</a2ui>';
+const ADD_TWO = '<a2ui>\nsurface("tracker", update=true)\n$/tasks/1 = {"title":"Two","done":false}\n</a2ui>';
 
 test("update_scope_targets_earlier_surface", async () => {
   const state = m.createRenderState();
@@ -240,12 +247,21 @@ test("update_scope_targets_earlier_surface", async () => {
   ]);
   assert.deepEqual(second.surfaceIds, []);
   assert.deepEqual(second.updatedIds, ["tracker"]);
-  // Components too: a scope with no root redefines the components it names (`compileUpdateScope`).
-  const third = m.compileUi('<a2ui>\nsurface("tracker")\ntitle = Text("My tasks")\n</a2ui>', state);
+  // Components too: an update scope redefines the components it names (`compileUpdateScope`).
+  const third = m.compileUi('<a2ui>\nsurface("tracker", update=true)\ntitle = Text("My tasks")\n</a2ui>', state);
   assert.deepEqual(plain(third.messages), [
     { version: "1.0", updateComponents: { surfaceId: "tracker", components: [{ id: "title", component: "Text", text: "My tasks" }] } },
   ]);
   assert.deepEqual(third.updatedIds, ["tracker"]);
+  // update=true (upstream's documented form, which the skill teaches) updates in place even when it redefines root.
+  const rooted = m.compileUi('<a2ui>\nsurface("tracker", update=true)\nroot = Column([title, note])\nnote = Text("Due today")\n</a2ui>', state);
+  assert.deepEqual(rooted.surfaceIds, []);
+  assert.deepEqual(rooted.updatedIds, ["tracker"]);
+  assert.ok(plain(rooted.messages).every(x => "updateComponents" in x), JSON.stringify(rooted.messages));
+  // The plain form, a scope with no root = …, still updates: upstream's compiler does it at no cost here.
+  assert.deepEqual(m.compileUi('<a2ui>\nsurface("tracker")\n$/tasks/0/done = true\n</a2ui>', state).updatedIds, ["tracker"]);
+  // update=true on a surface the state does not know: upstream's error.
+  assert.throws(() => m.compileUi('<a2ui>\nsurface("none", update=true)\n$/x = 1\n</a2ui>', state), /Surface not found/);
   // The same state rebuilt from the renders' messages, as `render_ui` does.
   const { state: rebuilt } = await m.rebuildState([first.messages, second.messages, third.messages].map(plain));
   assert.deepEqual(m.compileUi(ADD_TWO, rebuilt).updatedIds, ["tracker"]);
@@ -262,15 +278,14 @@ test("update_without_state_rejected", async () => {
 });
 
 test("create_existing_surface_rejected", async () => {
-  const { state, deleted } = await m.rebuildState([plain(m.compileUi(TRACKER).messages)]);
-  assert.deepEqual([...deleted], []);
+  const { state } = await m.rebuildState([plain(m.compileUi(TRACKER).messages)]);
   assert.throws(() => m.compileUi(TRACKER, state), /already exists/);
-  // Deleted first, it can be created again (D3), in one block; the state records the delete.
+  // Deleted first, it can be created again (D3), in one block.
   const again = m.compileUi(`<a2ui>\ndeleteSurface("tracker")\n</a2ui>\n${TRACKER}`, state);
   assert.deepEqual(again.surfaceIds, ["tracker"]);
   assert.deepEqual(again.updatedIds, []);
   const later = await m.rebuildState([plain(m.compileUi(TRACKER).messages), plain(again.messages)]);
-  assert.deepEqual([...later.deleted], ["tracker"]);
+  assert.throws(() => m.compileUi(TRACKER, later.state), /already exists/);
 });
 
 test("render_history_bound", () => {
@@ -292,26 +307,158 @@ test("render_history_bound", () => {
   assert.deepEqual(m.renderHistoryOf([render(9, 10), render(8, m.RENDER_HISTORY_BYTES), render(7, 10)]).length, 1);
 });
 
-test("pins_get_updates_and_recreates_only", () => {
+test("pins_get_creates_and_updates", () => {
   const msgs = [
     { version: "1.0", updateDataModel: { surfaceId: "a", path: "/x", value: 1 } },
+    // A delete alone keeps the pin; the create after it resets the pin (D3).
     { version: "1.0", deleteSurface: { surfaceId: "b" } },
     { version: "1.0", createSurface: { surfaceId: "b", catalogId: "c" } },
     { version: "1.0", updateComponents: { surfaceId: "b", components: [] } },
-    // P21: never deleted in this conversation (its creating render may be past the bound): the pin is left alone.
+    // Created again with no delete (its creating render is past the history bound): the pin follows it too (Final I2).
     { version: "1.0", createSurface: { surfaceId: "c", catalogId: "c" } },
     { version: "1.0", updateDataModel: { surfaceId: "c", path: "/", value: {} } },
-    // Deleted in an earlier render.
-    { version: "1.0", createSurface: { surfaceId: "d", catalogId: "c" } },
   ];
   assert.deepEqual(
-    m.messagesForPins(msgs, new Set(["d"])).map(x => Object.keys(x)[1] + ":" + Object.values(x)[1].surfaceId),
-    ["updateDataModel:a", "createSurface:b", "updateComponents:b", "createSurface:d"],
+    m.messagesForPins(msgs).map(x => Object.keys(x)[1] + ":" + Object.values(x)[1].surfaceId),
+    ["updateDataModel:a", "createSurface:b", "updateComponents:b", "createSurface:c", "updateDataModel:c"],
   );
+});
+
+/** A successful `render_ui` result entry with `messages`, as the conversation stores it. */
+const renderEntry = (id, messages, surfaceIds = [], updatedIds = []) => ({
+  id,
+  conversationId: "c",
+  kind: "pi.tool-result",
+  model: [{ role: "toolResult", toolCallId: `t${id}`, toolName: "render_ui", content: [], isError: false, details: { messages, surfaceIds, updatedIds }, timestamp: 1 }],
+});
+
+/**
+ * Surfaces by id after `messages`, folded as both the chat (Flutter `surfaceTracks`: the newest create, with the
+ * updates after it) and Rust's `apply_messages` fold them: a create resets, `updateComponents` upserts by id,
+ * `updateDataModel` sets at its path (here only "/" or one key deep). `into` starts as the pins.
+ */
+function fold(messages, into = new Map()) {
+  for (const msg of messages) {
+    if (msg.createSurface) {
+      const c = msg.createSurface;
+      into.set(c.surfaceId, { components: new Map((c.components ?? []).map(x => [x.id, x])), data: c.dataModel ?? {} });
+    } else if (msg.updateComponents && into.has(msg.updateComponents.surfaceId)) {
+      for (const x of msg.updateComponents.components) into.get(msg.updateComponents.surfaceId).components.set(x.id, x);
+    } else if (msg.updateDataModel && into.has(msg.updateDataModel.surfaceId)) {
+      const { surfaceId, path: at = "/", value } = msg.updateDataModel;
+      const s = into.get(surfaceId);
+      if (at === "/") s.data = value;
+      else s.data = { ...s.data, [at.slice(1)]: value };
+    }
+  }
+  return into;
+}
+
+const view = surface => ({ components: [...surface.components.values()], data: surface.data });
+
+test("recreated_pin_follows_across_calls", async () => {
+  // Final I2: a pinned surface whose creating render is past `RENDER_HISTORY_BYTES` is created again by the model,
+  // then updated in a later call. The pin follows the new surface on every call, so Home and the chat agree.
+  const [tool] = m.A2ui.tools;
+  const pins = new Map();
+  useHost({
+    surface_apply: async json => {
+      const { messages } = JSON.parse(json);
+      // How many pins changed: one pin per id here.
+      const updated = new Set(messages.map(x => Object.values(x)[1].surfaceId).filter(id => pins.has(id))).size;
+      fold(messages, pins);
+      return [JSON.stringify({ updated }), []];
+    },
+  });
+  const entries = []; // Newest first.
+  m.setRenderHistory(async () => m.renderHistoryOf(entries));
+  const call = async ui => {
+    const r = await tool.execute({ ui }, { conversationId: "c" }, {});
+    assert.ok(!r.isError, r.output[0].text);
+    entries.unshift(renderEntry(entries.length + 1, plain(r.details.messages), r.details.surfaceIds, r.details.updatedIds));
+    return r.output[0].text;
+  };
+  try {
+    // The first tracker carries 4 KiB of notes, so the filler below fits the bound with the new one and not with it.
+    await call(TRACKER.replace("</a2ui>", `$/notes = "${"n".repeat(4096)}"\n</a2ui>`));
+    // The user pins it.
+    fold(entries[0].model[0].details.messages, pins);
+    // Another surface's render pushes the create past the bound (the newest within it).
+    const filler = plain(m.compileUi(`<a2ui>\nsurface("filler")\nroot = Text("${"x".repeat(m.RENDER_HISTORY_BYTES - 2048)}")\n</a2ui>`).messages);
+    entries.unshift(renderEntry(entries.length + 1, filler, ["filler"]));
+    assert.deepEqual(m.renderHistoryOf(entries).flat().map(x => Object.values(x)[1].surfaceId), ["filler"]);
+    // The model's update fails (upstream's error), so it creates the surface again: the pin follows.
+    const NEW = '<a2ui>\nsurface("tracker")\nroot = Column([heading])\nheading = Text("Shopping")\n$/items = ["milk"]\n</a2ui>';
+    assert.match(await call(NEW), /^Shown: tracker\. Pinned copies on Home updated: 1\.$/);
+    // A later call updates it: the update reaches the new surface on Home.
+    assert.match(
+      await call('<a2ui>\nsurface("tracker", update=true)\nheading = Text("Shopping list")\n$/items = ["milk","eggs"]\n</a2ui>'),
+      /^Updated in place: tracker\. Pinned copies on Home updated: 1\.$/,
+    );
+    const chat = fold([...entries].reverse().flatMap(e => e.model[0].details.messages));
+    assert.deepEqual(view(pins.get("tracker")), view(chat.get("tracker")));
+    assert.deepEqual(view(pins.get("tracker")).components.map(x => x.id), ["root", "heading"], "no old components");
+    assert.deepEqual(pins.get("tracker").data, { items: ["milk", "eggs"] });
+  } finally {
+    m.setRenderHistory(undefined);
+    useHost({});
+  }
+});
+
+test("delete_only_render_says_removed", async () => {
+  // Minor 1: a delete-only call names what it removed, never "Shown: .". A delete alone keeps the pins.
+  const [tool] = m.A2ui.tools;
+  const sent = [];
+  useHost({ surface_apply: async json => (sent.push(JSON.parse(json)), [JSON.stringify({ updated: 0 }), []]) });
+  const entries = [renderEntry(1, plain(m.compileUi(TRACKER).messages), ["tracker"])];
+  m.setRenderHistory(async () => m.renderHistoryOf(entries));
+  try {
+    const r = await tool.execute({ ui: '<a2ui>\ndeleteSurface("tracker")\n</a2ui>' }, { conversationId: "c" }, {});
+    assert.ok(!r.isError, r.output[0].text);
+    assert.equal(r.output[0].text, "Removed: tracker.");
+    assert.deepEqual(sent, []);
+  } finally {
+    m.setRenderHistory(undefined);
+    useHost({});
+  }
+});
+
+test("paged_render_history_stops_at_bound", async () => {
+  // Final I3: the reader stops paging once `RENDER_HISTORY_BYTES` is passed, and never reads past
+  // `RENDER_HISTORY_ENTRIES`.
+  const render = (id, pad) => renderEntry(id, [{ version: "1.0", deleteSurface: { surfaceId: `s${id}`, pad: "x".repeat(pad) } }]);
+  const other = id => ({ id, kind: "pi.user" });
+  const pager = entries => {
+    const wants = [];
+    const read = async (want, cursor = 0) => {
+      wants.push(want);
+      const items = entries.slice(cursor, cursor + want);
+      return { items, next: cursor + want < entries.length ? cursor + want : undefined };
+    };
+    return { read, wants };
+  };
+  // Two renders of half the bound each, then 900 more entries: the second render passes the bound in the first page.
+  const half = m.RENDER_HISTORY_BYTES / 2;
+  const long = [render(1003, 50), render(1002, half), render(1001, half), ...Array.from({ length: 900 }, (_, i) => other(i))];
+  const a = pager(long);
+  assert.deepEqual((await m.pagedRenderHistory(a.read)).map(r => r[0].deleteSurface.surfaceId), ["s1002", "s1003"]);
+  assert.deepEqual(a.wants, [100], "one page read");
+  // A render past the first page: paging goes on until the bound, as `renderHistoryOf` would keep.
+  const late = [...Array.from({ length: 150 }, (_, i) => other(i)), render(2, half), render(1, half)];
+  const b = pager(late);
+  assert.deepEqual(await m.pagedRenderHistory(b.read), m.renderHistoryOf(late));
+  assert.deepEqual(b.wants, [100, 100]);
+  // No bound reached: at most RENDER_HISTORY_ENTRIES entries, the last page cut to fit.
+  const many = Array.from({ length: 1500 }, (_, i) => other(i));
+  const c = pager(many);
+  assert.deepEqual(await m.pagedRenderHistory(c.read), []);
+  assert.equal(c.wants.reduce((x, y) => x + y, 0), m.RENDER_HISTORY_ENTRIES);
 });
 
 test("render_text", () => {
   assert.equal(m.renderText(["a", "b"], [], undefined), "Shown: a, b.");
+  assert.equal(m.renderText([], [], undefined, ["a", "b"]), "Removed: a, b.");
+  assert.equal(m.renderText(["n"], ["t"], { updated: 1 }, ["x"]), "Shown: n. Updated in place: t. Removed: x. Pinned copies on Home updated: 1.");
   assert.equal(m.renderText([], ["tracker"], { updated: 1 }), "Updated in place: tracker. Pinned copies on Home updated: 1.");
   assert.equal(m.renderText(["n"], ["t"], { updated: 0 }), "Shown: n. Updated in place: t.");
   assert.equal(

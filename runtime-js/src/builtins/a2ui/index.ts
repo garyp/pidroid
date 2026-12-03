@@ -8,8 +8,10 @@
 // retry"). `validatePayload` stays for payloads with no parser (tool views at build time, Task 13).
 //
 // A conversation is a canvas (Task 4; `@a2ui/agent` 0.3.0 README "Chat and canvas", L42–60): each call parses against
-// a `RendererState` rebuilt from the conversation's earlier renders (`setRenderHistory`), so a `surface("id")` scope
-// with no `root =` updates a surface an earlier call created, wherever it is in the conversation. The chat folds those
+// a `RendererState` rebuilt from the conversation's earlier renders (`setRenderHistory`), so a `surface("id",
+// update=true)` scope updates a surface an earlier call created, wherever it is in the conversation (upstream's form:
+// a2ui.org guides/agent-integration.md Step 3; `@a2ui/agent` 0.3.0 express `compiler.js` L1059, L1432; the skill
+// teaches it, and the compiler still treats a scope with no `root =` as an update). The chat folds those
 // messages into the row that created the surface (Flutter `surfaceTracks`), and `pidroid:surface` `apply()` sends
 // them to the copies the user pinned to Home from this conversation (Rust `SurfaceStore::apply_messages`). There is
 // one update path: `update_surface_data` is gone (D2); extensions keep `update()`.
@@ -65,22 +67,58 @@ export const RENDER_HISTORY_ENTRIES = 1000;
  */
 export const RENDER_HISTORY_BYTES = 128 * 1024;
 
+/** Renders kept so far (newest first) and their bytes of messages JSON. */
+type HistoryFold = { renders: AgentToRendererMessage[][]; bytes: number };
+
+/**
+ * Adds the renders among `entries` (newest first) to `fold` while they fit `maxBytes`; `false` once a render would pass
+ * the bound, which ends the history (an older render is never kept without the newer ones).
+ */
+function foldRenders(fold: HistoryFold, entries: readonly EntryRecord[], maxBytes: number): boolean {
+  for (const e of entries) {
+    const messages = renderDetailsOf(e)?.messages;
+    if (!Array.isArray(messages)) continue;
+    fold.bytes += utf8Length(JSON.stringify(messages));
+    if (fold.bytes > maxBytes) return false;
+    fold.renders.push(messages as AgentToRendererMessage[]);
+  }
+  return true;
+}
+
 /**
  * The `details.messages` of the successful `render_ui` results among `entries` (a conversation's, newest first),
  * oldest first: the newest of them within `maxBytes` of messages JSON. The first render that would pass the bound
  * ends the history, so an older render is never kept without the newer ones.
  */
 export function renderHistoryOf(entries: readonly EntryRecord[], maxBytes = RENDER_HISTORY_BYTES): AgentToRendererMessage[][] {
-  const renders: AgentToRendererMessage[][] = [];
-  let bytes = 0;
-  for (const e of entries) {
-    const messages = renderDetailsOf(e)?.messages;
-    if (!Array.isArray(messages)) continue;
-    bytes += utf8Length(JSON.stringify(messages));
-    if (bytes > maxBytes) break;
-    renders.push(messages as AgentToRendererMessage[]);
-  }
-  return renders.reverse();
+  const fold: HistoryFold = { renders: [], bytes: 0 };
+  foldRenders(fold, entries, maxBytes);
+  return fold.renders.reverse();
+}
+
+/** How many entries `pagedRenderHistory` asks for at a time. */
+const RENDER_HISTORY_PAGE = 100;
+
+/**
+ * `renderHistoryOf` a conversation's newest `RENDER_HISTORY_ENTRIES` entries, read a page at a time (`readPage`:
+ * `want` entries newest first, from `cursor`): it stops reading once a render passes `maxBytes` (Final I3), so a long
+ * conversation with recent renders reads one page, not a thousand entries.
+ */
+export async function pagedRenderHistory<C>(
+  readPage: (want: number, cursor: C | undefined) => Promise<{ items: readonly EntryRecord[]; next?: C | undefined }>,
+  maxBytes = RENDER_HISTORY_BYTES,
+): Promise<AgentToRendererMessage[][]> {
+  const fold: HistoryFold = { renders: [], bytes: 0 };
+  let read = 0;
+  let cursor: C | undefined;
+  do {
+    const page = await readPage(Math.min(RENDER_HISTORY_PAGE, RENDER_HISTORY_ENTRIES - read), cursor);
+    const items = page.items.slice(0, RENDER_HISTORY_ENTRIES - read);
+    read += items.length;
+    if (!foldRenders(fold, items, maxBytes)) break;
+    cursor = page.next;
+  } while (cursor !== undefined && cursor !== null && read < RENDER_HISTORY_ENTRIES);
+  return fold.renders.reverse();
 }
 
 /**
@@ -99,15 +137,13 @@ function nextSlice(): Promise<void> {
 /**
  * The canvas `render_ui` compiles against: a new `RendererState` with each of `history` applied, oldest first, as the
  * renderer received it (`markChecked`: a later update may have left an earlier component unreachable, which upstream
- * accepts). A render the state rejects is skipped. `deleted` holds the ids the applied renders deleted. It pauses for
- * a new CPU slice after each `REBUILD_SLICE_BYTES` applied, and at the end when it applied any (P9).
+ * accepts). A render the state rejects is skipped whole. It pauses for a new CPU slice after each
+ * `REBUILD_SLICE_BYTES` applied, and at the end when it applied any (P9).
  */
 export async function rebuildState(history: readonly AgentToRendererMessage[][]): Promise<{
   state: ReturnType<typeof createRenderState>;
-  deleted: Set<string>;
 }> {
   const state = createRenderState();
-  const deleted = new Set<string>();
   let sinceSlice = 0;
   for (const messages of history) {
     if (sinceSlice >= REBUILD_SLICE_BYTES) {
@@ -120,53 +156,51 @@ export async function rebuildState(history: readonly AgentToRendererMessage[][])
     } catch {
       continue;
     }
-    for (const m of messages) {
-      if ("deleteSurface" in m && m.deleteSurface) deleted.add(m.deleteSurface.surfaceId);
-    }
   }
   if (sinceSlice > 0) await nextSlice();
-  return { state, deleted };
+  return { state };
 }
 
 /**
- * The messages of a call that reach the user's pinned copies (Rust `apply_messages`): updates, and a `createSurface`
- * only for an id deleted earlier in the conversation (`deletedBefore`) or earlier in the call (D3: deleted and created
- * again, the pin follows the new surface). A create of any other id, and the messages after it about that id, leave
- * the pins alone (P21: a pinned surface older than the history bound is unknown to the state, so the model can create
- * its id again without deleting it, and that must not reset the user's pin). `deleteSurface` is left out: a delete
- * alone keeps the pin.
+ * The messages of a call that reach the user's pinned copies (Rust `apply_messages`): every `createSurface`,
+ * `updateComponents` and `updateDataModel`, in order. A create resets the pins of its id to the new surface (D3), on
+ * every call, so Home follows the surface the chat shows: after a delete, and also when the model creates an id again
+ * because its creating render is past the history bound and the state no longer knows it (ruling Final I2; it
+ * replaces P21, which left the pin alone for that one call and let later updates reach the old pin). The state
+ * refuses a create of an id it knows, so a create here always starts a new surface. `deleteSurface` is left out: a
+ * delete alone keeps the pin.
  */
-export function messagesForPins(
-  messages: readonly AgentToRendererMessage[],
-  deletedBefore: ReadonlySet<string>,
-): AgentToRendererMessage[] {
-  const deleted = new Set(deletedBefore);
-  const unpinned = new Set<string>();
-  const out: AgentToRendererMessage[] = [];
+export function messagesForPins(messages: readonly AgentToRendererMessage[]): AgentToRendererMessage[] {
+  return messages.filter(
+    m => surfaceIdOf(m) !== undefined && ("createSurface" in m || "updateComponents" in m || "updateDataModel" in m),
+  );
+}
+
+/** The ids `messages` delete and do not create again after the delete. */
+export function removedIdsOf(messages: readonly AgentToRendererMessage[]): string[] {
+  const removed = new Set<string>();
   for (const m of messages) {
     const id = surfaceIdOf(m);
     if (id === undefined) continue;
-    if ("deleteSurface" in m) {
-      deleted.add(id);
-    } else if ("createSurface" in m) {
-      if (deleted.has(id)) {
-        unpinned.delete(id);
-        out.push(m);
-      } else {
-        unpinned.add(id);
-      }
-    } else if (("updateComponents" in m || "updateDataModel" in m) && !unpinned.has(id)) {
-      out.push(m);
-    }
+    if ("deleteSurface" in m) removed.add(id);
+    else if ("createSurface" in m) removed.delete(id);
   }
-  return out;
+  return [...removed];
 }
 
-/** `render_ui`'s text for the model (exact Copy). */
-export function renderText(surfaceIds: readonly string[], updatedIds: readonly string[], pins: { updated: number } | { error: string } | undefined): string {
+/** `render_ui`'s text for the model (exact Copy; `Removed: <ids>.` for the surfaces it deleted, Minor 1). */
+export function renderText(
+  surfaceIds: readonly string[],
+  updatedIds: readonly string[],
+  pins: { updated: number } | { error: string } | undefined,
+  removedIds: readonly string[] = [],
+): string {
   const parts: string[] = [];
-  if (surfaceIds.length > 0 || updatedIds.length === 0) parts.push(`Shown: ${surfaceIds.join(", ")}.`);
+  if (surfaceIds.length > 0 || (updatedIds.length === 0 && removedIds.length === 0)) {
+    parts.push(`Shown: ${surfaceIds.join(", ")}.`);
+  }
   if (updatedIds.length > 0) parts.push(`Updated in place: ${updatedIds.join(", ")}.`);
+  if (removedIds.length > 0) parts.push(`Removed: ${removedIds.join(", ")}.`);
   let text = parts.join(" ");
   if (pins !== undefined && "error" in pins) text += ` Home copies not updated: ${pins.error.replace(/\.+$/, "")}.`;
   else if (pins !== undefined && pins.updated > 0) text += ` Pinned copies on Home updated: ${pins.updated}.`;
@@ -191,7 +225,7 @@ const renderUi = defineTool({
     const inputBytes = utf8Length(args.ui);
     if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
     const conversationId = String(api.conversationId);
-    const { state, deleted } = await rebuildState(
+    const { state } = await rebuildState(
       renderHistory === undefined ? [] : await renderHistory(conversationId, context),
     );
     let compiled: ReturnType<typeof compileUi>;
@@ -206,7 +240,8 @@ const renderUi = defineTool({
     if (bytes > MAX_RENDER_DETAILS) return failure(`UI too large: ${bytes} bytes (at most ${MAX_RENDER_DETAILS}).`);
     // The user's pinned copies, scoped to this conversation's pins (F12). A refusal (a `surface:write` deny, a pin
     // over its cap) goes into the text: the UI in the chat is shown either way (P8).
-    const forPins = messagesForPins(compiled.messages, deleted);
+    const forPins = messagesForPins(compiled.messages);
+    const removed = removedIdsOf(compiled.messages);
     let pins: { updated: number } | { error: string } | undefined;
     if (forPins.length > 0) {
       try {
@@ -216,7 +251,7 @@ const renderUi = defineTool({
       }
     }
     return {
-      output: [{ type: "text", text: renderText(compiled.surfaceIds, compiled.updatedIds, pins) }],
+      output: [{ type: "text", text: renderText(compiled.surfaceIds, compiled.updatedIds, pins, removed) }],
       details: details as unknown as ToolExecutionResult["details"],
     };
   },

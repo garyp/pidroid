@@ -56,7 +56,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { A2ui, RENDER_HISTORY_ENTRIES, errorTurnAllowed, latestRenderOf, renderHistoryOf, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
+import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
@@ -728,21 +728,16 @@ export async function submit(
 
 /**
  * Conversation `conversationId`'s earlier renders, as `render_ui` rebuilds its canvas from them (`setRenderHistory`):
- * `renderHistoryOf` its newest `RENDER_HISTORY_ENTRIES` entries.
+ * `renderHistoryOf` its newest `RENDER_HISTORY_ENTRIES` entries, paged newest first until `RENDER_HISTORY_BYTES` is
+ * reached (`pagedRenderHistory`, Final I3).
  */
 async function readRenderHistory(conversationId: string, context: Context): Promise<AgentToRendererMessage[][]> {
   const { harness } = booted();
   const conversation = await harness.conversation(conversationIdOf(conversationId), context);
   if (!conversation) return [];
-  const entries: EntryRecord[] = [];
-  let cursor: Cursor | undefined;
-  do {
-    const want = Math.min(100, RENDER_HISTORY_ENTRIES - entries.length);
-    const page = await conversation.entries({ order: "descending" }, want, cursor, context);
-    entries.push(...page.items);
-    cursor = page.next;
-  } while (cursor && entries.length < RENDER_HISTORY_ENTRIES);
-  return renderHistoryOf(entries);
+  return pagedRenderHistory<Cursor>((want, cursor) =>
+    conversation.entries({ order: "descending" }, want, cursor, context),
+  );
 }
 
 /** The entry kinds of user-side inputs: the user's own, and a surface's action and error turns. */

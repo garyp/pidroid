@@ -1390,7 +1390,7 @@ void journeys() {
     await startApp(tester);
     await openNewConversation(tester);
     const update =
-        '<a2ui>\nsurface("tracker")\n\$/tasks/1 = {"title": "Second"}\n</a2ui>';
+        '<a2ui>\nsurface("tracker", update=true)\n\$/tasks/1 = {"title": "Second"}\n</a2ui>';
     final userMessage = 'pidroid-call:render_ui ${jsonEncode({'ui': update})}';
     final ui =
         '<a2ui>\nsurface("tracker")\nroot = Column([title, list, add])\n'
