@@ -1310,6 +1310,35 @@ async fn plan_applied_mid_close_keeps_the_service() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// A close for waiting on the user that panics (a test hook, before
+/// [`pidroid_core::agent::Agent::close`]) still lets the plan apply afterwards: the plan
+/// stops the service, and so does the one a later `shutdown` (a user Stop) applies (re-review 2
+/// of Task 11).
+#[tokio::test(flavor = "multi_thread")]
+async fn panicked_close_still_lets_the_plan_apply() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = one_fetch_server(Duration::from_millis(1500)).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
+    app.debug_panic_next_close();
+    let card = app_submit_parks(&app).await;
+    assert_eq!(card.tool, "web_fetch");
+    within(
+        "the plan stops the service after the panicked close",
+        async {
+            while !app.debug_suspended() || app.last_plan().is_none_or(|p| p.service) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        },
+    )
+    .await;
+    assert_eq!(app.debug_suspend_closes(), 0, "the close never returned");
+    within("shutdown", app.shutdown()).await.unwrap();
+    assert_eq!(app.status(), AppStatus::Paused);
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+}
+
 /// Waiting on the user with no UI, `App` closes the agent cleanly (the plan stays off and the
 /// card stays pending). Killed while closed, answered while stopped and started again: no
 /// restart is counted, and the answer reopens the work, which completes (preflight F16: the

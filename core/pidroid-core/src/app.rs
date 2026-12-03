@@ -368,6 +368,10 @@ pub struct App {
     /// ([`App::debug_suspend_closes`]).
     #[cfg(feature = "test-hooks")]
     suspend_closes: AtomicU32,
+    /// Test-only: the next close for waiting on the user panics before [`Agent::close`]
+    /// ([`App::debug_panic_next_close`]).
+    #[cfg(feature = "test-hooks")]
+    panic_next_close: AtomicBool,
 }
 
 /// The awake cap's state ([`App`] module doc).
@@ -421,6 +425,8 @@ impl App {
             fail_next_resumes: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
             suspend_closes: AtomicU32::new(0),
+            #[cfg(feature = "test-hooks")]
+            panic_next_close: AtomicBool::new(false),
         })
     }
 
@@ -789,6 +795,13 @@ impl App {
         self.suspend_closes.load(Ordering::SeqCst)
     }
 
+    /// Test-only: the next close for waiting on the user panics, after the agent left the slot
+    /// and before [`Agent::close`].
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_panic_next_close(&self) {
+        self.panic_next_close.store(true, Ordering::SeqCst);
+    }
+
     /// Test-only: runs `f` on the running agent.
     #[cfg(feature = "test-hooks")]
     pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
@@ -1012,6 +1025,7 @@ impl App {
     /// the plan is kept until then ([`App::reapply`]). Keeps the closed agent's last report as
     /// the wake state, so the plan keeps the alarm of a sleep it named.
     async fn suspend_waiting(self: Arc<Self>, seen: u64) {
+        let _done = Suspending(self.clone());
         let outcome = {
             let _boot = self.boot_lock.lock().await;
             self.suspend_locked(seen).await
@@ -1022,8 +1036,6 @@ impl App {
         } else if outcome == Suspend::NotNow {
             log::info!(target: LOG, "waiting on the user: not closing now");
         }
-        self.suspending.store(false, Ordering::SeqCst);
-        self.kick.send_replace(());
     }
 
     /// [`App::suspend_waiting`] under `boot_lock`.
@@ -1079,6 +1091,10 @@ impl App {
         #[cfg(feature = "test-hooks")]
         if let Some(gate) = &self.cfg.debug_close_gate {
             gate.notified().await;
+        }
+        #[cfg(feature = "test-hooks")]
+        if self.panic_next_close.swap(false, Ordering::SeqCst) {
+            panic!("debug: the close for waiting on the user panicked");
         }
         if let Err(e) = agent.close().await {
             log::error!(target: LOG, "closing the agent waiting on the user: {e}");
@@ -1335,6 +1351,19 @@ impl Drop for Flight {
         if std::thread::panicking() {
             self.0.kick.send_replace(());
         }
+    }
+}
+
+/// A close for waiting on the user under way ([`App::suspend_waiting`]): dropping it (at the
+/// end, or while unwinding from a panic or a cancelled task) clears `suspending` and kicks the
+/// waker task, whose pass then applies the plan [`App::reapply`] kept meanwhile. Without it a
+/// panic would leave every later pass keeping that plan, `shutdown`'s too.
+struct Suspending(Arc<App>);
+
+impl Drop for Suspending {
+    fn drop(&mut self) {
+        self.0.suspending.store(false, Ordering::SeqCst);
+        self.0.kick.send_replace(());
     }
 }
 
