@@ -29,8 +29,8 @@
 //! once at start ([`Agent::surfaces`]); another stored version fails the start with
 //! [`AgentError::Surface`]. The runtime reaches it only through `pidroid:surface`: host function
 //! `surface_update` refreshes pinned data ([`SurfaceStore::update_data`]), and `surface_apply`,
-//! for the a2ui built-in only, applies `render_ui`'s updates to pinned copies
-//! ([`SurfaceStore::apply_messages`]); both authorize `surface:write`.
+//! meant for the a2ui built-in, applies `render_ui`'s updates to pinned copies
+//! ([`SurfaceStore::apply_messages`]); both authorize `surface:write`, which is the boundary.
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
@@ -3167,13 +3167,18 @@ struct SurfaceApplyArgs {
 /// surfaces pinned from conversation `conversationId` ([`SurfaceStore::apply_messages`]),
 /// all or nothing. `updated` counts the pins that changed.
 ///
-/// Only the a2ui built-in may call it: any other `ext` is
+/// It is meant for the a2ui built-in: any other `ext` is
 /// `CapabilityDenied: surface_apply is only for the a2ui built-in` (P7; extensions keep
-/// `update()`, data only). `messages` over [`MAX_APPLY_BYTES`] of JSON is `LimitExceeded`,
-/// refused before any check. It authorizes `surface:write` as `surface_update` does
-/// ([`Broker::ask_until`] for the call), so a deny reaches `render_ui`'s result text and never
-/// stops the UI in the chat (P8). A bad message, key or pointer is `invalid`; a pin that would
-/// pass its cap, `LimitExceeded`.
+/// `update()`, data only). That check is advisory, not a boundary: `ext` is the name JS
+/// reports ([`KnownExtensions::check`] only checks that it is known), so a compromised
+/// runtime can name `a2ui` (spec §9 accepts that for integrity controls). The boundary is
+/// `surface:write` and the per-pin checks below.
+///
+/// `messages` over [`MAX_APPLY_BYTES`] of JSON is `LimitExceeded`, refused before any check.
+/// It authorizes `surface:write` as `surface_update` does ([`Broker::ask_until`] for the
+/// call), so a deny reaches `render_ui`'s result text and never stops the UI in the chat (P8).
+/// A bad message, key or pointer is `invalid`; a pin that would pass its cap,
+/// `LimitExceeded`.
 fn surface_apply_fn(
     broker: Arc<Broker>,
     known: KnownExtensions,

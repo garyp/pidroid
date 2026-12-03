@@ -7,8 +7,9 @@
 // surface. Each built-in imports its own instance (build-plugin.mjs).
 //
 // `apply()` (Task 4) is the a2ui built-in's own: `render_ui` updates a surface in place, and its pinned copies with it,
-// over the `surface_apply` host function, which Rust refuses to every other extension (P7: an extension's API stays
-// `update()`, spec §7.4).
+// over the `surface_apply` host function. Rust refuses it to an instance bound to any other extension (P7: an
+// extension's API stays `update()`, spec §7.4), but that check is advisory: the extension name comes from JS, so it is
+// not a boundary. Rust's `surface:write` authorization and its per-pin checks are.
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
 import { hostCallUntil } from "../host.ts";
@@ -31,9 +32,9 @@ export function bind(ext: string): {
   ): Promise<{ updated: number }>;
   /**
    * Applies A2UI v1.0 `messages` (a `render_ui` call's) to the surfaces pinned from `opts.conversationId` under each
-   * message's `surfaceId`, as Rust's `SurfaceStore::apply_messages` says; resolves with how many pins changed. The
-   * a2ui built-in only: for any other extension Rust refuses (`CapabilityDenied`). A refusal (`CapabilityDenied`,
-   * `invalid`, `LimitExceeded`) rejects and changes nothing.
+   * message's `surfaceId`, as Rust's `SurfaceStore::apply_messages` says; resolves with how many pins changed. Meant
+   * for the a2ui built-in: for any other extension Rust refuses (`CapabilityDenied`), an advisory check, since the
+   * name comes from JS. A refusal (`CapabilityDenied`, `invalid`, `LimitExceeded`) rejects and changes nothing.
    */
   apply(messages: unknown[], opts: { conversationId: string }, context?: Context): Promise<{ updated: number }>;
 } {

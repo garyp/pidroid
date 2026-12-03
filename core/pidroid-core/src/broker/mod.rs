@@ -844,9 +844,9 @@ impl Broker {
     /// ([`grants::request_grants`]). `pinned`: `req` is a redirect hop pinned to a device's
     /// address; no [`Target::Subdomains`] grant applies to it, nor to a request with a pin
     /// stored on the leases' task's approval for it (looked up only when such a grant would
-    /// decide). A default `Deny` (anything outside
-    /// the spec's table) is final: no grant opens it. A request that does not survive re-validation unchanged is
-    /// denied (defence in depth: construction already validates).
+    /// decide). A default `Deny` (anything outside the spec's table) is final: no grant opens
+    /// it. A request that does not survive re-validation unchanged is denied (defence in depth:
+    /// construction already validates).
     fn evaluate(
         &self,
         c: &Connection,

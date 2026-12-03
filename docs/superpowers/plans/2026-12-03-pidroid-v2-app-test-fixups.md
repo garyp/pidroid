@@ -39,9 +39,9 @@
 
 - Rust 1.97.0;
 - runtime-js on Pi Durable, pi-ai, pi-codemode and chord 1.7.0, pinned (1.7.0 is the latest on npm, checked 2026-12-03);
-- `@a2ui/agent` 0.2.1 and `@a2ui/web_core` 0.16.1, pinned. 0.3.0 and 0.17.0 are the latest (2026-12-01), and their CHANGELOGs change nothing used here (renderer-function callers, inline catalog `$ref`s, nesting depth);
+- `@a2ui/agent` 0.3.0 and `@a2ui/web_core` 0.17.0, pinned (the latest, 2026-12-01; upgraded from 0.2.1 and 0.16.1 in Task 6b);
 - Flutter 3.50.1 (latest stable, 2026-11-20), frb 2.13.0 (latest);
-- `a2ui_flutter` 0.5.0 and `a2ui_core` 0.9.0, pinned. 0.6.0 and 0.10.0 are the latest (2026-12-01), and nothing changes here (RPC caller boundary, nesting limit).
+- `a2ui_flutter` 0.6.0 and `a2ui_core` 0.10.0, pinned (the latest, 2026-12-01; upgraded from 0.5.0 and 0.9.0 in Task 6b).
 
 **One new dependency:** `psl = "=2.1.270"`. See Task 5 and "Dependency".
 
@@ -124,7 +124,7 @@ Versions were checked with `npm view`, the pub.dev API and the crates.io API. pi
 | Codemode admission | unchanged: 2 slots, 60 s wait |
 | Thinking text per entry | `MAX_UI_TEXT` (256 KiB), cut by `Cut.text`, counted in `truncatedBytes` |
 | Facts line | the details' top-level scalars plus the scalars of top-level objects (one level). Keys starting with `_` are skipped. `false` is skipped; `true` shows the key alone. A value already shown is skipped. Each value is cut to 80 characters. At most 2 lines, with an ellipsis. |
-| `render_ui` history (`RENDER_HISTORY_ENTRIES`, `RENDER_HISTORY_BYTES`) | the newest 1,000 entries (Rust's `MAX_HELD`), and at most 128 KiB of earlier `details.messages`, newest first (the emulator's `render_history` probe, run.cloud API 36, 2026-12-03: the rebuild took 943 ms for 2 dense renders, 129,516 bytes, and 1,881 ms for 256 KiB, past the 1 s bound; P9). A surface older than that is unknown, and an update to it fails with upstream's error. |
+| `render_ui` history (`RENDER_HISTORY_ENTRIES`, `RENDER_HISTORY_BYTES`) | the newest 1,000 entries (Rust's `MAX_HELD`), and at most 128 KiB of earlier `details.messages`, newest first (the emulator's `render_history` probe, run.cloud API 36, 2026-12-03: the rebuild took 943 ms for 2 dense renders, 129,516 bytes, and 1,881 ms for 4 renders, 259,032 bytes, past the 1 s bound; P9). A surface older than that is unknown, and an update to it fails with upstream's error. |
 | `surface_apply` input (`MAX_APPLY_BYTES`) | 64 KiB of messages JSON (`MAX_UI_JSON`); each pin stays within `MAX_SURFACE_BYTES` (256 KiB), all or nothing per call |
 | Subdomain grant | offered only when all of these hold:<ul><li>a `GET` page card, not `local_network`, not pinned to a LAN device;</li><li>the URL host is a DNS name (not an IP literal);</li><li>`psl::suffix` `is_known()`;</li><li>the suffix is not `arpa` or under it;</li><li>`psl::domain` gives a registrable domain.</li></ul>It covers that domain and every host ending `.<domain>`, with the **same scheme and the same port** as the card's URL (an explicit port must match; a default port matches only the default). |
 | Card duration default | `1 hour` on cards that offer site options; otherwise today's (`Once` when allowed, else `1 hour`); `Once` fixed on local-network cards (see Owner decisions, D1) |

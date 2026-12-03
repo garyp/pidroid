@@ -82,7 +82,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** a turn whose model calls `write` on a `/files` path; the trusted approval card shows
   inline under the tool row: one line (`write wants to …`, the tool's name as code), one duration
   choice (**Once**, **1 hour**, **Always**; Once preselected) that applies to whichever Allow is
-  tapped, then **Deny** and **Allow**. Answer **Allow** (Once), or **Always** then **Allow**, or
+  tapped (and to Deny only when picked on the card; otherwise Deny is Once), then **Deny** and
+  **Allow**. Answer **Allow** (Once), or **Always** then **Allow**, or
   **Deny**. After Always, the same write again; then Settings → Permissions → **Revoke**; then
   the write once more.
 - **Expected:** Allow once: the write runs once and the answer follows. Always: the next same
@@ -146,7 +147,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Steps:** a turn whose model calls `web_fetch` on `http://page.test/page/article.html`; the
   card reads `web_fetch wants to open a page on page.test` (`web_fetch` as code, the host bold),
   shows the URL once, and offers **Once** / **1 hour** / **Always** (1 hour preselected on a page
-  card) and **Deny**, **Allow page**, **Allow site** (no **Allow site and subdomains**: `.test`
+  card, for Allow; a plain Deny stays Once) and **Deny**, **Allow page**, **Allow site** (no **Allow site and subdomains**: `.test`
   is not a registrable domain); pick **Once**, then **Allow page**.
 - **Expected:** the answer carries the page as text (`HTTP 200 …`, the heading, the paragraph,
   the list) and none of its script or style text; no grant is left (Once).
@@ -229,7 +230,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** key set; a new conversation.
 - **Steps:** a turn whose model calls `render_ui` with a `tracker` surface (a title, a `List`
   over `$/tasks` holding `First`, and an **Add task** button whose `Event("add_task", userMessage=…)`
-  carries `pidroid-call:render_ui {"ui":"<a2ui>…surface(\"tracker\")…$/tasks/1 = {\"title\": \"Second\"}…</a2ui>"}`);
+  carries `pidroid-call:render_ui {"ui":"<a2ui>…surface(\"tracker\", update=true)…$/tasks/1 = {\"title\": \"Second\"}…</a2ui>"}`);
   **Pin to Home**; the drawer → Home; tap **Add task** on the pinned copy.
 - **Expected:** the action's turn answers with the update (`Tool result: Updated in place:
   tracker. Pinned copies on Home updated: 1.`); Home shows `Second`; the conversation still has
@@ -450,7 +451,11 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-03, run.cloud API 36, app-test fix-ups Task 7): `ui` run 1 got 35 of 37: two
+Last runs (2026-12-03, run.cloud API 36, app-test fix-ups final fix wave): `ui` 37 of 37 in one
+run, all 17 drives OK, on the final code (Deny on a card is Once unless a duration is picked; every
+re-create reaches Home's pins; the "Removed" line; J10c's update block written
+`surface("tracker", update=true)`); J3, J8, J8b, J8c and J10c pass. Before (2026-12-03, app-test
+fix-ups Task 7): `ui` run 1 got 35 of 37: two
 waits in the tests failed (J10c read its answer from the chat while Home was shown; J21 did not
 scroll the drawer back up to a row above the ones it had passed), both fixed in the test. Run 2
 got 37 of 37 with `RENDER_HISTORY_BYTES` at 256 KiB, and run 3 got 37 of 37 at 128 KiB on the
