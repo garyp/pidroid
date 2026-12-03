@@ -165,8 +165,8 @@ class _ConversationPageState extends State<ConversationPage> {
     }
   }
 
-  Future<void> _answer(String id, bool allow, UiScope scope, bool site) =>
-      _gateway.answerApproval(id, allow: allow, scope: scope, site: site);
+  Future<void> _answer(String id, bool allow, UiScope scope, UiReach reach) =>
+      _gateway.answerApproval(id, allow: allow, scope: scope, reach: reach);
 
   Widget _row(
     ChatRow row,
@@ -240,8 +240,8 @@ class _ConversationPageState extends State<ConversationPage> {
             child: ApprovalCard(
               key: ValueKey(approval.id),
               approval: approval,
-              onAnswer: (allow, scope, site) =>
-                  _answer(approval.id, allow, scope, site),
+              onAnswer: (allow, scope, reach) =>
+                  _answer(approval.id, allow, scope, reach),
             ),
           ),
       ],

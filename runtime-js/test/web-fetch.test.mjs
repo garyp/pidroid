@@ -107,7 +107,7 @@ test("tool_view", () => {
   assert.equal(tool.name, "web_fetch");
   assert.equal(tool.replay, "safe");
   assert.deepEqual(tool.outputLimits, { maxBytes: 64 * 1024 });
-  assert.match(tool.description, /they may allow that page or the whole site/);
+  assert.match(tool.description, /they may allow that page, the whole site, or the site and its subdomains\./);
 });
 
 test("description_asks_in_chat", () => {

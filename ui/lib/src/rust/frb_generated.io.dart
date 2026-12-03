@@ -241,6 +241,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiOpenLink dco_decode_ui_open_link(dynamic raw);
 
   @protected
+  UiReach dco_decode_ui_reach(dynamic raw);
+
+  @protected
   UiRendererMessage dco_decode_ui_renderer_message(dynamic raw);
 
   @protected
@@ -528,6 +531,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiOpenLink sse_decode_ui_open_link(SseDeserializer deserializer);
+
+  @protected
+  UiReach sse_decode_ui_reach(SseDeserializer deserializer);
 
   @protected
   UiRendererMessage sse_decode_ui_renderer_message(
@@ -872,6 +878,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_open_link(UiOpenLink self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_reach(UiReach self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_renderer_message(

@@ -203,7 +203,7 @@ const webFetch = defineTool<typeof parameters, JsonValue>({
     "HTML is converted to plain text; text, JSON and XML are returned as-is; " +
     `other types are not shown. Output is truncated to ${MAX_OUTPUT_BYTES / 1024}KB. ` +
     "Each page and each redirect it follows needs the user's approval, which is asked in the chat while the call " +
-    "waits; they may allow that page or the whole site. A page the user denies fails with CapabilityDenied.",
+    "waits; they may allow that page, the whole site, or the site and its subdomains. A page the user denies fails with CapabilityDenied.",
   parameters,
   replay: "safe",
   outputLimits: { maxBytes: MAX_OUTPUT_BYTES },

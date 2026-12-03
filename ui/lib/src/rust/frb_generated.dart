@@ -87,7 +87,7 @@ abstract class RustLibApi extends BaseApi {
     required String id,
     required bool allow,
     required UiScope scope,
-    required bool site,
+    required UiReach reach,
   });
 
   Future<void> crateUiApiAnswerExtensionProposal({
@@ -256,7 +256,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String id,
     required bool allow,
     required UiScope scope,
-    required bool site,
+    required UiReach reach,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -265,7 +265,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(id, serializer);
           sse_encode_bool(allow, serializer);
           sse_encode_ui_scope(scope, serializer);
-          sse_encode_bool(site, serializer);
+          sse_encode_ui_reach(reach, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -278,7 +278,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiApprovalAnswerApprovalConstMeta,
-        argValues: [id, allow, scope, site],
+        argValues: [id, allow, scope, reach],
         apiImpl: this,
       ),
     );
@@ -287,7 +287,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateUiApiApprovalAnswerApprovalConstMeta =>
       const TaskConstMeta(
         debugName: "answer_approval",
-        argNames: ["id", "allow", "scope", "site"],
+        argNames: ["id", "allow", "scope", "reach"],
       );
 
   @override
@@ -1911,20 +1911,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
       tool: dco_decode_String(arr[2]),
-      capability: dco_decode_String(arr[3]),
-      fields: dco_decode_list_ui_field(arr[4]),
-      description: dco_decode_String(arr[5]),
-      agentSays: dco_decode_opt_String(arr[6]),
-      createdMs: dco_decode_i_64(arr[7]),
-      onceAllowed: dco_decode_bool(arr[8]),
-      siteAllowed: dco_decode_bool(arr[9]),
-      localNetwork: dco_decode_bool(arr[10]),
+      what: dco_decode_String(arr[3]),
+      whatHost: dco_decode_opt_String(arr[4]),
+      whatHostAt: dco_decode_i_64(arr[5]),
+      fields: dco_decode_list_ui_field(arr[6]),
+      agentSays: dco_decode_opt_String(arr[7]),
+      createdMs: dco_decode_i_64(arr[8]),
+      onceAllowed: dco_decode_bool(arr[9]),
+      siteAllowed: dco_decode_bool(arr[10]),
+      localNetwork: dco_decode_bool(arr[11]),
+      domain: dco_decode_opt_String(arr[12]),
     );
   }
 
@@ -2230,6 +2232,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       status: dco_decode_String(arr[0]),
       approvalId: dco_decode_opt_String(arr[1]),
     );
+  }
+
+  @protected
+  UiReach dco_decode_ui_reach(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return UiReach.values[raw as int];
   }
 
   @protected
@@ -2864,26 +2872,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_id = sse_decode_String(deserializer);
     var var_taskId = sse_decode_String(deserializer);
     var var_tool = sse_decode_String(deserializer);
-    var var_capability = sse_decode_String(deserializer);
+    var var_what = sse_decode_String(deserializer);
+    var var_whatHost = sse_decode_opt_String(deserializer);
+    var var_whatHostAt = sse_decode_i_64(deserializer);
     var var_fields = sse_decode_list_ui_field(deserializer);
-    var var_description = sse_decode_String(deserializer);
     var var_agentSays = sse_decode_opt_String(deserializer);
     var var_createdMs = sse_decode_i_64(deserializer);
     var var_onceAllowed = sse_decode_bool(deserializer);
     var var_siteAllowed = sse_decode_bool(deserializer);
     var var_localNetwork = sse_decode_bool(deserializer);
+    var var_domain = sse_decode_opt_String(deserializer);
     return UiApproval(
       id: var_id,
       taskId: var_taskId,
       tool: var_tool,
-      capability: var_capability,
+      what: var_what,
+      whatHost: var_whatHost,
+      whatHostAt: var_whatHostAt,
       fields: var_fields,
-      description: var_description,
       agentSays: var_agentSays,
       createdMs: var_createdMs,
       onceAllowed: var_onceAllowed,
       siteAllowed: var_siteAllowed,
       localNetwork: var_localNetwork,
+      domain: var_domain,
     );
   }
 
@@ -3216,6 +3228,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_status = sse_decode_String(deserializer);
     var var_approvalId = sse_decode_opt_String(deserializer);
     return UiOpenLink(status: var_status, approvalId: var_approvalId);
+  }
+
+  @protected
+  UiReach sse_decode_ui_reach(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return UiReach.values[inner];
   }
 
   @protected
@@ -3917,14 +3936,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.taskId, serializer);
     sse_encode_String(self.tool, serializer);
-    sse_encode_String(self.capability, serializer);
+    sse_encode_String(self.what, serializer);
+    sse_encode_opt_String(self.whatHost, serializer);
+    sse_encode_i_64(self.whatHostAt, serializer);
     sse_encode_list_ui_field(self.fields, serializer);
-    sse_encode_String(self.description, serializer);
     sse_encode_opt_String(self.agentSays, serializer);
     sse_encode_i_64(self.createdMs, serializer);
     sse_encode_bool(self.onceAllowed, serializer);
     sse_encode_bool(self.siteAllowed, serializer);
     sse_encode_bool(self.localNetwork, serializer);
+    sse_encode_opt_String(self.domain, serializer);
   }
 
   @protected
@@ -4147,6 +4168,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.status, serializer);
     sse_encode_opt_String(self.approvalId, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_reach(UiReach self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

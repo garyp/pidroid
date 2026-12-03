@@ -656,3 +656,253 @@ pub(crate) fn fill_card_template(kind: &str, fields: &[(&str, &str)]) -> Option<
         None => text,
     })
 }
+
+/// The host a `net` card names: the URL's host, then `:<port>` when the URL gives one that is
+/// not the scheme's default (the URL is normalized, so only such a port is explicit).
+fn card_host(url: &url::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// The card's one line, "`<tool>` wants to …", and the byte range in it of the text to show
+/// bold: the host (or, for a `net` request without a URL, the origin) the request goes to.
+/// The range is Rust's, so a host that also appears earlier in the line (a tool named like
+/// it) is never the part shown bold. `local` is a hop to a device on the local network, or
+/// any hop pinned to one: the line says so.
+pub fn card_what(
+    tool: &str,
+    req: &CapabilityRequest,
+    local: bool,
+) -> (String, Option<std::ops::Range<usize>>) {
+    let with_host = |lead: String, host: &str| {
+        let start = lead.len();
+        (format!("{lead}{host}"), Some(start..start + host.len()))
+    };
+    match (&req.capability, &req.params) {
+        (Capability::Net { .. }, Params::Net { method, url }) => {
+            let host = url::Url::parse(url)
+                .ok()
+                .as_ref()
+                .and_then(card_host)
+                .unwrap_or_else(|| url.clone());
+            let action = if method == "GET" {
+                "open a page on".to_owned()
+            } else {
+                format!("send a {method} request to")
+            };
+            let place = if local {
+                " a device on your local network:"
+            } else {
+                ""
+            };
+            with_host(format!("{tool} wants to {action}{place} "), &host)
+        }
+        (Capability::Net { origin }, _) => {
+            with_host(format!("{tool} wants to connect to "), origin)
+        }
+        _ => {
+            let description = card_description(req);
+            let mut chars = description.chars();
+            let lowered: String = match chars.next() {
+                Some(c) => c.to_lowercase().chain(chars).collect(),
+                None => description,
+            };
+            (format!("{tool} wants to {lowered}"), None)
+        }
+    }
+}
+
+/// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
+/// the URL, once; a `device` request its [`card_fields`] but `op` (the line names the action);
+/// every other kind none (the line says it all).
+pub fn card_details(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
+    match (&req.capability, &req.params) {
+        (Capability::Net { .. }, Params::Net { url, .. }) => vec![("url", url.clone())],
+        (Capability::Device { .. }, _) => card_fields(req)
+            .into_iter()
+            .filter(|(name, _)| *name != "op")
+            .collect(),
+        _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn get(url: &str) -> CapabilityRequest {
+        net(url, "GET")
+    }
+
+    fn net(url: &str, method: &str) -> CapabilityRequest {
+        let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
+        CapabilityRequest::new(
+            Capability::Net { origin },
+            Params::Net {
+                method: method.into(),
+                url: url.into(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// The line and its bold part.
+    fn what(tool: &str, req: &CapabilityRequest, local: bool) -> (String, Option<String>) {
+        let (line, host) = card_what(tool, req, local);
+        let bold = host.map(|r| line[r].to_owned());
+        (line, bold)
+    }
+
+    /// Each row of the card's Copy table.
+    #[test]
+    fn card_what_lines() {
+        let google = get("https://www.google.com/search?q=x");
+        let cases = [
+            (
+                what("web_fetch", &google, false),
+                "web_fetch wants to open a page on www.google.com",
+                Some("www.google.com"),
+            ),
+            (
+                what("web_fetch", &net("https://api.example.com/v1", "post"), false),
+                "web_fetch wants to send a POST request to api.example.com",
+                Some("api.example.com"),
+            ),
+            (
+                what("web_fetch", &get("http://192.168.1.5/admin"), true),
+                "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
+                Some("192.168.1.5"),
+            ),
+            (
+                what("web_fetch", &net("http://192.168.1.5/x", "PUT"), true),
+                "web_fetch wants to send a PUT request to a device on your local network: \
+                 192.168.1.5",
+                Some("192.168.1.5"),
+            ),
+            // An explicit port is part of the host; a default one is not.
+            (
+                what("fetch", &get("https://example.com:8443/a"), false),
+                "fetch wants to open a page on example.com:8443",
+                Some("example.com:8443"),
+            ),
+            (
+                what("fetch", &get("https://example.com:443/a"), false),
+                "fetch wants to open a page on example.com",
+                Some("example.com"),
+            ),
+            (
+                what(
+                    "fetch",
+                    &CapabilityRequest::new(
+                        Capability::Net {
+                            origin: "https://a.example".into(),
+                        },
+                        Params::None,
+                    )
+                    .unwrap(),
+                    false,
+                ),
+                "fetch wants to connect to https://a.example",
+                Some("https://a.example"),
+            ),
+            (
+                what(
+                    "write",
+                    &CapabilityRequest::new(
+                        Capability::Fs {
+                            mount: Mount::Files,
+                            op: FsOp::Write,
+                        },
+                        Params::Fs {
+                            path: "/files/notes.md".into(),
+                        },
+                    )
+                    .unwrap(),
+                    false,
+                ),
+                "write wants to write files at /files/notes.md",
+                None,
+            ),
+            (
+                what(
+                    "open_url",
+                    &CapabilityRequest::new(
+                        Capability::Device {
+                            op: DeviceOp::IntentsOpen,
+                        },
+                        Params::Device {
+                            args: json!({"url": "https://example.com/a"}),
+                        },
+                    )
+                    .unwrap(),
+                    false,
+                ),
+                "open_url wants to use the device action intents.open",
+                None,
+            ),
+        ];
+        for ((line, bold), want, want_bold) in cases {
+            assert_eq!(line, want);
+            assert_eq!(bold.as_deref(), want_bold, "{line}");
+        }
+    }
+
+    /// The bold range is the host's own place, not the first text that matches it: a tool
+    /// named like the host keeps its name plain (preflight P19).
+    #[test]
+    fn card_what_bolds_the_host_not_the_tool() {
+        let (line, host) = card_what("nas", &get("http://nas/"), true);
+        assert_eq!(line, "nas wants to open a page on a device on your local network: nas");
+        let range = host.unwrap();
+        assert_eq!(&line[range.clone()], "nas");
+        assert_eq!(range.end, line.len());
+    }
+
+    #[test]
+    fn card_details_fields() {
+        assert_eq!(
+            card_details(&get("https://www.google.com/search?q=x")),
+            [("url", "https://www.google.com/search?q=x".to_owned())]
+        );
+        let origin_only = CapabilityRequest::new(
+            Capability::Net {
+                origin: "https://a.example".into(),
+            },
+            Params::None,
+        )
+        .unwrap();
+        assert_eq!(card_details(&origin_only), []);
+        let link = CapabilityRequest::new(
+            Capability::Device {
+                op: DeviceOp::IntentsOpen,
+            },
+            Params::Device {
+                args: json!({"url": "https://example.com/a"}),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            card_details(&link),
+            [
+                ("scheme", "https".to_owned()),
+                ("origin", "https://example.com".to_owned()),
+                ("url", "https://example.com/a".to_owned()),
+            ]
+        );
+        let write = CapabilityRequest::new(
+            Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            Params::Fs {
+                path: "/files/notes.md".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(card_details(&write), []);
+    }
+}

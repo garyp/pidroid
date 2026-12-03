@@ -108,13 +108,13 @@ fn wire__crate__ui__api__approval__answer_approval_impl(
             let api_id = <String>::sse_decode(&mut deserializer);
             let api_allow = <bool>::sse_decode(&mut deserializer);
             let api_scope = <crate::ui::api::types::UiScope>::sse_decode(&mut deserializer);
-            let api_site = <bool>::sse_decode(&mut deserializer);
+            let api_reach = <crate::ui::api::types::UiReach>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
                         let output_ok = crate::ui::api::approval::answer_approval(
-                            api_id, api_allow, api_scope, api_site,
+                            api_id, api_allow, api_scope, api_reach,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)
@@ -2184,26 +2184,30 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_taskId = <String>::sse_decode(deserializer);
         let mut var_tool = <String>::sse_decode(deserializer);
-        let mut var_capability = <String>::sse_decode(deserializer);
+        let mut var_what = <String>::sse_decode(deserializer);
+        let mut var_whatHost = <Option<String>>::sse_decode(deserializer);
+        let mut var_whatHostAt = <i64>::sse_decode(deserializer);
         let mut var_fields = <Vec<crate::ui::api::types::UiField>>::sse_decode(deserializer);
-        let mut var_description = <String>::sse_decode(deserializer);
         let mut var_agentSays = <Option<String>>::sse_decode(deserializer);
         let mut var_createdMs = <i64>::sse_decode(deserializer);
         let mut var_onceAllowed = <bool>::sse_decode(deserializer);
         let mut var_siteAllowed = <bool>::sse_decode(deserializer);
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
+        let mut var_domain = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
             tool: var_tool,
-            capability: var_capability,
+            what: var_what,
+            what_host: var_whatHost,
+            what_host_at: var_whatHostAt,
             fields: var_fields,
-            description: var_description,
             agent_says: var_agentSays,
             created_ms: var_createdMs,
             once_allowed: var_onceAllowed,
             site_allowed: var_siteAllowed,
             local_network: var_localNetwork,
+            domain: var_domain,
         };
     }
 }
@@ -2582,6 +2586,19 @@ impl SseDecode for crate::ui::api::types::UiOpenLink {
     }
 }
 
+impl SseDecode for crate::ui::api::types::UiReach {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::ui::api::types::UiReach::Page,
+            1 => crate::ui::api::types::UiReach::Site,
+            2 => crate::ui::api::types::UiReach::SiteAndSubdomains,
+            _ => unreachable!("Invalid variant for UiReach: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::ui::api::types::UiRendererMessage {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2903,14 +2920,16 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.id.into_into_dart().into_dart(),
             self.task_id.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
-            self.capability.into_into_dart().into_dart(),
+            self.what.into_into_dart().into_dart(),
+            self.what_host.into_into_dart().into_dart(),
+            self.what_host_at.into_into_dart().into_dart(),
             self.fields.into_into_dart().into_dart(),
-            self.description.into_into_dart().into_dart(),
             self.agent_says.into_into_dart().into_dart(),
             self.created_ms.into_into_dart().into_dart(),
             self.once_allowed.into_into_dart().into_dart(),
             self.site_allowed.into_into_dart().into_dart(),
             self.local_network.into_into_dart().into_dart(),
+            self.domain.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3429,6 +3448,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiOpenLink>
     for crate::ui::api::types::UiOpenLink
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiOpenLink {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiReach {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Page => 0.into_dart(),
+            Self::Site => 1.into_dart(),
+            Self::SiteAndSubdomains => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiReach
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiReach>
+    for crate::ui::api::types::UiReach
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiReach {
         self
     }
 }
@@ -4083,14 +4124,16 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.task_id, serializer);
         <String>::sse_encode(self.tool, serializer);
-        <String>::sse_encode(self.capability, serializer);
+        <String>::sse_encode(self.what, serializer);
+        <Option<String>>::sse_encode(self.what_host, serializer);
+        <i64>::sse_encode(self.what_host_at, serializer);
         <Vec<crate::ui::api::types::UiField>>::sse_encode(self.fields, serializer);
-        <String>::sse_encode(self.description, serializer);
         <Option<String>>::sse_encode(self.agent_says, serializer);
         <i64>::sse_encode(self.created_ms, serializer);
         <bool>::sse_encode(self.once_allowed, serializer);
         <bool>::sse_encode(self.site_allowed, serializer);
         <bool>::sse_encode(self.local_network, serializer);
+        <Option<String>>::sse_encode(self.domain, serializer);
     }
 }
 
@@ -4338,6 +4381,23 @@ impl SseEncode for crate::ui::api::types::UiOpenLink {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.status, serializer);
         <Option<String>>::sse_encode(self.approval_id, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiReach {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::ui::api::types::UiReach::Page => 0,
+                crate::ui::api::types::UiReach::Site => 1,
+                crate::ui::api::types::UiReach::SiteAndSubdomains => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

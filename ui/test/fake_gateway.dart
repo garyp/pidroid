@@ -178,10 +178,10 @@ class FakeGateway implements Gateway {
     String id, {
     required bool allow,
     required UiScope scope,
-    bool site = false,
+    UiReach reach = UiReach.page,
   }) => _call(
     'answerApproval($id, allow: $allow, scope: ${scope.name}'
-    '${site ? ', site: true' : ''})',
+    '${reach == UiReach.page ? '' : ', reach: ${reach.name}'})',
     null,
   );
 

@@ -114,13 +114,9 @@ UiApproval fsApproval({
   id: id,
   taskId: taskId,
   tool: 'write',
-  capability: 'fs:/files:write',
-  fields: const [
-    UiField(name: 'path', value: '/files/notes.md'),
-    UiField(name: 'op', value: 'write'),
-    UiField(name: 'mount', value: '/files'),
-  ],
-  description: 'Write to /files/notes.md in your files.',
+  what: 'write wants to write files at /files/notes.md',
+  whatHostAt: 0,
+  fields: const [],
   agentSays: 'I am saving the meeting notes you dictated.',
   createdMs: 1764200000000,
   onceAllowed: onceAllowed,
@@ -128,66 +124,88 @@ UiApproval fsApproval({
   localNetwork: false,
 );
 
+/// A page card's line as Rust writes it, with the host's place (UTF-16) Rust gives.
+UiApproval pageApproval({
+  required String id,
+  required String tool,
+  required String url,
+  String? domain,
+  String method = 'GET',
+  bool localNetwork = false,
+  bool pinned = false,
+}) {
+  final host = Uri.parse(url).hasPort
+      ? '${Uri.parse(url).host}:${Uri.parse(url).port}'
+      : Uri.parse(url).host;
+  final action = method == 'GET'
+      ? 'open a page on'
+      : 'send a $method request to';
+  final place = localNetwork || pinned
+      ? ' a device on your local network:'
+      : '';
+  final lead = '$tool wants to $action$place ';
+  return UiApproval(
+    id: id,
+    taskId: 'task_$id',
+    tool: tool,
+    what: '$lead$host',
+    whatHost: host,
+    whatHostAt: lead.length,
+    fields: [UiField(name: 'url', value: url)],
+    createdMs: 1764200000000,
+    onceAllowed: true,
+    siteAllowed: method == 'GET' && !localNetwork,
+    localNetwork: localNetwork,
+    domain: domain,
+  );
+}
+
 /// A look-alike origin with a 2,000-character URL (Review Focus 2).
-const evilOrigin = 'https://api.anthropic.com.evil.example';
+const evilHost = 'api.anthropic.com.evil.example';
+const evilOrigin = 'https://$evilHost';
 final longUrl = '$evilOrigin/${'a' * (2000 - evilOrigin.length - 1)}';
 
-UiApproval netApproval() => UiApproval(
+UiApproval netApproval() => pageApproval(
   id: 'apr_net',
-  taskId: 'task_net',
   tool: 'fetch',
-  capability: 'net:$evilOrigin',
-  fields: [
-    const UiField(name: 'origin', value: evilOrigin),
-    const UiField(name: 'method', value: 'GET'),
-    UiField(name: 'url', value: longUrl),
-  ],
-  description: 'Connect to $evilOrigin.',
-  createdMs: 1764200000000,
-  onceAllowed: true,
-  siteAllowed: true,
-  localNetwork: false,
+  url: longUrl,
+  domain: 'evil.example',
+);
+
+/// The owner's example (app-test fix-ups Task 6): a search page on www.google.com.
+const googleUrl = 'https://www.google.com/search?q=x';
+
+UiApproval googleApproval({String? domain = 'google.com'}) => pageApproval(
+  id: 'apr_google',
+  tool: 'web_fetch',
+  url: googleUrl,
+  domain: domain,
+);
+
+/// A POST: no site options.
+UiApproval postApproval() => pageApproval(
+  id: 'apr_post',
+  tool: 'web_fetch',
+  url: 'https://api.example.com/v1',
+  method: 'POST',
 );
 
 /// A redirect hop to a device on the local network, as Rust builds its card.
-UiApproval localApproval() => const UiApproval(
+UiApproval localApproval() => pageApproval(
   id: 'apr_local',
-  taskId: 'task_local',
   tool: 'web_fetch',
-  capability: 'net:http://192.168.1.10',
-  fields: [
-    UiField(name: 'origin', value: 'http://192.168.1.10'),
-    UiField(name: 'method', value: 'GET'),
-    UiField(name: 'url', value: 'http://192.168.1.10/admin'),
-  ],
-  description:
-      'This redirect goes to a device on your local network (192.168.1.10). '
-      'Fetch GET http://192.168.1.10/admin.',
-  createdMs: 1764200000000,
-  onceAllowed: true,
-  siteAllowed: false,
+  url: 'http://192.168.1.10/admin',
   localNetwork: true,
 );
 
 /// A same-origin redirect hop inside a pinned device, as Rust builds its card: not
-/// `localNetwork` (it keeps the page and site options), but its description names the device.
-UiApproval pinnedSameOriginApproval() => const UiApproval(
+/// `localNetwork` (it keeps the page and site options, but never subdomains), and its line
+/// names the device.
+UiApproval pinnedSameOriginApproval() => pageApproval(
   id: 'apr_pinned',
-  taskId: 'task_pinned',
   tool: 'web_fetch',
-  capability: 'net:http://192.168.1.10',
-  fields: [
-    UiField(name: 'origin', value: 'http://192.168.1.10'),
-    UiField(name: 'method', value: 'GET'),
-    UiField(name: 'url', value: 'http://192.168.1.10/next'),
-  ],
-  description:
-      'This redirect goes to a device on your local network (192.168.1.10). '
-      'Fetch GET http://192.168.1.10/next.',
-  createdMs: 1764200000000,
-  onceAllowed: true,
-  siteAllowed: true,
-  localNetwork: false,
+  url: 'http://192.168.1.10/next',
+  pinned: true,
 );
 
 /// An update card of greeter 1.0.0 → 1.0.1, as Rust builds it.

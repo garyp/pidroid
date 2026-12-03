@@ -85,9 +85,9 @@ void main() {
       id: 'apr_new',
       taskId: 't2',
       tool: 'fetch',
-      capability: older.capability,
+      what: 'fetch wants to write files at /files/notes.md',
+      whatHostAt: 0,
       fields: older.fields,
-      description: 'Newer request.',
       createdMs: older.createdMs + 1000,
       onceAllowed: true,
       siteAllowed: false,
@@ -104,8 +104,8 @@ void main() {
     );
     expect(find.byType(ApprovalCard), findsNWidgets(2));
     expect(
-      tester.getTopLeft(find.text('Tool: fetch')).dy,
-      lessThan(tester.getTopLeft(find.text('Tool: write')).dy),
+      tester.getTopLeft(find.text(newer.what)).dy,
+      lessThan(tester.getTopLeft(find.text(older.what)).dy),
       reason: 'newest first',
     );
     expect(find.byType(NoticeCard), findsNWidgets(2));
@@ -137,10 +137,12 @@ void main() {
         extensions: const [],
       ),
     );
-    await tester.tap(find.widgetWithText(FilledButton, 'Allow this site'));
+    await tester.ensureVisible(find.text('Allow site and subdomains'));
+    await tester.tap(find.text('Allow site and subdomains'));
     await tester.pumpAndSettle();
     expect(gateway.calls, [
-      'answerApproval(apr_net, allow: true, scope: oneHour, site: true)',
+      'answerApproval(apr_net, allow: true, scope: oneHour, '
+          'reach: siteAndSubdomains)',
     ]);
   });
 

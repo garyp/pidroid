@@ -10,18 +10,21 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
 
-/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `site` allows a page
-/// request for its whole site ([`ApprovalAnswer::AllowSite`]; `invalid` on a card whose
-/// `site_allowed` is false); a deny ignores it. A second answer is `already_answered`, which the
-/// UI treats as done.
+// These functions are ignored because they are not marked as `pub`: `answer_of`
+
+/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
+/// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
+/// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
+/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
+/// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
 Future<void> answerApproval({
   required String id,
   required bool allow,
   required UiScope scope,
-  required bool site,
+  required UiReach reach,
 }) => RustLib.instance.api.crateUiApiApprovalAnswerApproval(
   id: id,
   allow: allow,
   scope: scope,
-  site: site,
+  reach: reach,
 );

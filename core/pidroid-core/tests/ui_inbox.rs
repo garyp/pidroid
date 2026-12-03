@@ -127,10 +127,10 @@ async fn inbox_shows_pending_then_clears() {
     let inbox = one_approval(&app).await;
     let a = &inbox.approvals[0];
     assert_eq!(a.tool, "write");
-    assert_eq!(a.capability, "fs:/files:write");
-    assert_eq!(a.fields[0].name, "path");
-    assert_eq!(a.fields[0].value, "/files/notes.md");
-    assert_eq!(a.description, "Write files at /files/notes.md");
+    // One line says it all: no detail fields for a file write.
+    assert_eq!(a.what, "write wants to write files at /files/notes.md");
+    assert_eq!(a.what_host, None);
+    assert!(a.fields.is_empty());
     assert!(a.once_allowed);
     assert!(a.id.starts_with("apr_"));
 
@@ -421,9 +421,8 @@ async fn shared_listing_asks() {
     let inbox = one_approval(&app).await;
     let a = &inbox.approvals[0];
     assert_eq!(a.task_id, "t1");
-    assert_eq!(a.capability, "fs:/shared:read");
-    assert_eq!(a.fields[0].name, "path");
-    assert_eq!(a.fields[0].value, "/shared");
+    assert_eq!(a.what, format!("{} wants to read files at /shared", a.tool));
+    assert!(a.fields.is_empty());
     assert_eq!(a.id, verdict["approvalId"].as_str().unwrap());
     within("shutdown", app.shutdown()).await.unwrap();
 }

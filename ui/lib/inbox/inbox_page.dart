@@ -70,11 +70,11 @@ class _InboxPageState extends State<InboxPage> {
             child: ApprovalCard(
               key: ValueKey(a.id),
               approval: a,
-              onAnswer: (allow, scope, site) => gateway.answerApproval(
+              onAnswer: (allow, scope, reach) => gateway.answerApproval(
                 a.id,
                 allow: allow,
                 scope: scope,
-                site: site,
+                reach: reach,
               ),
             ),
           ),

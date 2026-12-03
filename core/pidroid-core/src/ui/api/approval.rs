@@ -2,23 +2,77 @@
 //! approval card. The runtime has no path here (spec §7.3).
 
 use crate::broker::ApprovalAnswer;
-use crate::ui::api::types::UiScope;
+use crate::ui::api::types::{UiReach, UiScope};
 use crate::ui::api::{run, UiError};
 
-/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `site` allows a page
-/// request for its whole site ([`ApprovalAnswer::AllowSite`]; `invalid` on a card whose
-/// `site_allowed` is false); a deny ignores it. A second answer is `already_answered`, which the
-/// UI treats as done.
+/// Answers approval `id`: allow or deny, for `scope`. With `allow`, `reach` says what it
+/// covers: the request ([`UiReach::Page`]), its whole site ([`ApprovalAnswer::AllowSite`];
+/// `invalid` on a card whose `site_allowed` is false) or the site's registrable domain and its
+/// subdomains ([`ApprovalAnswer::AllowSubdomains`]; `invalid` on a card without a `domain`). A
+/// deny ignores `reach`. A second answer is `already_answered`, which the UI treats as done.
 pub async fn answer_approval(
     id: String,
     allow: bool,
     scope: UiScope,
-    site: bool,
+    reach: UiReach,
 ) -> Result<(), UiError> {
-    let answer = match (allow, site) {
-        (true, true) => ApprovalAnswer::AllowSite(scope.into()),
-        (true, false) => ApprovalAnswer::Allow(scope.into()),
+    run(|app| async move {
+        app.answer_approval(&id, answer_of(allow, scope, reach))
+            .await
+    })
+    .await
+}
+
+/// The broker's answer for a card's button.
+fn answer_of(allow: bool, scope: UiScope, reach: UiReach) -> ApprovalAnswer {
+    match (allow, reach) {
+        (true, UiReach::Page) => ApprovalAnswer::Allow(scope.into()),
+        (true, UiReach::Site) => ApprovalAnswer::AllowSite(scope.into()),
+        (true, UiReach::SiteAndSubdomains) => ApprovalAnswer::AllowSubdomains(scope.into()),
         (false, _) => ApprovalAnswer::Deny(scope.into()),
-    };
-    run(|app| async move { app.answer_approval(&id, answer).await }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::GrantScope;
+
+    #[test]
+    fn answer_of_each_reach() {
+        let cases = [
+            (
+                true,
+                UiReach::Page,
+                ApprovalAnswer::Allow(GrantScope::OneHour),
+            ),
+            (
+                true,
+                UiReach::Site,
+                ApprovalAnswer::AllowSite(GrantScope::OneHour),
+            ),
+            (
+                true,
+                UiReach::SiteAndSubdomains,
+                ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+            ),
+            (
+                false,
+                UiReach::SiteAndSubdomains,
+                ApprovalAnswer::Deny(GrantScope::OneHour),
+            ),
+            (
+                false,
+                UiReach::Page,
+                ApprovalAnswer::Deny(GrantScope::OneHour),
+            ),
+        ];
+        for (allow, reach, want) in cases {
+            assert_eq!(
+                answer_of(allow, UiScope::OneHour, reach),
+                want,
+                "{allow} {reach:?}"
+            );
+        }
+    }
 }

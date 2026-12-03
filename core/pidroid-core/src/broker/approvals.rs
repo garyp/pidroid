@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::capability::{
-    card_description, card_unsafe, Capability, CapabilityRequest, DeviceOp, Mode, Params,
+    card_description, card_unsafe, card_what, Capability, CapabilityRequest, DeviceOp, Mode, Params,
 };
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
 use super::{
@@ -37,8 +37,15 @@ pub struct PendingApproval {
     pub tool: String,
     pub request: CapabilityRequest,
     /// Generated from the capability schema (Rust-owned text). A hop pinned to a device on the
-    /// local network, `local_network` or not, starts with the sentence that says so.
+    /// local network, `local_network` or not, starts with the sentence that says so. The
+    /// notification's text; the card shows [`PendingApproval::what`] instead.
     pub description: String,
+    /// The card's one line ([`card_what`], Rust-owned text): "`<tool>` wants to …", naming a
+    /// hop pinned to a device on the local network as one, `local_network` or not.
+    pub what: String,
+    /// The byte range in [`PendingApproval::what`] of the host the request goes to, which the
+    /// card shows bold; `None` when the line names none.
+    pub what_host: Option<std::ops::Range<usize>>,
     /// The agent's explanation, shown marked "the agent says".
     pub agent_says: Option<String>,
     pub created_ms: u64,
@@ -688,6 +695,7 @@ impl Broker {
                     ),
                     None => card_description(&request),
                 };
+                let (what, what_host) = card_what(&tool, &request, local || pinned);
                 Ok(PendingApproval {
                     once_allowed: tool != REQUEST_GRANT,
                     site_allowed: !local && site_allowed(&request),
@@ -699,6 +707,8 @@ impl Broker {
                     task_id,
                     tool,
                     description,
+                    what,
+                    what_host,
                     request,
                     agent_says,
                     created_ms: created as u64,

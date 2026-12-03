@@ -38,9 +38,9 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   id: id,
   taskId: 'ui-open:0123456789abcdef',
   tool: 'openUrl',
-  capability: 'device:intents.open',
+  what: 'openUrl wants to use the device action intents.open',
+  whatHostAt: 0,
   fields: [for (final (n, v) in fields) UiField(name: n, value: v)],
-  description: 'Use the device action intents.open',
   createdMs: 0,
   onceAllowed: true,
   siteAllowed: false,
@@ -95,7 +95,6 @@ void main() {
       UiInbox(
         approvals: [
           _approval('apr_1', [
-            ('op', 'intents.open'),
             ('scheme', 'https'),
             ('origin', 'https://a.example'),
             ('url', 'https://a.example/docs'),
@@ -138,7 +137,6 @@ void main() {
       ..nextOpenLink = const UiOpenLink(status: 'ask', approvalId: 'apr_2');
     await _pumpLink(tester, gateway, 'https://evil.example/agent-says');
     final fields = [
-      ('op', 'intents.open'),
       ('scheme', 'https'),
       ('origin', 'https://rust.example'),
       ('url', 'https://rust.example/stored'),

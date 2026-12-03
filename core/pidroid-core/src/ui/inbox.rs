@@ -4,7 +4,7 @@
 //! the runtime reports about a parked call (its slot's task id) may position a card in the
 //! UI, never fill it.
 
-use crate::broker::capability::{card_fields, Params};
+use crate::broker::capability::{card_details, Params};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Target};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
@@ -185,24 +185,34 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
 
 /// The trusted card for `p`.
 pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
+    // Rust places the bold host, in Dart's units (UTF-16), so the UI never searches the line.
+    let (what_host, what_host_at) = match &p.what_host {
+        Some(r) => (
+            Some(p.what[r.clone()].to_owned()),
+            to_i64(p.what[..r.start].encode_utf16().count() as u64),
+        ),
+        None => (None, 0),
+    };
     UiApproval {
         id: p.id.0.clone(),
         task_id: p.task_id.clone(),
         tool: p.tool.clone(),
-        capability: p.request.capability().to_string(),
-        fields: card_fields(&p.request)
+        what: p.what.clone(),
+        what_host,
+        what_host_at,
+        fields: card_details(&p.request)
             .into_iter()
             .map(|(name, value)| UiField {
                 name: name.into(),
                 value,
             })
             .collect(),
-        description: p.description.clone(),
         agent_says: p.agent_says.clone(),
         created_ms: to_i64(p.created_ms),
         once_allowed: p.once_allowed,
         site_allowed: p.site_allowed,
         local_network: p.local_network,
+        domain: p.domain.clone(),
     }
 }
 
@@ -307,6 +317,8 @@ mod tests {
             )
             .unwrap(),
             description: "Write files at /files/notes.md".into(),
+            what: "write wants to write files at /files/notes.md".into(),
+            what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
             created_ms: 7,
             once_allowed,
@@ -314,6 +326,45 @@ mod tests {
             domain: None,
             local_network: false,
         }
+    }
+
+    /// The card's bold host is placed in Dart's units (UTF-16): a tool name outside the BMP
+    /// shifts it by two code units per character, not by its four UTF-8 bytes.
+    #[test]
+    fn approval_view_places_host_in_utf16() {
+        let request = CapabilityRequest::new(
+            Capability::Net {
+                origin: "https://www.google.com".into(),
+            },
+            Params::Net {
+                method: "GET".into(),
+                url: "https://www.google.com/search?q=x".into(),
+            },
+        )
+        .unwrap();
+        let (what, what_host) =
+            crate::broker::capability::card_what("\u{1F4E6}fetch", &request, false);
+        let v = approval_view(&PendingApproval {
+            request,
+            what,
+            what_host,
+            site_allowed: true,
+            domain: Some("google.com".into()),
+            ..pending("apr_1", "\u{1F4E6}fetch", true)
+        });
+        assert_eq!(v.what, "\u{1F4E6}fetch wants to open a page on www.google.com");
+        assert_eq!(v.what_host.as_deref(), Some("www.google.com"));
+        let prefix = "\u{1F4E6}fetch wants to open a page on ";
+        assert_eq!(v.what_host_at, prefix.encode_utf16().count() as i64);
+        assert_eq!(v.what_host_at, prefix.chars().count() as i64 + 1);
+        assert_eq!(v.domain.as_deref(), Some("google.com"));
+        assert_eq!(
+            v.fields,
+            [UiField {
+                name: "url".into(),
+                value: "https://www.google.com/search?q=x".into()
+            }]
+        );
     }
 
     /// Rust writes the notification's title and text; the agent's words never reach it.

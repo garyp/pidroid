@@ -10,7 +10,11 @@ import 'package:pidroid/trusted/trusted_frame.dart';
 
 import 'chat_fixtures.dart';
 
-typedef Answer = Future<void> Function(bool allow, UiScope scope, bool site);
+typedef Answer = Future<void> Function(
+  bool allow,
+  UiScope scope,
+  UiReach reach,
+);
 
 Future<void> pumpCard(
   WidgetTester tester,
@@ -47,18 +51,39 @@ FilledButton allowButton(WidgetTester tester) =>
 OutlinedButton denyButton(WidgetTester tester) =>
     tester.widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Deny'));
 
+/// The card's duration choice.
+SegmentedButton<UiScope> durations(WidgetTester tester) => tester
+    .widget<SegmentedButton<UiScope>>(find.byType(SegmentedButton<UiScope>));
+
+/// The spans of the card's line, and which are bold.
+List<(String, bool)> whatSpans(WidgetTester tester, String what) {
+  final text = tester.widget<Text>(inCard(find.text(what)));
+  final spans = <(String, bool)>[];
+  text.textSpan!.visitChildren((s) {
+    if (s is TextSpan && s.text != null) {
+      spans.add((s.text!, s.style?.fontWeight == FontWeight.bold));
+    }
+    return true;
+  });
+  return spans;
+}
+
+const googleWhat = 'web_fetch wants to open a page on www.google.com';
+const localWhat =
+    'web_fetch wants to open a page on a device on your local network: '
+    '192.168.1.10';
+
 void main() {
   testWidgets('card_fields_and_agent_says', (tester) async {
     await pumpCard(tester, fsApproval());
     expect(inCard(find.byType(TrustedFrame)), findsOneWidget);
     expect(inCard(find.text('PiDroid asks')), findsOneWidget);
-    expect(inCard(find.text('Tool: write')), findsOneWidget);
-    expect(inCard(find.text('fs:/files:write')), findsOneWidget);
-    expect(inCard(find.text('/files/notes.md')), findsOneWidget);
-    expect(
-      inCard(find.text('Write to /files/notes.md in your files.')),
-      findsOneWidget,
-    );
+    const what = 'write wants to write files at /files/notes.md';
+    expect(inCard(find.text(what)), findsOneWidget);
+    // One line says it all: no tool, capability or field rows.
+    expect(inCard(find.textContaining('Tool:')), findsNothing);
+    expect(inCard(find.textContaining('fs:/files')), findsNothing);
+    expect(inCard(find.byType(SelectableText)), findsNothing);
     expect(inCard(find.text('The agent says')), findsOneWidget);
     final says = inCard(
       find.text('I am saving the meeting notes you dictated.'),
@@ -73,14 +98,10 @@ void main() {
       ),
       findsOneWidget,
     );
-    // The agent's text comes after Rust's description.
+    // The agent's text comes after Rust's line.
     expect(
       tester.getTopLeft(find.text('The agent says')).dy,
-      greaterThan(
-        tester
-            .getTopLeft(find.text('Write to /files/notes.md in your files.'))
-            .dy,
-      ),
+      greaterThan(tester.getTopLeft(find.text(what)).dy),
     );
     await expectLater(
       find.byType(ApprovalCard),
@@ -88,23 +109,25 @@ void main() {
     );
   });
 
-  testWidgets('card_shows_full_origin_and_path', (tester) async {
+  testWidgets('card_shows_full_url_once', (tester) async {
     final approval = netApproval();
     await pumpCard(tester, approval, size: const Size(400, 2700));
+    // The host is bold in the line; the URL is the one detail, whole, monospace, unlabelled.
+    expect(whatSpans(tester, approval.what), [
+      ('fetch wants to open a page on ', false),
+      (evilHost, true),
+    ]);
     final selectable = inCard(find.byType(SelectableText));
-    expect(selectable, findsNWidgets(approval.fields.length));
-    final widgets = tester.widgetList<SelectableText>(selectable).toList();
-    for (final w in widgets) {
-      expect(w.maxLines, isNull);
-    }
-    // The origin is the first field, bold.
-    expect(widgets.first.data, evilOrigin);
-    expect(widgets.first.style?.fontWeight, FontWeight.bold);
-    final firstDy = tester.getTopLeft(selectable.first).dy;
-    for (final f in selectable.evaluate().skip(1)) {
-      final box = f.renderObject! as RenderBox;
-      expect(box.localToGlobal(Offset.zero).dy, greaterThan(firstDy));
-    }
+    expect(selectable, findsOneWidget);
+    final url = tester.widget<SelectableText>(selectable);
+    expect(url.data, longUrl);
+    expect(url.maxLines, isNull);
+    expect(url.style?.fontFamily, 'monospace');
+    expect(inCard(find.text('url')), findsNothing);
+    expect(
+      tester.getTopLeft(selectable).dy,
+      greaterThan(tester.getTopLeft(find.text(approval.what)).dy),
+    );
     for (final t in tester.widgetList<Text>(inCard(find.byType(Text)))) {
       expect(t.overflow, isNot(TextOverflow.ellipsis));
       expect(t.maxLines, isNull);
@@ -116,8 +139,42 @@ void main() {
     );
   });
 
+  // The owner's complaint: the domain four times, the URL twice. Now one line and the URL once.
+  testWidgets('web_card_what_line_and_url_once', (tester) async {
+    await pumpCard(tester, googleApproval(), size: const Size(400, 900));
+    expect(inCard(find.text(googleWhat)), findsOneWidget);
+    expect(inCard(find.textContaining(googleUrl)), findsOneWidget);
+    expect(inCard(find.textContaining('www.google.com')), findsNWidgets(2));
+    for (final gone in ['net:', 'Tool:', 'origin', 'method']) {
+      expect(inCard(find.textContaining(gone)), findsNothing, reason: gone);
+    }
+    await expectLater(
+      find.byType(ApprovalCard),
+      matchesGoldenFile('goldens/approval_card_web.png'),
+    );
+  });
+
+  // Preflight P19: the bold part is where Rust puts it, not the first text that matches.
+  testWidgets('host_bold_at_rust_position', (tester) async {
+    await pumpCard(
+      tester,
+      pageApproval(
+        id: 'apr_nas',
+        tool: 'nas',
+        url: 'http://nas/',
+        localNetwork: true,
+      ),
+    );
+    const what =
+        'nas wants to open a page on a device on your local network: nas';
+    expect(whatSpans(tester, what), [
+      ('nas wants to open a page on a device on your local network: ', false),
+      ('nas', true),
+    ]);
+  });
+
   testWidgets('field_values_ltr_isolated', (tester) async {
-    // Under a right-to-left app, each value is still its own left-to-right paragraph.
+    // Under a right-to-left app, the line and each value are still left-to-right paragraphs.
     await tester.pumpWidget(
       MaterialApp(
         home: Directionality(
@@ -137,6 +194,104 @@ void main() {
       expect(Directionality.of(e), TextDirection.ltr);
     }
     expect(find.byType(SelectableText), findsWidgets);
+    expect(
+      Directionality.of(tester.element(find.text(netApproval().what))),
+      TextDirection.ltr,
+    );
+  });
+
+  testWidgets('page_card_buttons', (tester) async {
+    await pumpCard(tester, googleApproval(), size: const Size(320, 1200));
+    expect(tester.takeException(), isNull);
+    expect(find.widgetWithText(OutlinedButton, 'Deny'), findsOneWidget);
+    for (final label in [
+      'Allow page',
+      'Allow site',
+      'Allow site and subdomains',
+    ]) {
+      expect(inCard(find.text(label)), findsOneWidget, reason: label);
+      expect(
+        find.ancestor(of: find.text(label), matching: find.byType(Wrap)),
+        findsOneWidget,
+        reason: label,
+      );
+    }
+    expect(inCard(find.text('Allow')), findsNothing);
+    expect(inCard(find.text('Allow once')), findsNothing);
+    expect(
+      inCard(
+        find.text(
+          'Site options allow any request, not just this page. '
+          '"And subdomains" covers all of google.com.',
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('subdomain_button_hidden_without_domain', (tester) async {
+    await pumpCard(tester, googleApproval(domain: null));
+    expect(inCard(find.text('Allow page')), findsOneWidget);
+    expect(inCard(find.text('Allow site')), findsOneWidget);
+    expect(inCard(find.textContaining('subdomains')), findsNothing);
+    expect(
+      inCard(find.text('Site options allow any request, not just this page.')),
+      findsOneWidget,
+    );
+  });
+
+  // Owner: one small duration choice, for whichever Allow is tapped.
+  testWidgets('duration_applies_to_tapped_allow', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
+    Future<void> pick(String duration, String allow) async {
+      await pumpCard(tester, fsApproval());
+      await pumpCard(
+        tester,
+        googleApproval(),
+        onAnswer: (a, s, r) async => answers.add((a, s, r)),
+        size: const Size(400, 1200),
+      );
+      await tester.tap(inCard(find.text(duration)));
+      await tester.pumpAndSettle();
+      await tester.tap(inCard(find.text(allow)));
+      await tester.pumpAndSettle();
+    }
+
+    await pick('Always', 'Allow site and subdomains');
+    await pick('Once', 'Allow page');
+    await pick('Always', 'Allow site');
+    expect(answers, [
+      (true, UiScope.always, UiReach.siteAndSubdomains),
+      (true, UiScope.once, UiReach.page),
+      (true, UiScope.always, UiReach.site),
+    ]);
+    // The choice is small.
+    expect(durations(tester).style?.visualDensity, VisualDensity.compact);
+  });
+
+  // D1 (owner): a web page card starts at 1 hour, for every Allow.
+  testWidgets('web_card_defaults_to_one_hour', (tester) async {
+    for (final (label, reach) in [
+      ('Allow page', UiReach.page),
+      ('Allow site', UiReach.site),
+      ('Allow site and subdomains', UiReach.siteAndSubdomains),
+      ('Deny', UiReach.page),
+    ]) {
+      final answers = <(bool, UiScope, UiReach)>[];
+      await pumpCard(tester, fsApproval());
+      await pumpCard(
+        tester,
+        googleApproval(),
+        onAnswer: (a, s, r) async => answers.add((a, s, r)),
+        size: const Size(400, 1200),
+      );
+      expect(durations(tester).selected, {UiScope.oneHour}, reason: label);
+      await tester.tap(inCard(find.text(label)));
+      await tester.pumpAndSettle();
+      expect(answers, [
+        (label != 'Deny', UiScope.oneHour, reach),
+      ], reason: label);
+    }
   });
 
   testWidgets('once_hidden_when_not_allowed', (tester) async {
@@ -144,78 +299,123 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(onceAllowed: false),
-      onAnswer: (allow, scope, site) async => answered = scope,
+      onAnswer: (allow, scope, reach) async => answered = scope,
     );
     expect(inCard(find.text('Once')), findsNothing);
     expect(inCard(find.text('1 hour')), findsOneWidget);
     expect(inCard(find.text('Always')), findsOneWidget);
-    final seg = tester.widget<SegmentedButton<UiScope>>(
-      find.byType(SegmentedButton<UiScope>),
-    );
-    expect(seg.selected, {UiScope.oneHour});
+    expect(durations(tester).selected, {UiScope.oneHour});
     await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
     expect(answered, UiScope.oneHour);
   });
 
   testWidgets('local_network_once_or_deny', (tester) async {
-    final answers = <(bool, UiScope, bool)>[];
+    final answers = <(bool, UiScope, UiReach)>[];
     await pumpCard(
       tester,
       localApproval(),
-      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
     );
-    expect(
-      inCard(
-        find.textContaining(
-          'This redirect goes to a device on your local network (192.168.1.10).',
-        ),
-      ),
-      findsOneWidget,
-    );
+    expect(inCard(find.text(localWhat)), findsOneWidget);
+    expect(whatSpans(tester, localWhat).last, ('192.168.1.10', true));
     // No durations and no site: only "Allow once" and "Deny".
     expect(find.byType(SegmentedButton<UiScope>), findsNothing);
-    expect(inCard(find.textContaining('Allow this site')), findsNothing);
-    expect(inCard(find.text('Allow this page')), findsNothing);
+    expect(inCard(find.textContaining('Allow site')), findsNothing);
+    expect(inCard(find.text('Allow page')), findsNothing);
+    expect(inCard(find.textContaining('Site options')), findsNothing);
     await tester.tap(find.text('Allow once'));
     await tester.pumpAndSettle();
-    expect(answers, [(true, UiScope.once, false)]);
+    expect(answers, [(true, UiScope.once, UiReach.page)]);
+  });
+
+  testWidgets('local_network_deny_is_once', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
+    await pumpCard(
+      tester,
+      localApproval(),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
+    );
+    await tester.tap(find.text('Deny'));
+    await tester.pumpAndSettle();
+    expect(answers, [(false, UiScope.once, UiReach.page)]);
   });
 
   testWidgets('pinned_same_origin_hop_names_device_and_keeps_site_options', (
     tester,
   ) async {
     await pumpCard(tester, pinnedSameOriginApproval());
-    expect(
-      inCard(
-        find.textContaining(
-          'This redirect goes to a device on your local network (192.168.1.10).',
-        ),
-      ),
-      findsOneWidget,
-    );
-    // The rules are unchanged: the page and site buttons and the durations stay.
-    expect(
-      find.widgetWithText(FilledButton, 'Allow this page'),
-      findsOneWidget,
-    );
-    expect(
-      find.widgetWithText(FilledButton, 'Allow this site'),
-      findsOneWidget,
-    );
+    // The line names the device, as on a local-network card.
+    expect(inCard(find.text(localWhat)), findsOneWidget);
+    // The rules are unchanged: page, site and the durations stay; Rust gives no domain, so
+    // no subdomains (Task 5: never on a pinned hop).
+    expect(inCard(find.text('Allow page')), findsOneWidget);
+    expect(inCard(find.text('Allow site')), findsOneWidget);
+    expect(inCard(find.textContaining('subdomains')), findsNothing);
+    expect(find.byType(SegmentedButton<UiScope>), findsOneWidget);
+    expect(durations(tester).selected, {UiScope.oneHour});
     expect(find.text('Allow once'), findsNothing);
   });
 
-  testWidgets('local_network_deny_is_once', (tester) async {
-    final answers = <(bool, UiScope, bool)>[];
+  testWidgets('post_card_offers_allow_only', (tester) async {
+    final answers = <(bool, UiScope, UiReach)>[];
     await pumpCard(
       tester,
-      localApproval(),
-      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
+      postApproval(),
+      onAnswer: (a, s, r) async => answers.add((a, s, r)),
     );
-    await tester.tap(find.text('Deny'));
+    expect(
+      inCard(
+        find.text('web_fetch wants to send a POST request to api.example.com'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.widgetWithText(FilledButton, 'Allow'), findsOneWidget);
+    expect(inCard(find.textContaining('Allow page')), findsNothing);
+    expect(inCard(find.textContaining('Allow site')), findsNothing);
+    expect(inCard(find.textContaining('Site options')), findsNothing);
+    // Not a page card: today's default (Once when allowed).
+    expect(durations(tester).selected, {UiScope.once});
+    await tester.tap(find.text('Allow'));
     await tester.pumpAndSettle();
-    expect(answers, [(false, UiScope.once, false)]);
+    expect(answers, [(true, UiScope.once, UiReach.page)]);
+  });
+
+  // G2 (preflight P19): a device link keeps its labelled fields and the bold origin.
+  testWidgets('device_link_keeps_labels_and_bold_origin', (tester) async {
+    await pumpCard(
+      tester,
+      const UiApproval(
+        id: 'apr_link',
+        taskId: 'ui-open:1',
+        tool: 'openUrl',
+        what: 'openUrl wants to use the device action intents.open',
+        whatHostAt: 0,
+        fields: [
+          UiField(name: 'scheme', value: 'https'),
+          UiField(name: 'origin', value: 'https://a.example'),
+          UiField(name: 'url', value: 'https://a.example/docs'),
+        ],
+        createdMs: 0,
+        onceAllowed: true,
+        siteAllowed: false,
+        localNetwork: false,
+      ),
+    );
+    for (final label in ['scheme', 'origin', 'url']) {
+      expect(inCard(find.text(label)), findsOneWidget, reason: label);
+    }
+    final values = {
+      for (final w in tester.widgetList<SelectableText>(
+        inCard(find.byType(SelectableText)),
+      ))
+        w.data: w.style?.fontWeight == FontWeight.bold,
+    };
+    expect(values, {
+      'https': false,
+      'https://a.example': true,
+      'https://a.example/docs': false,
+    });
   });
 
   testWidgets('once_is_default_when_allowed', (tester) async {
@@ -223,9 +423,9 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(),
-      onAnswer: (allow, scope, site) async => answers.add((allow, scope)),
+      onAnswer: (allow, scope, reach) async => answers.add((allow, scope)),
     );
-    expect(inCard(find.text('Once')), findsOneWidget);
+    expect(durations(tester).selected, {UiScope.once});
     await tester.tap(find.text('Always'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Deny'));
@@ -239,7 +439,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(),
-      onAnswer: (allow, scope, site) {
+      onAnswer: (allow, scope, reach) {
         answers.add((allow, scope));
         return pending.future;
       },
@@ -264,7 +464,7 @@ void main() {
     await pumpCard(
       tester,
       fsApproval(id: 'apr_2'),
-      onAnswer: (allow, scope, site) {
+      onAnswer: (allow, scope, reach) {
         answers.add((allow, scope));
         return pending.future;
       },
@@ -281,109 +481,11 @@ void main() {
     expect(answers, hasLength(1));
   });
 
-  testWidgets('page_request_offers_page_and_site', (tester) async {
-    final answers = <(bool, UiScope, bool)>[];
-    await pumpCard(
-      tester,
-      netApproval(),
-      onAnswer: (allow, scope, site) async => answers.add((allow, scope, site)),
-      size: const Size(320, 3000),
-    );
-    expect(tester.takeException(), isNull);
-    expect(
-      find.widgetWithText(FilledButton, 'Allow this page'),
-      findsOneWidget,
-    );
-    expect(
-      find.widgetWithText(FilledButton, 'Allow this site'),
-      findsOneWidget,
-    );
-    expect(inCard(find.text('Allow')), findsNothing);
-    expect(
-      find.ancestor(
-        of: find.text('Allow this site'),
-        matching: find.byType(Wrap),
-      ),
-      findsOneWidget,
-    );
-    // Says what a site grant covers: every request to the origin, not only reads, and for
-    // how long (1 hour unless the user picks another duration; owner, 2026-12-02).
-    expect(
-      inCard(
-        find.text(
-          '"Allow this site" covers any request to $evilOrigin for 1 hour, '
-          'not just this page.',
-        ),
-      ),
-      findsOneWidget,
-    );
-    Future<void> tapAndReset(String label) async {
-      await tester.ensureVisible(find.text(label));
-      await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
-      // The answer leaves the card disabled: a fresh card for the next tap.
-      await pumpCard(tester, fsApproval(), size: const Size(320, 3000));
-      await pumpCard(
-        tester,
-        netApproval(),
-        onAnswer: (allow, scope, site) async =>
-            answers.add((allow, scope, site)),
-        size: const Size(320, 3000),
-      );
-    }
-
-    await tapAndReset('Allow this site');
-    await tapAndReset('Allow this page');
-    await tapAndReset('Deny');
-    expect(answers, [
-      (true, UiScope.oneHour, true),
-      (true, UiScope.once, false),
-      (false, UiScope.once, false),
-    ]);
-  });
-
-  // Owner, 2026-12-02: "Allow this site" defaults to 1 hour; a duration the user picks on the
-  // card wins, and the coverage line says which applies.
-  testWidgets('site_defaults_to_one_hour_unless_picked', (tester) async {
-    for (final (pick, scope, says) in [
-      ('Once', UiScope.once, 'for this call only'),
-      ('1 hour', UiScope.oneHour, 'for 1 hour'),
-      ('Always', UiScope.always, 'until you revoke it'),
-    ]) {
-      final answers = <(bool, UiScope, bool)>[];
-      await pumpCard(tester, fsApproval());
-      await pumpCard(
-        tester,
-        netApproval(),
-        onAnswer: (allow, scope, site) async =>
-            answers.add((allow, scope, site)),
-        size: const Size(400, 3000),
-      );
-      // Once is already selected (the page default): picking it means choosing another
-      // duration first (a selected segment's tap changes nothing).
-      if (pick == 'Once') {
-        await tester.tap(find.text('1 hour'));
-        await tester.pumpAndSettle();
-      }
-      await tester.tap(find.text(pick));
-      await tester.pumpAndSettle();
-      expect(
-        inCard(find.textContaining('any request to $evilOrigin $says,')),
-        findsOneWidget,
-        reason: pick,
-      );
-      await tester.ensureVisible(find.text('Allow this site'));
-      await tester.tap(find.text('Allow this site'));
-      await tester.pumpAndSettle();
-      expect(answers, [(true, scope, true)], reason: pick);
-    }
-  });
-
   testWidgets('other_requests_offer_allow', (tester) async {
     await pumpCard(tester, fsApproval());
     expect(find.widgetWithText(FilledButton, 'Allow'), findsOneWidget);
-    expect(inCard(find.text('Allow this page')), findsNothing);
-    expect(inCard(find.text('Allow this site')), findsNothing);
-    expect(inCard(find.textContaining('any request to')), findsNothing);
+    expect(inCard(find.textContaining('Allow page')), findsNothing);
+    expect(inCard(find.textContaining('Allow site')), findsNothing);
+    expect(inCard(find.textContaining('Site options')), findsNothing);
   });
 }

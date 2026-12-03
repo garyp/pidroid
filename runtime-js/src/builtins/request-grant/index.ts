@@ -65,7 +65,7 @@ export const RequestGrant = defineExtension({
         "with CapabilityRequired. Tool calls ask the user themselves in the chat, on an approval card: their " +
         "declared capabilities, their nested calls, and the requests they make with the call's signal. Do not " +
         "call request_grant for a tool call or to retry one. The user sees an approval card with your reason. " +
-        "For a web page, the user may allow just that page or the whole site.",
+        "For a web page, the user may allow just that page, the whole site, or the site and its subdomains.",
       parameters,
       replay: "safe",
       execute: async args => {

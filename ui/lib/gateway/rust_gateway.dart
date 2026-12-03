@@ -101,8 +101,9 @@ class RustGateway implements Gateway {
     String id, {
     required bool allow,
     required UiScope scope,
-    bool site = false,
-  }) => approval.answerApproval(id: id, allow: allow, scope: scope, site: site);
+    UiReach reach = UiReach.page,
+  }) =>
+      approval.answerApproval(id: id, allow: allow, scope: scope, reach: reach);
 
   @override
   Future<void> dismissNotice(int id) => api.dismissNotice(id: id);

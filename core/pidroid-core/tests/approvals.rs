@@ -1311,3 +1311,127 @@ async fn resume_right_after_answer_from_another_thread() {
     assert_eq!(pages.requests().len(), 1);
     within("close", agent.close()).await.unwrap();
 }
+
+/// The card's line and details as `pending` gives them (app-test fix-ups Task 6): one line
+/// naming the host, bold at its own place, and the full URL once. A hop pinned to a LAN
+/// device, local-network or not, says the device is on the local network (preflight P19).
+#[tokio::test]
+async fn pending_what_and_details() {
+    use pidroid_core::broker::capability::CapabilityRequest;
+    use pidroid_core::broker::{GateVerdict, HopPin};
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("policy")).unwrap();
+    let b = offline_broker(dir.path());
+    let net = |url: &str, method: &str| {
+        let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
+        CapabilityRequest::new(
+            Capability::Net { origin },
+            Params::Net {
+                method: method.into(),
+                url: url.into(),
+            },
+        )
+        .unwrap()
+    };
+    let ask = |task: &str, tool: &str, req: &CapabilityRequest| {
+        let v = b.gate(task, tool, std::slice::from_ref(req), None).unwrap();
+        assert!(matches!(v, GateVerdict::Ask { .. }), "{v:?}");
+    };
+    ask(
+        "get",
+        "web_fetch",
+        &net("https://www.google.com/search?q=x", "GET"),
+    );
+    ask(
+        "post",
+        "web_fetch",
+        &net("https://api.example.com/v1", "POST"),
+    );
+    ask(
+        "fs",
+        "write",
+        &CapabilityRequest::new(
+            Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write,
+            },
+            Params::Fs {
+                path: "/files/notes.md".into(),
+            },
+        )
+        .unwrap(),
+    );
+    // Hops pinned to 192.168.1.5, as egress's redirect loop files them: a local-network hop
+    // and a same-origin hop inside the pinned device.
+    let mut askers = Vec::new();
+    for (task, local) in [("local", true), ("pinned", false)] {
+        let GateVerdict::Allow { lease } = b.gate(task, "web_fetch", &[], None).unwrap() else {
+            panic!("expected Allow");
+        };
+        let mut waiting = b.subscribe_waiting();
+        let req = net("http://192.168.1.5/admin", "GET");
+        let pin = HopPin {
+            ip: "192.168.1.5".parse().unwrap(),
+            local,
+        };
+        let b2 = b.clone();
+        askers.push(tokio::spawn(async move {
+            b2.ask(&req, None, Some(&lease), Some(pin)).await
+        }));
+        let task = task.to_owned();
+        waiting
+            .wait_for(|t| t.iter().any(|t| *t == task))
+            .await
+            .unwrap();
+    }
+
+    let cards: Vec<(String, String, Option<String>, Vec<(&str, String)>)> = b
+        .pending()
+        .unwrap()
+        .into_iter()
+        .map(|p| {
+            let bold = p.what_host.clone().map(|r| p.what[r].to_owned());
+            let details = pidroid_core::broker::capability::card_details(&p.request);
+            (p.task_id, p.what, bold, details)
+        })
+        .collect();
+    let url = |u: &str| vec![("url", u.to_owned())];
+    let want = [
+        (
+            "get",
+            "web_fetch wants to open a page on www.google.com",
+            Some("www.google.com"),
+            url("https://www.google.com/search?q=x"),
+        ),
+        (
+            "post",
+            "web_fetch wants to send a POST request to api.example.com",
+            Some("api.example.com"),
+            url("https://api.example.com/v1"),
+        ),
+        (
+            "fs",
+            "write wants to write files at /files/notes.md",
+            None,
+            vec![],
+        ),
+        (
+            "local",
+            "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
+            Some("192.168.1.5"),
+            url("http://192.168.1.5/admin"),
+        ),
+        (
+            "pinned",
+            "web_fetch wants to open a page on a device on your local network: 192.168.1.5",
+            Some("192.168.1.5"),
+            url("http://192.168.1.5/admin"),
+        ),
+    ]
+    .map(|(t, w, h, d)| (t.to_owned(), w.to_owned(), h.map(str::to_owned), d));
+    assert_eq!(cards, want);
+    for a in askers {
+        a.abort();
+    }
+}

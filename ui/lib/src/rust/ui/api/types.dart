@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -45,41 +45,54 @@ class UiApproval {
   final String taskId;
   final String tool;
 
-  /// The capability's name, e.g. `fs:/files:write`.
-  final String capability;
+  /// The card's one line, Rust's text: "`<tool>` wants to open a page on `<host>`", …
+  final String what;
 
-  /// The request's fields: `net` gives its origin first.
+  /// The host in [`UiApproval::what`] to show bold, at [`UiApproval::what_host_at`]; `None`
+  /// when the line names none.
+  final String? whatHost;
+
+  /// Where [`UiApproval::what_host`] starts in [`UiApproval::what`], in UTF-16 code units (a
+  /// Dart `String` index); 0 without one. Rust places it: the UI never searches the line.
+  final PlatformInt64 whatHostAt;
+
+  /// The detail fields under the line: a `net` request's URL (`url`, shown unlabelled), a
+  /// device action's fields (labelled; a link's `origin` bold). Empty for other kinds.
   final List<UiField> fields;
-
-  /// Rust-generated text from the capability schema.
-  final String description;
 
   /// The agent's explanation, shown apart under "The agent says".
   final String? agentSays;
   final PlatformInt64 createdMs;
 
-  /// Whether "Allow once" is an answer this card takes.
+  /// Whether "Once" is a duration this card takes.
   final bool onceAllowed;
 
-  /// Whether the card offers "Allow this site" (a page request: `net` with a URL, `GET`).
+  /// Whether the card offers "Allow page" and "Allow site" (a page request: `net` with a URL,
+  /// `GET`, not `local_network`).
   final bool siteAllowed;
 
   /// A redirect hop to a device on the user's local network: the card offers only "Allow
-  /// once" and "Deny" (Rust refuses any other answer), and `description` says so.
+  /// once" and "Deny" (Rust refuses any other answer), and `what` says so.
   final bool localNetwork;
+
+  /// The registrable domain "Allow site and subdomains" covers, when the card offers it
+  /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
+  final String? domain;
 
   const UiApproval({
     required this.id,
     required this.taskId,
     required this.tool,
-    required this.capability,
+    required this.what,
+    this.whatHost,
+    required this.whatHostAt,
     required this.fields,
-    required this.description,
     this.agentSays,
     required this.createdMs,
     required this.onceAllowed,
     required this.siteAllowed,
     required this.localNetwork,
+    this.domain,
   });
 
   @override
@@ -87,14 +100,16 @@ class UiApproval {
       id.hashCode ^
       taskId.hashCode ^
       tool.hashCode ^
-      capability.hashCode ^
+      what.hashCode ^
+      whatHost.hashCode ^
+      whatHostAt.hashCode ^
       fields.hashCode ^
-      description.hashCode ^
       agentSays.hashCode ^
       createdMs.hashCode ^
       onceAllowed.hashCode ^
       siteAllowed.hashCode ^
-      localNetwork.hashCode;
+      localNetwork.hashCode ^
+      domain.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -104,14 +119,16 @@ class UiApproval {
           id == other.id &&
           taskId == other.taskId &&
           tool == other.tool &&
-          capability == other.capability &&
+          what == other.what &&
+          whatHost == other.whatHost &&
+          whatHostAt == other.whatHostAt &&
           fields == other.fields &&
-          description == other.description &&
           agentSays == other.agentSays &&
           createdMs == other.createdMs &&
           onceAllowed == other.onceAllowed &&
           siteAllowed == other.siteAllowed &&
-          localNetwork == other.localNetwork;
+          localNetwork == other.localNetwork &&
+          domain == other.domain;
 }
 
 /// One audit row, for Settings → Activity.
@@ -895,6 +912,18 @@ class UiOpenLink {
           runtimeType == other.runtimeType &&
           status == other.status &&
           approvalId == other.approvalId;
+}
+
+/// What an "Allow" on an approval card covers.
+enum UiReach {
+  /// The request itself ("Allow", "Allow once", "Allow page").
+  page,
+
+  /// Every request to the page's origin ("Allow site").
+  site,
+
+  /// The origin's registrable domain and every subdomain of it ("Allow site and subdomains").
+  siteAndSubdomains,
 }
 
 /// A message a surface's renderer sends the agent ([`crate::app::App::submit_ui_message`]):

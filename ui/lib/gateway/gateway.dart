@@ -99,13 +99,15 @@ abstract interface class Gateway {
   Future<String> pinSurface(UiSurfaceInput input);
   Future<void> unpinSurface(String id);
 
-  /// Answers approval [id]. [site] (only with [allow], on a card whose `siteAllowed` is true)
-  /// allows the request's whole origin, every request to it, instead of just this page.
+  /// Answers approval [id]. With [allow], [reach] is what it covers: the request, the
+  /// request's whole origin ([UiReach.site], on a card whose `siteAllowed` is true) or the
+  /// origin's registrable domain and its subdomains ([UiReach.siteAndSubdomains], on a card
+  /// with a `domain`); Rust refuses either elsewhere.
   Future<void> answerApproval(
     String id, {
     required bool allow,
     required UiScope scope,
-    bool site = false,
+    UiReach reach = UiReach.page,
   });
   Future<void> dismissNotice(int id);
 
