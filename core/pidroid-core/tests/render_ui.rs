@@ -40,31 +40,36 @@ fn script(fixture: &str) -> Vec<Step> {
 
 /// One Anthropic SSE answer that calls `tool` with `input`.
 fn tool_call_sse(tool: &str, input: &Value) -> String {
+    tool_calls_sse(&[(tool, input.clone())])
+}
+
+/// One Anthropic SSE answer that makes `calls`, in order, each a `tool_use` block of its own.
+fn tool_calls_sse(calls: &[(&str, Value)]) -> String {
     let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
-    [
-        ev(
-            "message_start",
-            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        ev(
+    let mut out = vec![ev(
+        "message_start",
+        json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+    )];
+    for (index, (tool, input)) in calls.iter().enumerate() {
+        out.push(ev(
             "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
-        ),
-        ev(
+            json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":format!("toolu_{}", index + 1),"name":tool,"input":{}}}),
+        ));
+        out.push(ev(
             "content_block_delta",
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
-        ),
-        ev(
+            json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
+        ));
+        out.push(ev(
             "content_block_stop",
-            json!({"type":"content_block_stop","index":0}),
-        ),
-        ev(
-            "message_delta",
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
-        ),
-        ev("message_stop", json!({"type":"message_stop"})),
-    ]
-    .concat()
+            json!({"type":"content_block_stop","index":index}),
+        ));
+    }
+    out.push(ev(
+        "message_delta",
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+    ));
+    out.push(ev("message_stop", json!({"type":"message_stop"})));
+    out.concat()
 }
 
 /// Request 0 gets `first`, every later request the hello fixture.
@@ -317,6 +322,35 @@ async fn render_ui_update_reaches_pin() {
         data["tasks"],
         json!([{"title": "One", "done": false}, {"title": "Two", "done": false}])
     );
+}
+
+/// Task 4 fix round 1: two `render_ui` calls in one model answer, a create of `tracker` and then
+/// an update of it. The update must see the create (`executionMode: "sequential"`): run in
+/// parallel, it rebuilt its canvas before the create's result existed and failed with "Surface
+/// not found".
+#[tokio::test]
+async fn render_ui_calls_in_one_answer_see_each_other() {
+    let create = "<a2ui>\nsurface(\"tracker\")\nroot = Column([list])\n\
+                  list = List(_template($/tasks, row))\nrow = Text($title)\n\
+                  $/tasks = [{\"title\": \"One\", \"done\": false}]\n</a2ui>";
+    let update =
+        "<a2ui>\nsurface(\"tracker\")\n$/tasks/1 = {\"title\": \"Two\", \"done\": false}\n</a2ui>";
+    let answer = tool_calls_sse(&[
+        ("render_ui", json!({ "ui": create })),
+        ("render_ui", json!({ "ui": update })),
+    ]);
+    let server = server(&answer).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let outcome = within("draw", app.submit_text("track my tasks", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let items = render_items(&app, 2).await;
+    assert_eq!(items[0].text, "Shown: tracker.", "{items:?}");
+    assert!(!items[1].tool.as_ref().unwrap().is_error, "{items:?}");
+    assert_eq!(items[1].text, "Updated in place: tracker.", "{items:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
 }
 
 /// The tool results the model got, through the agent's debug export.

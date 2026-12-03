@@ -23,7 +23,7 @@ const m = await (async () => {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
         'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { errorTurnAllowed, latestRenderOf, messagesForPins, rebuildState, renderHistoryOf, renderText, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
+        'export { A2ui, errorTurnAllowed, latestRenderOf, messagesForPins, rebuildState, renderHistoryOf, renderText, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -318,6 +318,13 @@ test("render_text", () => {
     m.renderText([], ["t"], { error: "CapabilityDenied: surface:write" }),
     "Updated in place: t. Home copies not updated: CapabilityDenied: surface:write.",
   );
+});
+
+test("render_ui_is_sequential", () => {
+  // Task 4 fix round 1: a call's canvas holds its round's earlier calls only when the round runs in order.
+  const [tool] = m.A2ui.tools;
+  assert.equal(tool.name, "render_ui");
+  assert.equal(tool.executionMode, "sequential");
 });
 
 test("e2e_canvas_turns_compile", () => {

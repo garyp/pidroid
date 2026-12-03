@@ -528,15 +528,17 @@ fn apply_messages_delete_keeps_pin() {
 
 #[test]
 fn apply_messages_all_or_nothing_over_cap() {
+    // Pins are written in surface-key order, so `zbig` comes after `tracker`: `tracker`'s row is
+    // already written when `zbig` fails, and only the rollback undoes it.
     let mut big = tracker("2");
-    big.surface_key = "big".into();
+    big.surface_key = "zbig".into();
     big.components_json = sized_components(MAX_SURFACE_BYTES - 100, &big.data_json);
     let (dir, store, ids) = store_with(&[tracker("2"), big]);
     let before: Vec<_> = ids.iter().map(|id| row(&dir, id)).collect();
-    // The first message alone would pass; the second takes `big` over its cap.
+    // The first message alone would pass; the second takes `zbig` over its cap.
     let msgs = [
         data_update("tracker", "/tasks/0/done", Some(json!(true))),
-        data_update("big", "/pad", Some(json!("x".repeat(200)))),
+        data_update("zbig", "/pad", Some(json!("x".repeat(200)))),
     ];
     let res = store.apply_messages("2", &msgs, 5);
     assert!(matches!(res, Err(SurfaceError::TooLarge(_))), "{res:?}");

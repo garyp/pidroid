@@ -181,6 +181,11 @@ const renderUi = defineTool({
     ui: str({ description: "One A2UI Express block: <a2ui> … </a2ui>." }),
   }),
   replay: "safe",
+  // The canvas is the conversation's earlier renders, in order, so a call must see the results of the calls before it
+  // in its answer: one sequential call makes its whole round sequential (pi-durable 1.7.0/1.8.0 `types.d.ts` L353,
+  // `generation.js` L931–932), and each result is appended as its call settles (`tool.js` L929). Calls nested in a
+  // codemode script still run as made (`types.d.ts` L311).
+  executionMode: "sequential",
   execute: async (args, api, context) => {
     const inputBytes = utf8Length(args.ui);
     if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
