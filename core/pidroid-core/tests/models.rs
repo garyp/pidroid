@@ -112,6 +112,44 @@ async fn configure_reaches_next_request() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// App-test fix-ups Task 3: the configured level reaches the provider request. HAIKU is
+/// `forceAdaptiveThinking` and `supportsMidConvoEffort` (pi-ai 1.7.0
+/// `dist/providers/data/anthropic.json`), so a level is adaptive thinking with a per-request
+/// effort marker (`dist/api/anthropic-messages.js` L1076–1089, L1349–1359), and `off` (no
+/// `off: null` in its `thinkingLevelMap`) is `{"type":"disabled"}` (L1007, L1072–1075).
+#[tokio::test]
+async fn thinking_level_reaches_provider_request() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    within(
+        "configure",
+        app.configure_conversation(FIRST, HAIKU, "medium"),
+    )
+    .await
+    .unwrap();
+    let out = within("submit", app.submit_text("hi", vec![])).await;
+    assert_eq!(out.unwrap(), SubmitOutcome::Answered);
+    within("configure", app.configure_conversation(FIRST, HAIKU, "off"))
+        .await
+        .unwrap();
+    let out = within("submit", app.submit_text("again", vec![])).await;
+    assert_eq!(out.unwrap(), SubmitOutcome::Answered);
+    let b = bodies(&server);
+    assert_eq!(b.len(), 2);
+    assert!(b[0].contains(r#""model":"claude-haiku-5-5""#), "{}", b[0]);
+    assert!(b[0].contains(r#""type":"adaptive""#), "{}", b[0]);
+    assert!(b[0].contains(r#""display":"summarized""#), "{}", b[0]);
+    assert!(b[0].contains(r#""effort":"medium""#), "{}", b[0]);
+    assert!(
+        b[1].contains(r#""thinking":{"type":"disabled"}"#),
+        "{}",
+        b[1]
+    );
+    assert!(!b[1].contains(r#""type":"adaptive""#), "{}", b[1]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 #[tokio::test]
 async fn configure_clamps_level() {
     let server = server(script(HELLO)).await;

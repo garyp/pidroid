@@ -82,6 +82,7 @@ UiItem fetchItem({String? ext, String? ver, String name = 'web_fetch'}) =>
         ext: ext,
         ver: ver,
       ),
+      redacted: false,
       truncatedBytes: 0,
     );
 
@@ -246,6 +247,7 @@ void main() {
         ext: 'codemode',
         ver: '1.0.0',
       ),
+      redacted: false,
       truncatedBytes: 0,
     );
     await pumpRow(tester, item, declaredViews('codemode'));
@@ -350,6 +352,7 @@ void main() {
         ext: 'request-grant',
         ver: '1.0.0',
       ),
+      redacted: false,
       truncatedBytes: 0,
     );
     await pumpRow(tester, item, builtViews());

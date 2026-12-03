@@ -43,13 +43,18 @@ const ARGS_PREVIEW_CHARS = 200;
 export const UI_PUSH_MS = 100;
 
 export type FeedToolCall = { id: string; name: string; args?: unknown };
-/** `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). */
+/**
+ * `truncatedBytes`: the bytes the caps cut or dropped from this entry (absent when none). An assistant entry's
+ * `thinking` is its shown reasoning ({@link joinThinking}); `thinkingRedacted` is set when the provider redacted some.
+ */
 export type FeedEntry =
   | { id: string; role: "user"; text: string; origin?: "action" | "error"; truncatedBytes?: number }
   | {
       id: string;
       role: "assistant";
       text: string;
+      thinking?: string;
+      thinkingRedacted?: true;
       toolCalls: FeedToolCall[];
       error?: string;
       truncatedBytes?: number;
@@ -85,7 +90,8 @@ export type FeedSlot = {
 /** The shown conversation's model and context use (Task 6); `contextWindow` is pi-ai's `Model.contextWindow`. */
 export type FeedAgent = { modelId: string; modelName: string; thinkingLevel: string; contextTokens?: number; contextWindow?: number };
 export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number } | undefined;
-export type FeedLive = { busy: boolean; streaming?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
+/** `thinking`: the streaming partial's reasoning so far ({@link joinThinking}). */
+export type FeedLive = { busy: boolean; streaming?: string; thinking?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
 
 let describer: ModelDescriber | undefined;
 /** Sets how a model is named and sized (`boot` passes pi-ai's catalog); undefined: stats carry the id as the name. */
@@ -206,7 +212,7 @@ function withoutStamp(details: unknown): unknown {
   return Object.keys(rest).length === 0 ? undefined : rest;
 }
 
-type Block = { type: string; text?: string };
+type Block = { type: string; text?: string; thinking?: string; redacted?: boolean };
 
 /**
  * The joined text blocks of `content`; an image block, or a stored image reference (`image-budget`), becomes `[image]`
@@ -218,6 +224,26 @@ function joinText(content: string | readonly Block[], images: boolean): string {
   return content
     .map(b => (b.type === "image" || refKey(b) !== undefined ? image : b.type === "text" ? (b.text ?? "") : ""))
     .join("");
+}
+
+/**
+ * The reasoning of `content` as pi-coding-agent 1.7.0 shows it (`dist/modes/interactive/components/assistant-message.js`
+ * L119–141): each thinking block trimmed, empty ones skipped, joined with a blank line. A redacted block (pi-ai 1.7.0
+ * `dist/api/anthropic-messages.js` L633–641: `redacted: true`, placeholder text) is left out and sets `redacted`.
+ */
+function joinThinking(content: readonly Block[]): { thinking: string; redacted: boolean } {
+  const parts: string[] = [];
+  let redacted = false;
+  for (const b of content) {
+    if (b.type !== "thinking") continue;
+    if (b.redacted === true) {
+      redacted = true;
+      continue;
+    }
+    const t = (b.thinking ?? "").trim();
+    if (t) parts.push(t);
+  }
+  return { thinking: parts.join("\n\n"), redacted };
 }
 
 /**
@@ -317,6 +343,9 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {
     const text = cut.text(joinText(m.content as readonly Block[], false));
+    const reasoning = joinThinking(m.content as readonly Block[]);
+    const thinking = reasoning.thinking === "" ? {} : { thinking: cut.text(reasoning.thinking) };
+    const redacted = reasoning.redacted ? { thinkingRedacted: true as const } : {};
     const toolCalls: FeedToolCall[] = [];
     for (const b of m.content) {
       if (b.type !== "toolCall" || toolCalls.length >= MAX_TOOL_CALLS) continue;
@@ -325,7 +354,16 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
     }
     const error =
       m.stopReason === "error" ? cut.text(m.errorMessage ?? "error") : m.stopReason === "aborted" ? "stopped" : undefined;
-    return { id: String(e.id), role: "assistant", text, toolCalls, ...(error === undefined ? {} : { error }), ...cut.field };
+    return {
+      id: String(e.id),
+      role: "assistant",
+      text,
+      ...thinking,
+      ...redacted,
+      toolCalls,
+      ...(error === undefined ? {} : { error }),
+      ...cut.field,
+    };
   }
   if (e.kind === TOOL_RESULT && m.role === "toolResult") {
     const text = cut.text(joinText(m.content, true));
@@ -444,7 +482,11 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
   const top = new Cut();
   const out: FeedLive = { busy: live?.run !== undefined, slots: [] };
   const partial = live?.generation?.message;
-  if (partial) out.streaming = top.text(joinText(partial.content as readonly Block[], false));
+  if (partial) {
+    out.streaming = top.text(joinText(partial.content as readonly Block[], false));
+    const { thinking } = joinThinking(partial.content as readonly Block[]);
+    if (thinking !== "") out.thinking = top.text(thinking);
+  }
   const retryAt = live?.generation?.retry?.at;
   if (typeof retryAt === "number" && Number.isFinite(retryAt)) out.retryAt = retryAt;
   const failure = live?.runFailure;

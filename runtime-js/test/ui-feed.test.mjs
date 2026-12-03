@@ -69,6 +69,7 @@ test("shapes_user_assistant_tool", () => {
       id: "e2",
       role: "assistant",
       text: "On it.",
+      thinking: "hmm",
       toolCalls: [{ id: "toolu_1", name: "write", args: { path: "/files/notes.md", content: "hi" } }],
     },
     {
@@ -146,6 +147,61 @@ test("aborted_and_error_assistant", () => {
   assert.equal(aborted.text, "partial");
   assert.equal(failed.error, "BudgetExceeded: today's cap");
   assert.deepEqual(failed.toolCalls, []);
+});
+
+/**
+ * Thinking as pi-coding-agent 1.7.0 shows it (`assistant-message.js` L119–141): the trimmed, non-empty thinking blocks
+ * joined with a blank line; a redacted block (pi-ai `anthropic-messages.js` L633–641, `redacted: true`) only sets
+ * `thinkingRedacted`. The text is cut like any text field and made well-formed.
+ */
+test("assistant_thinking_shaped", () => {
+  const [both, redactedOnly, none, empty] = shapeEntries([
+    assistant("a", [
+      { type: "thinking", thinking: "  Plan: greet.\n", thinkingSignature: "s1" },
+      { type: "thinking", thinking: "[Reasoning redacted]", thinkingSignature: "opaque", redacted: true },
+      { type: "text", text: "Hello " },
+      { type: "thinking", thinking: "   " },
+      { type: "thinking", thinking: "Then sign off." },
+      { type: "text", text: "there." },
+    ]),
+    assistant("b", [{ type: "thinking", thinking: "[Reasoning redacted]", redacted: true }, { type: "text", text: "Hi." }]),
+    assistant("c", [{ type: "text", text: "Hi." }]),
+    assistant("d", [{ type: "thinking", thinking: " \n " }, { type: "text", text: "Hi." }]),
+  ]);
+  assert.equal(both.text, "Hello there.");
+  assert.equal(both.thinking, "Plan: greet.\n\nThen sign off.");
+  assert.equal(both.thinkingRedacted, true);
+  assert.equal(both.truncatedBytes, undefined);
+  assert.deepEqual(redactedOnly, { id: "b", role: "assistant", text: "Hi.", thinkingRedacted: true, toolCalls: [] });
+  assert.deepEqual(none, { id: "c", role: "assistant", text: "Hi.", toolCalls: [] });
+  assert.deepEqual(empty, { id: "d", role: "assistant", text: "Hi.", toolCalls: [] });
+
+  // Over MAX_UI_TEXT: cut at a character boundary and counted; lone surrogates become U+FFFD (P13).
+  const big = "é".repeat(KIB * KIB); // 2 MiB of UTF-8
+  const [cut] = shapeEntries([assistant("e", [{ type: "thinking", thinking: big }, { type: "text", text: "ok" }])]);
+  assert.equal(Buffer.byteLength(cut.thinking), MAX_UI_TEXT);
+  assert.equal(cut.truncatedBytes, 2 * KIB * KIB - MAX_UI_TEXT);
+  assert.equal(cut.text, "ok");
+  const [lone] = shapeEntries([assistant("f", [{ type: "thinking", thinking: "a\uD800b\uDC00c‮" }])]);
+  assert.equal(lone.thinking, "a�b�c‮");
+});
+
+/** The streaming partial's thinking, joined as an entry's; a redacted block adds nothing while streaming. */
+test("live_thinking_shaped", () => {
+  const live = (content) => ({ run: { taskId: 1, inputs: [], turns: 1 }, generation: { attempt: 1, message: { role: "assistant", content } } });
+  assert.deepEqual(shapeLive(live([{ type: "thinking", thinking: "Plan: " }])), {
+    busy: true,
+    streaming: "",
+    thinking: "Plan:",
+    slots: [],
+  });
+  assert.deepEqual(
+    shapeLive(live([{ type: "thinking", thinking: "Plan: greet." }, { type: "thinking", thinking: "x", redacted: true }, { type: "text", text: "Hel" }])),
+    { busy: true, streaming: "Hel", thinking: "Plan: greet.", slots: [] },
+  );
+  assert.deepEqual(shapeLive(live([{ type: "thinking", thinking: "" }])), { busy: true, streaming: "", slots: [] });
+  const big = shapeLive(live([{ type: "thinking", thinking: "x".repeat(MAX_UI_TEXT + 10) + "\uD800" }]));
+  assert.equal(big.thinking.length, MAX_UI_TEXT);
 });
 
 test("shape_live_slots", () => {

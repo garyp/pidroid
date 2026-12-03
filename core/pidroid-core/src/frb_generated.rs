@@ -2454,6 +2454,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_tool = <Option<crate::ui::api::types::UiToolCall>>::sse_decode(deserializer);
         let mut var_origin = <Option<String>>::sse_decode(deserializer);
+        let mut var_redacted = <bool>::sse_decode(deserializer);
         let mut var_truncatedBytes = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiItem {
             key: var_key,
@@ -2462,6 +2463,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             error: var_error,
             tool: var_tool,
             origin: var_origin,
+            redacted: var_redacted,
             truncated_bytes: var_truncatedBytes,
         };
     }
@@ -2475,6 +2477,7 @@ impl SseDecode for crate::ui::api::types::UiItemKind {
             0 => crate::ui::api::types::UiItemKind::User,
             1 => crate::ui::api::types::UiItemKind::Assistant,
             2 => crate::ui::api::types::UiItemKind::Tool,
+            3 => crate::ui::api::types::UiItemKind::Thinking,
             _ => unreachable!("Invalid variant for UiItemKind: {}", inner),
         };
     }
@@ -2485,6 +2488,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_busy = <bool>::sse_decode(deserializer);
         let mut var_streaming = <Option<String>>::sse_decode(deserializer);
+        let mut var_streamingThinking = <Option<String>>::sse_decode(deserializer);
         let mut var_retryAtMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_failure = <Option<String>>::sse_decode(deserializer);
         let mut var_slots = <Vec<crate::ui::api::types::UiSlot>>::sse_decode(deserializer);
@@ -2492,6 +2496,7 @@ impl SseDecode for crate::ui::api::types::UiLive {
         return crate::ui::api::types::UiLive {
             busy: var_busy,
             streaming: var_streaming,
+            streaming_thinking: var_streamingThinking,
             retry_at_ms: var_retryAtMs,
             failure: var_failure,
             slots: var_slots,
@@ -3253,6 +3258,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.error.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
             self.origin.into_into_dart().into_dart(),
+            self.redacted.into_into_dart().into_dart(),
             self.truncated_bytes.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -3273,6 +3279,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItemKind {
             Self::User => 0.into_dart(),
             Self::Assistant => 1.into_dart(),
             Self::Tool => 2.into_dart(),
+            Self::Thinking => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -3294,6 +3301,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiLive {
         [
             self.busy.into_into_dart().into_dart(),
             self.streaming.into_into_dart().into_dart(),
+            self.streaming_thinking.into_into_dart().into_dart(),
             self.retry_at_ms.into_into_dart().into_dart(),
             self.failure.into_into_dart().into_dart(),
             self.slots.into_into_dart().into_dart(),
@@ -4240,6 +4248,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<crate::ui::api::types::UiToolCall>>::sse_encode(self.tool, serializer);
         <Option<String>>::sse_encode(self.origin, serializer);
+        <bool>::sse_encode(self.redacted, serializer);
         <i64>::sse_encode(self.truncated_bytes, serializer);
     }
 }
@@ -4252,6 +4261,7 @@ impl SseEncode for crate::ui::api::types::UiItemKind {
                 crate::ui::api::types::UiItemKind::User => 0,
                 crate::ui::api::types::UiItemKind::Assistant => 1,
                 crate::ui::api::types::UiItemKind::Tool => 2,
+                crate::ui::api::types::UiItemKind::Thinking => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -4266,6 +4276,7 @@ impl SseEncode for crate::ui::api::types::UiLive {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.busy, serializer);
         <Option<String>>::sse_encode(self.streaming, serializer);
+        <Option<String>>::sse_encode(self.streaming_thinking, serializer);
         <Option<i64>>::sse_encode(self.retry_at_ms, serializer);
         <Option<String>>::sse_encode(self.failure, serializer);
         <Vec<crate::ui::api::types::UiSlot>>::sse_encode(self.slots, serializer);

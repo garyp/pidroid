@@ -2133,8 +2133,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiItem dco_decode_ui_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiItem(
       key: dco_decode_String(arr[0]),
       kind: dco_decode_ui_item_kind(arr[1]),
@@ -2142,7 +2142,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: dco_decode_opt_String(arr[3]),
       tool: dco_decode_opt_box_autoadd_ui_tool_call(arr[4]),
       origin: dco_decode_opt_String(arr[5]),
-      truncatedBytes: dco_decode_i_64(arr[6]),
+      redacted: dco_decode_bool(arr[6]),
+      truncatedBytes: dco_decode_i_64(arr[7]),
     );
   }
 
@@ -2156,15 +2157,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiLive dco_decode_ui_live(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiLive(
       busy: dco_decode_bool(arr[0]),
       streaming: dco_decode_opt_String(arr[1]),
-      retryAtMs: dco_decode_opt_box_autoadd_i_64(arr[2]),
-      failure: dco_decode_opt_String(arr[3]),
-      slots: dco_decode_list_ui_slot(arr[4]),
-      agent: dco_decode_opt_box_autoadd_ui_chat_agent(arr[5]),
+      streamingThinking: dco_decode_opt_String(arr[2]),
+      retryAtMs: dco_decode_opt_box_autoadd_i_64(arr[3]),
+      failure: dco_decode_opt_String(arr[4]),
+      slots: dco_decode_list_ui_slot(arr[5]),
+      agent: dco_decode_opt_box_autoadd_ui_chat_agent(arr[6]),
     );
   }
 
@@ -3113,6 +3115,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_error = sse_decode_opt_String(deserializer);
     var var_tool = sse_decode_opt_box_autoadd_ui_tool_call(deserializer);
     var var_origin = sse_decode_opt_String(deserializer);
+    var var_redacted = sse_decode_bool(deserializer);
     var var_truncatedBytes = sse_decode_i_64(deserializer);
     return UiItem(
       key: var_key,
@@ -3121,6 +3124,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: var_error,
       tool: var_tool,
       origin: var_origin,
+      redacted: var_redacted,
       truncatedBytes: var_truncatedBytes,
     );
   }
@@ -3137,6 +3141,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_busy = sse_decode_bool(deserializer);
     var var_streaming = sse_decode_opt_String(deserializer);
+    var var_streamingThinking = sse_decode_opt_String(deserializer);
     var var_retryAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_failure = sse_decode_opt_String(deserializer);
     var var_slots = sse_decode_list_ui_slot(deserializer);
@@ -3144,6 +3149,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return UiLive(
       busy: var_busy,
       streaming: var_streaming,
+      streamingThinking: var_streamingThinking,
       retryAtMs: var_retryAtMs,
       failure: var_failure,
       slots: var_slots,
@@ -4079,6 +4085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.error, serializer);
     sse_encode_opt_box_autoadd_ui_tool_call(self.tool, serializer);
     sse_encode_opt_String(self.origin, serializer);
+    sse_encode_bool(self.redacted, serializer);
     sse_encode_i_64(self.truncatedBytes, serializer);
   }
 
@@ -4093,6 +4100,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bool(self.busy, serializer);
     sse_encode_opt_String(self.streaming, serializer);
+    sse_encode_opt_String(self.streamingThinking, serializer);
     sse_encode_opt_box_autoadd_i_64(self.retryAtMs, serializer);
     sse_encode_opt_String(self.failure, serializer);
     sse_encode_list_ui_slot(self.slots, serializer);

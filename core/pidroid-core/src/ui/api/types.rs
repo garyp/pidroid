@@ -79,6 +79,9 @@ pub enum UiItemKind {
     User,
     Assistant,
     Tool,
+    /// An assistant entry's reasoning (its thinking blocks), before the entry's other items;
+    /// the UI shows it collapsed.
+    Thinking,
 }
 
 /// One tool call of a [`UiItemKind::Tool`] item, completed by its result once done. Every
@@ -135,10 +138,12 @@ pub struct UiToolView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiItem {
     /// The entry id; `"tool:<assistant entry id>:<callId>"` for a tool item (call ids repeat
-    /// across turns), which is also its tool view's surface key.
+    /// across turns), which is also its tool view's surface key; `"thinking:<assistant entry
+    /// id>"` for a thinking item.
     pub key: String,
     pub kind: UiItemKind,
-    /// User text, assistant Markdown, or tool output.
+    /// User text, assistant Markdown, tool output, or thinking Markdown (empty when all of it
+    /// was redacted).
     pub text: String,
     /// An assistant entry's error (`"stopped"` when aborted).
     pub error: Option<String>,
@@ -148,7 +153,12 @@ pub struct UiItem {
     /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
     /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
     pub origin: Option<String>,
-    /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`).
+    /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
+    /// for other kinds. Runtime-reported, like the rest.
+    pub redacted: bool,
+    /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An
+    /// assistant entry's cuts, its thinking's included, count on its assistant item, or on its
+    /// first tool item when it has none.
     pub truncated_bytes: i64,
 }
 
@@ -210,15 +220,17 @@ pub struct UiSlot {
 }
 
 /// The conversation's live state. Every field is runtime-reported (the UI draws it as agent
-/// content). `streaming` and `failure` are cut to `MAX_UI_TEXT` like every text field, but the
-/// bytes cut from them are not counted anywhere (only slots carry `truncated_bytes`). It is
-/// the default (nothing busy) once the agent stops.
+/// content). `streaming`, `streaming_thinking` and `failure` are cut to `MAX_UI_TEXT` like
+/// every text field, but the bytes cut from them are not counted anywhere (only slots carry
+/// `truncated_bytes`). It is the default (nothing busy) once the agent stops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiLive {
     /// A run is under way.
     pub busy: bool,
     /// The text of the answer being streamed.
     pub streaming: Option<String>,
+    /// The reasoning of the answer being streamed, while it has any.
+    pub streaming_thinking: Option<String>,
     /// When the next model request is retried (epoch ms).
     pub retry_at_ms: Option<i64>,
     /// Why the newest run ended without an answer (`"<reason>: <detail>"`).

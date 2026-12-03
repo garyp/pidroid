@@ -376,6 +376,7 @@ void main() {
           kind: UiItemKind.user,
           text: 'Saved it',
           origin: 'action',
+          redacted: false,
           truncatedBytes: 0,
         ),
       ]),

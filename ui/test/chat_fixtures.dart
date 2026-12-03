@@ -1,14 +1,30 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 /// Shared values for the conversation, overlay and Inbox tests.
-UiItem userItem(String key, String text) =>
-    UiItem(key: key, kind: UiItemKind.user, text: text, truncatedBytes: 0);
+UiItem userItem(String key, String text) => UiItem(
+  key: key,
+  kind: UiItemKind.user,
+  text: text,
+  redacted: false,
+  truncatedBytes: 0,
+);
+
+/// The thinking item of assistant entry [entry] (`thinking:<entry>`).
+UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>
+    UiItem(
+      key: 'thinking:$entry',
+      kind: UiItemKind.thinking,
+      text: text,
+      redacted: redacted,
+      truncatedBytes: 0,
+    );
 
 UiItem assistantItem(String key, String text, {String? error}) => UiItem(
   key: key,
   kind: UiItemKind.assistant,
   text: text,
   error: error,
+  redacted: false,
   truncatedBytes: 0,
 );
 
@@ -36,6 +52,7 @@ UiItem toolItem(
     isError: isError,
     detailsJson: detailsJson,
   ),
+  redacted: false,
   truncatedBytes: truncatedBytes,
 );
 
@@ -75,12 +92,14 @@ UiConversation conversation(
 UiLive live({
   List<UiSlot> slots = const [],
   String? streaming,
+  String? streamingThinking,
   int? retryAtMs,
   String? failure,
   UiChatAgent? agent,
 }) => UiLive(
   busy: slots.isNotEmpty || streaming != null,
   streaming: streaming,
+  streamingThinking: streamingThinking,
   retryAtMs: retryAtMs,
   failure: failure,
   slots: slots,

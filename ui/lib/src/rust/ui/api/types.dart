@@ -616,11 +616,13 @@ class UiInbox {
 /// cuts to the runtime's count.
 class UiItem {
   /// The entry id; `"tool:<assistant entry id>:<callId>"` for a tool item (call ids repeat
-  /// across turns), which is also its tool view's surface key.
+  /// across turns), which is also its tool view's surface key; `"thinking:<assistant entry
+  /// id>"` for a thinking item.
   final String key;
   final UiItemKind kind;
 
-  /// User text, assistant Markdown, or tool output.
+  /// User text, assistant Markdown, tool output, or thinking Markdown (empty when all of it
+  /// was redacted).
   final String text;
 
   /// An assistant entry's error (`"stopped"` when aborted).
@@ -634,7 +636,13 @@ class UiItem {
   /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
   final String? origin;
 
-  /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`).
+  /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
+  /// for other kinds. Runtime-reported, like the rest.
+  final bool redacted;
+
+  /// Bytes the caps cut or dropped from this item (`MAX_UI_TEXT`, `MAX_UI_JSON`). An
+  /// assistant entry's cuts, its thinking's included, count on its assistant item, or on its
+  /// first tool item when it has none.
   final PlatformInt64 truncatedBytes;
 
   const UiItem({
@@ -644,6 +652,7 @@ class UiItem {
     this.error,
     this.tool,
     this.origin,
+    required this.redacted,
     required this.truncatedBytes,
   });
 
@@ -655,6 +664,7 @@ class UiItem {
       error.hashCode ^
       tool.hashCode ^
       origin.hashCode ^
+      redacted.hashCode ^
       truncatedBytes.hashCode;
 
   @override
@@ -668,22 +678,34 @@ class UiItem {
           error == other.error &&
           tool == other.tool &&
           origin == other.origin &&
+          redacted == other.redacted &&
           truncatedBytes == other.truncatedBytes;
 }
 
 /// What a conversation item shows.
-enum UiItemKind { user, assistant, tool }
+enum UiItemKind {
+  user,
+  assistant,
+  tool,
+
+  /// An assistant entry's reasoning (its thinking blocks), before the entry's other items;
+  /// the UI shows it collapsed.
+  thinking,
+}
 
 /// The conversation's live state. Every field is runtime-reported (the UI draws it as agent
-/// content). `streaming` and `failure` are cut to `MAX_UI_TEXT` like every text field, but the
-/// bytes cut from them are not counted anywhere (only slots carry `truncated_bytes`). It is
-/// the default (nothing busy) once the agent stops.
+/// content). `streaming`, `streaming_thinking` and `failure` are cut to `MAX_UI_TEXT` like
+/// every text field, but the bytes cut from them are not counted anywhere (only slots carry
+/// `truncated_bytes`). It is the default (nothing busy) once the agent stops.
 class UiLive {
   /// A run is under way.
   final bool busy;
 
   /// The text of the answer being streamed.
   final String? streaming;
+
+  /// The reasoning of the answer being streamed, while it has any.
+  final String? streamingThinking;
 
   /// When the next model request is retried (epoch ms).
   final PlatformInt64? retryAtMs;
@@ -698,6 +720,7 @@ class UiLive {
   const UiLive({
     required this.busy,
     this.streaming,
+    this.streamingThinking,
     this.retryAtMs,
     this.failure,
     required this.slots,
@@ -711,6 +734,7 @@ class UiLive {
   int get hashCode =>
       busy.hashCode ^
       streaming.hashCode ^
+      streamingThinking.hashCode ^
       retryAtMs.hashCode ^
       failure.hashCode ^
       slots.hashCode ^
@@ -723,6 +747,7 @@ class UiLive {
           runtimeType == other.runtimeType &&
           busy == other.busy &&
           streaming == other.streaming &&
+          streamingThinking == other.streamingThinking &&
           retryAtMs == other.retryAtMs &&
           failure == other.failure &&
           slots == other.slots &&

@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
+import 'package:pidroid/conversation/thinking_row.dart';
 import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/safe_markdown.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
@@ -414,6 +416,141 @@ void main() {
       find.textContaining('Thinking out loud', findRichText: true),
       findsWidgets,
     );
+  });
+
+  // App-test fix-ups Task 3: the model's thinking shows collapsed, as PiDroid chrome around
+  // agent text (upstream's thinking color and italics, pi-coding-agent 1.7.0
+  // `assistant-message.js` L141–149).
+  testWidgets('thinking_row_collapsed_by_default', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'hi'),
+        thinkingItem('a1', 'Plan: **greet**.'),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    expect(find.byType(ThinkingRow), findsOneWidget);
+    expect(find.text('Thinking'), findsOneWidget);
+    expect(find.byIcon(Icons.psychology_outlined), findsOneWidget);
+    expect(find.byTooltip('Show thinking'), findsOneWidget);
+    expect(find.textContaining('Plan', findRichText: true), findsNothing);
+    expect(
+      tester.getTopLeft(find.text('Thinking')).dy,
+      lessThan(
+        tester.getTopLeft(find.textContaining('Hello', findRichText: true)).dy,
+      ),
+    );
+  });
+
+  testWidgets('thinking_row_expands', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        thinkingItem('a1', 'Plan: **greet**.'),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    final plan = find.textContaining('Plan:', findRichText: true);
+    expect(plan, findsWidgets);
+    expect(
+      find.ancestor(of: plan.first, matching: find.byType(SafeMarkdown)),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(of: plan.first, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    expect(hasBold(tester, 'greet'), isTrue);
+    // Upstream's thinking style: italic, in the muted color.
+    final muted = Theme.of(tester.element(find.byType(ThinkingRow)))
+        .colorScheme
+        .onSurfaceVariant;
+    final styles = <TextStyle?>[];
+    for (final w in tester.widgetList(find.byType(SelectableText))) {
+      (w as SelectableText).textSpan?.visitChildren((s) {
+        if (s is TextSpan && s.text == 'Plan: ') styles.add(s.style);
+        return true;
+      });
+    }
+    expect(styles, isNotEmpty);
+    for (final style in styles) {
+      expect(style?.fontStyle, FontStyle.italic);
+      expect(style?.color, muted);
+    }
+    expect(find.byTooltip('Hide thinking'), findsOneWidget);
+    // The header is PiDroid's chrome, outside the agent box.
+    for (final chrome in [
+      find.text('Thinking'),
+      find.byTooltip('Hide thinking'),
+      find.byIcon(Icons.psychology_outlined),
+    ]) {
+      expect(
+        find.ancestor(of: chrome, matching: find.byType(AgentContentFrame)),
+        findsNothing,
+      );
+    }
+    expect(
+      find.text('Some reasoning was redacted by the provider.'),
+      findsNothing,
+    );
+    await tester.tap(find.byTooltip('Hide thinking'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Plan:', findRichText: true), findsNothing);
+  });
+
+  testWidgets('redacted_thinking_note', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        thinkingItem('a1', '', redacted: true),
+        assistantItem('a1', 'Hello there.'),
+      ]),
+    );
+    expect(find.text('Thinking'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    final note = find.text('Some reasoning was redacted by the provider.');
+    expect(note, findsOneWidget);
+    expect(
+      find.ancestor(of: note, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+  });
+
+  testWidgets('streaming_thinking_row', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([userItem('u1', 'hi')]),
+      state: live(streaming: 'Hel', streamingThinking: 'Plan: greet.'),
+    );
+    final header = find.text('Thinking…');
+    expect(header, findsOneWidget);
+    expect(find.text('Thinking'), findsNothing);
+    final text = find.textContaining('Hel', findRichText: true);
+    expect(text, findsWidgets);
+    expect(
+      tester.getTopLeft(header).dy,
+      lessThan(tester.getTopLeft(text.first).dy),
+    );
+    await tester.tap(find.byTooltip('Show thinking'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Plan: greet.', findRichText: true),
+      findsWidgets,
+    );
+    // Without streamed thinking, the streaming row is the text alone.
+    gateway.liveController.add(live(streaming: 'Hello'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ThinkingRow), findsNothing);
+    expect(find.textContaining('Hello', findRichText: true), findsWidgets);
   });
 
   testWidgets('load_earlier_button', (tester) async {

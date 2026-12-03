@@ -17,6 +17,7 @@ import '../trusted/notice_card.dart' show retryFailure;
 import 'inline_surface.dart';
 import 'model_picker.dart';
 import 'overlay.dart';
+import 'thinking_row.dart';
 import 'tool_row.dart';
 
 /// The conversation (spec §7.6): its items with the live state laid over them ([overlay]),
@@ -27,7 +28,9 @@ import 'tool_row.dart';
 /// runtime can forge any of them, user rows included. So all feed content (user bubbles,
 /// assistant and streamed text, tool rows, the failure line) sits inside an
 /// [AgentContentFrame]; only PiDroid's own chrome (approval cards, status icons, the
-/// composer, "Load earlier", **Pin to Home**) is drawn outside one.
+/// composer, "Load earlier", **Pin to Home**, the [ThinkingRow] header and redacted note) is
+/// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
+/// answer; while an answer streams, its thinking so far is one above the streamed text.
 ///
 /// A done `render_ui` call shows each surface it created as an [InlineSurface], unless a
 /// later call created that surface again (each call is self-contained, 1d-R2): then it shows
@@ -166,7 +169,18 @@ class _ConversationPageState extends State<ConversationPage> {
 
   Widget _row(ChatRow row, UiConversation conv, Map<String, String> latest) {
     if (row.streaming case final text?) {
-      return _Assistant(key: const ValueKey('streaming'), text: text);
+      final thinking = row.streamingThinking;
+      if (thinking == null) {
+        return _Assistant(key: const ValueKey('streaming'), text: text);
+      }
+      return Column(
+        key: const ValueKey('streaming'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ThinkingRow(text: thinking, redacted: false, streaming: true),
+          if (text.isNotEmpty) _Assistant(text: text),
+        ],
+      );
     }
     final item = row.item;
     if (item != null && item.kind == UiItemKind.user) {
@@ -174,6 +188,13 @@ class _ConversationPageState extends State<ConversationPage> {
         key: ValueKey(item.key),
         text: item.text,
         origin: item.origin,
+      );
+    }
+    if (item != null && item.kind == UiItemKind.thinking) {
+      return ThinkingRow(
+        key: ValueKey(item.key),
+        text: item.text,
+        redacted: item.redacted,
       );
     }
     if (item != null && item.kind == UiItemKind.assistant) {

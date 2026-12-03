@@ -95,6 +95,14 @@ pub enum FeedEntry {
     Assistant {
         id: String,
         text: String,
+        /// The entry's reasoning: its non-redacted thinking blocks, trimmed and joined with a
+        /// blank line, as pi-coding-agent shows them (`assistant-message.js` L119–141).
+        #[serde(default)]
+        thinking: Option<String>,
+        /// Some of its reasoning was redacted by the provider (a thinking block with
+        /// `redacted: true`).
+        #[serde(default)]
+        thinking_redacted: bool,
         tool_calls: Vec<FeedToolCall>,
         #[serde(default)]
         error: Option<String>,
@@ -152,6 +160,9 @@ pub struct FeedLive {
     pub busy: bool,
     #[serde(default)]
     pub streaming: Option<String>,
+    /// The streaming partial's reasoning, joined as [`FeedEntry::Assistant`]'s `thinking`.
+    #[serde(default)]
+    pub thinking: Option<String>,
     #[serde(default)]
     pub retry_at: Option<f64>,
     #[serde(default)]
@@ -492,20 +503,22 @@ fn json_len(v: &Value) -> usize {
 }
 
 impl FeedEntry {
-    /// What this entry counts against [`MAX_HELD_BYTES`]: its id, texts, tool-call ids, names
-    /// and arguments, and result details (JSON as text).
+    /// What this entry counts against [`MAX_HELD_BYTES`]: its id, texts (thinking included),
+    /// tool-call ids, names and arguments, and result details (JSON as text).
     pub(crate) fn held_bytes(&self) -> usize {
         match self {
             Self::User { id, text, .. } => id.len() + text.len(),
             Self::Assistant {
                 id,
                 text,
+                thinking,
                 tool_calls,
                 error,
                 ..
             } => {
                 id.len()
                     + text.len()
+                    + thinking.as_ref().map_or(0, String::len)
                     + error.as_ref().map_or(0, String::len)
                     + tool_calls
                         .iter()
@@ -570,12 +583,14 @@ impl FeedEntry {
             }
             Self::Assistant {
                 text,
+                thinking,
                 tool_calls,
                 error,
                 truncated_bytes: cut,
                 ..
             } => {
                 cap_text(text, cut);
+                cap_opt_text(thinking, cut);
                 cap_opt_text(error, cut);
                 for c in tool_calls {
                     cap_id(&mut c.id, cut);
@@ -627,6 +642,7 @@ impl FeedLive {
     fn cap(&mut self) {
         let mut cut = 0;
         cap_opt_text(&mut self.streaming, &mut cut);
+        cap_opt_text(&mut self.thinking, &mut cut);
         cap_opt_text(&mut self.failure, &mut cut);
         for s in &mut self.slots {
             s.cap();
@@ -659,6 +675,7 @@ pub(crate) fn live_from(mut feed: FeedLive) -> UiLive {
     UiLive {
         busy: feed.busy,
         streaming: feed.streaming,
+        streaming_thinking: feed.thinking,
         retry_at_ms: feed
             .retry_at
             .filter(|t| t.is_finite())
@@ -836,14 +853,17 @@ impl ConvHolder {
                 }
                 FeedEntry::Assistant {
                     text,
+                    thinking,
+                    thinking_redacted,
                     tool_calls,
                     error,
                     ..
                 } => {
                     let own = !(text.is_empty() && error.is_none() && !tool_calls.is_empty());
+                    let shown = shows_thinking(thinking.as_deref(), *thinking_redacted);
                     let calls: HashSet<&str> = tool_calls.iter().map(|c| c.id.as_str()).collect();
                     let joined = calls.iter().filter(|c| results.remove(*c)).count();
-                    usize::from(own) + calls.len() - joined
+                    usize::from(shown) + usize::from(own) + calls.len() - joined
                 }
             };
             let b = e.held_bytes();
@@ -964,7 +984,9 @@ impl ConvHolder {
     /// `createToolTask`); a repeated id within one entry is one call, as upstream's
     /// `readCalls` takes the first. A result no shown call takes is a tool item without
     /// arguments, keyed by its own entry id. An assistant entry with no text, no error and only
-    /// tool calls yields only its tool items. Held entries left out count as earlier ones.
+    /// tool calls yields only its tool items. An assistant entry with reasoning, or with some
+    /// redacted, yields a [`UiItemKind::Thinking`] item keyed `thinking:<entry id>` before its
+    /// other items. Held entries left out count as earlier ones.
     pub fn snapshot(&self) -> UiConversation {
         let start = self.shown_from();
         let shown = &self.entries[start..];
@@ -1001,15 +1023,30 @@ impl ConvHolder {
                     error: None,
                     tool: None,
                     origin: origin.clone(),
+                    redacted: false,
                     truncated_bytes: to_i64(e.truncated()),
                 }),
                 FeedEntry::Assistant {
                     id,
                     text,
+                    thinking,
+                    thinking_redacted,
                     tool_calls,
                     error,
                     ..
                 } => {
+                    if shows_thinking(thinking.as_deref(), *thinking_redacted) {
+                        items.push(UiItem {
+                            key: format!("thinking:{id}"),
+                            kind: UiItemKind::Thinking,
+                            text: thinking.clone().unwrap_or_default(),
+                            error: None,
+                            tool: None,
+                            origin: None,
+                            redacted: *thinking_redacted,
+                            truncated_bytes: 0,
+                        });
+                    }
                     let mut own = e.truncated();
                     if !(text.is_empty() && error.is_none() && !tool_calls.is_empty()) {
                         items.push(UiItem {
@@ -1019,6 +1056,7 @@ impl ConvHolder {
                             error: error.clone(),
                             tool: None,
                             origin: None,
+                            redacted: false,
                             truncated_bytes: to_i64(own),
                         });
                         own = 0;
@@ -1108,8 +1146,15 @@ fn tool_item(
             ver,
         }),
         origin: None,
+        redacted: false,
         truncated_bytes: to_i64(cut),
     }
+}
+
+/// Whether an assistant entry has a [`UiItemKind::Thinking`] item: it has reasoning to show,
+/// or some was redacted.
+fn shows_thinking(thinking: Option<&str>, redacted: bool) -> bool {
+    redacted || thinking.is_some_and(|t| !t.is_empty())
 }
 
 /// A tool item's key, which is also its tool view's surface key: `tool:`, the entry id (decimal
@@ -1138,6 +1183,8 @@ mod tests {
         FeedEntry::Assistant {
             id: id.to_string(),
             text: text.into(),
+            thinking: None,
+            thinking_redacted: false,
             tool_calls: vec![],
             error: None,
             truncated_bytes: 0,
@@ -1148,6 +1195,8 @@ mod tests {
         FeedEntry::Assistant {
             id: id.to_string(),
             text: text.into(),
+            thinking: None,
+            thinking_redacted: false,
             tool_calls: vec![FeedToolCall {
                 id: call_id.into(),
                 name: "write".into(),
@@ -1476,7 +1525,7 @@ mod tests {
                 {"id": "3", "role": "toolResult", "callId": "c2", "name": "read", "text": "ok",
                  "details": details, "isError": false, "truncatedBytes": 5},
             ],
-            "live": {"busy": true, "streaming": "y".repeat(300 * KIB), "slots": [
+            "live": {"busy": true, "streaming": "y".repeat(300 * KIB), "thinking": "t".repeat(300 * KIB), "slots": [
                 {"callId": "c3", "taskId": "42", "name": "read", "status": "running",
                  "output": output, "details": {"blob": "z".repeat(70 * KIB)}},
             ]},
@@ -1494,6 +1543,7 @@ mod tests {
 
         let live = live_from(push.live);
         assert_eq!(live.streaming.unwrap().len(), MAX_UI_TEXT);
+        assert_eq!(live.streaming_thinking.unwrap().len(), MAX_UI_TEXT);
         let slot = &live.slots[0];
         assert_eq!(slot.output.as_ref().unwrap().len(), MAX_UI_TEXT);
         assert_eq!(slot.details_json, None);
@@ -1813,6 +1863,8 @@ mod tests {
         let huge = FeedEntry::Assistant {
             id: "1".into(),
             text: big.clone(),
+            thinking: None,
+            thinking_redacted: false,
             tool_calls: calls,
             error: None,
             truncated_bytes: 0,

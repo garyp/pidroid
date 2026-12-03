@@ -5,13 +5,15 @@ import 'tool_view.dart' show oneLine;
 
 /// One rendered row: a conversation item with its live slot and pending approvals, if any.
 /// A row with only a [slot] is a tool call the conversation does not hold yet; a row with
-/// only [streaming] is the answer being streamed.
+/// only [streaming] is the answer being streamed, with its reasoning so far
+/// ([streamingThinking]).
 class ChatRow {
   const ChatRow({
     this.item,
     this.slot,
     this.approvals = const [],
     this.streaming,
+    this.streamingThinking,
   });
 
   final UiItem? item;
@@ -24,6 +26,7 @@ class ChatRow {
   /// positions the cards; their content is the approvals' own (from `policy.db`).
   final List<UiApproval> approvals;
   final String? streaming;
+  final String? streamingThinking;
 }
 
 /// The rows of [conv] with [live] laid over them: a not-done tool item takes the slot with
@@ -73,7 +76,11 @@ List<ChatRow> overlay(
     if (used.contains(s.callId)) continue;
     rows.add(ChatRow(slot: s, approvals: attach(s)));
   }
-  if (live.streaming case final text?) rows.add(ChatRow(streaming: text));
+  if (live.streaming case final text?) {
+    rows.add(
+      ChatRow(streaming: text, streamingThinking: live.streamingThinking),
+    );
+  }
   return rows;
 }
 
