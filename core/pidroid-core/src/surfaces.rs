@@ -8,14 +8,18 @@
 //!
 //! Only the trusted UI pins and unpins ([`SurfaceStore::pin`] checks the catalog id, shape and
 //! size, [`crate::a2ui::validate_components`]; the renderer checks components strictly). The
-//! runtime can only refresh pinned data, through `pidroid:surface`
-//! ([`SurfaceStore::update_data`]): addressed by the A2UI `surfaceId` a surface was pinned from
-//! (its `surface_key`), scoped to the pin's conversation when the caller names one (F12),
-//! capped, all or nothing. Every write ticks [`SurfaceStore::changes`], which Home follows.
+//! runtime can change pinned surfaces, never pin or unpin them, two ways: an extension
+//! refreshes pinned data through `pidroid:surface` `update()` ([`SurfaceStore::update_data`]),
+//! addressed by the A2UI `surfaceId` a surface was pinned from (its `surface_key`), scoped to
+//! the pin's conversation when the caller names one (F12); and the a2ui built-in's
+//! `render_ui` updates a surface in place, its pinned copies too, through `apply()`
+//! ([`SurfaceStore::apply_messages`], scoped to the conversation). Both are capped, all or
+//! nothing. Every write ticks [`SurfaceStore::changes`], which Home follows.
 //!
 //! One schema, tagged `PRAGMA user_version = 2` ([`SURFACES_VERSION`]); there is no migration
 //! before release, so any other stored version is refused with [`SurfaceError::Version`].
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -25,7 +29,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::a2ui::{apply_pointer, validate_components};
+use crate::a2ui::{apply_pointer, remove_pointer, validate_components};
 
 /// The store's file name, in the data directory's `db/`.
 pub const SURFACES_DB: &str = "surfaces.db";
@@ -40,6 +44,9 @@ pub const MAX_SURFACES: usize = 50;
 pub const MAX_SURFACE_BYTES: usize = 256 * 1024;
 /// Largest `value` of one data update, as JSON, in bytes (proposal).
 pub const MAX_UPDATE_VALUE_BYTES: usize = 64 * 1024;
+/// Largest `messages` of one `surface_apply` call, as JSON, in bytes (`MAX_UI_JSON`: a
+/// `render_ui` result's details are smaller).
+pub const MAX_APPLY_BYTES: usize = 64 * 1024;
 /// Longest surface key or conversation id (`^[A-Za-z0-9_-]{1,64}$`).
 pub const MAX_KEY_LEN: usize = 64;
 
@@ -268,6 +275,78 @@ impl SurfaceStore {
         Ok(rows.len())
     }
 
+    /// Applies A2UI v1.0 messages (`render_ui`'s, through host function `surface_apply`) to
+    /// the pins of conversation `conversation_id` whose `surface_key` is the message's
+    /// `surfaceId`, in order:
+    /// - `createSurface` resets the pin to the new surface: its `catalogId` (which must be
+    ///   [`BASIC_CATALOG_V1`], as [`SurfaceStore::pin`] requires), its `components` (else `[]`)
+    ///   and its `dataModel` (else `{}`);
+    /// - `updateComponents` upserts its components by `id` (a known id is replaced in place,
+    ///   a new one goes last);
+    /// - `updateDataModel` sets `value` at `path` (default `"/"`; [`apply_pointer`]), or
+    ///   removes `path` when `value` is absent or `null` ([`remove_pointer`]);
+    /// - `deleteSurface` leaves the pin: only the user unpins.
+    ///
+    /// Each changed pin is checked again ([`validate_components`], a data object, at most
+    /// [`MAX_SURFACE_BYTES`]). Any other message, a bad key or pointer, or a failed check
+    /// changes nothing ([`SurfaceError::Invalid`], or [`SurfaceError::TooLarge`] for the cap).
+    /// Returns how many pins changed; [`SurfaceStore::changes`] ticks when that is not 0.
+    pub fn apply_messages(
+        &self,
+        conversation_id: &str,
+        messages: &[Value],
+        now_ms: u64,
+    ) -> Result<usize, SurfaceError> {
+        check_key("conversation id", conversation_id)?;
+        let ops = messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| surface_op(m).map_err(|why| SurfaceError::Invalid(format!("message {i}: {why}"))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut c = self.lock();
+        let tx = c.transaction()?;
+        // The pins each key names, read once, in Home order; `changed` marks those written.
+        let mut pins: BTreeMap<String, Vec<Pin>> = BTreeMap::new();
+        for (i, (key, op)) in ops.into_iter().enumerate() {
+            if !pins.contains_key(&key) {
+                let mut stmt = tx.prepare(
+                    "SELECT id, catalog_id, components, data FROM surfaces \
+                     WHERE surface_key = ?1 AND conversation_id = ?2 ORDER BY position",
+                )?;
+                let rows = stmt
+                    .query_map(params![key, conversation_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<(String, String, String, String)>>>()?;
+                let read = rows
+                    .into_iter()
+                    .map(|(id, catalog_id, components, data)| Pin::read(id, catalog_id, &components, &data))
+                    .collect::<Result<_, _>>()?;
+                pins.insert(key.clone(), read);
+            }
+            for pin in pins.get_mut(&key).expect("read above") {
+                pin.apply(&op)
+                    .map_err(|why| SurfaceError::Invalid(format!("message {i}: {why}")))?;
+            }
+        }
+        let mut written = 0;
+        for pin in pins.values().flatten().filter(|p| p.changed) {
+            let (components, data) = pin.checked()?;
+            tx.execute(
+                "UPDATE surfaces SET catalog_id = ?1, components = ?2, data = ?3, updated_ms = ?4 \
+                 WHERE id = ?5",
+                params![pin.catalog_id, components, data, ms(now_ms), pin.id],
+            )?;
+            written += 1;
+        }
+        tx.commit()?;
+        drop(c);
+        if written > 0 {
+            self.changed();
+        }
+        Ok(written)
+    }
+
     /// Removes surface `id` from Home.
     pub fn unpin(&self, id: &str) -> Result<(), SurfaceError> {
         let n = self
@@ -410,6 +489,180 @@ fn new_id() -> Result<String, SurfaceError> {
         s.push_str(&format!("{b:02x}"));
         s
     }))
+}
+
+/// One A2UI v1.0 message, as [`SurfaceStore::apply_messages`] applies it.
+enum SurfaceOp {
+    Create {
+        catalog_id: String,
+        components: Vec<Value>,
+        data: Value,
+    },
+    Components(Vec<Value>),
+    SetData {
+        path: String,
+        value: Value,
+    },
+    RemoveData {
+        path: String,
+    },
+    Delete,
+}
+
+/// `m`'s `surfaceId` and what it does, or why it is not an A2UI v1.0 surface message.
+fn surface_op(m: &Value) -> Result<(String, SurfaceOp), String> {
+    let Some(o) = m.as_object() else {
+        return Err("not an object".into());
+    };
+    if o.get("version").and_then(Value::as_str) != Some("1.0") {
+        return Err("not an A2UI v1.0 message".into());
+    }
+    let mut kinds = o.iter().filter(|(k, _)| k.as_str() != "version");
+    let (Some((kind, body)), None) = (kinds.next(), kinds.next()) else {
+        return Err("not one surface message".into());
+    };
+    let Some(body) = body.as_object() else {
+        return Err(format!("{kind} is not an object"));
+    };
+    let Some(key) = body.get("surfaceId").and_then(Value::as_str) else {
+        return Err(format!("{kind} has no string surfaceId"));
+    };
+    check_key("surface key", key).map_err(|e| e.to_string())?;
+    let list = |what: &str| match body.get(what) {
+        None => Ok(vec![]),
+        Some(Value::Array(a)) => Ok(a.clone()),
+        Some(_) => Err(format!("{kind}.{what} is not a list")),
+    };
+    let op = match kind.as_str() {
+        "createSurface" => SurfaceOp::Create {
+            catalog_id: body
+                .get("catalogId")
+                .and_then(Value::as_str)
+                .ok_or("createSurface has no string catalogId")?
+                .to_owned(),
+            components: list("components")?,
+            data: match body.get("dataModel") {
+                None => Value::Object(Default::default()),
+                Some(d @ Value::Object(_)) => d.clone(),
+                Some(_) => return Err("createSurface.dataModel is not an object".into()),
+            },
+        },
+        "updateComponents" => {
+            if !body.get("components").is_some_and(Value::is_array) {
+                return Err("updateComponents.components is not a list".into());
+            }
+            SurfaceOp::Components(list("components")?)
+        }
+        "updateDataModel" => {
+            let path = match body.get("path") {
+                None => "/".to_owned(),
+                Some(Value::String(p)) => p.clone(),
+                Some(_) => return Err("updateDataModel.path is not a string".into()),
+            };
+            // v1.0 removes the entry for `null` as for no value (web_core `DataModel.set`).
+            match body.get("value") {
+                Some(Value::Null) | None => SurfaceOp::RemoveData { path },
+                Some(value) => SurfaceOp::SetData {
+                    path,
+                    value: value.clone(),
+                },
+            }
+        }
+        "deleteSurface" => SurfaceOp::Delete,
+        other => return Err(format!("{other:?} is not a surface message")),
+    };
+    Ok((key.to_owned(), op))
+}
+
+/// A pin as [`SurfaceStore::apply_messages`] changes it.
+struct Pin {
+    id: String,
+    catalog_id: String,
+    components: Vec<Value>,
+    data: Value,
+    changed: bool,
+}
+
+impl Pin {
+    fn read(id: String, catalog_id: String, components: &str, data: &str) -> Result<Self, SurfaceError> {
+        let bad = |what: &str, e: String| SurfaceError::Invalid(format!("surface {id} {what}: {e}"));
+        let components = match serde_json::from_str(components) {
+            Ok(Value::Array(a)) => a,
+            Ok(_) => return Err(bad("components", "not a list".into())),
+            Err(e) => return Err(bad("components", e.to_string())),
+        };
+        let data = serde_json::from_str(data).map_err(|e| bad("data", e.to_string()))?;
+        Ok(Self {
+            id,
+            catalog_id,
+            components,
+            data,
+            changed: false,
+        })
+    }
+
+    fn apply(&mut self, op: &SurfaceOp) -> Result<(), String> {
+        match op {
+            SurfaceOp::Create {
+                catalog_id,
+                components,
+                data,
+            } => {
+                if catalog_id != BASIC_CATALOG_V1 {
+                    return Err(format!("catalog {catalog_id:?} is not the basic catalog v1.0"));
+                }
+                self.catalog_id = catalog_id.clone();
+                self.components = vec![];
+                self.upsert(components)?;
+                self.data = data.clone();
+            }
+            SurfaceOp::Components(components) => self.upsert(components)?,
+            SurfaceOp::SetData { path, value } => apply_pointer(&mut self.data, path, value.clone())?,
+            SurfaceOp::RemoveData { path } => remove_pointer(&mut self.data, path)?,
+            SurfaceOp::Delete => return Ok(()),
+        }
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Replaces each of `components` with a known `id` in place; adds the others last.
+    fn upsert(&mut self, components: &[Value]) -> Result<(), String> {
+        for (i, c) in components.iter().enumerate() {
+            let Some(id) = c.get("id").and_then(Value::as_str) else {
+                return Err(format!("component {i} has no string id"));
+            };
+            match self.components.iter_mut().find(|k| k.get("id").and_then(Value::as_str) == Some(id)) {
+                Some(known) => *known = c.clone(),
+                None => self.components.push(c.clone()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The pin's components and data as stored, once they pass the pin checks.
+    fn checked(&self) -> Result<(String, String), SurfaceError> {
+        let invalid = |why: String| SurfaceError::Invalid(format!("surface {}: {why}", self.id));
+        let components = Value::Array(self.components.clone());
+        validate_components(&components).map_err(invalid)?;
+        if !self.data.is_object() {
+            return Err(invalid("data is not a JSON object".into()));
+        }
+        let (components, data) = (components.to_string(), self.data.to_string());
+        // Stored data must stay readable (serde_json reads at most 128 levels back).
+        for json in [&components, &data] {
+            serde_json::from_str::<Value>(json)
+                .map_err(|e| invalid(format!("the update would make it unreadable: {e}")))?;
+        }
+        let size = components.len() + data.len();
+        if size > MAX_SURFACE_BYTES {
+            return Err(SurfaceError::TooLarge(format!(
+                "the update would make surface {} {size} bytes of components and data; at most \
+                 {MAX_SURFACE_BYTES}",
+                self.id
+            )));
+        }
+        Ok((components, data))
+    }
 }
 
 /// The pin checks; the first failure is the reason.

@@ -803,10 +803,7 @@ fn authorize_refusal_in_call_adds_no_notice() {
     let f = fixture();
     let b = &f.broker;
     let surface = CapabilityRequest::new(Capability::Surface, Params::None).unwrap();
-    let GateVerdict::Allow { lease } = b
-        .gate("t1", "update_surface_data", &[surface], None)
-        .unwrap()
-    else {
+    let GateVerdict::Allow { lease } = b.gate("t1", "render_ui", &[surface], None).unwrap() else {
         panic!("expected Allow");
     };
     let o = "https://a.example";

@@ -196,48 +196,127 @@ async fn render_ui_too_large_is_error() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
+/// Request `i` gets `answers[i]`; requests past the last get the hello fixture.
+async fn server_seq(answers: &[String]) -> ScriptedServer {
+    let mut scripts: Vec<_> = answers.iter().map(|a| script(a)).collect();
+    scripts.extend((0..3).map(|_| script(HELLO)));
+    ScriptedServer::start(vec![("/v1/messages", scripts)]).await
+}
+
+/// The done `render_ui` items of the conversation shown, once there are `n` and an answer after the last.
+async fn render_items(app: &App, n: usize) -> Vec<UiItem> {
+    let renders = |c: &UiConversation| -> Vec<UiItem> {
+        c.items
+            .iter()
+            .filter(|i| {
+                i.tool
+                    .as_ref()
+                    .is_some_and(|t| t.name == "render_ui" && t.done)
+            })
+            .cloned()
+            .collect()
+    };
+    let mut rx = app.watch_conversation();
+    let res = tokio::time::timeout(
+        Duration::from_secs(10),
+        rx.wait_for(|c| {
+            renders(c).len() == n
+                && c.items
+                    .last()
+                    .is_some_and(|i| i.kind == UiItemKind::Assistant)
+        }),
+    )
+    .await
+    .map(|r| r.map(|c| renders(&c)));
+    match res {
+        Ok(Ok(items)) => items,
+        _ => panic!("no {n} render_ui items; last {:?}", *rx.borrow()),
+    }
+}
+
+/// Task 4, the owner's bug: an update the model makes with `render_ui` (an update scope on the
+/// surface an earlier call created) reaches the copy the user pinned to Home.
 #[tokio::test]
-async fn update_surface_data_refreshes_pin() {
-    let call = tool_call_sse(
-        "update_surface_data",
-        &json!({"surfaceId": "weather", "path": "/t", "value": 2}),
-    );
-    let server = server(&call).await;
+async fn render_ui_update_reaches_pin() {
+    let create =
+        "<a2ui>\nsurface(\"tracker\")\nroot = Column([title, list])\ntitle = Text(\"Tasks\")\n\
+                  list = List(_template($/tasks, row))\nrow = Text($title)\n\
+                  $/tasks = [{\"title\": \"One\", \"done\": false}]\n</a2ui>";
+    let update =
+        "<a2ui>\nsurface(\"tracker\")\n$/tasks/1 = {\"title\": \"Two\", \"done\": false}\n</a2ui>";
+    let answers = [
+        tool_call_sse("render_ui", &json!({ "ui": create })),
+        HELLO.to_owned(),
+        tool_call_sse("render_ui", &json!({ "ui": update })),
+    ];
+    let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let components = json!([
-        {"id": "root", "component": "Column", "children": ["t"]},
-        {"id": "t", "component": "Text", "text": {"@path": "/t"}},
-    ]);
-    let id = app
-        .pin_surface(UiSurfaceInput {
-            catalog_id: BASIC_CATALOG_V1.into(),
-            components_json: components.to_string(),
-            data_json: json!({"t": 1}).to_string(),
-            surface_key: "weather".into(),
-            // Pinned from the first conversation, which refreshes it (F12: scoped to its pins).
-            conversation_id: "2".into(),
-        })
-        .await
-        .unwrap();
-    let outcome = within("submit", app.submit_text("refresh the weather", vec![]))
+    let outcome = within("draw", app.submit_text("track my tasks", vec![]))
         .await
         .unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
-    let item = tool_item(&mut app.watch_conversation()).await;
-    let t = item.tool.as_ref().unwrap();
-    assert_eq!(t.name, "update_surface_data");
-    assert!(!t.is_error, "{item:?}");
-    assert_eq!(item.text, "Updated 1 pinned surface(s).");
+    let first = render_items(&app, 1).await.remove(0);
+    assert_eq!(first.text, "Shown: tracker.", "{first:?}");
+    // The user pins it as the chat shows it (`pinInput`: the components and data the surface holds).
+    let details: Value = serde_json::from_str(
+        first
+            .tool
+            .as_ref()
+            .unwrap()
+            .details_json
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    let created = &details["messages"][0]["createSurface"];
+    let conversation = app.selected_conversation().unwrap();
+    let id = app
+        .pin_surface(UiSurfaceInput {
+            catalog_id: BASIC_CATALOG_V1.into(),
+            components_json: created["components"].to_string(),
+            data_json: created["dataModel"].to_string(),
+            surface_key: "tracker".into(),
+            conversation_id: conversation,
+        })
+        .await
+        .unwrap();
+    let outcome = within("update", app.submit_text("add a task", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Answered);
+    let second = render_items(&app, 2).await.remove(1);
+    let t = second.tool.as_ref().unwrap();
+    assert!(!t.is_error, "{second:?}");
+    assert_eq!(
+        second.text,
+        "Updated in place: tracker. Pinned copies on Home updated: 1."
+    );
+    let details: Value = serde_json::from_str(t.details_json.as_deref().unwrap()).unwrap();
+    assert_eq!(details["surfaceIds"], json!([]));
+    assert_eq!(details["updatedIds"], json!(["tracker"]));
+    assert_eq!(
+        details["messages"],
+        json!([{"version": "1.0", "updateDataModel": {
+            "surfaceId": "tracker", "path": "/tasks/1", "value": {"title": "Two", "done": false}
+        }}])
+    );
     let mut home = app.watch_home();
     let res = tokio::time::timeout(
         Duration::from_secs(5),
-        home.wait_for(|h| h.iter().any(|s| s.id == id && s.data_json == r#"{"t":2}"#)),
+        home.wait_for(|h| h.iter().any(|s| s.id == id && s.data_json.contains("Two"))),
     )
     .await
     .map(|r| r.is_ok());
     assert_eq!(res, Ok(true), "home: {:?}", *home.borrow());
     within("shutdown", app.shutdown()).await.unwrap();
+    // On disk, as Home reads it before any agent starts.
+    let pinned = pidroid_core::surfaces::read_home(&dir.path().join("db")).unwrap();
+    let data: Value = serde_json::from_str(&pinned[0].data_json).unwrap();
+    assert_eq!(
+        data["tasks"],
+        json!([{"title": "One", "done": false}, {"title": "Two", "done": false}])
+    );
 }
 
 /// The tool results the model got, through the agent's debug export.
@@ -335,10 +414,9 @@ async fn skill_listed_not_inlined() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(
-        tools.contains(&"render_ui") && tools.contains(&"update_surface_data"),
-        "{tools:?}"
-    );
+    assert!(tools.contains(&"render_ui"), "{tools:?}");
+    // One update path (D2): `render_ui` updates surfaces in place.
+    assert!(!tools.contains(&"update_surface_data"), "{tools:?}");
     within("close", agent.close()).await.unwrap();
 }
 

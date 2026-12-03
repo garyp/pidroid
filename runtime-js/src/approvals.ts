@@ -81,8 +81,9 @@ declareCapabilities(
   args => (typeof args.reason === "string" ? args.reason : undefined),
 );
 
-// `update_surface_data` (the a2ui built-in) writes pinned surfaces' data: `surface:write` (default allow, spec §7.4).
-declareCapabilities("update_surface_data", () => [{ kind: "surface" }]);
+// `render_ui` declares nothing (P8): a deny of `surface:write` must not stop all agent UI. Its update of pinned copies
+// authorizes `surface:write` itself, on the call's card if need be (Rust `surface_apply`), and a refusal reaches its
+// result text.
 
 /**
  * The tool call each `Context` belongs to (ruling O9), named by the lease token Rust's broker minted when the gate let

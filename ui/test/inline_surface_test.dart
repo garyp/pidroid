@@ -56,19 +56,243 @@ UiItem renderUi(
       },
     ],
     'surfaceIds': [surfaceId],
+    'updatedIds': [],
     '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
   }),
 );
 
+/// A done render_ui item [callId] (result entry [resultId]) whose details are [messages],
+/// creating [surfaceIds] and updating [updatedIds].
+UiItem renderCall(
+  String callId,
+  List<Map<String, Object?>> messages, {
+  List<String> surfaceIds = const [],
+  List<String> updatedIds = const [],
+  String? resultId,
+}) => toolItem(
+  callId,
+  resultId: resultId,
+  name: 'render_ui',
+  argsJson: '{"ui":"<a2ui>…</a2ui>"}',
+  text: 'Shown.',
+  detailsJson: jsonEncode({
+    'messages': messages,
+    'surfaceIds': surfaceIds,
+    'updatedIds': updatedIds,
+  }),
+);
+
+/// `tracker`: a title, a text field bound to `/name`, and the second task's title.
+Map<String, Object?> trackerCreate(String title) => {
+  'version': '1.0',
+  'createSurface': {
+    'surfaceId': 'tracker',
+    'catalogId': basicId,
+    'components': [
+      {
+        'id': 'root',
+        'component': 'Column',
+        'children': ['title', 'name', 'second'],
+      },
+      {'id': 'title', 'component': 'Text', 'text': title},
+      {
+        'id': 'name',
+        'component': 'TextField',
+        'label': 'Name',
+        'value': {'@path': '/name'},
+      },
+      {
+        'id': 'second',
+        'component': 'Text',
+        'text': {'@path': '/tasks/1/title'},
+      },
+    ],
+    'dataModel': {
+      'name': '',
+      'tasks': [
+        {'title': 'One', 'done': false},
+      ],
+    },
+  },
+};
+
+/// Sets the second task of `tracker` to [title].
+Map<String, Object?> addTask(String title) => {
+  'version': '1.0',
+  'updateDataModel': {
+    'surfaceId': 'tracker',
+    'path': '/tasks/1',
+    'value': {'title': title, 'done': false},
+  },
+};
+
+const trackerDelete = {
+  'version': '1.0',
+  'deleteSurface': {'surfaceId': 'tracker'},
+};
+
+UiItem createTracker(String callId, {String title = 'Tasks'}) => renderCall(
+  callId,
+  [trackerCreate(title)],
+  surfaceIds: ['tracker'],
+  resultId: 'r_$callId',
+);
+
+UiItem updateTracker(String callId, String task) => renderCall(
+  callId,
+  [addTask(task)],
+  updatedIds: ['tracker'],
+  resultId: 'r_$callId',
+);
+
 void main() {
-  test('latest_surface_calls', () {
+  test('surface_tracks', () {
     final conv = conversation([
-      renderUi('c1', 'First'),
-      userItem('u', 'again'),
-      renderUi('c2', 'Second'),
+      createTracker('c1'),
+      userItem('u', 'add one'),
+      updateTracker('c2', 'Two'),
       toolItem('c3', name: 'render_ui', isError: true, text: 'bad'),
+      renderUi('c4', 'Other'),
     ]);
-    expect(latestSurfaceCalls(conv), {'main': 'tool:c2'});
+    final tracks = surfaceTracks(conv);
+    expect(tracks.keys, unorderedEquals(['tracker', 'main']));
+    final tracker = tracks['tracker']!;
+    // Shown at the creating call's row, named in errors by the newest call that touched it.
+    expect(tracker.homeKey, 'tool:c1');
+    expect(tracker.renderId, 'r_c2');
+    expect(tracker.messages, [trackerCreate('Tasks'), addTask('Two')]);
+    // Deleted and created again: a new track, at the new row, without the old messages.
+    final again = surfaceTracks(
+      conversation([
+        createTracker('c1'),
+        updateTracker('c2', 'Two'),
+        renderCall(
+          'c3',
+          [trackerDelete, trackerCreate('New')],
+          surfaceIds: ['tracker'],
+          resultId: 'r_c3',
+        ),
+      ]),
+    )['tracker']!;
+    expect(again.homeKey, 'tool:c3');
+    expect(again.messages, [trackerCreate('New')]);
+  });
+
+  testWidgets('update_applies_in_place', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([createTracker('c1'), updateTracker('c2', 'Two')]),
+    );
+    expect(find.byType(InlineSurface), findsOneWidget);
+    // At the first row, showing the update.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:c1')),
+        matching: find.text('Two'),
+      ),
+      findsOneWidget,
+    );
+    final line = find.text('Updated "tracker" above');
+    expect(line, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:c2')),
+        matching: line,
+      ),
+      findsOneWidget,
+    );
+    // The line holds an agent-written id: inside the agent's frame.
+    expect(
+      find.ancestor(of: line, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    // Its errors name the newest call that touched it.
+    expect(
+      tester.widget<InlineSurface>(find.byType(InlineSurface)).renderId,
+      'r_c2',
+    );
+  });
+
+  testWidgets('appended_update_keeps_user_input', (tester) async {
+    final gateway = FakeGateway();
+    final create = createTracker('c1');
+    await pumpChat(tester, gateway, conv: conversation([create]));
+    await tester.enterText(find.byType(TextField), 'Ada');
+    await tester.pump();
+    gateway.conversationController.add(
+      conversation([create, updateTracker('c2', 'Two')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Two'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Ada',
+    );
+    // A later update to another path keeps it too.
+    gateway.conversationController.add(
+      conversation([
+        create,
+        updateTracker('c2', 'Two'),
+        updateTracker('c3', 'Three'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Three'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'Ada',
+    );
+  });
+
+  testWidgets('update_without_loaded_creator_shows_line', (tester) async {
+    // The creating call is older than "Load earlier": the update has no surface to fold into.
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([updateTracker('c2', 'Two')]),
+    );
+    expect(find.byType(InlineSurface), findsNothing);
+    expect(find.text('Updated "tracker" above'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('recreated_surface_marks_old_replaced', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        createTracker('c1', title: 'Old'),
+        renderCall(
+          'c2',
+          [trackerDelete, trackerCreate('New')],
+          surfaceIds: ['tracker'],
+          resultId: 'r_c2',
+        ),
+        updateTracker('c3', 'Two'),
+      ]),
+    );
+    expect(find.byType(InlineSurface), findsOneWidget);
+    expect(find.text('Old'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:c1')),
+        matching: find.text('Replaced below'),
+      ),
+      findsOneWidget,
+    );
+    // The update after the new create goes to the new surface.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:c2')),
+        matching: find.text('Two'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Updated "tracker" above'), findsOneWidget);
   });
 
   testWidgets('latest_call_wins', (tester) async {
@@ -227,6 +451,7 @@ void main() {
           },
         ],
         'surfaceIds': ['main'],
+        'updatedIds': [],
         '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
       }),
     );
@@ -281,6 +506,7 @@ void main() {
               },
             ],
             'surfaceIds': ['main'],
+            'updatedIds': [],
             '_pidroid': {'ext': 'a2ui', 'ver': '1.0.0'},
           }),
         ),

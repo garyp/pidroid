@@ -1,5 +1,5 @@
 // Fixture: reports the extension its `pidroid:surface` instance was bound to.
-import { ext, update } from "pidroid:surface";
+import { apply, ext, update } from "pidroid:surface";
 
-export { ext };
+export { apply, ext };
 export const hasUpdate = typeof update === "function";

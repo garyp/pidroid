@@ -40,6 +40,8 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import type { ApiKeyAuth, AssistantImages, ClassifierModel, ClassifierResult, ImageModel, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
+import type { AgentToRendererMessage } from "@a2ui/agent";
 import { createSqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
 import type { SqliteTelemetry } from "@earendil-works/chord/telemetry-sqlite";
 import { hostCall } from "./host.ts";
@@ -54,7 +56,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { A2ui, errorTurnAllowed, latestRenderOf, uiTurn } from "./builtins/a2ui/index.ts";
+import { A2ui, RENDER_HISTORY_ENTRIES, errorTurnAllowed, latestRenderOf, renderHistoryOf, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
 import { FsSearch } from "./builtins/fs-search/index.ts";
@@ -382,6 +384,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "request-grant", requestGrantPkg, RequestGrant);
   installBuiltin(registry, "docs", docsPkg, Docs);
   installBuiltin(registry, "a2ui", a2uiPkg, A2ui);
+  setRenderHistory(readRenderHistory);
   installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
   installBuiltin(registry, "fs-search", fsSearchPkg, FsSearch);
   installBuiltin(registry, "web-fetch", webFetchPkg, WebFetch);
@@ -721,6 +724,25 @@ export async function submit(
   const submission = await harness.submission(id, BACKGROUND_CONTEXT);
   if (!submission) throw new Error(`Unanswered: submission ${String(id)} is gone`);
   return outcomeOf(conversation, submission);
+}
+
+/**
+ * Conversation `conversationId`'s earlier renders, as `render_ui` rebuilds its canvas from them (`setRenderHistory`):
+ * `renderHistoryOf` its newest `RENDER_HISTORY_ENTRIES` entries.
+ */
+async function readRenderHistory(conversationId: string, context: Context): Promise<AgentToRendererMessage[][]> {
+  const { harness } = booted();
+  const conversation = await harness.conversation(conversationIdOf(conversationId), context);
+  if (!conversation) return [];
+  const entries: EntryRecord[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const want = Math.min(100, RENDER_HISTORY_ENTRIES - entries.length);
+    const page = await conversation.entries({ order: "descending" }, want, cursor, context);
+    entries.push(...page.items);
+    cursor = page.next;
+  } while (cursor && entries.length < RENDER_HISTORY_ENTRIES);
+  return renderHistoryOf(entries);
 }
 
 /** The entry kinds of user-side inputs: the user's own, and a surface's action and error turns. */

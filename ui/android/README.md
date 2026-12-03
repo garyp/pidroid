@@ -385,6 +385,12 @@ build unless it says otherwise:
       `MAX_UI_INPUT`, about 1,400 `Text` components) and of 16 KiB. **Pass:** the 32 KiB case
       has no `error` and its `js=` time is under 1,000 ms (half the runtime's 2 s CPU slice;
       the emulator's 32 KiB figure is in plan 1d-R9); over it, the owner decides.
+      The `render_history` line times `render_ui` with earlier renders in its conversation (its
+      canvas rebuild from 0 to 8 renders of about 64 KiB of dense components, then the 32 KiB
+      parse). **Pass:** no `error`, and `rebuild=` plus `parse=` about 1,000 ms or less on the
+      4-render line (256 KiB, today's `RENDER_HISTORY_BYTES`); over it, lower that cap to the
+      largest line that stays under (desktop 2026-12-03: 0.8 s rebuild per 64 KiB render, 1.4 s
+      parse).
 35. **Extensions (plan 2a):** draft, propose, install and run an extension, then roll it back.
     Ask the agent to copy `/resources/examples/extensions/ask-before-sharing` to
     `/workspace/ext-drafts/ask-before-sharing` and propose it; the install card appears in Inbox

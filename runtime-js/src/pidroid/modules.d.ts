@@ -4,6 +4,7 @@ declare module "pidroid:surface" {
   type Surface = ReturnType<typeof import("./surface.ts").bind>;
   export const ext: Surface["ext"];
   export const update: Surface["update"];
+  export const apply: Surface["apply"];
 }
 declare module "pidroid:html" {
   type Html = ReturnType<typeof import("./html.ts").bind>;

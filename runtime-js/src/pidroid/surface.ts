@@ -3,8 +3,12 @@
 // made from that conversation change (F12). Rust authorizes `surface:write` (default allow), applies the update with
 // A2UI `updateDataModel` semantics (`path` a JSON Pointer; `"/"` replaces the whole data model, which must be an
 // object; missing parents are created as objects) and caps the result (`value` ≤ 64 KiB; the surface within its pin
-// cap), all or nothing. Pinning stays the user's: this module cannot create, change the components of, or remove a
+// cap), all or nothing. Pinning stays the user's: `update()` cannot create, change the components of, or remove a
 // surface. Each built-in imports its own instance (build-plugin.mjs).
+//
+// `apply()` (Task 4) is the a2ui built-in's own: `render_ui` updates a surface in place, and its pinned copies with it,
+// over the `surface_apply` host function, which Rust refuses to every other extension (P7: an extension's API stays
+// `update()`, spec §7.4).
 import type { Context } from "@earendil-works/chord/context";
 import { callOf } from "../approvals.ts";
 import { hostCallUntil } from "../host.ts";
@@ -25,6 +29,13 @@ export function bind(ext: string): {
     opts?: { conversationId?: string },
     context?: Context,
   ): Promise<{ updated: number }>;
+  /**
+   * Applies A2UI v1.0 `messages` (a `render_ui` call's) to the surfaces pinned from `opts.conversationId` under each
+   * message's `surfaceId`, as Rust's `SurfaceStore::apply_messages` says; resolves with how many pins changed. The
+   * a2ui built-in only: for any other extension Rust refuses (`CapabilityDenied`). A refusal (`CapabilityDenied`,
+   * `invalid`, `LimitExceeded`) rejects and changes nothing.
+   */
+  apply(messages: unknown[], opts: { conversationId: string }, context?: Context): Promise<{ updated: number }>;
 } {
   return {
     ext,
@@ -43,6 +54,14 @@ export function bind(ext: string): {
           path,
           value,
         },
+        context?.abortSignal,
+      );
+    },
+    apply: async (messages, opts, context) => {
+      const call = context === undefined ? undefined : callOf(context);
+      return hostCallUntil<{ updated: number }>(
+        "surface_apply",
+        { ext, ...(call === undefined ? {} : { call }), conversationId: opts.conversationId, messages },
         context?.abortSignal,
       );
     },

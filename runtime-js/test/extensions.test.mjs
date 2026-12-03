@@ -175,7 +175,7 @@ test("import_map_matches_the_bundle_namespaces", async () => {
     assert.deepEqual(map.virtual[s], ns.names[i].filter(n => n !== "default").sort(), s);
   });
   assert.deepEqual(map.pidroid, {
-    surface: ["ext", "update"],
+    surface: ["ext", "update", "apply"],
     device: ["ext", "share", "notify", "open"],
     html: ["ext", "toText"],
   });

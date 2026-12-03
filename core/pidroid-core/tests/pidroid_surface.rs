@@ -350,3 +350,151 @@ async fn surface_write_denied() {
     assert_code(res, "CapabilityDenied");
     assert_eq!(home(&app), before);
 }
+
+// Host function `surface_apply` (Task 4): `render_ui`'s updates reach the pins of its
+// conversation, for the a2ui built-in only.
+
+/// One raw `surface_apply` host call, as `pidroid:surface` `apply()` makes it.
+async fn apply(app: &App, args: Value) -> Result<Value, String> {
+    let out = app
+        .with_agent(async |a| {
+            a.debug_host_call("surface_apply", Message::json(args.to_string()))
+                .await
+        })
+        .await
+        .unwrap()?;
+    Ok(serde_json::from_str(&out.json).unwrap())
+}
+
+fn set_t(value: Value) -> Value {
+    json!([{"version": "1.0", "updateDataModel": {"surfaceId": "weather", "path": "/t", "value": value}}])
+}
+
+#[tokio::test]
+async fn surface_apply_updates_pins_of_its_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let a = app
+        .pin_surface(surface("weather", Some("2"), &json!({"t": 1})))
+        .await
+        .unwrap();
+    let b = app
+        .pin_surface(surface("weather", Some("3"), &json!({"t": 1})))
+        .await
+        .unwrap();
+    // Through the runtime: `bind("a2ui").apply(...)`.
+    let out = app
+        .with_agent(async |agent| {
+            agent
+                .debug_call(
+                    "agent",
+                    "debugSurfaceApply",
+                    &json!([set_t(json!(2)), {"conversationId": "2"}]).to_string(),
+                )
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"updated": 1})
+    );
+    let mut rx = app.watch_home();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        rx.wait_for(|h| h.iter().any(|s| s.id == a && s.data_json == r#"{"t":2}"#)),
+    )
+    .await
+    .expect("Home shows the new data within 2 s")
+    .unwrap();
+    assert_eq!(data_of(&app, &b), json!({"t": 1}));
+}
+
+#[tokio::test]
+async fn surface_apply_only_for_a2ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.pin_surface(surface("weather", Some("2"), &json!({"t": 1})))
+        .await
+        .unwrap();
+    let before = home(&app);
+    for ext in ["device", "web-fetch"] {
+        let res = apply(
+            &app,
+            json!({"ext": ext, "conversationId": "2", "messages": set_t(json!(2))}),
+        )
+        .await;
+        assert_eq!(
+            res,
+            Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into()),
+            "{ext}"
+        );
+    }
+    let res = apply(
+        &app,
+        json!({"ext": "nope", "conversationId": "2", "messages": set_t(json!(2))}),
+    )
+    .await;
+    assert_code(res, "BadHandle");
+    assert_eq!(home(&app), before);
+}
+
+#[tokio::test]
+async fn surface_apply_over_cap_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.pin_surface(surface("weather", Some("2"), &json!({"t": 1})))
+        .await
+        .unwrap();
+    let before = home(&app);
+    let big = set_t(json!("x".repeat(64 * 1024)));
+    let res = apply(
+        &app,
+        json!({"ext": "a2ui", "conversationId": "2", "messages": big}),
+    )
+    .await;
+    assert_code(res, "LimitExceeded");
+    // A bad message: nothing changes.
+    let bad = json!([
+        {"version": "1.0", "updateDataModel": {"surfaceId": "weather", "path": "/t", "value": 2}},
+        {"version": "1.0", "updateComponents": {"surfaceId": "weather", "components": [{"id": "x"}]}},
+    ]);
+    let res = apply(
+        &app,
+        json!({"ext": "a2ui", "conversationId": "2", "messages": bad}),
+    )
+    .await;
+    assert_code(res, "invalid");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(home(&app), before);
+}
+
+#[tokio::test]
+async fn surface_apply_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.pin_surface(surface("weather", Some("2"), &json!({"t": 1})))
+        .await
+        .unwrap();
+    let before = home(&app);
+    app.with_agent(async |a| {
+        a.grants()
+            .set(GrantSpec {
+                capability: Capability::Surface,
+                target: Target::Any,
+                mode: Mode::Deny,
+                scope: GrantScope::Always,
+            })
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    let res = apply(
+        &app,
+        json!({"ext": "a2ui", "conversationId": "2", "messages": set_t(json!(2))}),
+    )
+    .await;
+    assert_code(res, "CapabilityDenied");
+    assert_eq!(home(&app), before);
+}

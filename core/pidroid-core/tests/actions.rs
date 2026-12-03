@@ -54,6 +54,14 @@ fn render(id: &str) -> String {
     tool_call_sse_id("render_ui", id, &json!({ "ui": ui }))
 }
 
+/// A model answer that draws surface `form` again with `render_ui` as call `id`: a conversation
+/// is a canvas (Task 4), so it deletes the surface first (creating an id that exists fails with
+/// "already exists"). Each redraw is a new render, a new result (P5).
+fn redraw(id: &str) -> String {
+    let ui = "<a2ui>\ndeleteSurface(\"form\")\n</a2ui>\n<a2ui>\nsurface(\"form\")\nroot = Text(\"hi\")\n</a2ui>";
+    tool_call_sse_id("render_ui", id, &json!({ "ui": ui }))
+}
+
 async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(60), f)
         .await
@@ -332,9 +340,9 @@ async fn error_turns_capped() {
     let answers = [
         render("r1"),
         hello.clone(),
-        render("r2"),
+        redraw("r2"),
         hello.clone(),
-        render("r3"),
+        redraw("r3"),
         hello,
     ];
     let server = server_seq(&answers).await;
@@ -389,7 +397,7 @@ async fn error_reported_once() {
         hello.clone(),
         hello.clone(),
         hello.clone(),
-        render("r2"),
+        redraw("r2"),
         hello,
     ];
     let server = server_seq(&answers).await;
@@ -446,7 +454,7 @@ async fn error_reported_once() {
 #[tokio::test]
 async fn reused_call_id_reports_the_redraw() {
     let hello = HELLO.to_owned();
-    let answers = [render(""), hello.clone(), render(""), hello];
+    let answers = [render(""), hello.clone(), redraw(""), hello];
     let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
@@ -547,31 +555,41 @@ async fn quick_taps_both_go_through() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// F12: `update_surface_data` from conversation A changes A's pins of that `surfaceId` only.
+/// F12: `render_ui`'s update in conversation A changes A's pins of that `surfaceId` only, not
+/// conversation B's pin of the same id (Task 4).
 #[tokio::test]
-async fn update_surface_data_scoped() {
-    let call = tool_call_sse(
-        "update_surface_data",
-        &json!({"surfaceId": "main", "path": "/t", "value": 2}),
-    );
-    let server = server(&call).await;
+async fn render_ui_update_scoped() {
+    let hello = HELLO.to_owned();
+    let draw = "<a2ui>\nsurface(\"main\")\nroot = Text($/t)\n$/t = \"1\"\n</a2ui>";
+    let set = "<a2ui>\nsurface(\"main\")\n$/t = \"2\"\n</a2ui>";
+    let answers = [
+        tool_call_sse("render_ui", &json!({ "ui": draw })),
+        hello.clone(),
+        tool_call_sse("render_ui", &json!({ "ui": set })),
+        hello,
+    ];
+    let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let b = within("new", app.new_conversation()).await.unwrap();
     within("open A", app.open_conversation(FIRST))
         .await
         .unwrap();
+    let out = within("draw", app.submit_text("show it", vec![]))
+        .await
+        .unwrap();
+    assert_eq!(out, SubmitOutcome::Answered);
     let pin = |conversation: &str| UiSurfaceInput {
         catalog_id: BASIC_CATALOG_V1.into(),
         components_json: json!([{"id": "root", "component": "Text", "text": {"@path": "/t"}}])
             .to_string(),
-        data_json: json!({"t": 1}).to_string(),
+        data_json: json!({"t": "1"}).to_string(),
         surface_key: "main".into(),
         conversation_id: conversation.to_owned(),
     };
     let in_a = app.pin_surface(pin(FIRST)).await.unwrap();
     let in_b = app.pin_surface(pin(&b)).await.unwrap();
-    let out = within("submit", app.submit_text("refresh it", vec![]))
+    let out = within("update", app.submit_text("set it to 2", vec![]))
         .await
         .unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
@@ -580,7 +598,7 @@ async fn update_surface_data_scoped() {
         Duration::from_secs(5),
         home.wait_for(|h| {
             h.iter()
-                .any(|s| s.id == in_a && s.data_json == r#"{"t":2}"#)
+                .any(|s| s.id == in_a && s.data_json == r#"{"t":"2"}"#)
         }),
     )
     .await
@@ -588,6 +606,6 @@ async fn update_surface_data_scoped() {
     assert_eq!(res, Ok(true), "A's pin unchanged: {:?}", *home.borrow());
     let h = home.borrow().clone();
     let b_pin = h.iter().find(|s| s.id == in_b).unwrap();
-    assert_eq!(b_pin.data_json, r#"{"t":1}"#, "B's pin changed");
+    assert_eq!(b_pin.data_json, r#"{"t":"1"}"#, "B's pin changed");
     within("shutdown", app.shutdown()).await.unwrap();
 }

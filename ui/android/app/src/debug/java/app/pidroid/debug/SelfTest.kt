@@ -188,6 +188,7 @@ object SelfTest {
             "boot_bytecode" to { ctx -> bootTimes(ctx, source = false) },
             "boot_bytecode_preinstalled" to { ctx -> bootTimes(ctx, source = false, preinstalled = true) },
             "render_ui_32k" to ::renderUi32k,
+            "render_history" to ::renderHistory,
         ),
     )
 
@@ -399,6 +400,23 @@ object SelfTest {
                 (if (c.has("error")) "error=${c.getString("error")}" else "messages=${c.opt("messages")}")
         }
         info("render_ui_32k", lines.joinToString("; "))
+    }
+
+    /**
+     * Suite `perf`: `render_ui` with earlier renders in its conversation (P9, 2026-12-03 Task 4):
+     * the canvas rebuild from 0 to 8 earlier renders of about 64 KiB of dense components each,
+     * then a 32 KiB dense parse against it. Recorded, not failed; `RENDER_HISTORY_BYTES` is set
+     * from it (rebuild plus parse about 1 s).
+     */
+    private fun renderHistory(ctx: Ctx) {
+        val cases = call("renderHistoryProbe", JSONObject()).getJSONArray("cases")
+        val lines = (0 until cases.length()).map { i ->
+            val c = cases.getJSONObject(i)
+            "${c.optInt("renders")} renders ${c.optInt("bytes")} bytes: rebuild=${c.opt("rebuildMs")} ms " +
+                "parse=${c.opt("parseMs")} ms call=${"%.1f".format(c.getDouble("callMs"))} ms" +
+                (if (c.has("error")) " error=${c.getString("error")}" else "")
+        }
+        info("render_history", lines.joinToString("; "))
     }
 
     /** A key file wrapped by the Keystore (kind 1) seals, reopens with a new cipher and opens. */

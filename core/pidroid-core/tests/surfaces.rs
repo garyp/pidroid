@@ -10,11 +10,12 @@ use std::time::Duration;
 use common::{config_without_key, test_config, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::surfaces::{
-    read_home, SurfaceError, SurfaceStore, BASIC_CATALOG_V1, MAX_SURFACES, MAX_SURFACE_BYTES,
-    SURFACES_DB,
+    read_home, StoredSurface, SurfaceError, SurfaceInput, SurfaceStore, BASIC_CATALOG_V1,
+    MAX_SURFACES, MAX_SURFACE_BYTES, SURFACES_DB,
 };
 use pidroid_core::ui::api::types::UiSurfaceInput;
 use pidroid_core::waker::RecordingPlatform;
+use serde_json::{json, Value};
 
 /// No request reaches it: nothing here makes a model call.
 const NO_SERVER: &str = "http://127.0.0.1:9";
@@ -336,4 +337,243 @@ fn read_home_is_bounded() {
     assert_eq!(home.len(), MAX_SURFACES);
     assert_eq!(home[0].id, "srf_1");
     assert!(home.iter().all(|s| s.id != "srf_big"));
+}
+
+// `SurfaceStore::apply_messages` (Task 4): `render_ui`'s messages reach the pins of their
+// conversation's surface, all or nothing.
+
+/// A tracker pinned from conversation `conversation`: a `List` over `/tasks`, two tasks.
+fn tracker(conversation: &str) -> SurfaceInput {
+    SurfaceInput {
+        catalog_id: BASIC_CATALOG_V1.into(),
+        components_json: json!([
+            {"id": "root", "component": "Column", "children": ["title", "list"]},
+            {"id": "title", "component": "Text", "text": "Tasks"},
+            {"id": "list", "component": "List", "children": {"path": "/tasks", "componentId": "row"}},
+            {"id": "row", "component": "Text", "text": {"@path": "title"}},
+        ])
+        .to_string(),
+        data_json: json!({"tasks": [{"title": "One", "done": false}]}).to_string(),
+        surface_key: "tracker".into(),
+        conversation_id: Some(conversation.into()),
+    }
+}
+
+/// A store over a fresh directory with `pins` pinned; their ids.
+fn store_with(pins: &[SurfaceInput]) -> (tempfile::TempDir, SurfaceStore, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SurfaceStore::open(dir.path()).unwrap();
+    let ids = pins.iter().map(|p| store.pin(p, 1).unwrap()).collect();
+    (dir, store, ids)
+}
+
+fn row(dir: &tempfile::TempDir, id: &str) -> StoredSurface {
+    read_home(dir.path())
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+}
+
+fn data(dir: &tempfile::TempDir, id: &str) -> Value {
+    serde_json::from_str(&row(dir, id).data_json).unwrap()
+}
+
+fn components(dir: &tempfile::TempDir, id: &str) -> Value {
+    serde_json::from_str(&row(dir, id).components_json).unwrap()
+}
+
+fn data_update(surface: &str, path: &str, value: Option<Value>) -> Value {
+    let mut m = json!({"version": "1.0", "updateDataModel": {"surfaceId": surface, "path": path}});
+    if let Some(v) = value {
+        m["updateDataModel"]["value"] = v;
+    }
+    m
+}
+
+#[test]
+fn apply_messages_updates_pinned_data() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let mut changes = store.changes();
+    changes.borrow_and_update();
+    let two = json!({"title": "Two", "done": false});
+    let n = store
+        .apply_messages(
+            "2",
+            &[data_update("tracker", "/tasks/1", Some(two.clone()))],
+            5,
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(data(&dir, &ids[0])["tasks"][1], two);
+    assert_eq!(data(&dir, &ids[0])["tasks"][0]["title"], "One");
+    assert_eq!(row(&dir, &ids[0]).updated_ms, 5);
+    // No pin with that key: nothing changes, nothing ticks.
+    changes.borrow_and_update();
+    let n = store
+        .apply_messages("2", &[data_update("other", "/x", Some(json!(1)))], 6)
+        .unwrap();
+    assert_eq!(n, 0);
+    assert!(!changes.has_changed().unwrap());
+}
+
+#[test]
+fn apply_messages_upserts_components() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let update = json!({"version": "1.0", "updateComponents": {"surfaceId": "tracker", "components": [
+        {"id": "title", "component": "Text", "text": "My tasks"},
+        {"id": "root", "component": "Column", "children": ["title", "list", "add"]},
+        {"id": "add", "component": "Button", "child": "title", "action": {"event": {"name": "add"}}},
+    ]}});
+    assert_eq!(store.apply_messages("2", &[update], 5).unwrap(), 1);
+    let c = components(&dir, &ids[0]);
+    let ids_in: Vec<&str> = c
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    // Replaced in place, in their order; new ones last.
+    assert_eq!(ids_in, ["root", "title", "list", "row", "add"]);
+    assert_eq!(c[1]["text"], "My tasks");
+    assert_eq!(c[0]["children"], json!(["title", "list", "add"]));
+}
+
+#[test]
+fn apply_messages_removes_absent_value() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let msgs = [
+        data_update("tracker", "/tasks/0/done", None),
+        data_update("tracker", "/missing/deeper", None),
+    ];
+    assert_eq!(store.apply_messages("2", &msgs, 5).unwrap(), 1);
+    assert_eq!(data(&dir, &ids[0]), json!({"tasks": [{"title": "One"}]}));
+    // A list item removed keeps the list's length (web_core `DataModel.set`); "/" empties it.
+    store
+        .apply_messages("2", &[data_update("tracker", "/tasks/0", None)], 6)
+        .unwrap();
+    assert_eq!(data(&dir, &ids[0]), json!({"tasks": [null]}));
+    // `null` removes too, without making the parents it names.
+    store
+        .apply_messages("2", &[data_update("tracker", "/a/b", Some(Value::Null))], 7)
+        .unwrap();
+    assert_eq!(data(&dir, &ids[0]), json!({"tasks": [null]}));
+    store
+        .apply_messages("2", &[data_update("tracker", "/", None)], 8)
+        .unwrap();
+    assert_eq!(data(&dir, &ids[0]), json!({}));
+}
+
+#[test]
+fn apply_messages_scoped_to_conversation() {
+    let (dir, store, ids) = store_with(&[tracker("2"), tracker("3")]);
+    let before = row(&dir, &ids[1]);
+    let n = store
+        .apply_messages(
+            "2",
+            &[data_update("tracker", "/tasks/0/done", Some(json!(true)))],
+            5,
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(data(&dir, &ids[0])["tasks"][0]["done"], true);
+    assert_eq!(row(&dir, &ids[1]), before);
+}
+
+#[test]
+fn apply_messages_create_resets_pin() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let create = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "tracker",
+        "catalogId": BASIC_CATALOG_V1,
+        "components": [{"id": "root", "component": "Text", "text": "New"}],
+    }});
+    assert_eq!(store.apply_messages("2", &[create], 5).unwrap(), 1);
+    let r = row(&dir, &ids[0]);
+    assert_eq!(r.catalog_id, BASIC_CATALOG_V1);
+    assert_eq!(
+        components(&dir, &ids[0]),
+        json!([{"id": "root", "component": "Text", "text": "New"}])
+    );
+    // The old data went with the old surface.
+    assert_eq!(data(&dir, &ids[0]), json!({}));
+    // Created then filled in the same call.
+    let msgs = [
+        json!({"version": "1.0", "createSurface": {"surfaceId": "tracker", "catalogId": BASIC_CATALOG_V1, "dataModel": {"a": 1}}}),
+        json!({"version": "1.0", "updateComponents": {"surfaceId": "tracker", "components": [{"id": "root", "component": "Text", "text": {"@path": "/a"}}]}}),
+    ];
+    assert_eq!(store.apply_messages("2", &msgs, 6).unwrap(), 1);
+    assert_eq!(data(&dir, &ids[0]), json!({"a": 1}));
+    assert_eq!(components(&dir, &ids[0])[0]["text"], json!({"@path": "/a"}));
+    // Another catalog is refused (as `pin` refuses one), and nothing changes.
+    let before = row(&dir, &ids[0]);
+    let other = json!({"version": "1.0", "createSurface": {
+        "surfaceId": "tracker", "catalogId": "https://example.com/catalog.json",
+        "components": [{"id": "root", "component": "Text", "text": "x"}],
+    }});
+    let res = store.apply_messages("2", &[other], 7);
+    assert!(matches!(res, Err(SurfaceError::Invalid(_))), "{res:?}");
+    assert_eq!(row(&dir, &ids[0]), before);
+}
+
+#[test]
+fn apply_messages_delete_keeps_pin() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let before = row(&dir, &ids[0]);
+    let delete = json!({"version": "1.0", "deleteSurface": {"surfaceId": "tracker"}});
+    assert_eq!(store.apply_messages("2", &[delete], 5).unwrap(), 0);
+    assert_eq!(row(&dir, &ids[0]), before);
+}
+
+#[test]
+fn apply_messages_all_or_nothing_over_cap() {
+    let mut big = tracker("2");
+    big.surface_key = "big".into();
+    big.components_json = sized_components(MAX_SURFACE_BYTES - 100, &big.data_json);
+    let (dir, store, ids) = store_with(&[tracker("2"), big]);
+    let before: Vec<_> = ids.iter().map(|id| row(&dir, id)).collect();
+    // The first message alone would pass; the second takes `big` over its cap.
+    let msgs = [
+        data_update("tracker", "/tasks/0/done", Some(json!(true))),
+        data_update("big", "/pad", Some(json!("x".repeat(200)))),
+    ];
+    let res = store.apply_messages("2", &msgs, 5);
+    assert!(matches!(res, Err(SurfaceError::TooLarge(_))), "{res:?}");
+    assert!(res.unwrap_err().to_string().starts_with("LimitExceeded"));
+    let after: Vec<_> = ids.iter().map(|id| row(&dir, id)).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn apply_messages_refuses_bad_components() {
+    let (dir, store, ids) = store_with(&[tracker("2")]);
+    let before = row(&dir, &ids[0]);
+    let bad: [Value; 4] = [
+        // No string component.
+        json!({"version": "1.0", "updateComponents": {"surfaceId": "tracker", "components": [{"id": "x"}]}}),
+        // Not a list.
+        json!({"version": "1.0", "updateComponents": {"surfaceId": "tracker", "components": {"id": "x"}}}),
+        // A create with no root and nothing after it.
+        json!({"version": "1.0", "createSurface": {"surfaceId": "tracker", "catalogId": BASIC_CATALOG_V1}}),
+        // A bad pointer.
+        data_update("tracker", "/__proto__/x", Some(json!(1))),
+    ];
+    for m in bad {
+        let res = store.apply_messages("2", &[m.clone()], 5);
+        assert!(matches!(res, Err(SurfaceError::Invalid(_))), "{m}: {res:?}");
+        assert_eq!(row(&dir, &ids[0]), before, "{m}");
+    }
+    // Messages that are not A2UI v1.0 surface messages, and bad keys.
+    for m in [
+        json!({"version": "0.9", "deleteSurface": {"surfaceId": "tracker"}}),
+        json!({"version": "1.0", "callRendererFunction": {"surfaceId": "tracker"}}),
+        json!({"version": "1.0", "deleteSurface": {"surfaceId": "bad id"}}),
+        json!("text"),
+    ] {
+        let res = store.apply_messages("2", &[m.clone()], 5);
+        assert!(matches!(res, Err(SurfaceError::Invalid(_))), "{m}: {res:?}");
+    }
+    let res = store.apply_messages("bad id", &[], 5);
+    assert!(matches!(res, Err(SurfaceError::Invalid(_))), "{res:?}");
 }

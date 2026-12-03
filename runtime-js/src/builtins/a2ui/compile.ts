@@ -7,7 +7,7 @@
 // (`InMemoryCatalogProvider`). The runtime cannot import `pidroidCatalog()` itself: web_core's `basicCatalog` carries
 // its Lit renderers, whose classes extend `HTMLElement` when the module loads, and QuickJS has no DOM.
 import { A2uiGenerator, CatalogConfig, InMemoryCatalogProvider } from "@a2ui/agent";
-import type { A2uiRequestProcessor, AgentToRendererMessage } from "@a2ui/agent";
+import type { A2uiRequestProcessor, AgentToRendererMessage, RendererState } from "@a2ui/agent";
 // Written by `npm run build` (build.mjs), before the bundle that imports it (plan 1d, P8 order); run the build first.
 import catalogDocument from "../../../dist/a2ui-catalog.json";
 import { utf8Length } from "../../ui-feed.ts";
@@ -47,8 +47,9 @@ let processor: A2uiRequestProcessor | undefined;
 /**
  * The Express request processor for the PiDroid renderer, built once, at the first call, as upstream's README
  * "Getting started" does: an `A2uiGenerator` over the catalog, negotiated against the renderer's capabilities (it
- * supports exactly this catalog). Express is the generator's default format. No `RendererState` is bound, so every
- * `parseResponse` checks against a new, empty state (F18, 1d-R2): a call cannot refer to an earlier call's surfaces.
+ * supports exactly this catalog). Express is the generator's default format. No `RendererState` is bound: the caller
+ * passes one per conversation (`render_ui`, the canvas of README "Chat and canvas"), or none, and then each
+ * `parseResponse` checks against a new, empty state, so a block can refer only to surfaces it creates.
  */
 function expressProcessor(): A2uiRequestProcessor {
   if (processor === undefined) {
@@ -59,25 +60,60 @@ function expressProcessor(): A2uiRequestProcessor {
 }
 
 /**
- * Compiles `ui`, a model's Express answer with one or more `<a2ui>` blocks, to validated wire messages, keeping only
- * the blocks (text around them is dropped). `surfaceIds` are the surfaces the messages create and leave standing, in
- * order. Throws upstream's `A2uiError` (message verbatim) when a block cannot be read or a renderer would reject a
- * message, and `Error("No <a2ui> block found.")` when there is no block.
+ * A new, empty `RendererState` for the PiDroid catalog: the agent's record of the surfaces one renderer holds
+ * (`@a2ui/agent` `src/utils/renderer-state.d.ts`). `render_ui` builds one per call from the conversation's earlier
+ * renders (`state.apply` of each, oldest first) and compiles against it.
  */
-export function compileUi(ui: string): { messages: AgentToRendererMessage[]; surfaceIds: string[] } {
-  const parts = expressProcessor().parseResponse(ui);
+export function createRenderState(): RendererState {
+  return expressProcessor().createState();
+}
+
+/** The `surfaceId` an A2UI v1.0 message names (each names it in its one payload object), or `undefined`. */
+export function surfaceIdOf(message: AgentToRendererMessage): string | undefined {
+  for (const [key, value] of Object.entries(message)) {
+    if (key === "version" || value === null || typeof value !== "object") continue;
+    const id = (value as { surfaceId?: unknown }).surfaceId;
+    if (typeof id === "string") return id;
+  }
+  return undefined;
+}
+
+/**
+ * Compiles `ui`, a model's Express answer with one or more `<a2ui>` blocks, to validated wire messages, keeping only
+ * the blocks (text around them is dropped), against `state` (upstream `parseResponse(ui, {state})`; without one, a new
+ * empty state). With a state, a block may update the surfaces the state holds: a `surface("id")` scope with no
+ * `root =` compiles to `updateComponents` and one `updateDataModel` per assigned path (`@a2ui/agent` `compiler.js`
+ * `compileUpdateScope`), and a create of an id the state holds is rejected (web_core: `Surface <id> already exists.`).
+ * The messages are applied to `state`, all or nothing.
+ *
+ * `surfaceIds` are the surfaces the messages create and leave standing, in order. `updatedIds` are the surfaces they
+ * change (`updateComponents`, `updateDataModel`) but did not create earlier in the same messages, in order. Throws
+ * upstream's `A2uiError` (message verbatim) when a block cannot be read or a renderer would reject a message, and
+ * `Error("No <a2ui> block found.")` when there is no block.
+ */
+export function compileUi(
+  ui: string,
+  state?: RendererState,
+): { messages: AgentToRendererMessage[]; surfaceIds: string[]; updatedIds: string[] } {
+  const parts = expressProcessor().parseResponse(ui, state === undefined ? undefined : { state });
   const blocks = parts.flatMap(p => (p.type === "a2ui" ? [p.a2ui] : []));
   if (blocks.length === 0) throw new Error("No <a2ui> block found.");
   const messages = blocks.flat();
   const surfaceIds: string[] = [];
+  const created = new Set<string>();
+  const updatedIds: string[] = [];
   for (const msg of messages) {
+    const id = surfaceIdOf(msg);
+    if (id === undefined) continue;
     if ("createSurface" in msg && msg.createSurface) {
-      const id = msg.createSurface.surfaceId;
+      created.add(id);
       if (!surfaceIds.includes(id)) surfaceIds.push(id);
     } else if ("deleteSurface" in msg && msg.deleteSurface) {
-      const at = surfaceIds.indexOf(msg.deleteSurface.surfaceId);
+      const at = surfaceIds.indexOf(id);
       if (at !== -1) surfaceIds.splice(at, 1);
+    } else if (("updateComponents" in msg || "updateDataModel" in msg) && !created.has(id) && !updatedIds.includes(id)) {
+      updatedIds.push(id);
     }
   }
-  return { messages, surfaceIds };
+  return { messages, surfaceIds, updatedIds };
 }

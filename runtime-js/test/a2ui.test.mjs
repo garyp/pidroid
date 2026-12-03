@@ -22,8 +22,8 @@ const m = await (async () => {
     stdin: {
       contents: [
         'export { pidroidCatalog } from "./src/builtins/a2ui/catalog.ts";',
-        'export { capErrorText, compileUi, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
-        'export { errorTurnAllowed, latestRenderOf, uiTurn } from "./src/builtins/a2ui/index.ts";',
+        'export { capErrorText, compileUi, createRenderState, runtimeCatalog, CUT_MARKER, MAX_ERROR_TEXT } from "./src/builtins/a2ui/compile.ts";',
+        'export { errorTurnAllowed, latestRenderOf, messagesForPins, rebuildState, renderHistoryOf, renderText, uiTurn, RENDER_HISTORY_BYTES, RENDER_HISTORY_ENTRIES } from "./src/builtins/a2ui/index.ts";',
         'export { generatedSkills, skillFiles, SKILL_DESCRIPTION } from "./src/builtins/a2ui/skill.ts";',
         'export { ExpressDecompiler, ExpressFormat, SkillGenerator, validatePayload } from "@a2ui/agent";',
         'export { DataModel } from "@a2ui/web_core/state";',
@@ -221,6 +221,129 @@ test("a2ui_pairing_pinned", () => {
 
 test("render_ui_rejects_unknown_component", () => {
   assert.throws(() => m.compileUi('<a2ui>\nsurface("s")\nroot = Chart("x")\n</a2ui>'), /Chart/);
+});
+
+// Task 4: a conversation is a canvas (`@a2ui/agent` README "Chat and canvas"): `render_ui` compiles against a state
+// rebuilt from the conversation's earlier renders.
+
+const TRACKER = '<a2ui>\nsurface("tracker")\nroot = Column([title])\ntitle = Text("Tasks")\n$/tasks = [{"title":"One","done":false}]\n</a2ui>';
+const ADD_TWO = '<a2ui>\nsurface("tracker")\n$/tasks/1 = {"title":"Two","done":false}\n</a2ui>';
+
+test("update_scope_targets_earlier_surface", async () => {
+  const state = m.createRenderState();
+  const first = m.compileUi(TRACKER, state);
+  assert.deepEqual(first.surfaceIds, ["tracker"]);
+  assert.deepEqual(first.updatedIds, []);
+  const second = m.compileUi(ADD_TWO, state);
+  assert.deepEqual(plain(second.messages), [
+    { version: "1.0", updateDataModel: { surfaceId: "tracker", path: "/tasks/1", value: { title: "Two", done: false } } },
+  ]);
+  assert.deepEqual(second.surfaceIds, []);
+  assert.deepEqual(second.updatedIds, ["tracker"]);
+  // Components too: a scope with no root redefines the components it names (`compileUpdateScope`).
+  const third = m.compileUi('<a2ui>\nsurface("tracker")\ntitle = Text("My tasks")\n</a2ui>', state);
+  assert.deepEqual(plain(third.messages), [
+    { version: "1.0", updateComponents: { surfaceId: "tracker", components: [{ id: "title", component: "Text", text: "My tasks" }] } },
+  ]);
+  assert.deepEqual(third.updatedIds, ["tracker"]);
+  // The same state rebuilt from the renders' messages, as `render_ui` does.
+  const { state: rebuilt } = await m.rebuildState([first.messages, second.messages, third.messages].map(plain));
+  assert.deepEqual(m.compileUi(ADD_TWO, rebuilt).updatedIds, ["tracker"]);
+});
+
+test("update_without_state_rejected", async () => {
+  // No state: a call can refer only to surfaces it creates (upstream's message).
+  assert.throws(() => m.compileUi(ADD_TWO), /Surface not found/);
+  assert.throws(() => m.compileUi(ADD_TWO, m.createRenderState()), /Surface not found/);
+  // A rebuilt state skips a render it rejects (here: an update to a surface it never saw) and goes on.
+  const update = plain(m.compileUi(ADD_TWO, (await m.rebuildState([plain(m.compileUi(TRACKER).messages)])).state).messages);
+  const { state } = await m.rebuildState([update, plain(m.compileUi(TRACKER).messages)]);
+  assert.deepEqual(m.compileUi(ADD_TWO, state).updatedIds, ["tracker"]);
+});
+
+test("create_existing_surface_rejected", async () => {
+  const { state, deleted } = await m.rebuildState([plain(m.compileUi(TRACKER).messages)]);
+  assert.deepEqual([...deleted], []);
+  assert.throws(() => m.compileUi(TRACKER, state), /already exists/);
+  // Deleted first, it can be created again (D3), in one block; the state records the delete.
+  const again = m.compileUi(`<a2ui>\ndeleteSurface("tracker")\n</a2ui>\n${TRACKER}`, state);
+  assert.deepEqual(again.surfaceIds, ["tracker"]);
+  assert.deepEqual(again.updatedIds, []);
+  const later = await m.rebuildState([plain(m.compileUi(TRACKER).messages), plain(again.messages)]);
+  assert.deepEqual([...later.deleted], ["tracker"]);
+});
+
+test("render_history_bound", () => {
+  assert.equal(m.RENDER_HISTORY_ENTRIES, 1000);
+  const result = (id, messages, isError = false) => ({
+    id,
+    conversationId: "c",
+    kind: "pi.tool-result",
+    model: [{ role: "toolResult", toolCallId: `t${id}`, toolName: "render_ui", content: [], isError, details: { messages, surfaceIds: [] }, timestamp: 1 }],
+  });
+  const render = (id, pad) => result(id, [{ version: "1.0", deleteSurface: { surfaceId: `s${id}`, pad: "x".repeat(pad) } }]);
+  const bytes = r => JSON.stringify(r.model[0].details.messages).length;
+  // Newest first, as the reader pages them; an error result and other entries are skipped.
+  const newestFirst = [render(5, 100), result(4, [{ bad: 1 }], true), { id: 3, kind: "pi.user" }, render(2, 100), render(1, 100)];
+  assert.deepEqual(m.renderHistoryOf(newestFirst).map(r => r[0].deleteSurface.surfaceId), ["s1", "s2", "s5"], "oldest first");
+  // The bound keeps the newest renders that fit, and drops every render older than the first that does not.
+  const cap = bytes(render(5, 100)) + bytes(render(2, 100));
+  assert.deepEqual(m.renderHistoryOf(newestFirst, cap).map(r => r[0].deleteSurface.surfaceId), ["s2", "s5"]);
+  assert.deepEqual(m.renderHistoryOf([render(9, 10), render(8, m.RENDER_HISTORY_BYTES), render(7, 10)]).length, 1);
+});
+
+test("pins_get_updates_and_recreates_only", () => {
+  const msgs = [
+    { version: "1.0", updateDataModel: { surfaceId: "a", path: "/x", value: 1 } },
+    { version: "1.0", deleteSurface: { surfaceId: "b" } },
+    { version: "1.0", createSurface: { surfaceId: "b", catalogId: "c" } },
+    { version: "1.0", updateComponents: { surfaceId: "b", components: [] } },
+    // P21: never deleted in this conversation (its creating render may be past the bound): the pin is left alone.
+    { version: "1.0", createSurface: { surfaceId: "c", catalogId: "c" } },
+    { version: "1.0", updateDataModel: { surfaceId: "c", path: "/", value: {} } },
+    // Deleted in an earlier render.
+    { version: "1.0", createSurface: { surfaceId: "d", catalogId: "c" } },
+  ];
+  assert.deepEqual(
+    m.messagesForPins(msgs, new Set(["d"])).map(x => Object.keys(x)[1] + ":" + Object.values(x)[1].surfaceId),
+    ["updateDataModel:a", "createSurface:b", "updateComponents:b", "createSurface:d"],
+  );
+});
+
+test("render_text", () => {
+  assert.equal(m.renderText(["a", "b"], [], undefined), "Shown: a, b.");
+  assert.equal(m.renderText([], ["tracker"], { updated: 1 }), "Updated in place: tracker. Pinned copies on Home updated: 1.");
+  assert.equal(m.renderText(["n"], ["t"], { updated: 0 }), "Shown: n. Updated in place: t.");
+  assert.equal(
+    m.renderText([], ["t"], { error: "CapabilityDenied: surface:write" }),
+    "Updated in place: t. Home copies not updated: CapabilityDenied: surface:write.",
+  );
+});
+
+test("e2e_canvas_turns_compile", () => {
+  // Upstream's multi-turn scenarios, with one state per scenario: an update turn compiles to its expected wire.
+  let updates = 0;
+  for (const file of e2eFiles()) {
+    for (const scenario of loadYaml(path.join(UPSTREAM, "e2e", file))) {
+      const state = m.createRenderState();
+      for (const [i, turn] of scenario.turns.entries()) {
+        const ui = turn.modelChunks.express.join("");
+        const wire = turn.expectWire.flatMap(part => part.a2ui ?? []);
+        if (wire.length === 0) continue;
+        let compiled;
+        try {
+          compiled = m.compileUi(ui, state);
+        } catch (e) {
+          // A scenario that expects the renderer's error for a surface that does not exist.
+          assert.match(String(e), /Surface not found/, `${scenario.name} turn ${i}`);
+          continue;
+        }
+        assert.deepEqual(plain(compiled.messages), wire, `${scenario.name} turn ${i}`);
+        if (compiled.updatedIds.length > 0) updates++;
+      }
+    }
+  }
+  assert.ok(updates >= 2, `${updates} update turns`);
 });
 
 test("calls_are_independent", () => {

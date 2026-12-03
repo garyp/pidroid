@@ -11,11 +11,15 @@ import '../home/surface_view.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 
-/// The surfaces a done, successful `render_ui` call created: its details' `messages` and
-/// `surfaceIds` (Task 5). Null for any other item, or details that do not hold both.
-({List<Map<String, Object?>> messages, List<String> surfaceIds})? renderUiCall(
-  UiItem item,
-) {
+/// A done, successful `render_ui` call: its details' `messages`, the `surfaceIds` it created
+/// and the `updatedIds` it updated in place (Task 4). Null for any other item, or details that
+/// do not hold all three.
+({
+  List<Map<String, Object?>> messages,
+  List<String> surfaceIds,
+  List<String> updatedIds,
+})?
+renderUiCall(UiItem item) {
   final tool = item.tool;
   if (tool == null ||
       tool.name != 'render_ui' ||
@@ -30,12 +34,15 @@ import '../src/rust/ui/api/types.dart';
         case {
           'messages': final List<Object?> messages,
           'surfaceIds': final List<Object?> ids,
+          'updatedIds': final List<Object?> updated,
         }
         when messages.every((m) => m is Map<String, Object?>) &&
-            ids.every((i) => i is String)) {
+            ids.every((i) => i is String) &&
+            updated.every((i) => i is String)) {
       return (
         messages: messages.cast<Map<String, Object?>>(),
         surfaceIds: ids.cast<String>(),
+        updatedIds: updated.cast<String>(),
       );
     }
   } on FormatException {
@@ -44,25 +51,61 @@ import '../src/rust/ui/api/types.dart';
   return null;
 }
 
-/// The surfaces of a conversation: for each surfaceId, the item key of the latest render_ui
-/// call that created it (item keys, not call ids: call ids can repeat across turns).
-Map<String, String> latestSurfaceCalls(UiConversation conv) => {
-  for (final item in conv.items)
-    if (renderUiCall(item) case final call?)
-      for (final id in call.surfaceIds) id: item.key,
-};
+/// The surface an A2UI v1.0 message is about (each names it in its one payload object).
+String? surfaceIdOf(Map<String, Object?> message) {
+  for (final v in message.values) {
+    if (v case {'surfaceId': final String id}) return id;
+  }
+  return null;
+}
 
-/// The messages of [messages] about surface [surfaceId] (each v1.0 message names its
-/// surface in its one payload object).
+/// One surface of a conversation as the chat shows it: where it shows, which render its
+/// errors name, and what it is made of.
+typedef SurfaceTrack = ({
+  String homeKey,
+  String? renderId,
+  List<Map<String, Object?>> messages,
+});
+
+/// For each surfaceId: the item key of the call whose createSurface made the live surface, the
+/// result id of the newest call that touched it (its renderer errors name it), and every message
+/// about it from that call on, in order. A later createSurface starts a new track.
+///
+/// A conversation is a canvas (`@a2ui/agent` README "Chat and canvas"): a later `render_ui`
+/// call updates a surface where it was created, so the surface shows once, at its creating
+/// row, with every update folded in. An update whose creating call is not loaded (older than
+/// "Load earlier") has no track. A `deleteSurface` is not folded in: the surface stays as it
+/// was until a create starts a new track (a delete alone also keeps its pin on Home).
+Map<String, SurfaceTrack> surfaceTracks(UiConversation conv) {
+  final tracks = <String, SurfaceTrack>{};
+  for (final item in conv.items) {
+    final call = renderUiCall(item);
+    if (call == null) continue;
+    final renderId = item.tool!.resultId;
+    for (final m in call.messages) {
+      final id = surfaceIdOf(m);
+      if (id == null || m.containsKey('deleteSurface')) continue;
+      if (m.containsKey('createSurface')) {
+        tracks[id] = (homeKey: item.key, renderId: renderId, messages: [m]);
+      } else if (tracks[id] case final track?) {
+        tracks[id] = (
+          homeKey: track.homeKey,
+          renderId: renderId,
+          messages: [...track.messages, m],
+        );
+      }
+    }
+  }
+  return tracks;
+}
+
+/// The messages of [messages] about surface [surfaceId].
 List<Map<String, Object?>> messagesFor(
   List<Map<String, Object?>> messages,
   String surfaceId,
 ) => [
   for (final m in messages)
-    if (m.values.any(
-      (v) => v is Map<String, Object?> && v['surfaceId'] == surfaceId,
-    ))
-      m,
+    if (surfaceIdOf(m) == surfaceId) m,
 ];
 
 /// What **Pin to Home** stores: the surface's components as upstream writes them
@@ -101,11 +144,12 @@ class InlineSurface extends StatefulWidget {
 
   final String surfaceId;
 
-  /// The render whose messages these are, its `render_ui` result's entry id (its renderer
+  /// The newest render of the surface, its `render_ui` result's entry id (its renderer
   /// errors name it).
   final String? renderId;
 
-  /// The call's messages (all of them; those about [surfaceId] are used).
+  /// The surface's messages: its create and every later update ([surfaceTracks]; those about
+  /// [surfaceId] are used). Updates appended to them apply in place ([SurfaceView]).
   final List<Map<String, Object?>> messages;
   final String conversationId;
   final Gateway gateway;

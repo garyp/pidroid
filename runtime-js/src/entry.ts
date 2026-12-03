@@ -12,7 +12,9 @@ import * as a2uiAgent from "@a2ui/agent";
 import { bind as bindSurface } from "./pidroid/surface.ts";
 import { bind as bindDevice } from "./pidroid/device.ts";
 import { bind as bindHtml } from "./pidroid/html.ts";
-import { compileUi } from "./builtins/a2ui/compile.ts";
+import { compileUi, runtimeCatalog } from "./builtins/a2ui/compile.ts";
+import { MAX_RENDER_DETAILS, rebuildState } from "./builtins/a2ui/index.ts";
+import type { AgentToRendererMessage } from "@a2ui/agent";
 
 export {
   boot,
@@ -95,6 +97,10 @@ export function debugSurfaceUpdate(
 ): Promise<{ updated: number }> {
   return bindSurface("a2ui").update(surfaceId, path, value, opts);
 }
+/** Test-only: one `pidroid:surface` `apply`, as the `a2ui` built-in's instance makes it outside any tool call. */
+export function debugSurfaceApply(messages: unknown[], opts: { conversationId: string }): Promise<{ updated: number }> {
+  return bindSurface("a2ui").apply(messages, opts);
+}
 /** Test-only: `render_ui`'s parse (`compileUi`) of `ui`, timed inside the runtime (the `renderUiProbe` measurement). */
 export function debugCompileUi(ui: string): { ms: number; messages?: number; error?: string } {
   const t0 = Date.now();
@@ -103,6 +109,68 @@ export function debugCompileUi(ui: string): { ms: number; messages?: number; err
     return { ms: Date.now() - t0, messages: messages.length };
   } catch (e) {
     return { ms: Date.now() - t0, error: String(e).slice(0, 200) };
+  }
+}
+/**
+ * Test-only (P9, the `renderHistoryProbe` measurement): what one `render_ui` call costs with `renders` earlier renders
+ * in its conversation, each about 64 KiB of component-dense messages (a `Column` of short `Text`s, under
+ * `MAX_RENDER_DETAILS`): the canvas rebuild (`rebuildState`, wall time, its pauses for new CPU slices included) and
+ * then the parse of a 32 KiB component-dense input against it, in a slice of its own, as `render_ui` runs them. The
+ * renders are built before the clock starts.
+ */
+export async function debugRenderHistoryProbe(renders: number): Promise<{
+  renders: number;
+  bytes: number;
+  rebuildMs: number;
+  parseMs: number;
+  error?: string;
+}> {
+  const catalogId = runtimeCatalog().transformedCatalog.id;
+  const history: AgentToRendererMessage[][] = [];
+  let bytes = 0;
+  for (let r = 0; r < renders; r++) {
+    const components: Record<string, unknown>[] = [];
+    const ids: string[] = [];
+    const message = () => ({
+      version: "1.0",
+      createSurface: { surfaceId: `h${r}`, catalogId, components: [{ id: "root", component: "Column", children: ids }, ...components] },
+    });
+    // Counted as it grows (one stringify per component, not per render), so building stays cheap: it runs in the
+    // same CPU slice as what is timed.
+    let size = JSON.stringify([message()]).length;
+    for (let i = 0; ; i++) {
+      const component = { id: `t${i}`, component: "Text", text: `item ${i}` };
+      const grows = JSON.stringify(component).length + JSON.stringify(`t${i}`).length + 2;
+      if (size + grows > MAX_RENDER_DETAILS - 512) break;
+      size += grows;
+      ids.push(`t${i}`);
+      components.push(component);
+    }
+    const messages = [message()] as unknown as AgentToRendererMessage[];
+    bytes += JSON.stringify(messages).length;
+    history.push(messages);
+  }
+  // The `renderUiProbe` 32 KiB input: a `Column` of `Text`s.
+  const lines: string[] = [];
+  const ids: string[] = [];
+  let length = 0;
+  for (let i = 0; ; i++) {
+    const line = `t${i} = Text("item ${i}")`;
+    // Room for the root line: about 7 bytes per child id.
+    if (length + line.length + 1 + (ids.length + 1) * 7 + 64 > 32 * 1024) break;
+    length += line.length + 1;
+    lines.push(line);
+    ids.push(`t${i}`);
+  }
+  const ui = `<a2ui>\nsurface("big")\nroot = Column([${ids.join(", ")}])\n${lines.join("\n")}\n</a2ui>`;
+  const t0 = Date.now();
+  const { state } = await rebuildState(history);
+  const t1 = Date.now();
+  try {
+    compileUi(ui, state);
+    return { renders, bytes, rebuildMs: t1 - t0, parseMs: Date.now() - t1 };
+  } catch (e) {
+    return { renders, bytes, rebuildMs: t1 - t0, parseMs: Date.now() - t1, error: String(e).slice(0, 200) };
   }
 }
 export { encode as boundaryEncode, decode as boundaryDecode } from "./boundary.ts";

@@ -27,9 +27,10 @@
 //!
 //! The agent also opens the trusted [`SurfaceStore`] (`db/surfaces.db`, Home's pinned surfaces)
 //! once at start ([`Agent::surfaces`]); another stored version fails the start with
-//! [`AgentError::Surface`]. The runtime reaches it only through host function `surface_update`
-//! (`pidroid:surface`), which authorizes `surface:write` and refreshes pinned data
-//! ([`SurfaceStore::update_data`]).
+//! [`AgentError::Surface`]. The runtime reaches it only through `pidroid:surface`: host function
+//! `surface_update` refreshes pinned data ([`SurfaceStore::update_data`]), and `surface_apply`,
+//! for the a2ui built-in only, applies `render_ui`'s updates to pinned copies
+//! ([`SurfaceStore::apply_messages`]); both authorize `surface:write`.
 //!
 //! Every request to an origin of the provider's binding is counted and capped per local day by
 //! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
@@ -75,7 +76,7 @@ use crate::runtime::{
 };
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
-use crate::surfaces::{SurfaceError, SurfaceStore};
+use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
 use crate::ui::api::types::UiConversationMeta;
 use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
@@ -2097,6 +2098,15 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.clock.clone(),
         ),
     );
+    host.insert(
+        "surface_apply".into(),
+        surface_apply_fn(
+            settings.broker.clone(),
+            settings.known.clone(),
+            settings.surfaces.clone(),
+            settings.clock.clone(),
+        ),
+    );
 
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
@@ -3139,6 +3149,87 @@ fn surface_update_fn(
     })
 }
 
+/// Arguments of `surface_apply`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(serde::Deserialize)]
+struct SurfaceApplyArgs {
+    #[serde(rename = "conversationId")]
+    conversation_id: String,
+    messages: Vec<Value>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+}
+
+/// Host function `surface_apply` `{ext, call?, conversationId, messages}` -> `{updated}`,
+/// called by `pidroid:surface` `apply()` for the a2ui built-in's `render_ui`, which updates a
+/// surface in place (Task 4, owner decision 2): applies the call's A2UI v1.0 messages to the
+/// surfaces pinned from conversation `conversationId` ([`SurfaceStore::apply_messages`]),
+/// all or nothing. `updated` counts the pins that changed.
+///
+/// Only the a2ui built-in may call it: any other `ext` is
+/// `CapabilityDenied: surface_apply is only for the a2ui built-in` (P7; extensions keep
+/// `update()`, data only). `messages` over [`MAX_APPLY_BYTES`] of JSON is `LimitExceeded`,
+/// refused before any check. It authorizes `surface:write` as `surface_update` does
+/// ([`Broker::ask_until`] for the call), so a deny reaches `render_ui`'s result text and never
+/// stops the UI in the chat (P8). A bad message, key or pointer is `invalid`; a pin that would
+/// pass its cap, `LimitExceeded`.
+fn surface_apply_fn(
+    broker: Arc<Broker>,
+    known: KnownExtensions,
+    surfaces: Arc<SurfaceStore>,
+    clock: Arc<dyn Clock>,
+) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (broker, surfaces, clock) = (broker.clone(), surfaces.clone(), clock.clone());
+        let known = known.clone();
+        async move {
+            use crate::broker::capability::{Capability, CapabilityRequest, Params};
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
+            let args: SurfaceApplyArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad surface_apply arguments: {e}"))?;
+            let ext = known.check(args.ext.as_deref())?;
+            if ext != "a2ui" {
+                return Err("CapabilityDenied: surface_apply is only for the a2ui built-in".into());
+            }
+            let size = serde_json::to_string(&args.messages)
+                .map_err(|e| format!("invalid: {e}"))?
+                .len();
+            if size > MAX_APPLY_BYTES {
+                return Err(format!(
+                    "LimitExceeded: {size} bytes of messages; one call carries at most {MAX_APPLY_BYTES}"
+                ));
+            }
+            let req = CapabilityRequest::new(Capability::Surface, Params::None)
+                .map_err(|e| format!("invalid: {e}"))?;
+            let abort = v.get("abortId").and_then(Value::as_str);
+            broker
+                .ask_until(&req, Some(ext), args.call.as_deref(), None, abort)
+                .await
+                .map_err(|e| e.to_string())?;
+            let now_ms = clock.now_ms();
+            tokio::task::spawn_blocking(move || {
+                surfaces
+                    .apply_messages(&args.conversation_id, &args.messages, now_ms)
+                    .map(|updated| json!({ "updated": updated }).to_string())
+                    .map_err(surface_error)
+            })
+            .await
+            .map_err(|e| format!("SqlError: surface_apply panicked: {e}"))?
+        }
+    })
+}
+
+/// A [`SurfaceError`] as JS sees it: `invalid: …`, `LimitExceeded: …` or `SqlError: …`.
+fn surface_error(e: SurfaceError) -> String {
+    match e {
+        SurfaceError::Invalid(why) => format!("invalid: {why}"),
+        e @ SurfaceError::TooLarge(_) => e.to_string(),
+        e => format!("SqlError: {e}"),
+    }
+}
+
 /// [`surface_update_fn`]'s update, once `surface:write` is authorized.
 fn surface_update(
     surfaces: &SurfaceStore,
@@ -3154,11 +3245,7 @@ fn surface_update(
             value,
             now_ms,
         )
-        .map_err(|e| match e {
-            SurfaceError::Invalid(why) => format!("invalid: {why}"),
-            e @ SurfaceError::TooLarge(_) => e.to_string(),
-            e => format!("SqlError: {e}"),
-        })?;
+        .map_err(surface_error)?;
     Ok(json!({ "updated": updated }))
 }
 

@@ -32,9 +32,10 @@ import 'tool_row.dart';
 /// drawn outside one. An assistant entry's thinking is a [ThinkingRow], collapsed, above its
 /// answer; while an answer streams, its thinking so far is one above the streamed text.
 ///
-/// A done `render_ui` call shows each surface it created as an [InlineSurface], unless a
-/// later call created that surface again (each call is self-contained, 1d-R2): then it shows
-/// `Replaced below`. Other tool rows use the tool views ([ToolRow]).
+/// A done `render_ui` call shows each surface it created as an [InlineSurface], with every
+/// later update to it folded in ([surfaceTracks]: a conversation is a canvas, Task 4), unless a
+/// later call created that surface again: then it shows `Replaced below`. A call that updated
+/// a surface shows `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// The shell's app bar shows the conversation's title; its drawer lists the conversations.
 /// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
@@ -167,7 +168,11 @@ class _ConversationPageState extends State<ConversationPage> {
   Future<void> _answer(String id, bool allow, UiScope scope, bool site) =>
       _gateway.answerApproval(id, allow: allow, scope: scope, site: site);
 
-  Widget _row(ChatRow row, UiConversation conv, Map<String, String> latest) {
+  Widget _row(
+    ChatRow row,
+    UiConversation conv,
+    Map<String, SurfaceTrack> tracks,
+  ) {
     if (row.streaming case final text?) {
       final thinking = row.streamingThinking;
       if (thinking == null) {
@@ -209,9 +214,8 @@ class _ConversationPageState extends State<ConversationPage> {
         return _Surfaces(
           key: ValueKey(item.key),
           itemKey: item.key,
-          renderId: item.tool!.resultId,
           call: call,
-          latest: latest,
+          tracks: tracks,
           conversationId: conv.conversationId,
           gateway: _gateway,
         );
@@ -271,7 +275,7 @@ class _ConversationPageState extends State<ConversationPage> {
     }
     if (conv == null) return const SizedBox.shrink();
     final rows = overlay(conv, _live, _approvals);
-    final latest = latestSurfaceCalls(conv);
+    final tracks = surfaceTracks(conv);
     final status = theme.textTheme.bodySmall;
     final entries = <Widget>[
       if (conv.canLoadEarlier)
@@ -282,7 +286,7 @@ class _ConversationPageState extends State<ConversationPage> {
             child: const Text('Load earlier'),
           ),
         ),
-      for (final r in rows) _row(r, conv, latest),
+      for (final r in rows) _row(r, conv, tracks),
       if (_live.retryAtMs case final at?)
         Text(
           key: const ValueKey('retry'),
@@ -340,52 +344,59 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 }
 
-/// A done `render_ui` call: each surface it created, or `Replaced below` for one a later
-/// call created again.
+/// A done `render_ui` call: each surface it created, with its later updates ([surfaceTracks]),
+/// or `Replaced below` for one a later call created again; then `Updated "<id>" above` for
+/// each surface it updated in place.
 class _Surfaces extends StatelessWidget {
   const _Surfaces({
     super.key,
     required this.itemKey,
-    required this.renderId,
     required this.call,
-    required this.latest,
+    required this.tracks,
     required this.conversationId,
     required this.gateway,
   });
 
-  /// The call's item key, which [latest] maps surfaces to.
+  /// The call's item key, which a track's `homeKey` names.
   final String itemKey;
-
-  /// The render: the `render_ui` result's entry id (call ids can repeat or be empty).
-  final String? renderId;
-  final ({List<Map<String, Object?>> messages, List<String> surfaceIds}) call;
-  final Map<String, String> latest;
+  final ({
+    List<Map<String, Object?>> messages,
+    List<String> surfaceIds,
+    List<String> updatedIds,
+  })
+  call;
+  final Map<String, SurfaceTrack> tracks;
   final String conversationId;
   final Gateway gateway;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final note = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final id in call.surfaceIds)
-          if (latest[id] == itemKey)
+          if (tracks[id] case final track? when track.homeKey == itemKey)
             InlineSurface(
               key: ValueKey(id),
               surfaceId: id,
-              renderId: renderId,
-              messages: call.messages,
+              renderId: track.renderId,
+              messages: track.messages,
               conversationId: conversationId,
               gateway: gateway,
             )
           else
-            Text(
-              'Replaced below',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
+            Text('Replaced below', style: note),
+        // The id is agent-written: inside the agent's frame.
+        for (final id in call.updatedIds)
+          AgentContentFrame(
+            key: ValueKey('updated:$id'),
+            capped: false,
+            child: Text('Updated "$id" above', style: note),
+          ),
       ],
     );
   }

@@ -96,7 +96,7 @@ class SurfaceView extends StatefulWidget {
   final UiSurface? surface;
 
   /// A2UI v1.0 messages that create one surface (the first `createSurface` among them is
-  /// the one shown).
+  /// the one shown), then update it. Messages appended later apply to the live surface.
   final List<Map<String, Object?>>? messages;
 
   /// PiDroid chrome shown under the frame, outside it, once the surface renders (the chat's
@@ -162,12 +162,37 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   void didUpdateWidget(SurfaceView oldWidget) {
     super.didUpdateWidget(oldWidget);
     // Each feed push decodes the call's messages again: only a real change reloads (and so
-    // drops what the user typed).
-    if (oldWidget.surface != widget.surface ||
-        jsonEncode(oldWidget.messages) != jsonEncode(widget.messages)) {
+    // drops what the user typed). Messages appended to the old ones (a later `render_ui`
+    // call's update, Task 4) are applied to the live surface, as a renderer applies an
+    // agent's stream, so what the user typed stays unless the update writes that path.
+    if (oldWidget.surface != widget.surface) {
       _unload();
       _load();
+      return;
     }
+    final before = oldWidget.messages;
+    final after = widget.messages;
+    if (before == null || after == null) return;
+    final tail = _appended(before, after);
+    if (tail == null) {
+      _unload();
+      _load();
+    } else if (tail.isNotEmpty && !_broken) {
+      _process(tail);
+    }
+  }
+
+  /// The messages [after] adds to [before] when [before] is a prefix of it (compared by
+  /// `jsonEncode` of each); null when it is not.
+  static List<Map<String, Object?>>? _appended(
+    List<Map<String, Object?>> before,
+    List<Map<String, Object?>> after,
+  ) {
+    if (after.length < before.length) return null;
+    for (var i = 0; i < before.length; i++) {
+      if (jsonEncode(before[i]) != jsonEncode(after[i])) return null;
+    }
+    return after.sublist(before.length);
   }
 
   @override
@@ -203,22 +228,29 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model ??= s))
       ..add(_processor.model.onError.subscribe(_onError));
     try {
+      _process(stored != null ? surfaceMessages(stored) : widget.messages!);
+    } on FormatException catch (e) {
+      // A stored surface's JSON that does not parse.
+      _fail(e);
+    }
+    if (_model == null) _fail('no surface');
+  }
+
+  /// Runs [messages] through the processor; a message it refuses marks the surface broken.
+  void _process(List<Map<String, Object?>> messages) {
+    try {
       // Upstream's synchronous error report: the errors of the messages that failed
       // (a surface the catalog or the graph checks refuse), without rethrowing.
-      final errors = _processor.processMessagesWithErrors(
-        stored != null ? surfaceMessages(stored) : widget.messages,
-      );
+      final errors = _processor.processMessagesWithErrors(messages);
       if (errors.isNotEmpty) {
         _fail(
           errors.map((m) => '${m.error.code}: ${m.error.message}').join('; '),
         );
       }
     } on Object catch (e) {
-      // FormatException for JSON that does not parse; anything else the processor throws
-      // on agent content.
+      // Anything else the processor throws on agent content.
       _fail(e);
     }
-    if (_model == null) _fail('no surface');
   }
 
   /// An error after processing comes from an interaction (an `openUrl` that fails, an

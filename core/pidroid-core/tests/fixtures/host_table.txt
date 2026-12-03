@@ -25,6 +25,7 @@ sql_open
 sql_rollback
 sql_run
 sql_run_counted
+surface_apply
 surface_update
 ui_conversation
 ui_conversations

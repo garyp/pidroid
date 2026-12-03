@@ -276,6 +276,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         "turn" => turn(core()?, &parse::<TurnArgs>(op, args)?.text),
         "transcript" => transcript(core()?),
         "renderUiProbe" => render_ui_probe(core()?),
+        "renderHistoryProbe" => render_history_probe(core()?),
         "clockOffset" => {
             // What the budget's local day uses (Q9): bionic's `localtime_r`, asked on every call.
             let at_ms = parse::<ClockArgs>(op, args)?.at_ms;
@@ -508,29 +509,13 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
         }
         format!("{head}root = Column([{}])\n{items}{tail}", ids.join(", "))
     };
-    // Its own agent, as `boot_times` starts one: the app's may have no key (suite `perf`).
-    let dir = std::env::temp_dir().join("render-ui-probe");
-    match std::fs::remove_dir_all(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
-    }
-    let cipher: Arc<dyn SecretCipher> = Arc::new(
-        FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
-    );
-    let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
-    if let Some(to) = &core.mock_origin {
-        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
-    }
-    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
-    let cases = core.rt.block_on(async {
-        let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+    let inputs = [
+        ("text", text),
+        ("components_16k", components(16 * 1024)),
+        ("components", components(MAX)),
+    ];
+    let cases = with_probe_agent(core, "render-ui-probe", async |agent| {
         let mut cases = Vec::new();
-        let inputs = [
-            ("text", text),
-            ("components_16k", components(16 * 1024)),
-            ("components", components(MAX)),
-        ];
         for (name, ui) in inputs {
             let bytes = ui.len();
             let args = json!([ui]).to_string();
@@ -550,13 +535,74 @@ fn render_ui_probe(core: &Core) -> Result<Value, String> {
             }
             cases.push(case);
         }
+        Ok(cases)
+    })?;
+    Ok(json!({ "cases": cases }))
+}
+
+/// P9 (2026-12-03 Task 4): what `render_ui` costs with earlier renders in its conversation:
+/// the canvas rebuild from `renders` earlier renders of about 64 KiB of dense components each
+/// (wall time, its pauses for new CPU slices included), then a 32 KiB dense parse against it
+/// (`debugRenderHistoryProbe`): `{"cases": [{renders, bytes, rebuildMs, parseMs, callMs,
+/// error?}]}` for 0, 1, 2, 4 and 8 renders (up to 512 KiB). `RENDER_HISTORY_BYTES` is set from
+/// it: rebuild plus parse about 1 s on the device.
+fn render_history_probe(core: &Core) -> Result<Value, String> {
+    let cases = with_probe_agent(core, "render-history-probe", async |agent| {
+        let mut cases = Vec::new();
+        for renders in [0, 1, 2, 4, 8] {
+            let t0 = std::time::Instant::now();
+            let out = agent
+                .debug_call(MODULE_NAME, "debugRenderHistoryProbe", &json!([renders]).to_string())
+                .await;
+            let call_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let mut case: Value = match out {
+                Ok(out) => serde_json::from_str(&out).map_err(|e| e.to_string())?,
+                Err(e) => json!({ "renders": renders, "error": e.to_string() }),
+            };
+            case["callMs"] = json!(call_ms);
+            let failed = case.get("error").is_some();
+            cases.push(case);
+            // A trip poisons the runtime: the later cases would only repeat it.
+            if failed {
+                break;
+            }
+        }
+        Ok(cases)
+    })?;
+    Ok(json!({ "cases": cases }))
+}
+
+/// Runs `f` on an agent of its own in a fresh `<temp>/<name>`, as `boot_times` starts one (the
+/// app's may have no key; suite `perf`), closed and removed after.
+fn with_probe_agent<T>(
+    core: &Core,
+    name: &str,
+    f: impl AsyncFnOnce(&Agent) -> Result<T, String>,
+) -> Result<T, String> {
+    let dir = std::env::temp_dir().join(name);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    let cipher: Arc<dyn SecretCipher> = Arc::new(
+        FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).map_err(|e| e.to_string())?,
+    );
+    let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
+    if let Some(to) = &core.mock_origin {
+        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+    }
+    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+    let out = core.rt.block_on(async {
+        let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
+        let out = f(&agent).await;
         agent.close().await.map_err(|e| format!("close: {e}"))?;
-        Ok::<_, String>(cases)
+        out
     })?;
     if let Err(e) = std::fs::remove_dir_all(&dir) {
-        log::warn!("renderUiProbe: {}: {e}", dir.display());
+        log::warn!("{name}: {}: {e}", dir.display());
     }
-    Ok(json!({ "cases": cases }))
+    Ok(out)
 }
 
 /// The bundle's module name (`agent.rs` `MODULE`).

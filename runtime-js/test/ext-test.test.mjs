@@ -269,10 +269,12 @@ test("mocks_are_spies_shared_per_extension", async () => {
   assert.deepEqual(await device.open({ url: "https://example.com" }), { shown: "sheet" });
 
   const surface = pidroidMock("surface", "x");
-  assert.deepEqual(Object.keys(surface), ["ext", "update"]);
+  // `apply` is the a2ui built-in's (Rust refuses it to every other extension, P7), mocked like the rest.
+  assert.deepEqual(Object.keys(surface), ["ext", "update", "apply"]);
   assert.equal(surface.ext, "x");
   assert.deepEqual(await surface.update("s", "/", {}), { updated: 0 });
   assert.equal(surface.update.mock.calls.length, 1);
+  assert.deepEqual(await surface.apply([], { conversationId: "2" }), { updated: 0 });
   assert.throws(() => pidroidMock("fs", "x"), /unknown module pidroid:fs/);
 });
 

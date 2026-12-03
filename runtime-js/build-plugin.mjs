@@ -13,7 +13,7 @@ const PIDROID_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "src
 
 /** Each module's exports: the keys of what its `bind(ext)` returns (declared for `tsc` in src/pidroid/modules.d.ts). */
 export const PIDROID_MODULES = {
-  surface: ["ext", "update"],
+  surface: ["ext", "update", "apply"],
   device: ["ext", "share", "notify", "open"],
   html: ["ext", "toText"],
 };

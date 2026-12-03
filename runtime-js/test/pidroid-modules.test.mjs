@@ -35,6 +35,18 @@ test("each_builtin_gets_its_own_instance", async () => {
   assert.ok(m.aUpdate && m.bUpdate);
 });
 
+test("surface_apply_names_its_extension", async () => {
+  // `apply` is exported to every built-in's instance (P6, P7); Rust refuses it to all but the a2ui built-in, so the
+  // call must name the instance's extension, as `update` does.
+  installFakeHost();
+  const calls = [];
+  useHost({ surface_apply: async json => (calls.push(JSON.parse(json)), [JSON.stringify({ updated: 1 }), []]) });
+  const m = await bundleAndImport('export { apply } from "./test/fixtures/builtins/a/index.ts";\n', "apply.ts");
+  const messages = [{ version: "1.0", updateDataModel: { surfaceId: "t", path: "/x", value: 1 } }];
+  assert.deepEqual(await m.apply(messages, { conversationId: "2" }), { updated: 1 });
+  assert.deepEqual(calls, [{ ext: "a", conversationId: "2", messages }]);
+});
+
 test("import_outside_builtins_fails", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-outside-"));
   fs.mkdirSync(path.join(dir, "src"));

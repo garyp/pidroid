@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +16,8 @@ import 'fake_gateway.dart';
 import 'surfaces.dart';
 
 const _broken = "This surface can't be shown.";
+const basicCatalogId =
+    'https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json';
 
 Future<void> pumpHome(
   WidgetTester tester,
@@ -70,6 +74,32 @@ void main() {
       find.byType(HomePage),
       matchesGoldenFile('goldens/home_hello.png'),
     );
+  });
+
+  // Task 4 root cause check: a store change (render_ui's update of the pinned copy) reaches the
+  // tile, which renders the new data.
+  testWidgets('home_tile_rerenders_on_data_change', (tester) async {
+    final gateway = FakeGateway();
+    UiSurface tile(String text) => UiSurface(
+      id: 'srf_tracker',
+      catalogId: basicCatalogId,
+      componentsJson: jsonEncode([
+        {
+          'id': 'root',
+          'component': 'Text',
+          'text': {'@path': '/title'},
+        },
+      ]),
+      dataJson: jsonEncode({'title': text}),
+      surfaceKey: 'tracker',
+      conversationId: '2',
+    );
+    await pumpHome(tester, gateway, [tile('One task')]);
+    expect(find.text('One task'), findsOneWidget);
+    gateway.homeController.add([tile('Two tasks')]);
+    await tester.pumpAndSettle();
+    expect(find.text('Two tasks'), findsOneWidget);
+    expect(find.text('One task'), findsNothing);
   });
 
   testWidgets('broken_surface_is_isolated', (tester) async {

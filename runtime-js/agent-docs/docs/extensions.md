@@ -390,7 +390,7 @@ A tool that waits for the outside world (a person, a slow job) returns a park in
 An extension cannot ship Flutter code; the app draws everything. An extension shapes what the user sees in three ways:
 
 - **Tool views:** in `package.json`, `pidroid.toolViews` says how each tool's rows look. A view is `{ displayName, icon, summary, components? }`. `icon` is one of `file`, `search`, `web`, `share`, `open`, `bell`, `ui`, `tool`, `key`, `code`. `summary` is a one-line pattern with `{args.<key>}` and `{details.<key>}` placeholders (top-level strings and numbers; a missing key renders empty; cut to 120 characters). `components`, optional, is a flat A2UI v1.0 component list with one `root`, bound to the data model `{ args, details, output, status }`. Rendering is a pure function of these: no extension code runs to draw a row. Without a view, a row shows the tool name, an argument summary, its status and output.
-- **Generated UI:** the model draws interactive UI with the `render_ui` tool; read the `a2ui` skill first (`/resources/skills/a2ui/SKILL.md`). The user can pin a surface to Home.
+- **Generated UI:** the model draws interactive UI with the `render_ui` tool; read the `a2ui` skill first (`/resources/skills/a2ui/SKILL.md`). The user can pin a surface to Home. A later `render_ui` call can update a surface in place, wherever it is in the conversation, and its pinned copies on Home change with it.
 - **Pinned surfaces:** `pidroid:surface`'s `update()` refreshes the data of surfaces pinned from a conversation; it cannot create or change their components.
 
 Approval cards are drawn by the app from the core's data, with a frame no extension can produce. An extension cannot draw or answer one.

@@ -1,11 +1,18 @@
-// The `a2ui` built-in (plan 1d Task 5): `render_ui` shows agent UI, `update_surface_data` refreshes surfaces the user
-// pinned to Home. It adds no prompt section: the `a2ui` skill (skill.ts), listed by the `docs` built-in's `skills`
-// section, teaches the model the Express syntax when it wants to draw UI.
+// The `a2ui` built-in (plan 1d Task 5): `render_ui` shows agent UI and updates it in place. It adds no prompt section:
+// the `a2ui` skill (skill.ts), listed by the `docs` built-in's `skills` section, teaches the model the Express syntax
+// when it wants to draw UI.
 //
 // `render_ui` validates once, with upstream's Express `parseResponse` (compile.ts `compileUi`, 1d-R17). A failure is an
 // error result carrying upstream's message verbatim, so the model can repair the block: upstream's validation-retry
 // loop (`a2ui/docs/site/src/content/docs/guides/agent-integration.mdx`, "Non-streaming generation and validation
 // retry"). `validatePayload` stays for payloads with no parser (tool views at build time, Task 13).
+//
+// A conversation is a canvas (Task 4; `@a2ui/agent` 0.2.1 README "Chat and canvas", L42–60): each call parses against
+// a `RendererState` rebuilt from the conversation's earlier renders (`setRenderHistory`), so a `surface("id")` scope
+// with no `root =` updates a surface an earlier call created, wherever it is in the conversation. The chat folds those
+// messages into the row that created the surface (Flutter `surfaceTracks`), and `pidroid:surface` `apply()` sends
+// them to the copies the user pinned to Home from this conversation (Rust `SurfaceStore::apply_messages`). There is
+// one update path: `update_surface_data` is gone (D2); extensions keep `update()`.
 //
 // What a surface sends back (plan 1d Task 16) takes upstream's renderer→agent path: the Flutter renderer's
 // `ActionMessage`/`ErrorMessage` (a2ui_core `MessageProcessor(outboundListener:, unifiedOutbound: true)`), checked here
@@ -16,10 +23,12 @@ import { RendererToAgentMessageProcessor } from "@a2ui/agent";
 import type { ActionMessage, ErrorMessage } from "@a2ui/agent";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { EntryRecord, ToolExecutionResult } from "@earendil-works/pi-durable";
-import { obj, str, unknown } from "@earendil-works/pi-schema";
-import { update } from "pidroid:surface";
+import type { Context } from "@earendil-works/chord/context";
+import type { AgentToRendererMessage } from "@a2ui/agent";
+import { obj, str } from "@earendil-works/pi-schema";
+import { apply } from "pidroid:surface";
 import { MAX_UI_JSON, UI_ACTION_KIND, UI_ERROR_KIND, utf8Length } from "../../ui-feed.ts";
-import { MAX_UI_INPUT, capErrorText, compileUi, runtimeCatalog } from "./compile.ts";
+import { MAX_UI_INPUT, capErrorText, compileUi, createRenderState, runtimeCatalog, surfaceIdOf } from "./compile.ts";
 
 /** The largest serialized `render_ui` details: `MAX_UI_JSON` less room for the version stamp (F13). */
 export const MAX_RENDER_DETAILS = MAX_UI_JSON - 256;
@@ -29,49 +38,181 @@ function failure(text: string): ToolExecutionResult {
   return { output: [{ type: "text", text }], isError: true };
 }
 
+/**
+ * How `render_ui` reads a conversation's earlier renders: each successful `render_ui` result's `details.messages`,
+ * oldest first, within `RENDER_HISTORY_ENTRIES` and `RENDER_HISTORY_BYTES` (`renderHistoryOf`; the boot sets it,
+ * harness-adapter `readRenderHistory`). Unset (tests that bundle this module alone), a call sees no earlier render.
+ */
+export type RenderHistory = (conversationId: string, context: Context) => Promise<AgentToRendererMessage[][]>;
+
+let renderHistory: RenderHistory | undefined;
+
+/** Sets how `render_ui` reads a conversation's earlier renders (the boot calls it once). */
+export function setRenderHistory(read: RenderHistory): void {
+  renderHistory = read;
+}
+
+/** How many of a conversation's newest entries `render_ui` reads for its earlier renders (Rust's `MAX_HELD`). */
+export const RENDER_HISTORY_ENTRIES = 1000;
+/**
+ * The most bytes of earlier renders' `details.messages` (as JSON) `render_ui` rebuilds its canvas from, newest first.
+ * The rebuild runs in CPU slices of its own (`rebuildState`), so this bounds how long a call takes, not whether it
+ * fits the runtime's 2 s slice (P9). 256 KiB is P9's starting value until the emulator's `render_history` probe sets
+ * it (rebuild plus a 32 KiB parse about 1 s); on the desktop test host, 2026-12-03, the rebuild took about 0.8 s per
+ * 64 KiB of dense components and the 32 KiB parse 1.4 s. A surface older than that is unknown, and an update to it
+ * fails with upstream's error; the model can create it again.
+ */
+export const RENDER_HISTORY_BYTES = 256 * 1024;
+
+/**
+ * The `details.messages` of the successful `render_ui` results among `entries` (a conversation's, newest first),
+ * oldest first: the newest of them within `maxBytes` of messages JSON. The first render that would pass the bound
+ * ends the history, so an older render is never kept without the newer ones.
+ */
+export function renderHistoryOf(entries: readonly EntryRecord[], maxBytes = RENDER_HISTORY_BYTES): AgentToRendererMessage[][] {
+  const renders: AgentToRendererMessage[][] = [];
+  let bytes = 0;
+  for (const e of entries) {
+    const messages = renderDetailsOf(e)?.messages;
+    if (!Array.isArray(messages)) continue;
+    bytes += utf8Length(JSON.stringify(messages));
+    if (bytes > maxBytes) break;
+    renders.push(messages as AgentToRendererMessage[]);
+  }
+  return renders.reverse();
+}
+
+/**
+ * Bytes of earlier renders the rebuild applies between pauses. Each pause lets a timer fire, which starts a new CPU
+ * slice (Rust `SliceClock`: "timer firing"), so the rebuild never shares one slice with more than about this much
+ * work, and the call's own parse gets a slice of its own. A render is applied whole, so a slice holds at most one
+ * render past this (each render is at most `MAX_RENDER_DETAILS`).
+ */
+export const REBUILD_SLICE_BYTES = 32 * 1024;
+
+/** Lets a timer fire: the runtime starts a new CPU slice before the code after it runs. */
+function nextSlice(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, 0));
+}
+
+/**
+ * The canvas `render_ui` compiles against: a new `RendererState` with each of `history` applied, oldest first, as the
+ * renderer received it (`markChecked`: a later update may have left an earlier component unreachable, which upstream
+ * accepts). A render the state rejects is skipped. `deleted` holds the ids the applied renders deleted. It pauses for
+ * a new CPU slice after each `REBUILD_SLICE_BYTES` applied, and at the end when it applied any (P9).
+ */
+export async function rebuildState(history: readonly AgentToRendererMessage[][]): Promise<{
+  state: ReturnType<typeof createRenderState>;
+  deleted: Set<string>;
+}> {
+  const state = createRenderState();
+  const deleted = new Set<string>();
+  let sinceSlice = 0;
+  for (const messages of history) {
+    if (sinceSlice >= REBUILD_SLICE_BYTES) {
+      await nextSlice();
+      sinceSlice = 0;
+    }
+    sinceSlice += utf8Length(JSON.stringify(messages));
+    try {
+      state.markChecked(state.apply(messages));
+    } catch {
+      continue;
+    }
+    for (const m of messages) {
+      if ("deleteSurface" in m && m.deleteSurface) deleted.add(m.deleteSurface.surfaceId);
+    }
+  }
+  if (sinceSlice > 0) await nextSlice();
+  return { state, deleted };
+}
+
+/**
+ * The messages of a call that reach the user's pinned copies (Rust `apply_messages`): updates, and a `createSurface`
+ * only for an id deleted earlier in the conversation (`deletedBefore`) or earlier in the call (D3: deleted and created
+ * again, the pin follows the new surface). A create of any other id, and the messages after it about that id, leave
+ * the pins alone (P21: a pinned surface older than the history bound is unknown to the state, so the model can create
+ * its id again without deleting it, and that must not reset the user's pin). `deleteSurface` is left out: a delete
+ * alone keeps the pin.
+ */
+export function messagesForPins(
+  messages: readonly AgentToRendererMessage[],
+  deletedBefore: ReadonlySet<string>,
+): AgentToRendererMessage[] {
+  const deleted = new Set(deletedBefore);
+  const unpinned = new Set<string>();
+  const out: AgentToRendererMessage[] = [];
+  for (const m of messages) {
+    const id = surfaceIdOf(m);
+    if (id === undefined) continue;
+    if ("deleteSurface" in m) {
+      deleted.add(id);
+    } else if ("createSurface" in m) {
+      if (deleted.has(id)) {
+        unpinned.delete(id);
+        out.push(m);
+      } else {
+        unpinned.add(id);
+      }
+    } else if (("updateComponents" in m || "updateDataModel" in m) && !unpinned.has(id)) {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+/** `render_ui`'s text for the model (exact Copy). */
+export function renderText(surfaceIds: readonly string[], updatedIds: readonly string[], pins: { updated: number } | { error: string } | undefined): string {
+  const parts: string[] = [];
+  if (surfaceIds.length > 0 || updatedIds.length === 0) parts.push(`Shown: ${surfaceIds.join(", ")}.`);
+  if (updatedIds.length > 0) parts.push(`Updated in place: ${updatedIds.join(", ")}.`);
+  let text = parts.join(" ");
+  if (pins !== undefined && "error" in pins) text += ` Home copies not updated: ${pins.error.replace(/\.+$/, "")}.`;
+  else if (pins !== undefined && pins.updated > 0) text += ` Pinned copies on Home updated: ${pins.updated}.`;
+  return text;
+}
+
 const renderUi = defineTool({
   name: "render_ui",
-  description: "Show UI. Read the a2ui skill (/resources/skills/a2ui/SKILL.md) before the first call.",
+  description:
+    "Show UI, or update a surface shown earlier in this conversation. Read the a2ui skill " +
+    "(/resources/skills/a2ui/SKILL.md) before the first call.",
   parameters: obj({
     ui: str({ description: "One A2UI Express block: <a2ui> … </a2ui>." }),
   }),
   replay: "safe",
-  execute: async args => {
+  execute: async (args, api, context) => {
     const inputBytes = utf8Length(args.ui);
     if (inputBytes > MAX_UI_INPUT) return failure(`UI too large: ${inputBytes} bytes of input (at most ${MAX_UI_INPUT}).`);
+    const conversationId = String(api.conversationId);
+    const { state, deleted } = await rebuildState(
+      renderHistory === undefined ? [] : await renderHistory(conversationId, context),
+    );
     let compiled: ReturnType<typeof compileUi>;
     try {
-      compiled = compileUi(args.ui);
+      compiled = compileUi(args.ui, state);
     } catch (e) {
       // Upstream's message, verbatim up to the cap: it can quote the input (Review Focus 1).
       return failure(capErrorText(e instanceof Error ? e.message : String(e)));
     }
-    const details = { messages: compiled.messages, surfaceIds: compiled.surfaceIds };
+    const details = { messages: compiled.messages, surfaceIds: compiled.surfaceIds, updatedIds: compiled.updatedIds };
     const bytes = utf8Length(JSON.stringify(details));
     if (bytes > MAX_RENDER_DETAILS) return failure(`UI too large: ${bytes} bytes (at most ${MAX_RENDER_DETAILS}).`);
+    // The user's pinned copies, scoped to this conversation's pins (F12). A refusal (a `surface:write` deny, a pin
+    // over its cap) goes into the text: the UI in the chat is shown either way (P8).
+    const forPins = messagesForPins(compiled.messages, deleted);
+    let pins: { updated: number } | { error: string } | undefined;
+    if (forPins.length > 0) {
+      try {
+        pins = await apply(forPins, { conversationId }, context);
+      } catch (e) {
+        pins = { error: capErrorText(e instanceof Error ? e.message : String(e)) };
+      }
+    }
     return {
-      output: [{ type: "text", text: `Shown: ${compiled.surfaceIds.join(", ")}.` }],
+      output: [{ type: "text", text: renderText(compiled.surfaceIds, compiled.updatedIds, pins) }],
       details: details as unknown as ToolExecutionResult["details"],
     };
-  },
-});
-
-const updateSurfaceData = defineTool({
-  name: "update_surface_data",
-  description:
-    "Refresh the data of a surface the user pinned to Home: sets value at path (a JSON Pointer; \"/\" replaces the " +
-    "whole data model) in every pinned surface made with this surfaceId. The components do not change.",
-  parameters: obj({
-    surfaceId: str({ description: "The surfaceId the surface was rendered with." }),
-    path: str({ description: 'A JSON Pointer into the surface\'s data model, such as "/items/0/done".' }),
-    value: unknown({ description: "The new JSON value at path." }),
-  }),
-  replay: "safe",
-  execute: async (args, api, context) => {
-    // Only the pins made from this conversation change: agents reuse ids like `main` (F12).
-    const conversationId = String(api.conversationId);
-    const { updated } = await update(args.surfaceId, args.path, args.value, { conversationId }, context);
-    return { output: [{ type: "text", text: `Updated ${updated} pinned surface(s).` }] };
   },
 });
 
@@ -166,16 +307,27 @@ export function errorTurnAllowed(
 
 /**
  * The entry id (as a string, as Rust's `UiToolCall.result_id` gives it) of the newest successful `render_ui` result
- * among `entries` (newest first) whose `surfaceIds` include `surfaceKey`, or `undefined`.
+ * among `entries` (newest first) whose `surfaceIds` or `updatedIds` include `surfaceKey`, or `undefined`: the newest
+ * call that drew or updated the surface, which the chat's surface names in its errors (Flutter `surfaceTracks`).
  */
 export function latestRenderOf(entries: readonly EntryRecord[], surfaceKey: string): string | undefined {
   for (const e of entries) {
-    const m = e.model?.[0];
-    if (e.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "render_ui" || m.isError) continue;
-    const ids = (m.details as { surfaceIds?: unknown } | undefined)?.surfaceIds;
-    if (Array.isArray(ids) && ids.includes(surfaceKey)) return String(e.id);
+    const details = renderDetailsOf(e);
+    if (details === undefined) continue;
+    const { surfaceIds: created, updatedIds: updated } = details;
+    if ((Array.isArray(created) && created.includes(surfaceKey)) || (Array.isArray(updated) && updated.includes(surfaceKey))) {
+      return String(e.id);
+    }
   }
   return undefined;
 }
 
-export const A2ui = defineExtension({ name: "a2ui", tools: [renderUi, updateSurfaceData] });
+/** The details of `entry` when it is a successful `render_ui` result, else `undefined`. */
+export function renderDetailsOf(entry: EntryRecord): { messages?: unknown; surfaceIds?: unknown; updatedIds?: unknown } | undefined {
+  const m = entry.model?.[0];
+  if (entry.kind !== "pi.tool-result" || m?.role !== "toolResult" || m.toolName !== "render_ui" || m.isError) return undefined;
+  const details = m.details as { messages?: unknown; surfaceIds?: unknown; updatedIds?: unknown } | undefined;
+  return details !== null && typeof details === "object" ? details : undefined;
+}
+
+export const A2ui = defineExtension({ name: "a2ui", tools: [renderUi] });

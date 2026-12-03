@@ -214,6 +214,70 @@ pub fn apply_pointer(data: &mut Value, pointer: &str, value: Value) -> Result<()
         *data = value;
         return Ok(());
     }
+    let segments = pointer_segments(pointer)?;
+    let depth = segments.len() + depth(&value);
+    if depth > MAX_UPDATE_DEPTH {
+        return Err(format!(
+            "path and value nest {depth} levels deep; at most {MAX_UPDATE_DEPTH}"
+        ));
+    }
+    // Checked on a dry run first, so a refused update leaves `data` as it was.
+    let (last, parents) = segments.split_last().expect("split yields one segment at least");
+    walk(&mut data.clone(), parents, last, Value::Null, pointer)?;
+    walk(data, parents, last, value, pointer)
+}
+
+/// Removes what JSON Pointer `pointer` names in `data`, as A2UI v1.0 `updateDataModel` does
+/// for a message without `value` (web_core `DataModel.set(path, undefined)`): `"/"` empties
+/// the data model; an object's key is removed; a list item becomes `null`, so the list keeps
+/// its length; a path that names nothing (a missing key or parent, an index past the end, a
+/// segment through a primitive) changes nothing. The pointer is checked as
+/// [`apply_pointer`] checks it, and a refused one leaves `data` as it was.
+pub fn remove_pointer(data: &mut Value, pointer: &str) -> Result<(), String> {
+    if pointer == "/" {
+        *data = Value::Object(Map::new());
+        return Ok(());
+    }
+    let segments = pointer_segments(pointer)?;
+    let (last, parents) = segments.split_last().expect("split yields one segment at least");
+    let mut cur = data;
+    for seg in parents {
+        let next = match cur {
+            Value::Object(m) => m.get_mut(seg),
+            Value::Array(a) => list_index(seg).and_then(|i| a.get_mut(i)),
+            _ => None,
+        };
+        match next {
+            Some(v) => cur = v,
+            None => return Ok(()),
+        }
+    }
+    match cur {
+        Value::Object(m) => {
+            m.remove(last);
+        }
+        Value::Array(a) => {
+            if let Some(v) = list_index(last).and_then(|i| a.get_mut(i)) {
+                *v = Value::Null;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A list index segment (decimal digits, no leading zero), or `None`.
+fn list_index(seg: &str) -> Option<usize> {
+    let digits = !seg.is_empty()
+        && seg.bytes().all(|b| b.is_ascii_digit())
+        && (seg == "0" || !seg.starts_with('0'));
+    digits.then(|| seg.parse().ok()).flatten()
+}
+
+/// The unescaped segments of data-update pointer `pointer` (not `"/"`): at most
+/// [`MAX_POINTER_BYTES`] and [`MAX_POINTER_SEGMENTS`], starting with `/`, no empty or
+/// forbidden segment.
+fn pointer_segments(pointer: &str) -> Result<Vec<String>, String> {
     if pointer.len() > MAX_POINTER_BYTES {
         return Err(format!(
             "path of {} bytes; at most {MAX_POINTER_BYTES}",
@@ -232,12 +296,6 @@ pub fn apply_pointer(data: &mut Value, pointer: &str, value: Value) -> Result<()
             "path of {count} segments; at most {MAX_POINTER_SEGMENTS}"
         ));
     }
-    let depth = count + depth(&value);
-    if depth > MAX_UPDATE_DEPTH {
-        return Err(format!(
-            "path and value nest {depth} levels deep; at most {MAX_UPDATE_DEPTH}"
-        ));
-    }
     let segments = rest
         .split('/')
         .map(|s| unescape(s).ok_or_else(|| format!("path {:?} has a bad segment {s:?}", cut(pointer))))
@@ -245,10 +303,7 @@ pub fn apply_pointer(data: &mut Value, pointer: &str, value: Value) -> Result<()
     if let Some(s) = segments.iter().find(|s| FORBIDDEN_SEGMENTS.contains(&s.as_str())) {
         return Err(format!("path segment {s:?} is not allowed"));
     }
-    // Checked on a dry run first, so a refused update leaves `data` as it was.
-    let (last, parents) = segments.split_last().expect("split yields one segment at least");
-    walk(&mut data.clone(), parents, last, Value::Null, pointer)?;
-    walk(data, parents, last, value, pointer)
+    Ok(segments)
 }
 
 fn walk(
@@ -364,6 +419,28 @@ fn cut(s: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn remove_pointer_removes_what_it_names() {
+        let mut d = json!({"a": {"b": 1, "c": 2}, "l": [1, {"k": 2}, 3]});
+        remove_pointer(&mut d, "/a/b").unwrap();
+        remove_pointer(&mut d, "/l/1/k").unwrap();
+        // A list item becomes null: the list keeps its length (web_core `DataModel.set`).
+        remove_pointer(&mut d, "/l/0").unwrap();
+        assert_eq!(d, json!({"a": {"c": 2}, "l": [null, {}, 3]}));
+        // Nothing there: no change, no parents made.
+        let before = d.clone();
+        for nothing in ["/x/y", "/l/9", "/l/x", "/l/01", "/a/c/d", "/a/zz"] {
+            remove_pointer(&mut d, nothing).unwrap();
+            assert_eq!(d, before, "{nothing}");
+        }
+        for bad in ["/__proto__/x", "a", "", "/a//b", "/a~2"] {
+            assert!(remove_pointer(&mut d, bad).is_err(), "{bad}");
+            assert_eq!(d, before, "{bad}");
+        }
+        remove_pointer(&mut d, "/").unwrap();
+        assert_eq!(d, json!({}));
+    }
 
     #[test]
     fn apply_pointer_creates_parents() {
