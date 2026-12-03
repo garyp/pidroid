@@ -165,4 +165,48 @@ void main() {
     expect(long, endsWith('…'));
     expect(argsSummary('[1, 2]'), '[1, 2]');
   });
+
+  test('args_lines_one_per_argument', () {
+    expect(
+      argsLines('{"path": "/resources/skills/a2ui/SKILL.md", "offset": 1}'),
+      ['path: /resources/skills/a2ui/SKILL.md', 'offset: 1'],
+    );
+    // A nested value is JSON indented by 2; a string keeps its line breaks.
+    expect(argsLines('{"o":{"a":1,"b":[2]},"text":"a\\nb"}'), [
+      'o: {\n  "a": 1,\n  "b": [\n    2\n  ]\n}',
+      'text: a\nb',
+    ]);
+    // Not an object: one `args` line.
+    expect(argsLines('[1,2]'), ['args: [\n  1,\n  2\n]']);
+    expect(argsLines('"x"'), ['args: x']);
+    expect(argsLines('not json'), ['args: not json']);
+    expect(argsLines('{}'), isEmpty);
+    expect(argsLines(null), isEmpty);
+  });
+
+  test('details_facts_line', () {
+    expect(
+      detailsFacts(
+        '{"status":200,"statusText":"200","url":"https://x.test/a",'
+        '"contentType":"text/html","bytes":5120,"truncated":false}',
+      ),
+      'status 200 · url https://x.test/a · content type text/html · bytes 5120',
+    );
+    expect(
+      detailsFacts('{"truncation":{"truncated":true,"totalLines":900}}'),
+      'truncated · total lines 900',
+    );
+    expect(detailsFacts('{"_x":1}'), isNull);
+    expect(detailsFacts(null), isNull);
+    expect(detailsFacts('not json'), isNull);
+    expect(detailsFacts('[1,2]'), isNull);
+    // Lists and deeper objects are not facts; `_` keys are skipped at both levels.
+    expect(
+      detailsFacts('{"calls":[1],"a":{"b":{"c":1},"_d":2,"e":"f"}}'),
+      'e f',
+    );
+    // Each value is cut to 80 characters, on one line.
+    final long = detailsFacts('{"url":"${'x' * 100}\\ny"}')!;
+    expect(long, 'url ${'x' * 79}…');
+  });
 }

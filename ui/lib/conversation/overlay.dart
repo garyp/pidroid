@@ -98,3 +98,82 @@ String argsSummary(String? argsJson) {
   }
   return oneLine(text);
 }
+
+/// One `key: value` line per top-level argument, as upstream `formatToolCallWithArgs`
+/// (expanded; pi-coding-agent 1.8.0 `dist/core/tools/render-utils.js`): strings as they are,
+/// other values as JSON indented by 2; a non-object is one `args: <json>` line, and text
+/// that is not JSON one `args: <text>` line. Empty for `null`, a JSON `null` or `{}`.
+List<String> argsLines(String? argsJson) {
+  if (argsJson == null) return const [];
+  Object? args;
+  try {
+    args = jsonDecode(argsJson);
+  } on FormatException {
+    return ['args: $argsJson'];
+  }
+  if (args == null) return const [];
+  const json = JsonEncoder.withIndent('  ');
+  String text(Object? v) => v is String ? v : json.convert(v);
+  return args is Map<String, dynamic>
+      ? [for (final e in args.entries) '${e.key}: ${text(e.value)}']
+      : ['args: ${text(args)}'];
+}
+
+/// Most characters of one value on the facts line.
+const _maxFact = 80;
+
+/// The facts line (Caps and values): the top-level scalars of [detailsJson]'s object, then
+/// the scalars of its top-level objects (one level), as `key value` joined by ` · `. Keys
+/// are humanized (`contentType` is `content type`); keys starting with `_` (PiDroid's
+/// stamp among them) are skipped. `false`, `null`, `""` and a value already shown are
+/// skipped; `true` shows the key alone. Each value is on one line, cut to 80 characters.
+/// Null when the details hold no such fact.
+String? detailsFacts(String? detailsJson) {
+  if (detailsJson == null) return null;
+  Object? details;
+  try {
+    details = jsonDecode(detailsJson);
+  } on FormatException {
+    return null;
+  }
+  if (details is! Map<String, dynamic>) return null;
+  final facts = <String>[];
+  final shown = <String>{};
+  void add(String key, Object? value) {
+    if (key.startsWith('_') || value == null || value == false) return;
+    final name = key
+        .replaceAllMapped(
+          RegExp(r'([a-z0-9])([A-Z])'),
+          (m) => '${m[1]} ${m[2]}',
+        )
+        .replaceAll('_', ' ')
+        .toLowerCase();
+    if (value == true) {
+      if (!facts.contains(name)) facts.add(name);
+      return;
+    }
+    var text = oneLine(value is String ? value : jsonEncode(value));
+    if (text.isEmpty || !shown.add(text)) return;
+    if (text.length > _maxFact) {
+      text = text.substring(0, _maxFact - 1);
+      final last = text.codeUnitAt(text.length - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) {
+        text = text.substring(0, text.length - 1);
+      }
+      text = '$text…';
+    }
+    facts.add('$name $text');
+  }
+
+  bool scalar(Object? v) => v is! Map && v is! List;
+  for (final MapEntry(:key, :value) in details.entries) {
+    if (scalar(value)) add(key, value);
+  }
+  for (final MapEntry(:key, :value) in details.entries) {
+    if (key.startsWith('_') || value is! Map<String, dynamic>) continue;
+    for (final MapEntry(:key, :value) in value.entries) {
+      if (scalar(value)) add(key, value);
+    }
+  }
+  return facts.isEmpty ? null : facts.join(' · ');
+}

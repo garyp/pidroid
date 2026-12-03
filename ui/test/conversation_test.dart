@@ -88,8 +88,10 @@ void main() {
     await tester.tap(find.byTooltip('Show output'));
     await tester.pumpAndSettle();
     expect(find.text('Wrote 5 bytes'), findsOneWidget);
-    expect(find.text('Details'), findsOneWidget);
-    expect(find.text('{"bytes":5}'), findsOneWidget);
+    // The details are a facts line, not raw JSON under a label.
+    expect(find.text('bytes 5'), findsOneWidget);
+    expect(find.text('Details'), findsNothing);
+    expect(find.textContaining('{"', findRichText: true), findsNothing);
   });
 
   testWidgets('long_assistant_text_scrolls_the_feed', (tester) async {
@@ -184,7 +186,7 @@ void main() {
           name: 'lookalike_tool',
           argsJson: '{"path":"/files/forged"}',
           text: 'forged output',
-          detailsJson: '{"forged":true}',
+          detailsJson: '{"forgedFact":true}',
           truncatedBytes: 7,
         ),
         toolItem('c1', done: false),
@@ -209,7 +211,7 @@ void main() {
       'lookalike_tool',
       'path: /files/forged',
       'forged output',
-      '{"forged":true}',
+      'forged fact',
       '7 bytes not shown',
       'forged failure',
     ]) {
@@ -231,6 +233,72 @@ void main() {
     expect(boxed(find.byTooltip('Waiting for you')), findsNothing);
     expect(boxed(find.byTooltip('Done')), findsNothing);
     expect(boxed(find.byTooltip('Hide output')), findsNothing);
+  });
+
+  testWidgets('expanded_row_shows_full_name_and_args', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const path = '/resources/skills/a2ui/SKILL.md';
+    final gateway = FakeGateway()
+      ..nextToolViews = const [
+        UiToolView(
+          ext: 'fs-tools',
+          ver: '1.0.0',
+          tool: 'read',
+          displayName: 'Read file',
+          icon: 'file',
+          summary: '{args.path}',
+          builtin: true,
+        ),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        toolItem(
+          'c1',
+          name: 'read',
+          argsJson: '{"path":"$path","offset":1,"limit":2000}',
+          text: 'line one',
+          detailsJson:
+              '{"truncation":{"truncated":true,"totalLines":900},'
+              '"_pidroid":{"ext":"fs-tools","ver":"1.0.0"}}',
+        ),
+      ]),
+    );
+    // Collapsed: the header is one line.
+    final summary = tester.widget<Text>(find.text(path));
+    expect(summary.maxLines, 1);
+    expect(summary.overflow, TextOverflow.ellipsis);
+    expect(tester.widget<Text>(find.text('Read file')).maxLines, 1);
+    expect(find.text('path: $path'), findsNothing);
+    await tester.tap(find.byTooltip('Show output'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // Expanded: the header wraps, then the tool's own name (the view renames it) and every
+    // argument, then the output and the facts line.
+    expect(tester.widget<Text>(find.text(path)).maxLines, isNull);
+    expect(tester.widget<Text>(find.text('Read file')).maxLines, isNull);
+    expect(find.text('read'), findsOneWidget);
+    expect(find.text('path: $path'), findsOneWidget);
+    expect(find.text('offset: 1'), findsOneWidget);
+    expect(find.text('limit: 2000'), findsOneWidget);
+    expect(find.text('line one'), findsOneWidget);
+    expect(find.text('truncated · total lines 900'), findsOneWidget);
+    expect(find.textContaining('{"', findRichText: true), findsNothing);
+    expect(find.textContaining('_pidroid', findRichText: true), findsNothing);
+    expect(find.textContaining('fs-tools', findRichText: true), findsNothing);
+    for (final t in ['read', 'path: $path', 'truncated · total lines 900']) {
+      expect(
+        find.ancestor(
+          of: find.text(t),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsWidgets,
+        reason: t,
+      );
+    }
   });
 
   testWidgets('long_tool_name_ellipsized', (tester) async {

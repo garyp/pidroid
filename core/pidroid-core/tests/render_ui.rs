@@ -143,7 +143,12 @@ async fn render_ui_turn() {
     let wire: Value = serde_json::from_str(LOGIN_WIRE).unwrap();
     assert_eq!(details["messages"], wire);
     assert_eq!(details["surfaceIds"], json!(["login"]));
-    assert_eq!(details["_pidroid"], json!({"ext": "a2ui", "ver": "1.0.0"}));
+    // The feed lifts the stamp into `ext`/`ver` and drops it from the details (app-test item 2).
+    assert!(details.get("_pidroid").is_none(), "{details}");
+    assert_eq!(
+        (t.ext.as_deref(), t.ver.as_deref()),
+        (Some("a2ui"), Some("1.0.0"))
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -185,8 +190,9 @@ async fn render_ui_too_large_is_error() {
         "{}",
         item.text
     );
-    let details: Value = serde_json::from_str(t.details_json.as_deref().unwrap()).unwrap();
-    assert!(details.get("messages").is_none(), "{details}");
+    // Only the stamp was left, which the feed drops: no details (app-test item 2).
+    assert_eq!(t.details_json, None, "{item:?}");
+    assert_eq!(t.ext.as_deref(), Some("a2ui"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

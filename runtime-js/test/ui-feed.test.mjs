@@ -187,6 +187,25 @@ test("stamp_lifted", () => {
   }
 });
 
+// App-test item 2: the feed lifts the stamp into `ext`/`ver` and drops it from `details` (PiDroid internals).
+test("result_details_drop_stamp", () => {
+  const stamp = { _pidroid: { ext: "web-fetch", ver: "1.0.0" } };
+  const facts = { status: 200, contentType: "text/html", bytes: 10 };
+  const [entry] = shapeEntries([toolResult("e1", "ok", { toolName: "web_fetch", details: { ...facts, ...stamp } })]);
+  assert.deepEqual(entry.details, facts);
+  assert.deepEqual([entry.ext, entry.ver], ["web-fetch", "1.0.0"]);
+  // Details that are only the stamp leave nothing.
+  const [bare] = shapeEntries([toolResult("e2", "ok", { toolName: "web_fetch", details: stamp })]);
+  assert.ok(!("details" in bare));
+  assert.deepEqual([bare.ext, bare.ver], ["web-fetch", "1.0.0"]);
+  // Slots too.
+  const [slot] = shapeLive({ tools: [{ callId: "c", name: "web_fetch", status: "running", details: { ...facts, ...stamp } }] }).slots;
+  assert.deepEqual(slot.details, facts);
+  assert.deepEqual([slot.ext, slot.ver], ["web-fetch", "1.0.0"]);
+  const [bareSlot] = shapeLive({ tools: [{ callId: "c", name: "web_fetch", status: "running", details: stamp }] }).slots;
+  assert.ok(!("details" in bareSlot));
+});
+
 test("stamp_survives_cut", () => {
   const details = { blob: "x".repeat(100 * KIB), _pidroid: { ext: "fs-tools", ver: "1.0.0" } };
   const [entry] = shapeEntries([toolResult("e1", "ok", { details })]);
@@ -381,9 +400,9 @@ test("codemode_slot_details_synthesized_from_nested", () => {
   assert.equal(one.details.callSummary, "1 tool call");
   const [none] = shapeLive({ run, tools: [top("running")] }).slots;
   assert.deepEqual(none.details, { calls: [], callSummary: "0 tool calls" });
-  // Details the slot reported itself are kept; other tools get nothing synthesized.
+  // Details the slot reported itself are kept (without the stamp); other tools get nothing synthesized.
   const own = { calls: [], _pidroid: { ext: "codemode", ver: "1.0.0" } };
-  assert.deepEqual(shapeLive({ run, tools: [{ ...top("running"), details: own }], nestedTools }).slots[0].details, own);
+  assert.deepEqual(shapeLive({ run, tools: [{ ...top("running"), details: own }], nestedTools }).slots[0].details, { calls: [] });
   const fetch = shapeLive({ run, tools: [{ ...top("running"), name: "web_fetch" }], nestedTools }).slots[0];
   assert.equal(fetch.details, undefined);
 });
@@ -430,11 +449,11 @@ test("codemode_result_gets_call_summary", () => {
   const stamp = { _pidroid: { ext: "codemode", ver: "1.0.0" } };
   const result = (details, toolName = "codemode") => toolResult("e1", "ok", { toolName, details });
   const [done] = shapeEntries([result({ calls, ...stamp })]);
-  assert.deepEqual(done.details, { calls, ...stamp, callSummary: "2 tool calls" });
+  assert.deepEqual(done.details, { calls, callSummary: "2 tool calls" });
   assert.equal(shapeEntries([result({ calls: [calls[0]], ...stamp })])[0].details.callSummary, "1 tool call");
-  // Another tool's result, or details without a calls list, are left as they are.
-  assert.deepEqual(shapeEntries([result({ calls, ...stamp }, "write")])[0].details, { calls, ...stamp });
-  assert.deepEqual(shapeEntries([result(stamp)])[0].details, stamp);
+  // Another tool's result, or details without a calls list, are left as they are, less the stamp.
+  assert.deepEqual(shapeEntries([result({ calls, ...stamp }, "write")])[0].details, { calls });
+  assert.equal(shapeEntries([result(stamp)])[0].details, undefined);
 });
 
 const describe = (provider, modelId) =>

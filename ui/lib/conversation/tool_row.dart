@@ -8,11 +8,13 @@ import 'overlay.dart';
 import 'tool_view.dart';
 
 /// A tool call (spec §7.6): a status icon, then the tool's name and a one-line argument
-/// summary; the text output (monospace, selectable) and the raw `details` are collapsed
-/// under it. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
-/// and summary line instead, and its `components`, if any, in a [ToolViewSurface] in place
-/// of the output, which then stays collapsed with the details. All but the status icon and
-/// the expand button is runtime-reported and sits in an [AgentContentFrame].
+/// summary. A tool with a view ([viewFor] over [views]) shows the view's icon, display name
+/// and summary line instead, and its `components`, if any, in a [ToolViewSurface].
+/// Expanded, the header wraps instead of being cut, and under it come the tool's own name
+/// (when a view renames it) and one line per argument ([argsLines], as upstream's expanded
+/// `formatToolCallWithArgs`), then the text output (monospace, selectable) and the
+/// [detailsFacts] line; raw `details` JSON is never shown. All but the status icon and the
+/// expand button is runtime-reported and sits in an [AgentContentFrame].
 class ToolRow extends StatefulWidget {
   const ToolRow({
     super.key,
@@ -74,6 +76,10 @@ class _ToolRowState extends State<ToolRow> {
             decodeOrNull(details),
           );
     final hasComponents = view?.componentsJson != null;
+    final args = argsLines(tool?.argsJson);
+    final facts = detailsFacts(details);
+    final headerLines = _expanded ? null : 1;
+    final headerOverflow = _expanded ? null : TextOverflow.ellipsis;
     final truncated = slot?.truncatedBytes ?? item?.truncatedBytes ?? 0;
     final mono = theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace');
     final (icon, tip, color) = switch (_status) {
@@ -92,7 +98,7 @@ class _ToolRowState extends State<ToolRow> {
       'error' => (Icons.error_outline, 'Failed', scheme.error),
       _ => (Icons.schedule, 'Pending', scheme.onSurfaceVariant),
     };
-    final canExpand = output.isNotEmpty || details != null;
+    final canExpand = output.isNotEmpty || facts != null || args.isNotEmpty;
     // The status icon and the expand button are PiDroid's; everything else is what the
     // runtime reported, so it sits in the agent box.
     return Card.outlined(
@@ -130,8 +136,8 @@ class _ToolRowState extends State<ToolRow> {
                           Flexible(
                             child: Text(
                               view?.displayName ?? name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              maxLines: headerLines,
+                              overflow: headerOverflow,
                               style: theme.textTheme.titleSmall,
                             ),
                           ),
@@ -139,8 +145,8 @@ class _ToolRowState extends State<ToolRow> {
                           Expanded(
                             child: Text(
                               summary,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              maxLines: headerLines,
+                              overflow: headerOverflow,
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: scheme.onSurfaceVariant,
                               ),
@@ -182,22 +188,36 @@ class _ToolRowState extends State<ToolRow> {
                           ),
                         ),
                       if (_expanded) ...[
-                        if (hasComponents &&
-                            (output.isNotEmpty || details != null)) ...[
-                          const SizedBox(height: 8),
-                          Text('Details', style: theme.textTheme.labelMedium),
-                        ],
+                        for (final (i, line) in [
+                          if (view != null && view.displayName != name) name,
+                          ...args,
+                        ].indexed)
+                          Padding(
+                            padding: EdgeInsets.only(top: i == 0 ? 4 : 0),
+                            child: SelectableText(
+                              line,
+                              style: mono?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                         if (output.isNotEmpty)
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: SelectableText(output, style: mono),
                           ),
-                        if (details != null) ...[
-                          const SizedBox(height: 8),
-                          if (!hasComponents)
-                            Text('Details', style: theme.textTheme.labelMedium),
-                          SelectableText(details, style: mono),
-                        ],
+                        if (facts != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              facts,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                       ],
                     ],
                   ),

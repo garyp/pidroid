@@ -194,6 +194,18 @@ function stampOf(details: unknown, cut: Cut): { ext?: string; ver?: string } {
   return { ext: cut.id(stamp.ext), ver: cut.id(stamp.ver) };
 }
 
+/**
+ * `details` without the built-in stamp (`_pidroid`), which is PiDroid's own and not for the row (app-test item 2);
+ * an object left empty becomes `undefined`. Applied after {@link stampOf} has read the stamp.
+ */
+function withoutStamp(details: unknown): unknown {
+  if (details === null || typeof details !== "object" || Array.isArray(details) || !("_pidroid" in details)) {
+    return details;
+  }
+  const { _pidroid: _, ...rest } = details as Record<string, unknown>;
+  return Object.keys(rest).length === 0 ? undefined : rest;
+}
+
 type Block = { type: string; text?: string };
 
 /**
@@ -318,8 +330,9 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   if (e.kind === TOOL_RESULT && m.role === "toolResult") {
     const text = cut.text(joinText(m.content, true));
     const stamp = stampOf(m.details, cut);
-    const codemode = m.toolName === CODEMODE ? withCallSummary(m.details) : undefined;
-    let details = cut.json(codemode ?? m.details);
+    const own = withoutStamp(m.details);
+    const codemode = m.toolName === CODEMODE ? withCallSummary(own) : undefined;
+    let details = cut.json(codemode ?? own);
     // Details over the cap are dropped; a codemode result keeps its call count for the row's summary (review Minor 3).
     const summary = (codemode as { callSummary?: unknown } | undefined)?.callSummary;
     if (details === undefined && typeof summary === "string") details = { callSummary: summary };
@@ -452,7 +465,7 @@ export function shapeLive(live: LiveState | undefined): FeedLive {
     Object.assign(slot, stampOf(s.details, cut));
     const own = s.details === undefined && s.name === CODEMODE;
     const children = own && s.taskId !== undefined ? nestedTools.filter(n => n.parentTaskId === s.taskId) : [];
-    const details = cut.json(own ? codemodeDetails(children) : s.details);
+    const details = cut.json(own ? codemodeDetails(children) : withoutStamp(s.details));
     if (details !== undefined) slot.details = details;
     out.slots.push({ ...slot, ...cut.field });
   }

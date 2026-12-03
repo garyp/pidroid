@@ -171,12 +171,17 @@ void main() {
       find.ancestor(of: view, matching: find.byType(AgentContentFrame)),
       findsOneWidget,
     );
-    // The output stays collapsed, under Details.
+    // The output stays collapsed; expanded, it shows with the facts line and no label.
     expect(find.textContaining('body'), findsNothing);
     await tester.tap(find.byTooltip('Show output'));
     await tester.pumpAndSettle();
-    expect(find.text('Details'), findsOneWidget);
+    expect(find.text('Details'), findsNothing);
     expect(find.textContaining('body'), findsOneWidget);
+    expect(
+      find.text('status text 200 · content type text/html'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('_pidroid'), findsNothing);
   });
 
   // Every built view with components renders (the Dart renderer is stricter than the
