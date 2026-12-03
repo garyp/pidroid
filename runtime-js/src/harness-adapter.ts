@@ -207,6 +207,16 @@ export async function deliverApproval(taskId: string, approvalId: string, decisi
 }
 
 /**
+ * The wake as it stands now (Rust `Agent::wake_report`, plan 2c Task 11 fix round 1): evaluated after every evaluation
+ * already queued, so after the re-check an answer's delivery started (`deliverApproval`). Rust closes an agent waiting
+ * on the user only if this still says so, read with no call in flight.
+ */
+export async function wakeReport(): Promise<ReportedWake> {
+  const { harness } = booted();
+  return (await recheckWake()) ?? plainReport(harness.wake());
+}
+
+/**
  * The gate parked tool call `taskId` (`onGatePark`): re-checks the wake once the park has committed (`parkSettled`,
  * looked for at `PARK_SETTLE_MS`), so a nested call's park is reported in milliseconds, not at the next poll.
  */

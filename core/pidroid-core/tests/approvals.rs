@@ -1168,15 +1168,12 @@ async fn unsafe_tool_interrupted_cancels_card() {
 
 // ---- Plan 2c Task 7: a call waiting on its card counts as idle, with a clean suspend ----
 
-/// An `App` over the fetcher's config, re-checking its wait every 200 ms and closing the agent
-/// after 200 ms of waiting on the user.
+/// An `App` over the fetcher's config, re-checking its wait every 200 ms.
 fn fetcher_app(cfg: AgentConfig) -> (Arc<App>, Arc<RecordingPlatform>) {
     let mut cfg = cfg;
     cfg.debug_wake_recheck_ms = Some(200);
     let platform = RecordingPlatform::new();
-    let mut app_cfg = AppConfig::new(cfg, platform.clone());
-    app_cfg.waiting_suspend_ms = Some(200);
-    (App::new(app_cfg), platform)
+    (App::new(AppConfig::new(cfg, platform.clone())), platform)
 }
 
 /// Starts `app` and submits the turn, which parks on the fetch's card (returned).
@@ -1267,7 +1264,7 @@ async fn unsafe_blocked_call_never_suspended() {
         }
     })
     .await;
-    // Ten waiting windows.
+    // Time for any close to have happened.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(!app.debug_suspended());
     within(

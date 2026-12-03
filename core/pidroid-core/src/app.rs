@@ -68,10 +68,13 @@
 //! **Waiting on the user** (plan 2c Task 7, owner answer 2: "No, fully pause"). While every
 //! live task waits only on the user (an approval card, a call parked at its gate, a script
 //! awaiting such calls), the runtime reports its wake inactive with
-//! [`WakeState::waiting_on_user`], so the plan stops the service and releases the wakelock, and
-//! the awake cap's window does not run. Once that has held for [`WAITING_SUSPEND`] with no UI
-//! attached, `App` closes the agent the clean way ([`Agent::close`]: codemode's sandbox, then the
-//! harness, then the runtime). Durable counts no restart for that close (pi-durable 1.7.0
+//! [`WakeState::waiting_on_user`], and the awake cap's window does not run. With no UI attached,
+//! `App` closes the agent at once, the clean way ([`Agent::close`]: codemode's sandbox, then the
+//! harness, then the runtime), and only then applies the plan that stops the service and releases
+//! the wakelock: with neither, Android's cached-apps freezer stops the process about 10 s later,
+//! and it must not land mid-close (plan 2c Task 11 fix round 1, owner ruling; there is no waiting
+//! window). With a UI attached the plan applies at once and the close waits for the UI to go.
+//! Durable counts no restart for that close (pi-durable 1.7.0
 //! `dist/harness/scheduler.js` L389): the waiting tasks become `pending` again, so Android may
 //! then stop the process as often as it likes without ending them `restart_limit`
 //! (`scheduler.js` L262–264 counts each kill of a `running` task). Approvals stay pending (the
@@ -83,10 +86,11 @@
 //!   UI attaching ([`App::set_ui_visible`]). Durable then reruns the replay-safe calls.
 //! - **No suspend** while a replay-unsafe call runs ([`WakeState::suspendable`]): a close would
 //!   end it `interrupted` (owner answer 6). It still counts as idle.
-//! - **Just answered.** The window starts over whenever the approvals change (an answer, a new
-//!   card), and the decision is checked again with the agent's lock held, so a turn the user has
-//!   just answered is never suspended on a waiting set the runtime has not updated yet (Task 6
-//!   M1).
+//! - **Just answered.** The decision is checked again with the agent's lock held (no call in
+//!   flight, the approvals unchanged), against a report the runtime evaluates then
+//!   ([`Agent::wake_report`], queued after the re-check an answer's delivery starts), so a turn
+//!   the user has just answered is never suspended on a waiting set the runtime has not updated
+//!   yet (Task 6 M1). While a call is in flight it tries again shortly, keeping the plan.
 //!
 //! **Failed resumes.** After [`MAX_FAILED_RESUMES`] resumes in a row fail while the last wake
 //! kept the process awake (other than with [`AgentError::RuntimeRestarted`], which is retried
@@ -122,9 +126,9 @@ pub const UI_OPEN_PREFIX: &str = "ui-open:";
 
 /// Default [`AppConfig::tick`] (proposal).
 pub const TICK: Duration = Duration::from_secs(30);
-/// How long the agent waits only on the user, with no UI attached, before `App` closes it
-/// (module doc "Waiting on the user").
-pub const WAITING_SUSPEND: Duration = Duration::from_millis(30_000);
+/// How soon a close for waiting on the user is tried again while a call is in flight (module doc
+/// "Waiting on the user"); the plan is kept meanwhile.
+const SUSPEND_RETRY: Duration = Duration::from_millis(200);
 /// How often a resume is run again in a row while it returns [`AgentError::RuntimeRestarted`].
 const RESUME_RETRIES: u32 = 3;
 const LOG: &str = "pidroid::app";
@@ -142,10 +146,6 @@ pub struct AppConfig {
     /// Test-only: each boot waits for this gate before [`Agent::start`].
     #[cfg(feature = "test-hooks")]
     pub debug_boot_gate: Option<Arc<tokio::sync::Notify>>,
-    /// Test-only: how long the agent waits only on the user before it is closed, in ms,
-    /// instead of [`WAITING_SUSPEND`] (preflight F14).
-    #[cfg(feature = "test-hooks")]
-    pub waiting_suspend_ms: Option<u64>,
 }
 
 impl AppConfig {
@@ -158,18 +158,7 @@ impl AppConfig {
             attachments_staging: None,
             #[cfg(feature = "test-hooks")]
             debug_boot_gate: None,
-            #[cfg(feature = "test-hooks")]
-            waiting_suspend_ms: None,
         }
-    }
-
-    /// [`WAITING_SUSPEND`], or the test override.
-    fn waiting_suspend(&self) -> Duration {
-        #[cfg(feature = "test-hooks")]
-        if let Some(ms) = self.waiting_suspend_ms {
-            return Duration::from_millis(ms);
-        }
-        WAITING_SUSPEND
     }
 }
 
@@ -325,11 +314,11 @@ pub struct App {
     /// The slot's agent's [`Agent::wake_state`]; `None` while the slot is empty, except while
     /// suspended, when it holds the closed agent's last report.
     wake: Mutex<Option<watch::Receiver<WakeState>>>,
-    /// The slot's agent's approval changes ([`Agent::broker_changes`]), for the waiting window.
+    /// The slot's agent's approval changes ([`Agent::broker_changes`]), for the waiting check.
     approvals: Mutex<Option<watch::Receiver<u64>>>,
-    /// The waiting window (module doc "Waiting on the user"): since when the agent has waited
-    /// only on the user with no UI attached, and the approval change count it started at.
-    waiting: Mutex<Option<(tokio::time::Instant, u64)>>,
+    /// A close for waiting on the user is under way or due again (module doc "Waiting on the
+    /// user"): the plan is kept until it ends.
+    suspending: AtomicBool,
     /// The agent was closed while it waited only on the user; the next wake reopens it.
     suspended: AtomicBool,
     status: watch::Sender<AppStatus>,
@@ -396,7 +385,7 @@ impl App {
             me: me.clone(),
             wake: Mutex::new(None),
             approvals: Mutex::new(None),
-            waiting: Mutex::new(None),
+            suspending: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             status: watch::Sender::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
@@ -993,69 +982,68 @@ impl App {
             && seen.is_none_or(|seen| approvals == Some(seen))
     }
 
-    /// The waiting window (module doc): starts or ends it from the current state, starting over
-    /// when the approvals changed. Returns when it is due, and the approval change count it
-    /// started at. The caller holds `apply_lock`.
-    fn waiting_window(&self) -> Option<(tokio::time::Instant, u64)> {
-        let mut window = self.waiting.lock().unwrap();
-        if !self.may_suspend(None) {
-            *window = None;
-            return None;
-        }
-        let seen = *self.approvals.lock().unwrap().as_ref()?.borrow();
-        let since = match *window {
-            Some((since, at)) if at == seen => since,
-            _ => tokio::time::Instant::now(),
-        };
-        *window = Some((since, seen));
-        Some((since + self.cfg.waiting_suspend(), seen))
-    }
-
-    /// When the waiting window is due, if it runs (read by the waker task).
-    fn waiting_due(&self) -> Option<tokio::time::Instant> {
-        let window = *self.waiting.lock().unwrap();
-        window.map(|(since, _)| since + self.cfg.waiting_suspend())
-    }
-
-    /// Closes the agent the clean way ([`Agent::close`]) because it waited only on the user for
-    /// the whole window (module doc), unless that stopped holding. `seen` is the approval change
-    /// count the window started at. Holds `boot_lock` throughout, so an answer or a boot waits
+    /// Closes the agent the clean way ([`Agent::close`]) because it waits only on the user with
+    /// no UI attached (module doc), unless that stopped holding. `seen` is the approval change
+    /// count the decision was made at. Holds `boot_lock` throughout, so an answer or a boot waits
     /// for it and then reopens ([`App::slot_reopened`]). It takes the slot only when no call is
     /// in flight (`try_write`: it never holds up a call), and checks the decision again then.
-    /// Otherwise it closes nothing, and the next plan starts a new window. Keeps the closed
-    /// agent's last report as the wake state, so the plan keeps the alarm of a sleep it named.
+    /// While a call is in flight it waits [`SUSPEND_RETRY`] before the next plan decides again;
+    /// the plan is kept until then ([`App::reapply`]). Keeps the closed agent's last report as
+    /// the wake state, so the plan keeps the alarm of a sleep it named.
     async fn suspend_waiting(self: Arc<Self>, seen: u64) {
-        let taken = {
+        let outcome = {
             let _boot = self.boot_lock.lock().await;
             self.suspend_locked(seen).await
         };
-        if !taken {
+        if outcome == Suspend::Busy {
+            log::info!(target: LOG, "waiting on the user: not closed yet; trying again");
+            tokio::time::sleep(SUSPEND_RETRY).await;
+        } else if outcome == Suspend::NotNow {
             log::info!(target: LOG, "waiting on the user: not closing now");
         }
+        self.suspending.store(false, Ordering::SeqCst);
         self.kick.send_replace(());
     }
 
-    /// [`App::suspend_waiting`] under `boot_lock`; whether it closed the agent.
-    async fn suspend_locked(&self, seen: u64) -> bool {
+    /// [`App::suspend_waiting`] under `boot_lock`.
+    async fn suspend_locked(&self, seen: u64) -> Suspend {
         if !self.may_suspend(Some(seen)) {
-            return false;
+            return Suspend::NotNow;
         }
         let Ok(mut slot) = self.agent.try_write() else {
-            return false;
+            return Suspend::Busy;
         };
         if !self.may_suspend(Some(seen)) {
-            return false;
+            return Suspend::NotNow;
+        }
+        // The runtime's report as it stands now, with no call in flight (module doc "Just
+        // answered"); it also updates the wake state the check reads.
+        let fresh = match slot.as_ref() {
+            Some(agent) => agent.wake_report().await,
+            None => return Suspend::NotNow,
+        };
+        match fresh {
+            Ok(w) if w.waiting_on_user && w.suspendable => {}
+            Ok(_) => return Suspend::NotNow,
+            // Tried again shortly, keeping the plan.
+            Err(e) => {
+                log::warn!(target: LOG, "waiting on the user: no fresh report: {e}");
+                return Suspend::Busy;
+            }
+        }
+        if !self.may_suspend(Some(seen)) {
+            return Suspend::NotNow;
         }
         // Marked before the last look at the UI: `set_ui_visible` sets `ui_visible` and then reads
         // `suspended`, so a UI attaching meanwhile is either seen here or reopens the agent.
         self.suspended.store(true, Ordering::SeqCst);
         if self.ui_visible.load(Ordering::SeqCst) {
             self.suspended.store(false, Ordering::SeqCst);
-            return false;
+            return Suspend::NotNow;
         }
         let Some(agent) = slot.take() else {
             self.suspended.store(false, Ordering::SeqCst);
-            return false;
+            return Suspend::NotNow;
         };
         let last = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
         let (tx, rx) = watch::channel(WakeState {
@@ -1070,7 +1058,7 @@ impl App {
         if let Err(e) = agent.close().await {
             log::error!(target: LOG, "closing the agent waiting on the user: {e}");
         }
-        true
+        Suspend::Closed
     }
 
     /// [`Agent::resume`], again up to [`RESUME_RETRIES`] times in a row while the runtime was
@@ -1176,12 +1164,17 @@ impl App {
             }
             _ => WakePlan::OFF,
         };
-        if let Some((due, seen)) = self.waiting_window() {
-            if due <= tokio::time::Instant::now() {
-                // Taken: the suspend decides; a later pass starts a new window if it is still due.
-                *self.waiting.lock().unwrap() = None;
-                if let (Some(app), Some(rt)) = (self.me.upgrade(), self.rt.get()) {
+        // Waiting only on the user with no UI (module doc): close the agent first, keeping the
+        // last plan (the service and the wakelock) until the close has finished; the pass after
+        // it applies the plan.
+        if self.may_suspend(None) {
+            let seen = self.approvals.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+            if let (Some(seen), Some(app), Some(rt)) = (seen, self.me.upgrade(), self.rt.get()) {
+                if !self.suspending.swap(true, Ordering::SeqCst) {
                     rt.spawn(app.suspend_waiting(seen));
+                }
+                if let Some(last) = self.last_plan() {
+                    return last;
                 }
             }
         }
@@ -1272,13 +1265,11 @@ impl App {
                 }
                 let plan = a.reapply().await;
                 let tick = a.cfg.tick;
-                let due = a.waiting_due();
                 drop(a);
                 tokio::select! {
                     changed = kick.changed() => if changed.is_err() { return },
                     () = wake_changed(&mut wake) => {}
                     () = tokio::time::sleep(tick), if plan.service => {}
-                    () = sleep_until(due), if due.is_some() => {}
                 }
             }
         });
@@ -1316,12 +1307,15 @@ impl Drop for Flight {
     }
 }
 
-/// Resolves at `due`; never without one.
-async fn sleep_until(due: Option<tokio::time::Instant>) {
-    match due {
-        Some(due) => tokio::time::sleep_until(due).await,
-        None => std::future::pending().await,
-    }
+/// How [`App::suspend_locked`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suspend {
+    /// The agent was closed.
+    Closed,
+    /// A call was in flight, or the runtime gave no report; tried again shortly.
+    Busy,
+    /// The decision no longer holds.
+    NotNow,
 }
 
 /// Resolves when `rx` sees a new value; never without one (or once its agent is gone).

@@ -38,12 +38,6 @@
                 <data android:scheme="pidroid-debug" android:host="resume" />
             </intent-filter>
         </activity>
-        <!-- Keeps a self-test's process from being frozen while it waits with the UI detached
-             (SelfTestKeepAlive). -->
-        <service
-            android:name=".debug.SelfTestKeepAlive"
-            android:exported="false"
-            android:foregroundServiceType="shortService" />
         <!-- filesDir/testdocs as a documents provider (the picker lists it too). -->
         <provider
             android:name=".debug.TestDocumentsProvider"

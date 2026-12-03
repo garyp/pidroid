@@ -169,8 +169,7 @@ object SelfTest {
             "clock_matches_platform" to ::clockMatchesPlatform,
             "boot_rearms_alarm" to ::bootRearmsAlarm,
             "alarm_without_core_disarms" to ::alarmWithoutCoreDisarms,
-            // It ends the process; the run's driver starts the next (plan 2c Task 11). Run
-            // while the suite's activity is in front: its keep-alive service may start only then.
+            // It ends the process; the run's driver starts the next (plan 2c Task 11).
             "codemode_kill_replay" to ::codemodeKillReplay,
             // It ends the process; the next start finishes it (resumePending).
             "kill_resume_via_alarm" to ::killResumeViaAlarm,
@@ -951,9 +950,6 @@ object SelfTest {
                     Log.w(TAG, "the turn to be killed ended: $e")
                 }
             }
-            // Without it the cached-apps freezer stops this process about 10 s after Home,
-            // before the 30 s suspend (SelfTestKeepAlive; not AgentService).
-            SelfTestKeepAlive.start(ctx.context)
             goHome(ctx)
             var cards: List<String> = emptyList()
             waitFor(30_000, "the script's write card") {
@@ -983,7 +979,6 @@ object SelfTest {
             Thread.sleep(10_000)
             error("the process survived killProcess")
         } catch (e: Throwable) {
-            SelfTestKeepAlive.stop(ctx.context)
             pendingFile(ctx.context).delete()
             throw e
         }

@@ -1065,20 +1065,19 @@ async fn nested_call_adds_no_notice() {
 //
 // While a script only awaits a nested call parked on its card, the runtime reports its wake
 // inactive (`runtime-js/src/wake.ts`), so the plan stops the service and the awake cap never
-// runs. After the waiting window with no UI attached, `App` closes the agent cleanly, which
+// runs. With no UI attached, `App` closes the agent cleanly at once, which
 // Durable counts as no restart (pi-durable 1.7.0 `dist/harness/scheduler.js` L389), so the
 // codemode call survives any number of kills (`restartLimit`, L262–264) and reruns once the user
 // answers.
 
 /// An `App` on `dir` with the debug tools, `PAGE` going to `pages`, re-checking its wait every
-/// 200 ms and closing the agent after `suspend_ms` of waiting (`None`: the shipped 30 s).
+/// 200 ms.
 fn waiting_app(
     dir: &Path,
     server: &ScriptedServer,
     pages: &ScriptedServer,
-    suspend_ms: Option<u64>,
 ) -> (Arc<App>, Arc<RecordingPlatform>) {
-    waiting_app_with(dir, server, pages, suspend_ms, Some(200))
+    waiting_app_with(dir, server, pages, Some(200))
 }
 
 /// [`waiting_app`] re-checking every `recheck_ms` (`None`: the shipped 15 s).
@@ -1086,7 +1085,6 @@ fn waiting_app_with(
     dir: &Path,
     server: &ScriptedServer,
     pages: &ScriptedServer,
-    suspend_ms: Option<u64>,
     recheck_ms: Option<u32>,
 ) -> (Arc<App>, Arc<RecordingPlatform>) {
     let mut cfg = test_config(dir, &server.origin());
@@ -1094,9 +1092,7 @@ fn waiting_app_with(
     cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
     cfg.debug_wake_recheck_ms = recheck_ms;
     let platform = RecordingPlatform::new();
-    let mut app_cfg = AppConfig::new(cfg, platform.clone());
-    app_cfg.waiting_suspend_ms = suspend_ms;
-    (App::new(app_cfg), platform)
+    (App::new(AppConfig::new(cfg, platform.clone())), platform)
 }
 
 /// The script of the Task 7 tests: one nested `web_fetch` of `PAGE/a`.
@@ -1171,36 +1167,70 @@ fn offline_broker(dir: &Path) -> Arc<Broker> {
     Broker::new(store, defaults, Arc::new(SystemClock))
 }
 
-/// A script waiting only on a nested call's card counts as idle: within 5 s the plan stops the
-/// service and releases the wakelock, and the awake cap adds no `AwakePaused`. After `Allow once`
-/// the plan is active again until the script completes. With the shipped timings: a nested park
-/// changes no `Wake`, so the gate's park triggers the re-check (the 15 s poll is only the backstop,
-/// well past the 5 s bound, which leaves margin over the re-check ladder's 3 s worst case), and
-/// the 30 s window.
+/// A script waiting only on a nested call's card counts as idle, and with no UI `App` closes the
+/// agent at once (plan 2c Task 11 fix round 1, owner ruling: no waiting window). The service and
+/// wakelock are kept until that close has finished: every time the plan is seen without the
+/// service, the agent is already suspended, so Android's cached-apps freezer (about 10 s after the
+/// service stops) cannot land mid-close. The awake cap adds no `AwakePaused`. `Allow once` reopens
+/// the agent, the plan is active again, and the script completes with no restart counted. Shipped
+/// timings: a nested park changes no `Wake`, so the gate's park triggers the re-check (the 15 s
+/// poll is only the backstop).
 #[tokio::test(flavor = "multi_thread")]
-async fn codemode_waiting_on_card_reports_idle() {
+async fn codemode_waiting_on_card_suspends_before_the_service_stops() {
     let _serial = SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let server = one_fetch_server(Duration::from_millis(1500)).await;
     let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
-    let (app, platform) = waiting_app_with(dir.path(), &server, &pages, None, None);
+    let (app, platform) = waiting_app_with(dir.path(), &server, &pages, None);
     let card = app_submit_parks(&app).await;
     assert_eq!(card.tool, "web_fetch");
     tokio::time::timeout(Duration::from_secs(5), async {
-        while app.last_plan() != Some(WakePlan::OFF) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        loop {
+            // The plan first, then the flag: the flag is set before the close starts and the plan
+            // may drop the service only once the close has finished.
+            let off = app.last_plan().is_some_and(|p| !p.service);
+            let suspended = app.debug_suspended();
+            assert!(
+                !off || suspended,
+                "the service stopped before the agent was closed"
+            );
+            if off {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
-    .expect("the plan stops the service within 5 s of the card");
-    let wake = app
-        .with_agent(async |a| *a.wake_state().borrow())
-        .await
-        .unwrap();
-    assert!(
-        wake.waiting_on_user && wake.suspendable && !wake.active,
-        "{wake:?}"
+    .expect("suspended and the service stopped within 5 s of the card");
+    assert_eq!(app.last_plan(), Some(WakePlan::OFF));
+    assert_eq!(app.status(), AppStatus::Running);
+    assert!(matches!(
+        app.with_agent(async |_| ()).await,
+        Err(AppError::NotRunning(_))
+    ));
+    assert_eq!(
+        offline_broker(dir.path()).pending().unwrap(),
+        vec![card.clone()]
     );
+    assert!(platform.awake_paused.lock().unwrap().is_empty());
+
+    let before = platform.plans.lock().unwrap().len();
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    assert!(!app.debug_suspended(), "the answer reopened the agent");
+    let text = script_completed(&app).await;
+    assert!(text.contains("page a"), "{text}");
+    let after: Vec<WakePlan> = platform.plans.lock().unwrap()[before..].to_vec();
+    assert!(
+        after.iter().any(|p| p.service),
+        "active again after the answer: {after:?}"
+    );
+    let restarts = app.with_agent(async |a| a.restart_count().await).await;
+    assert_eq!(restarts.unwrap().unwrap(), 0);
     let awake_notices = app
         .with_agent(async |a| {
             a.notices()
@@ -1212,23 +1242,6 @@ async fn codemode_waiting_on_card_reports_idle() {
         .await
         .unwrap();
     assert_eq!(awake_notices, 0);
-    assert!(platform.awake_paused.lock().unwrap().is_empty());
-    assert!(!app.debug_suspended(), "the shipped window is 30 s");
-
-    let before = platform.plans.lock().unwrap().len();
-    within(
-        "answer",
-        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
-    )
-    .await
-    .unwrap();
-    let text = script_completed(&app).await;
-    assert!(text.contains("page a"), "{text}");
-    let after: Vec<WakePlan> = platform.plans.lock().unwrap()[before..].to_vec();
-    assert!(
-        after.iter().any(|p| p.service),
-        "active again after the answer: {after:?}"
-    );
     within("idle", async {
         while app.last_plan() != Some(WakePlan::OFF) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1239,7 +1252,7 @@ async fn codemode_waiting_on_card_reports_idle() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// Once the waiting window passed, `App` closes the agent cleanly (the plan stays off and the
+/// Waiting on the user with no UI, `App` closes the agent cleanly (the plan stays off and the
 /// card stays pending). Killed while closed, answered while stopped and started again: no
 /// restart is counted, and the answer reopens the work, which completes (preflight F16: the
 /// replay itself is Task 9's).
@@ -1249,7 +1262,7 @@ async fn waiting_idle_then_killed_resumes_after_answer() {
     let dir = tempfile::tempdir().unwrap();
     let server = one_fetch_server(Duration::ZERO).await;
     let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
-    let (app, _platform) = waiting_app(dir.path(), &server, &pages, Some(200));
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
     let card = app_submit_parks(&app).await;
     suspended_within(&app, Duration::from_secs(20)).await;
     assert_eq!(app.status(), AppStatus::Running);
@@ -1269,7 +1282,7 @@ async fn waiting_idle_then_killed_resumes_after_answer() {
         .await
         .unwrap();
 
-    let (app, _platform) = waiting_app(dir.path(), &server, &pages, Some(200));
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let restarts = app.with_agent(async |a| a.restart_count().await).await;
     assert_eq!(
@@ -1295,12 +1308,12 @@ async fn waiting_survives_more_kills_than_restart_limit() {
     let dir = tempfile::tempdir().unwrap();
     let server = one_fetch_server(Duration::ZERO).await;
     let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
-    let (app, _platform) = waiting_app(dir.path(), &server, &pages, Some(200));
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
     let card = app_submit_parks(&app).await;
     suspended_within(&app, Duration::from_secs(20)).await;
     drop(app);
     for boot in 0..12 {
-        let (app, _platform) = waiting_app(dir.path(), &server, &pages, Some(200));
+        let (app, _platform) = waiting_app(dir.path(), &server, &pages);
         assert_eq!(
             within("start", app.start(false)).await,
             AppStatus::Running,
@@ -1315,7 +1328,7 @@ async fn waiting_survives_more_kills_than_restart_limit() {
         drop(app);
     }
 
-    let (app, _platform) = waiting_app(dir.path(), &server, &pages, Some(200));
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     suspended_within(&app, Duration::from_secs(20)).await;
     within(

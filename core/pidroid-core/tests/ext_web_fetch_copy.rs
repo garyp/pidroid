@@ -415,6 +415,9 @@ async fn extension_copy_of_web_fetch_matches_builtin() {
     cfg.origin_rewrites
         .push(("http://o3.test".into(), scenarios[2].1[1].origin()));
     let app: Arc<App> = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    // The chat is open, as when the cards are answered there: with no UI, a call parked on its
+    // card would be closed at once (`pidroid_core::app` "Waiting on the user").
+    app.set_ui_visible(true);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
 
     // Proposed and installed as any extension.

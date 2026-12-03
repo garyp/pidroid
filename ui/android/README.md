@@ -518,9 +518,10 @@ continuation checks that start is paused (status `paused`, no model request, no 
 alarm) for 8 s, then opens `MainActivity`, and the stopped turn is answered.
 Before `kill_resume_via_alarm`, `codemode_kill_replay` (J25): the mock's
 `CODEMODE_KILL_MARKER` runs a script that counts once (`debug_count`) and then writes
-`/files/r.md` (a card); with the UI detached (Home; a debug-only short foreground service,
-`SelfTestKeepAlive`, keeps the cached-apps freezer from stopping the test's process) it checks that within 60 s the service has
-stopped, the wakelock is released and the agent is suspended, then kills its process and asks the
+`/files/r.md` (a card); with the UI detached (Home, nothing else keeping the process awake, as
+on a phone) it checks that within 60 s the service has stopped, the wakelock is released and the
+agent is suspended (the core closes it at once, before it stops the service, so Android's
+cached-apps freezer cannot land mid-close), then kills its process and asks the
 driver to open `pidroid-debug://resume`. The continuation answers Allow once
 (`Native.answerApproval`, the notification action's path) and checks the replayed script
 completes (`Script completed`), the count rose by exactly one, within 90 s of the restart.

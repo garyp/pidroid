@@ -56,6 +56,9 @@ async fn running(dir: &Path, server: &ScriptedServer, window_min: Option<u32>) -
     let mut cfg = test_config(dir, &server.origin());
     cfg.debug_ui_window_min = window_min;
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    // The conversation screens are open: with no UI, a turn parked on its card would be closed
+    // at once (`pidroid_core::app` "Waiting on the user").
+    app.set_ui_visible(true);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app
 }

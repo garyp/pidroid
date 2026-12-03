@@ -361,7 +361,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   agent is suspended (owner answer 2: fully pause). After the restart and the answer the replayed
   script completes (`Script completed`, no divergence), `debug_count` ran once in all, and the
   answer comes within 90 s of the restart.
-- **Crosses:** JS (`isWaitingOnUser`, the wake report) → core (waiting window, clean suspend,
+- **Crosses:** JS (`isWaitingOnUser`, the wake report) → core (clean suspend at once, before the service stops,
   `Agent::close`) → Android (`AgentService`, `Waker`) → a process kill → core boot → Durable's
   codemode journal (replay) → the card's stored answer.
 
@@ -388,12 +388,13 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-03, run.cloud API 36, plan 2c Task 11): `core` 10 of 10 and `lifecycle` 8 of
-8 (J25 `codemode_kill_replay`); `ui` 33 of 34 (J24
-`codemode_card_in_chat` and J26 `extension_fetch_card` pass). The one failure, J9
-`attachments_pick_and_send`, fails the same way at the commit before (31 of 32): tapping `plan.txt`
-in the document picker never picks it, on today's run.cloud image. The test now waits 5 s after
-each pick, so the driver no longer picks the HEIC twice. Before (2026-12-02, after the single-path
+Last runs (2026-12-03, run.cloud API 36, plan 2c Task 11 fix round 1): `ui` 34 of 34 in one
+run, all 17 drives OK (J24 `codemode_card_in_chat`, J26 `extension_fetch_card`, and J9 with the
+5 s wait after each pick); `core` 10 of 10; `lifecycle` 8 of 8 (J25 `codemode_kill_replay` with
+nothing keeping the process awake: closed 801 ms after the card). Earlier that day J9 failed
+4 runs of 4 on the task's build and 1 of 1 at the commit before it ("plan.txt still shows after
+3 taps"): in 3 of them the driver had picked the HEIC twice, which the 5 s wait ended; in the
+first run with the wait, `plan.txt` still did not pick, so the picker part looks flaky. Before (2026-12-02, after the single-path
 approvals, Task 11 and its fix round): `ui` 32 of 32 pass in one run, all 17 drives OK (J8b with the hop's card and the
 local-network card; J4 with "Allow site for 1 hour", its actions by `press`); `notify` 5 of 5
 pass. Before, after the UX batch: `ui` 32 of 32, `all`

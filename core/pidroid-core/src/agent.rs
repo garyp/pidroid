@@ -1435,6 +1435,17 @@ impl Agent {
         Ok(wake)
     }
 
+    /// The wake as the runtime evaluates it now, after every evaluation already queued (an
+    /// answer's delivery queues one), published like a `wake_changed` report. [`crate::app`]
+    /// reads it before closing an agent that waits on the user (plan 2c Task 11 fix round 1).
+    pub async fn wake_report(&self) -> Result<WakeState, AgentError> {
+        let v = self.call("wakeReport", json!([])).await?;
+        let wake = WakeState::from_js(&v)
+            .ok_or_else(|| AgentError::BadResult(format!("wakeReport: {v}")))?;
+        self.settings.wake.send_replace(wake);
+        Ok(wake)
+    }
+
     /// A new ownerless conversation with the default model and level ([`Agent::default_agent`],
     /// read on each call) and the configured working directory, listed at once (it is not
     /// selected); its id. A default model pi-ai does not list is a runtime

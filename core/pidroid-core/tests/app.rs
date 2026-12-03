@@ -352,6 +352,9 @@ async fn wake_is_single_flight() {
         test_config(dir.path(), &server.origin()),
         Duration::from_secs(30),
     );
+    // A UI attached: with none, the turn parked on its card would be closed at once (module doc
+    // "Waiting on the user"), and this test is about the resumes.
+    app.set_ui_visible(true);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let outcome = within("submit", app.submit("write it", "r1"))
         .await

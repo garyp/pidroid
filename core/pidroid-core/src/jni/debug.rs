@@ -13,7 +13,10 @@ use serde_json::{json, Value};
 use super::{entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
-use crate::broker::{Clock, GrantScope, GrantSpec, SystemClock, Target};
+use crate::app::AppError;
+use crate::broker::capability::Defaults;
+use crate::broker::{Broker, Clock, GrantScope, GrantSpec, SystemClock, Target};
+use crate::policy::PolicyStore;
 use crate::conformance;
 use crate::convert::{ConvertError, ImageLimits};
 use crate::html_text::CONVERT_TIMEOUT;
@@ -616,10 +619,19 @@ fn configure_model_unchecked(core: &Core, a: ModelArgs) -> Result<Value, String>
 
 /// The running agent's pending approvals, oldest first: `{"approvals":[{"id","taskId","tool"}]}`.
 fn pending(core: &Core) -> Result<Value, String> {
-    let list = core
-        .rt
-        .block_on(core.app.pending_approvals())
-        .map_err(|e| e.to_string())?;
+    let list = match core.rt.block_on(core.app.pending_approvals()) {
+        Ok(list) => list,
+        // Closed while it waits on the user (`crate::app` "Waiting on the user"): read the
+        // policy store as an offline broker does, without reopening it.
+        Err(AppError::NotRunning(_)) if core.app.debug_suspended() => {
+            let path = core.app.cfg.agent.data_dir.join("policy/policy.db");
+            let store = PolicyStore::open(&path).map_err(|e| e.to_string())?;
+            Broker::new(store, Defaults::default(), Arc::new(SystemClock))
+                .pending()
+                .map_err(|e| e.to_string())?
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     let approvals: Vec<Value> = list
         .iter()
         .map(|p| json!({ "id": p.id.0, "taskId": p.task_id, "tool": p.tool }))
