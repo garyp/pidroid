@@ -124,7 +124,7 @@ Versions were checked with `npm view`, the pub.dev API and the crates.io API. pi
 | Codemode admission | unchanged: 2 slots, 60 s wait |
 | Thinking text per entry | `MAX_UI_TEXT` (256 KiB), cut by `Cut.text`, counted in `truncatedBytes` |
 | Facts line | the details' top-level scalars plus the scalars of top-level objects (one level). Keys starting with `_` are skipped. `false` is skipped; `true` shows the key alone. A value already shown is skipped. Each value is cut to 80 characters. At most 2 lines, with an ellipsis. |
-| `render_ui` history (`RENDER_HISTORY_ENTRIES`, `RENDER_HISTORY_BYTES`) | the newest 1,000 entries (Rust's `MAX_HELD`), and at most 2 MiB of earlier `details.messages`, newest first. A surface older than that is unknown, and an update to it fails with upstream's error. |
+| `render_ui` history (`RENDER_HISTORY_ENTRIES`, `RENDER_HISTORY_BYTES`) | the newest 1,000 entries (Rust's `MAX_HELD`), and at most 128 KiB of earlier `details.messages`, newest first (the emulator's `render_history` probe, run.cloud API 36, 2026-12-03: the rebuild took 943 ms for 2 dense renders, 129,516 bytes, and 1,881 ms for 256 KiB, past the 1 s bound; P9). A surface older than that is unknown, and an update to it fails with upstream's error. |
 | `surface_apply` input (`MAX_APPLY_BYTES`) | 64 KiB of messages JSON (`MAX_UI_JSON`); each pin stays within `MAX_SURFACE_BYTES` (256 KiB), all or nothing per call |
 | Subdomain grant | offered only when all of these hold:<ul><li>a `GET` page card, not `local_network`, not pinned to a LAN device;</li><li>the URL host is a DNS name (not an IP literal);</li><li>`psl::suffix` `is_known()`;</li><li>the suffix is not `arpa` or under it;</li><li>`psl::domain` gives a registrable domain.</li></ul>It covers that domain and every host ending `.<domain>`, with the **same scheme and the same port** as the card's URL (an explicit port must match; a default port matches only the default). |
 | Card duration default | `1 hour` on cards that offer site options; otherwise today's (`Once` when allowed, else `1 hour`); `Once` fixed on local-network cards (see Owner decisions, D1) |
@@ -370,7 +370,7 @@ Map<String, ({String homeKey, String? renderId, List<Map<String, Object?>> messa
     - `update_scope_targets_earlier_surface`: compile `<a2ui>surface("tracker") root = Column([...]) $/tasks = [...]</a2ui>`, then, with the same state, `<a2ui>surface("tracker") $/tasks/1 = {"title":"Two","done":false}</a2ui>`. This gives one `updateDataModel` with `path: "/tasks/1"`, `surfaceIds: []` and `updatedIds: ["tracker"]`;
     - `update_without_state_rejected` (today's behaviour, upstream's message);
     - `create_existing_surface_rejected` (`already exists`);
-    - `render_history_bound` (the 2 MiB cap drops the oldest renders).
+    - `render_history_bound` (the 128 KiB cap drops the oldest renders).
   - `render_ui.rs` `render_ui_update_reaches_pin`, end to end:
     - the model renders `tracker`, the test pins it through `App::pin_surface`, then the model calls `render_ui` with the update scope;
     - `read_home` shows the new task;

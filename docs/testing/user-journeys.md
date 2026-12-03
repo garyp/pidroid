@@ -450,15 +450,15 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-03, run.cloud API 36, app-test fix-ups Task 7): `ui` 37 of 37 in two runs in a
-row, all 17 drives OK (new: J27 `tool_row_and_thinking`, J8c `web_subdomain_grant_redirect`, J10c
-`surface_updates_in_place`; J3, J8, J8b, J23, J24 and J26 on the new card; J9 passed both times),
-the second with `RENDER_HISTORY_BYTES` at 128 KiB; the first run of the batch failed 2 tests on
-the test's own waits (J10c read its answer from the chat while Home was shown; J21 did not
-scroll the drawer back up to a row above the ones it had passed), both fixed in the test.
-`all` 44 of 44 (`core` 10 of 10, `lifecycle` 8 of 8; with the 256 KiB cap, which `all` does not
-exercise); `perf` 5 of 5 (`render_history`: rebuild 447 ms for 1 render of 64,758 bytes, 943 ms
-for 2, 1,881 ms for 4, 3,811 ms for 8; the 32 KiB parse 727 to 801 ms). Before (2026-12-03, plan
+Last runs (2026-12-03, run.cloud API 36, app-test fix-ups Task 7): `ui` run 1 got 35 of 37: two
+waits in the tests failed (J10c read its answer from the chat while Home was shown; J21 did not
+scroll the drawer back up to a row above the ones it had passed), both fixed in the test. Run 2
+got 37 of 37 with `RENDER_HISTORY_BYTES` at 256 KiB, and run 3 got 37 of 37 at 128 KiB on the
+final code; both with all 17 drives OK (new: J27 `tool_row_and_thinking`, J8c
+`web_subdomain_grant_redirect`, J10c `surface_updates_in_place`; J3, J8, J8b, J23, J24 and J26 on
+the new card; J9 passed both times). Before the cap change: `all` 44 of 44 (`core` 10 of 10,
+`lifecycle` 8 of 8) and `perf` 5 of 5 (`render_history`: rebuild 447 ms for 1 render of 64,758
+bytes, 943 ms for 2, 1,881 ms for 4, 3,811 ms for 8; the 32 KiB parse 727 to 801 ms). Before (2026-12-03, plan
 2c Task 11 fix round 1): `ui` 34 of 34 in one
 run, all 17 drives OK (J24 `codemode_card_in_chat`, J26 `extension_fetch_card`, and J9 with the
 5 s wait after each pick); `core` 10 of 10; `lifecycle` 8 of 8 (J25 `codemode_kill_replay` with
