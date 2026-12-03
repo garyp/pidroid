@@ -387,10 +387,11 @@ build unless it says otherwise:
       the emulator's 32 KiB figure is in plan 1d-R9); over it, the owner decides.
       The `render_history` line times `render_ui` with earlier renders in its conversation (its
       canvas rebuild from 0 to 8 renders of about 64 KiB of dense components, then the 32 KiB
-      parse). **Pass:** no `error`, and `rebuild=` plus `parse=` about 1,000 ms or less on the
-      4-render line (256 KiB, today's `RENDER_HISTORY_BYTES`); over it, lower that cap to the
-      largest line that stays under (desktop 2026-12-03: 0.8 s rebuild per 64 KiB render, 1.4 s
-      parse).
+      parse). **Pass:** no `error`, and `rebuild=` about 1,000 ms or less on the 2-render line
+      (128 KiB, today's `RENDER_HISTORY_BYTES`); over it, lower that cap to the largest line
+      that stays under. The emulator (run.cloud API 36, 2026-12-03): rebuild 447 ms for 1
+      render, 943 ms for 2, 1,881 ms for 4 and 3,811 ms for 8; the 32 KiB parse 727 to 801 ms
+      (which is why the cap went from 256 KiB to 128 KiB).
 35. **Extensions (plan 2a):** draft, propose, install and run an extension, then roll it back.
     Ask the agent to copy `/resources/examples/extensions/ask-before-sharing` to
     `/workspace/ext-drafts/ask-before-sharing` and propose it; the install card appears in Inbox

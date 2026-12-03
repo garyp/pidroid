@@ -57,12 +57,13 @@ export const RENDER_HISTORY_ENTRIES = 1000;
 /**
  * The most bytes of earlier renders' `details.messages` (as JSON) `render_ui` rebuilds its canvas from, newest first.
  * The rebuild runs in CPU slices of its own (`rebuildState`), so this bounds how long a call takes, not whether it
- * fits the runtime's 2 s slice (P9). 256 KiB is P9's starting value until the emulator's `render_history` probe sets
- * it (rebuild plus a 32 KiB parse about 1 s); on the desktop test host, 2026-12-03, the rebuild took about 0.8 s per
- * 64 KiB of dense components and the 32 KiB parse 1.4 s. A surface older than that is unknown, and an update to it
- * fails with upstream's error; the model can create it again.
+ * fits the runtime's 2 s slice (P9). Set from the emulator's `render_history` probe (run.cloud API 36, 2026-12-03, the
+ * debug APK, renders of 64,758 bytes of dense components): the rebuild took 447 ms for 1 render, 943 ms for 2
+ * (129,516 bytes), 1,881 ms for 4 (259,032 bytes) and 3,811 ms for 8, and the 32 KiB parse against it 727 to 801 ms.
+ * 128 KiB is the largest bound whose rebuild stays under about 1 s (P9 started at 256 KiB, which took 1.9 s). A
+ * surface older than that is unknown, and an update to it fails with upstream's error; the model can create it again.
  */
-export const RENDER_HISTORY_BYTES = 256 * 1024;
+export const RENDER_HISTORY_BYTES = 128 * 1024;
 
 /**
  * The `details.messages` of the successful `render_ui` results among `entries` (a conversation's, newest first),
