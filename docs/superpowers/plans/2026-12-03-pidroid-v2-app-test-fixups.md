@@ -25,7 +25,7 @@
   - Rust adds a `Thinking` item before the entry's answer.
   - Flutter shows it collapsed, as pi-coding-agent's `AssistantMessageComponent` does. Redacted thinking shows as a note.
 - **Surfaces (item 4).** This uses upstream's canvas model (`@a2ui/agent` README "Chat and canvas").
-  - `render_ui` parses against a per-conversation `RendererState`, rebuilt from the conversation's earlier `render_ui` results. An Express block that targets an existing surface (`surface("id")` with no `root =`) compiles to `updateComponents`/`updateDataModel` for that surface.
+  - `render_ui` parses against a per-conversation `RendererState`, rebuilt from the conversation's earlier `render_ui` results. An Express block that targets an existing surface (`surface("id", update=true)`; as built, the earlier "no `root =`" rule was replaced by the explicit flag) compiles to `updateComponents`/`updateDataModel` for that surface.
   - Flutter folds every message for a surface into the row that created it, so the surface changes in place. `SurfaceView` applies appended messages without a reload.
   - The same messages go to Rust's new `SurfaceStore::apply_messages`, which updates the pinned Home copies of that conversation's surface.
   - `update_surface_data` is removed: one update path.
@@ -138,8 +138,9 @@ Versions were checked with `npm view`, the pub.dev API and the crates.io API. pi
 | Thinking row header | `Thinking` (done), `Thinking…` (streaming); expand tooltip `Show thinking` / `Hide thinking` |
 | Redacted note | `Some reasoning was redacted by the provider.` |
 | `render_ui` description | `Show UI, or update a surface shown earlier in this conversation. Read the a2ui skill (/resources/skills/a2ui/SKILL.md) before the first call.` |
-| `SKILL.md`, replacing the paragraph "Each render_ui call must create … update_surface_data." | `A render_ui block can create surfaces and update surfaces that earlier render_ui calls in this conversation created. To change a surface, target it with surface("<id>") and no root = …, and write only what changes: $/path = value for data, or the components to redefine. The surface changes where it is, in the conversation and on Home if the user pinned it; do not draw it again. To replace a surface entirely, deleteSurface("<id>") first, then create it.` |
-| `render_ui` result text | `Shown: <created ids>.` and/or `Updated in place: <updated ids>.`, then ` Pinned copies on Home updated: <n>.` when `n` > 0, or ` Home copies not updated: <Rust error>.` on a refusal |
+| `SKILL.md`, replacing the paragraph "Each render_ui call must create … update_surface_data." | `A render_ui block can create surfaces and update surfaces that earlier render_ui calls in this conversation created. To change a surface, target it with surface("<id>", update=true) and write only what changes: $/path = value for data, or the components to redefine. The surface changes where it is, in the conversation and on Home if the user pinned it; do not draw it again. To replace a surface entirely, deleteSurface("<id>") first, then create it.` |
+| `SKILL.md`, the `<ui_error>` sentence of the "When the user acts on a surface" paragraph | `A surface that fails to render sends its error the same way, as <ui_error>…</ui_error>; fix the surface with an update in place (surface("<id>", update=true)), or deleteSurface("<id>") and create it again.` |
+| `render_ui` result text | `Shown: <created ids>.`, `Updated in place: <updated ids>.` and `Removed: <deleted ids>.`, each only when it has ids (in that order, joined by a space; `Shown: .` when the block created, updated and deleted nothing), then ` Pinned copies on Home updated: <n>.` when `n` > 0, or ` Home copies not updated: <Rust error>.` on a refusal (`renderText`, `a2ui/index.ts`) |
 | Update-only row in the chat | `Updated "<id>" above` (in the agent box); a created surface a later call deleted and created again keeps `Replaced below` |
 | Card what-line, `net` `GET` | `<tool> wants to open a page on <host>` |
 | … other method | `<tool> wants to send a <METHOD> request to <host>` |
