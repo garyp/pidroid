@@ -1152,3 +1152,182 @@ async fn local_hop_then_same_origin_redirect_keeps_pin() {
     assert_eq!(capability_notices(&agent), 0);
     within("close", agent.close()).await.unwrap();
 }
+
+// ---- "Site and subdomains" (app-test fix-ups Task 5) ----
+
+const DDG: &str = "https://duckduckgo.com";
+const DDG_HTML: &str = "https://html.duckduckgo.com";
+const DDG_NET: &str = "https://duckduckgo.net";
+
+/// The owner's case: an agent whose model calls `web_fetch https://duckduckgo.com/?q=heron`,
+/// with `duckduckgo.com`, `html.duckduckgo.com` and `duckduckgo.net` each rewritten to its own
+/// server. `duckduckgo.com`'s `/` redirects to `html.duckduckgo.com/?q=heron`, or with `to_net`
+/// to `duckduckgo.net/`.
+struct DdgCase {
+    agent: Agent,
+    _model: ScriptedServer,
+    ddg: ScriptedServer,
+    html: ScriptedServer,
+    other: ScriptedServer,
+}
+
+async fn ddg_case(dir: &Path, to_net: bool) -> DdgCase {
+    let model = model(&[fetch_call(&format!("{DDG}/?q=heron"))]).await;
+    let to = if to_net {
+        format!("{DDG_NET}/")
+    } else {
+        format!("{DDG_HTML}/?q=heron")
+    };
+    let ddg =
+        ScriptedServer::start(vec![("/", vec![vec![Step::Redirect(302, to), Step::End]])]).await;
+    let html =
+        ScriptedServer::start(vec![("/", vec![page("text/plain", b"heron".to_vec())])]).await;
+    let other = ScriptedServer::start(vec![("/", vec![page("text/plain", b"net".to_vec())])]).await;
+    let mut cfg = test_config(dir, &model.origin());
+    cfg.origin_rewrites.push((DDG.into(), ddg.origin()));
+    cfg.origin_rewrites.push((DDG_HTML.into(), html.origin()));
+    cfg.origin_rewrites.push((DDG_NET.into(), other.origin()));
+    DdgCase {
+        agent: start(cfg).await,
+        _model: model,
+        ddg,
+        html,
+        other,
+    }
+}
+
+/// The owner's report: after "site and subdomains" on the one card, `duckduckgo.com`'s
+/// redirect to `html.duckduckgo.com` is followed with no second card.
+#[tokio::test]
+async fn subdomain_grant_covers_duckduckgo_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let DdgCase {
+        agent,
+        _model,
+        ddg,
+        html,
+        ..
+    } = ddg_case(dir.path(), false).await;
+    let outcome = within("submit", agent.submit("search", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    let card = the_card(&agent);
+    assert_eq!(
+        card_fields(&card.request),
+        page_fields(DDG, &format!("{DDG}/?q=heron"))
+    );
+    assert_eq!(card.domain.as_deref(), Some("duckduckgo.com"));
+    answer_only(&agent, ApprovalAnswer::AllowSubdomains(GrantScope::Once)).await;
+    within("resume", agent.resume()).await.unwrap();
+    assert!(
+        agent.approvals().pending().unwrap().is_empty(),
+        "one card only"
+    );
+    // Each answered allow mints one grant: one card was filed.
+    let grants = agent.grants().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].target, Target::Subdomains);
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 https://html.duckduckgo.com/?q=heron (text/plain)\nheron"
+    );
+    assert_eq!((ddg.requests().len(), html.requests().len()), (1, 1));
+    assert!(agent.notices().unwrap().is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
+/// "Allow this site" stays on its origin: the redirect to the subdomain asks on a second card,
+/// for `net:https://html.duckduckgo.com`, before anything is sent there.
+#[tokio::test]
+async fn site_grant_still_asks_for_subdomain_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let DdgCase {
+        agent,
+        _model,
+        ddg,
+        html,
+        ..
+    } = ddg_case(dir.path(), false).await;
+    let outcome = within("submit", agent.submit("search", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    answer_only(&agent, ApprovalAnswer::AllowSite(GrantScope::Once)).await;
+    let (wake, cards) = answering(
+        &agent,
+        agent.resume(),
+        &[ApprovalAnswer::Allow(GrantScope::Once)],
+        |_, hop| {
+            assert_eq!(
+                hop.request.capability().to_string(),
+                format!("net:{DDG_HTML}")
+            );
+            assert_eq!(
+                card_fields(&hop.request),
+                page_fields(DDG_HTML, &format!("{DDG_HTML}/?q=heron"))
+            );
+            assert!(html.requests().is_empty(), "nothing sent before the answer");
+        },
+    )
+    .await;
+    wake.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert_eq!(cards.len(), 1);
+    let results = tool_results(&agent).await;
+    assert_eq!(
+        results.last().unwrap(),
+        "HTTP 200 https://html.duckduckgo.com/?q=heron (text/plain)\nheron"
+    );
+    assert_eq!((ddg.requests().len(), html.requests().len()), (1, 1));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// A subdomain grant stops at its registrable domain: a redirect to `duckduckgo.net` parks on
+/// its own card, and nothing is sent there before the answer (here a deny).
+#[tokio::test]
+async fn subdomain_redirect_other_domain_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let DdgCase {
+        agent,
+        _model,
+        ddg,
+        other,
+        ..
+    } = ddg_case(dir.path(), true).await;
+    let outcome = within("submit", agent.submit("search", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(outcome, SubmitOutcome::Parked);
+    answer_only(&agent, ApprovalAnswer::AllowSubdomains(GrantScope::Once)).await;
+    let (wake, _) = answering(
+        &agent,
+        agent.resume(),
+        &[ApprovalAnswer::Deny(GrantScope::Once)],
+        |_, hop| {
+            assert_eq!(
+                card_fields(&hop.request),
+                page_fields(DDG_NET, &format!("{DDG_NET}/"))
+            );
+            assert!(
+                other.requests().is_empty(),
+                "nothing sent before the answer"
+            );
+        },
+    )
+    .await;
+    wake.unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    let results = tool_results(&agent).await;
+    let last = results.last().unwrap();
+    assert!(
+        last.starts_with(&format!(
+            "CapabilityDenied: Denied by the user: net:{DDG_NET} GET {DDG_NET}/"
+        )),
+        "{last}"
+    );
+    assert!(other.requests().is_empty());
+    assert_eq!(ddg.requests().len(), 1);
+    within("close", agent.close()).await.unwrap();
+}

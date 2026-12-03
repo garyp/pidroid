@@ -19,6 +19,7 @@ mod approvals;
 pub mod capability;
 mod clock;
 mod grants;
+pub mod site;
 pub mod wire;
 
 use std::collections::{HashMap, VecDeque};
@@ -804,8 +805,9 @@ impl Broker {
     }
 
     /// Whether `req` (a later redirect hop of the call `auth` authorized) is covered by the
-    /// grant that call used, even if that grant has since expired or ended. A deny that
-    /// applies to `req` still wins.
+    /// grant that call used, even if that grant has since expired or ended: a grant of its
+    /// capability, or a `Subdomains` grant of its registrable domain ([`Grant::applies_to`]).
+    /// A deny that applies to `req` still wins.
     pub fn covered_by(&self, auth: &Authorized, req: &CapabilityRequest) -> bool {
         let Some(id) = auth.grant_id else {
             return self.check(req, None) == Mode::Allow;
@@ -815,11 +817,8 @@ impl Broker {
                 if self.evaluate(tx, req, Leases::None)?.0 == Mode::Deny {
                     return Ok(false);
                 }
-                Ok(grants::grant_by_id(tx, id)?.is_some_and(|g| {
-                    g.mode == Mode::Allow
-                        && g.capability == *req.capability()
-                        && g.target.covers(req.params())
-                }))
+                Ok(grants::grant_by_id(tx, id)?
+                    .is_some_and(|g| g.mode == Mode::Allow && g.applies_to(req)))
             })
             .unwrap_or_else(|e| {
                 log::error!(target: "pidroid::broker", "covered_by failed closed: {e}");
@@ -838,9 +837,10 @@ impl Broker {
     }
 
     /// The mode for `req` and the grant that decided it, counting the lasting grants and the
-    /// leases `leases` selects. A default `Deny` (anything outside the spec's table) is final:
-    /// no grant opens it. A request that does not survive re-validation unchanged is denied
-    /// (defence in depth: construction already validates).
+    /// leases `leases` selects, of its capability and of its registrable domain's
+    /// ([`grants::request_grants`]). A default `Deny` (anything outside the spec's table) is
+    /// final: no grant opens it. A request that does not survive re-validation unchanged is
+    /// denied (defence in depth: construction already validates).
     fn evaluate(
         &self,
         c: &Connection,
@@ -856,7 +856,7 @@ impl Broker {
         if default == Mode::Deny {
             return Ok((Mode::Deny, None));
         }
-        let live = grants::live_grants(c, req.capability(), self.clock.now_ms(), leases)?;
+        let live = grants::request_grants(c, req, self.clock.now_ms(), leases)?;
         Ok(match grants::decide(&live, req) {
             Some(g) => (g.mode, Some(g.clone())),
             None => (default, None),

@@ -6,10 +6,11 @@ use std::sync::{Arc, Barrier};
 use pidroid_core::broker::capability::{
     card_fields, Capability, CapabilityRequest, Defaults, FsOp, Mode, Mount, Params,
 };
+use pidroid_core::broker::site::{domain_of, subdomain_origin, subdomains_text};
 use pidroid_core::broker::{
     local_day, ApprovalAnswer, ApprovalChannel, ApprovalId, Authorized, Broker, BrokerError,
-    CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, ManualClock, Target,
-    ENDED_BEFORE_ANSWER, MAX_CAPABILITY_NOTICES,
+    CapabilityError, Clock, DenyReason, GateVerdict, GrantScope, GrantSpec, HopPin, ManualClock,
+    Target, ENDED_BEFORE_ANSWER, MAX_CAPABILITY_NOTICES,
 };
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use proptest::prelude::*;
@@ -1292,10 +1293,19 @@ proptest! {
     #[test]
     fn prop_prefix_never_covers_sibling(s in "[a-zA-Z0-9._-]{1,20}", t in "[^/\u{0}][^\u{0}]{0,20}") {
         let target = Target::FsPrefix(format!("/files/{s}"));
-        let sibling = Params::Fs { path: format!("/files/{s}{t}") };
-        let child = Params::Fs { path: format!("/files/{s}/{t}") };
-        prop_assert!(!target.covers(&sibling), "covers sibling {:?}", sibling);
-        prop_assert!(target.covers(&child), "misses child {:?}", child);
+        let cap = Capability::Fs { mount: Mount::Files, op: FsOp::Read };
+        // A request's path is normalized: only paths that already are say anything here.
+        let request = |path: String| {
+            CapabilityRequest::new(cap.clone(), Params::Fs { path: path.clone() })
+                .ok()
+                .filter(|r| *r.params() == Params::Fs { path })
+        };
+        let sibling = request(format!("/files/{s}{t}"));
+        let child = request(format!("/files/{s}/{t}"));
+        prop_assume!(sibling.is_some() && child.is_some());
+        let (sibling, child) = (sibling.unwrap(), child.unwrap());
+        prop_assert!(!target.covers(&sibling, &cap), "covers sibling {:?}", sibling);
+        prop_assert!(target.covers(&child, &cap), "misses child {:?}", child);
     }
 }
 
@@ -1635,4 +1645,414 @@ fn pending_marks_page_requests() {
         .map(|p| p.site_allowed)
         .collect();
     assert_eq!(marks, [true, false, false]);
+}
+
+// ---- "Site and subdomains" (app-test fix-ups Task 5): a site's registrable domain and every
+// subdomain of it, bounded by the Public Suffix List ----
+
+const DDG: &str = "https://duckduckgo.com";
+
+/// The verdict of a fresh task `task` that declares `req`.
+fn verdict(b: &Broker, task: &str, req: &CapabilityRequest) -> GateVerdict {
+    b.gate(task, "write", std::slice::from_ref(req), None)
+        .unwrap()
+}
+
+fn asks(v: GateVerdict) -> bool {
+    matches!(v, GateVerdict::Ask { .. })
+}
+
+/// `https://<host>/...`'s page request.
+fn page(url: &str) -> CapabilityRequest {
+    let origin = url::Url::parse(url).unwrap().origin().ascii_serialization();
+    net_url(&origin, url)
+}
+
+#[test]
+fn subdomain_origin_cases() {
+    let origin = |u: &str| subdomain_origin(&url::Url::parse(u).unwrap());
+    let some = [
+        ("https://html.duckduckgo.com/x", "https://duckduckgo.com"),
+        ("https://news.bbc.co.uk", "https://bbc.co.uk"),
+        ("https://alice.github.io", "https://alice.github.io"),
+        ("https://example.com:8443/", "https://example.com:8443"),
+    ];
+    for (url, want) in some {
+        assert_eq!(origin(url).as_deref(), Some(want), "{url}");
+    }
+    for url in [
+        "https://github.io/",
+        "https://co.uk/",
+        "http://127.0.0.1/",
+        "http://[::1]/",
+        "http://192.168.1.2/",
+        "http://nas.local/",
+        "http://router.home.arpa/",
+        "http://page.test/",
+        "ftp://example.com/",
+    ] {
+        assert_eq!(origin(url), None, "{url}");
+    }
+}
+
+/// `AllowSubdomains` on a page card grants `net:<registrable domain>` with
+/// `Target::Subdomains`: every subdomain's page, and the domain's own, is allowed with no card.
+#[test]
+fn allow_subdomains_covers_registrable_domain() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://duckduckgo.com/?q=a"),
+        ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+    );
+    for (i, url) in [
+        "https://html.duckduckgo.com/x",
+        "https://duckduckgo.com/y",
+        "https://a.b.duckduckgo.com/",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            matches!(
+                verdict(b, &format!("t{}", i + 2), &page(url)),
+                GateVerdict::Allow { .. }
+            ),
+            "{url}"
+        );
+    }
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0].capability.to_string(), format!("net:{DDG}"));
+    assert_eq!(grants[0].target, Target::Subdomains);
+    assert_eq!(grants[0].mode, Mode::Allow);
+    assert_eq!(grants[0].scope, GrantScope::OneHour);
+    assert_eq!(grants[0].scope.as_str(), "1h");
+}
+
+/// A grant never spans a public suffix: `alice.github.io` is its own registrable domain.
+#[test]
+fn subdomain_grant_never_covers_public_suffix() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://alice.github.io/"),
+        ApprovalAnswer::AllowSubdomains(GrantScope::Always),
+    );
+    let grants = b.admin().list().unwrap();
+    assert_eq!(
+        grants[0].capability.to_string(),
+        "net:https://alice.github.io"
+    );
+    assert!(asks(verdict(b, "t2", &page("https://bob.github.io/"))));
+    assert!(asks(verdict(b, "t3", &page("https://github.io/"))));
+}
+
+#[test]
+fn subdomain_grant_scheme_and_port_must_match() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://duckduckgo.com/"),
+        ApprovalAnswer::AllowSubdomains(GrantScope::Always),
+    );
+    assert!(asks(verdict(b, "t2", &page("http://www.duckduckgo.com/"))));
+    assert!(asks(verdict(
+        b,
+        "t3",
+        &page("https://www.duckduckgo.com:8443/")
+    )));
+    assert!(matches!(
+        verdict(b, "t4", &page("https://www.duckduckgo.com/")),
+        GateVerdict::Allow { .. }
+    ));
+}
+
+/// A capability-wide deny on the subdomain's own origin wins over the subdomain grant.
+#[test]
+fn deny_beats_subdomain_grant() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://duckduckgo.com/"),
+        ApprovalAnswer::AllowSubdomains(GrantScope::Always),
+    );
+    grant(
+        b,
+        Capability::Net {
+            origin: "https://html.duckduckgo.com".into(),
+        },
+        Target::Any,
+        Mode::Deny,
+    );
+    assert!(matches!(
+        verdict(b, "t2", &page("https://html.duckduckgo.com/x")),
+        GateVerdict::Deny {
+            reason: DenyReason::Grant,
+            ..
+        }
+    ));
+    assert_eq!(
+        b.check(&page("https://html.duckduckgo.com/x"), None),
+        Mode::Deny
+    );
+}
+
+/// Preflight P1: only a `Subdomains` grant of the registrable domain's capability reaches a
+/// subdomain. "Allow this site" and a deny on `duckduckgo.com` stay on that exact origin.
+#[test]
+fn registrable_origin_grants_stay_on_their_origin() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://duckduckgo.com/"),
+        ApprovalAnswer::AllowSite(GrantScope::Always),
+    );
+    assert!(asks(verdict(
+        b,
+        "t2",
+        &page("https://html.duckduckgo.com/x")
+    )));
+    grant(b, net(DDG), Target::Any, Mode::Deny);
+    assert!(matches!(
+        verdict(b, "t3", &page("https://duckduckgo.com/x")),
+        GateVerdict::Deny { .. }
+    ));
+    assert!(asks(verdict(
+        b,
+        "t4",
+        &page("https://html.duckduckgo.com/x")
+    )));
+}
+
+/// `AllowSubdomains(Once)` is a lease on the call for the domain and its subdomains; another
+/// task still asks.
+#[test]
+fn allow_subdomains_once_is_lease() {
+    let f = fixture();
+    let b = &f.broker;
+    let a = page("https://duckduckgo.com/?q=a");
+    approve(
+        b,
+        "t1",
+        &a,
+        ApprovalAnswer::AllowSubdomains(GrantScope::Once),
+    );
+    let k = allowed(verdict(b, "t1", &a));
+    let html = page("https://html.duckduckgo.com/?q=a");
+    assert!(b.authorize(&html, None, Some(&k)).is_ok());
+    let auth = b.authorize(&a, None, Some(&k)).unwrap();
+    assert!(b.covered_by(&auth, &html));
+    assert!(!b.covered_by(&auth, &page("https://duckduckgo.net/")));
+    assert!(required(b.authorize(&html, None, None)));
+    assert!(required(b.authorize(
+        &page("https://duckduckgo.net/"),
+        None,
+        Some(&k)
+    )));
+    assert!(asks(verdict(b, "t2", &html)));
+}
+
+fn net(origin: &str) -> Capability {
+    Capability::Net {
+        origin: origin.into(),
+    }
+}
+
+/// Stores a capability-wide (or `target`) grant in `mode`, always.
+fn grant(b: &Arc<Broker>, capability: Capability, target: Target, mode: Mode) {
+    b.admin()
+        .set(GrantSpec {
+            capability,
+            target,
+            mode,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+}
+
+/// A live call `task` whose host call `req` asks on a card pinned to `ip` (`local`: a
+/// local-network hop), as egress's redirect loop files it; returns once the card is pending.
+async fn pinned_card(
+    b: &Arc<Broker>,
+    task: &str,
+    req: &CapabilityRequest,
+    local: bool,
+) -> tokio::task::JoinHandle<Result<Authorized, CapabilityError>> {
+    let GateVerdict::Allow { lease } = b.gate(task, "write", &[], None).unwrap() else {
+        panic!("expected Allow");
+    };
+    let mut waiting = b.subscribe_waiting();
+    let pin = HopPin {
+        ip: "192.168.1.2".parse().unwrap(),
+        local,
+    };
+    let asker = {
+        let (b, req) = (b.clone(), req.clone());
+        tokio::spawn(async move { b.ask(&req, None, Some(&lease), Some(pin)).await })
+    };
+    waiting
+        .wait_for(|t| t.iter().any(|t| t == task))
+        .await
+        .unwrap();
+    asker
+}
+
+/// The cards that must not offer "site and subdomains", by task: a POST, a local-network hop,
+/// a hop pinned to a LAN device, a `page.test` page (no known public suffix) and an `fs`
+/// write. Each would have a registrable domain but for the reason it is listed.
+async fn no_domain_cards(
+    b: &Arc<Broker>,
+) -> Vec<tokio::task::JoinHandle<Result<Authorized, CapabilityError>>> {
+    let post = CapabilityRequest::new(
+        net(DDG),
+        Params::Net {
+            method: "POST".into(),
+            url: "https://duckduckgo.com/a".into(),
+        },
+    )
+    .unwrap();
+    assert!(asks(verdict(b, "post", &post)));
+    let lan = page("https://lan.duckduckgo.com/x");
+    let local = pinned_card(b, "local", &lan, true).await;
+    let pinned = pinned_card(b, "pinned", &lan, false).await;
+    assert!(asks(verdict(b, "test", &page("http://page.test/a"))));
+    assert!(asks(verdict(b, "fs", &files_write("/files/a.md"))));
+    vec![local, pinned]
+}
+
+/// Preflight P2: `answer` takes `AllowSubdomains` exactly where `pending` offers it; elsewhere
+/// it is `InvalidGrant`, nothing is written and the card stays pending.
+#[tokio::test]
+async fn allow_subdomains_refused_without_domain() {
+    let f = fixture();
+    let b = &f.broker;
+    let _askers = no_domain_cards(b).await;
+    let cards = b.pending().unwrap();
+    let tasks: Vec<&str> = cards.iter().map(|c| c.task_id.as_str()).collect();
+    assert_eq!(tasks, ["post", "local", "pinned", "test", "fs"]);
+    for card in &cards {
+        for scope in [GrantScope::Once, GrantScope::Always] {
+            let err = b
+                .answer(&card.id, ApprovalAnswer::AllowSubdomains(scope))
+                .unwrap_err();
+            assert!(
+                matches!(err, BrokerError::InvalidGrant(_)),
+                "{}: {err}",
+                card.task_id
+            );
+        }
+    }
+    assert_eq!(b.pending().unwrap().len(), 5);
+    assert!(b.admin().list().unwrap().is_empty());
+}
+
+/// `domain` marks the cards that offer "site and subdomains".
+#[tokio::test]
+async fn pending_marks_domain() {
+    let f = fixture();
+    let b = &f.broker;
+    assert!(asks(verdict(
+        b,
+        "ddg",
+        &page("https://duckduckgo.com/?q=a")
+    )));
+    let _askers = no_domain_cards(b).await;
+    let marks: Vec<(String, Option<String>)> = b
+        .pending()
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.task_id, p.domain))
+        .collect();
+    let want: Vec<(String, Option<String>)> = [
+        ("ddg", Some("duckduckgo.com")),
+        ("post", None),
+        ("local", None),
+        ("pinned", None),
+        ("test", None),
+        ("fs", None),
+    ]
+    .into_iter()
+    .map(|(t, d)| (t.to_string(), d.map(str::to_string)))
+    .collect();
+    assert_eq!(marks, want);
+}
+
+/// What Settings shows for a subdomain grant.
+#[test]
+fn subdomain_grant_text() {
+    let f = fixture();
+    let b = &f.broker;
+    approve(
+        b,
+        "t1",
+        &page("https://html.duckduckgo.com/"),
+        ApprovalAnswer::AllowSubdomains(GrantScope::Always),
+    );
+    let grants = b.admin().list().unwrap();
+    assert_eq!(grants[0].capability.to_string(), format!("net:{DDG}"));
+    assert_eq!(
+        subdomains_text(&grants[0].capability),
+        "duckduckgo.com and its subdomains"
+    );
+    assert_eq!(domain_of(DDG).as_deref(), Some("duckduckgo.com"));
+    assert_eq!(domain_of("https://html.duckduckgo.com"), None);
+}
+
+/// A Settings or restored grant cannot put `Subdomains` on anything but a registrable
+/// domain's `net:` origin.
+#[test]
+fn subdomains_target_only_on_registrable_origin() {
+    let f = fixture();
+    let admin = f.broker.admin();
+    let spec = |capability: Capability, mode: Mode| GrantSpec {
+        capability,
+        target: Target::Subdomains,
+        mode,
+        scope: GrantScope::Always,
+    };
+    for origin in [
+        "https://github.io",
+        "https://co.uk",
+        "https://html.duckduckgo.com",
+        "http://page.test",
+        "http://127.0.0.1",
+    ] {
+        assert!(
+            matches!(
+                admin.set(spec(net(origin), Mode::Allow)),
+                Err(BrokerError::InvalidGrant(_))
+            ),
+            "{origin}"
+        );
+    }
+    assert!(matches!(
+        admin.set(spec(net(DDG), Mode::Deny)),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+    assert!(matches!(
+        admin.set(spec(
+            Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Write
+            },
+            Mode::Allow
+        )),
+        Err(BrokerError::InvalidGrant(_))
+    ));
+    assert!(admin.list().unwrap().is_empty());
+    admin.set(spec(net(DDG), Mode::Allow)).unwrap();
+    admin
+        .set(spec(net("https://example.com:8443"), Mode::Allow))
+        .unwrap();
 }

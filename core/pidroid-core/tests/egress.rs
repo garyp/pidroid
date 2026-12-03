@@ -2278,3 +2278,54 @@ async fn fetch_abort_cancels_card_unless_closing() {
         assert!(other.requests().is_empty());
     }
 }
+
+/// Preflight P4 (app-test fix-ups Task 5): a "site and subdomains" grant covers a subdomain's
+/// requests but never a local-network hop: a redirect to `lan.example.com`, which resolves to
+/// a loopback address, still files its local-network card (no site, no subdomains offer), and
+/// nothing connects before the answer.
+#[tokio::test]
+async fn subdomain_grant_does_not_cover_local_hop() {
+    let target = "http://lan.example.com/x";
+    let page =
+        ScriptedServer::start(vec![("/a", vec![vec![Step::Redirect(302, target.into())]])]).await;
+    let o = page.origin();
+    let broker = granted_broker(&[&o]);
+    let GateVerdict::Ask { approval_id } = broker
+        .gate("t0", "fetch", &[hop_request("http://example.com/")], None)
+        .unwrap()
+    else {
+        panic!("expected Ask");
+    };
+    broker
+        .answer(
+            &approval_id,
+            ApprovalAnswer::AllowSubdomains(GrantScope::OneHour),
+        )
+        .unwrap();
+    let hop = hop_request(target);
+    assert_eq!(
+        broker.check(&hop, None),
+        Mode::Allow,
+        "the grant covers the hop's request off the local network"
+    );
+    let k = live_call(&broker, "t1");
+    let egress = egress_dns(broker.clone(), &[("lan.example.com", "127.0.0.1")]);
+    let src = format!(r#"{FOLLOW} return await get(origin + "/a", {k});"#);
+    let (v, cards) = tokio::join!(
+        run(egress.clone().host_fns(), &o, &src),
+        answer_cards(&broker, 1, ApprovalAnswer::Deny(GrantScope::Once), |card| {
+            assert!(
+                card.local_network && !card.site_allowed && card.domain.is_none(),
+                "{card:?}"
+            );
+        }),
+    );
+    assert_eq!(cards[0].request, hop);
+    assert_eq!(
+        v,
+        json!(format!(
+            "CapabilityDenied: Denied by the user: net:http://lan.example.com GET {target}"
+        ))
+    );
+    assert!(broker.pending().unwrap().is_empty());
+}

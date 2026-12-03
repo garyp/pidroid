@@ -12,7 +12,9 @@ use super::capability::{
     card_description, card_unsafe, Capability, CapabilityRequest, DeviceOp, Mode, Params,
 };
 use super::grants::{insert_grant, request_from_json, request_json, Leases};
-use super::{wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, StoredPin, Target, LEASE_MS};
+use super::{
+    site, wire, Broker, BrokerError, GrantScope, GrantSpec, HopPin, StoredPin, Target, LEASE_MS,
+};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 
@@ -46,6 +48,11 @@ pub struct PendingApproval {
     /// Whether [`ApprovalAnswer::AllowSite`] is an answer this card takes: the request is a
     /// page request (`net` with [`Params::Net`], method `GET`) and not `local_network`.
     pub site_allowed: bool,
+    /// The registrable domain ([`site::domain_of`]) when [`ApprovalAnswer::AllowSubdomains`]
+    /// is an answer this card takes ([`subdomain_offer`]): a page request to a host with a
+    /// registrable domain, not a local-network hop and not pinned to a LAN device. `None`
+    /// otherwise; a UI hides the option then.
+    pub domain: Option<String>,
     /// A redirect hop to a device on the user's local network (a private, loopback or
     /// link-local address, from another origin; see the egress module docs): the card takes only
     /// `Allow(Once)` and `Deny(Once)`, and its description says where the hop goes.
@@ -65,6 +72,11 @@ pub enum ApprovalAnswer {
     /// Refused ([`BrokerError::InvalidGrant`]) for any other request; `Once` on a
     /// [`REQUEST_GRANT`] card is [`BrokerError::OnceNotAllowed`], as for `Allow`.
     AllowSite(GrantScope),
+    /// A page card with a [`PendingApproval::domain`]: mints `net:<subdomain_origin>`
+    /// ([`site::subdomain_origin`]) with [`Target::Subdomains`] in `scope` (`Once`: a lease on
+    /// the call). [`BrokerError::InvalidGrant`] otherwise; `Once` on a [`REQUEST_GRANT`] card
+    /// is [`BrokerError::OnceNotAllowed`], as for `Allow`.
+    AllowSubdomains(GrantScope),
     Deny(GrantScope),
 }
 
@@ -125,6 +137,21 @@ impl DenyReason {
 /// `GET`: a site grant covers every method, so a card for another method never offers it.
 fn site_allowed(req: &CapabilityRequest) -> bool {
     matches!(req.params(), Params::Net { method, .. } if method == "GET")
+}
+
+/// The one test (preflight P2) for "site and subdomains", shared by [`Broker::pending`] (the
+/// card's `domain`) and [`Broker::answer`] (which refuses `AllowSubdomains` on `None`): the
+/// `net:` origin a subdomain grant for `req` is stored under, when `req` is a page request
+/// ([`site_allowed`]), not a `local` hop, not `pinned` to a LAN device, and its host has a
+/// registrable domain ([`site::subdomain_origin`]).
+fn subdomain_offer(req: &CapabilityRequest, local: bool, pinned: bool) -> Option<String> {
+    if local || pinned || !site_allowed(req) {
+        return None;
+    }
+    let Params::Net { url, .. } = req.params() else {
+        return None;
+    };
+    site::subdomain_origin(&url::Url::parse(url).ok()?)
 }
 
 /// The host of a `net` request's URL, for a local-network card.
@@ -521,25 +548,28 @@ impl Broker {
     /// approval's task, unopened until its gate lets the call run (ruling O9). A deny scoped `1h` or `always` mints a
     /// capability-wide deny (ruling O3). A deny scoped `once` mints nothing; the gate denies
     /// that task and request from then on. [`ApprovalAnswer::AllowSite`] on a page request
-    /// mints `net:<origin>` with [`Target::Any`] instead of the exact page.
+    /// mints `net:<origin>` with [`Target::Any`] instead of the exact page;
+    /// [`ApprovalAnswer::AllowSubdomains`] on a card that offers it ([`subdomain_offer`])
+    /// mints `net:<registrable domain's origin>` with [`Target::Subdomains`].
     pub fn answer(&self, id: &ApprovalId, answer: ApprovalAnswer) -> Result<Answered, BrokerError> {
         let now = self.clock.now_ms();
-        let (allow, site, scope) = match answer {
-            ApprovalAnswer::Allow(s) => (true, false, s),
-            ApprovalAnswer::AllowSite(s) => (true, true, s),
-            ApprovalAnswer::Deny(s) => (false, false, s),
+        let (allow, site, subdomains, scope) = match answer {
+            ApprovalAnswer::Allow(s) => (true, false, false, s),
+            ApprovalAnswer::AllowSite(s) => (true, true, false, s),
+            ApprovalAnswer::AllowSubdomains(s) => (true, true, true, s),
+            ApprovalAnswer::Deny(s) => (false, false, false, s),
         };
         let decision = if allow { "allow" } else { "deny" };
         let answered = self.policy.with_tx(|tx| {
-            let row: Option<(String, String, String, Option<String>, bool)> = tx
+            let row: Option<(String, String, String, Option<String>, bool, bool)> = tx
                 .query_row(
-                    "SELECT task_id, tool, request_json, answer, local_network FROM approvals \
-                     WHERE id = ?1",
+                    "SELECT task_id, tool, request_json, answer, local_network, \
+                     pinned_ip IS NOT NULL FROM approvals WHERE id = ?1",
                     [&id.0],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
                 )
                 .optional()?;
-            let Some((task_id, tool, rj, previous, local)) = row else {
+            let Some((task_id, tool, rj, previous, local, pinned)) = row else {
                 return Ok(Err(BrokerError::UnknownApproval(id.0.clone())));
             };
             if previous.is_some() {
@@ -561,6 +591,17 @@ impl Broker {
                     id.0
                 ))));
             }
+            // The registrable domain's capability, for `AllowSubdomains` (preflight P2).
+            let domain = match subdomain_offer(&request, local, pinned) {
+                Some(origin) if subdomains => Some(Capability::Net { origin }),
+                None if subdomains => {
+                    return Ok(Err(BrokerError::InvalidGrant(format!(
+                        "approval {} cannot be allowed for its site and subdomains",
+                        id.0
+                    ))))
+                }
+                _ => None,
+            };
             tx.execute(
                 "UPDATE approvals SET answer = ?2, scope = ?3, answered_ms = ?4 WHERE id = ?1",
                 params![id.0, decision, scope.as_str(), now as i64],
@@ -568,6 +609,7 @@ impl Broker {
             if allow || scope != GrantScope::Once {
                 let (capability, params) = request.into_parts();
                 let target = match params {
+                    _ if domain.is_some() => Target::Subdomains,
                     Params::None => Target::Any,
                     _ if !allow || site => Target::Any,
                     // G2: a lasting answer to an http(s) link covers its origin; any other
@@ -586,6 +628,7 @@ impl Broker {
                     }
                     p => Target::Exact(p),
                 };
+                let capability = domain.unwrap_or(capability);
                 let spec = GrantSpec {
                     capability,
                     target,
@@ -648,6 +691,9 @@ impl Broker {
                 Ok(PendingApproval {
                     once_allowed: tool != REQUEST_GRANT,
                     site_allowed: !local && site_allowed(&request),
+                    domain: subdomain_offer(&request, local, pinned)
+                        .as_deref()
+                        .and_then(site::domain_of),
                     local_network: local,
                     id: ApprovalId(id),
                     task_id,

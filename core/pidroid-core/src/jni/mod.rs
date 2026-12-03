@@ -521,6 +521,7 @@ fn restore_json(s: &RestoreSummary) -> String {
                 Target::FsPrefix(p) => p.clone(),
                 Target::Exact(params) => format!("{params:?}"),
                 Target::Origin(origin) => format!("links on {origin}"),
+                Target::Subdomains => crate::broker::site::subdomains_text(&g.capability),
             };
             json!({
                 "capability": g.capability.to_string(),

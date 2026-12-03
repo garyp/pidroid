@@ -623,6 +623,13 @@ fn grant_json(g: &Grant) -> Value {
         Target::FsPrefix(path) => json!({ "path": path }),
         Target::Exact(p) => json!({ "exact": params_json(p) }),
         Target::Origin(origin) => json!({ "origin": origin }),
+        // Only ever stored on a registrable domain's `net:` origin (`validate_spec`).
+        Target::Subdomains => match &g.capability {
+            Capability::Net { origin } => {
+                json!({ "subdomains": pidroid_core::broker::site::domain_of(origin) })
+            }
+            _ => json!({ "subdomains": null }),
+        },
     };
     json!({
         "id": g.id,

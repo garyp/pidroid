@@ -254,10 +254,11 @@ pub(crate) fn notification_answer(allow: bool, scope: &str) -> Result<ApprovalAn
     })
 }
 
-/// What a grant's target covers, as text.
-fn target_text(t: &Target) -> String {
-    match t {
+/// What grant `g`'s target covers, as text.
+fn target_text(g: &Grant) -> String {
+    match &g.target {
         Target::Any => "any".into(),
+        Target::Subdomains => crate::broker::site::subdomains_text(&g.capability),
         Target::FsPrefix(p) => crate::broker::prefix_text(p),
         Target::Origin(origin) => format!("links on {origin}"),
         Target::Exact(Params::None) => "any".into(),
@@ -276,7 +277,7 @@ pub(crate) fn grant_view(g: &Grant) -> UiGrant {
     UiGrant {
         id: g.id,
         capability: g.capability.to_string(),
-        target: target_text(&g.target),
+        target: target_text(g),
         mode: crate::broker::mode_str(g.mode).into(),
         scope: g.scope.as_str().into(),
         expires_ms: g.expires_ms.map(to_i64),
@@ -310,6 +311,7 @@ mod tests {
             created_ms: 7,
             once_allowed,
             site_allowed: false,
+            domain: None,
             local_network: false,
         }
     }
@@ -387,11 +389,44 @@ mod tests {
         assert_eq!(v["more"], 7);
     }
 
+    /// [`target_text`] of an always-allow grant of `capability` with `target`.
+    fn text_of(capability: &str, target: Target) -> String {
+        let Ok(crate::broker::capability::ParsedCapability::Capability(capability)) =
+            crate::broker::capability::parse_capability(capability)
+        else {
+            panic!("bad capability {capability}");
+        };
+        target_text(&Grant {
+            id: 1,
+            capability,
+            target,
+            mode: crate::broker::capability::Mode::Allow,
+            scope: GrantScope::Always,
+            created_ms: 0,
+            expires_ms: None,
+            consumed: false,
+            approval: None,
+        })
+    }
+
+    /// Settings names a subdomain grant by its registrable domain.
+    #[test]
+    fn subdomain_target_text() {
+        assert_eq!(
+            text_of("net:https://duckduckgo.com", Target::Subdomains),
+            "duckduckgo.com and its subdomains"
+        );
+        assert_eq!(
+            text_of("net:https://example.com:8443", Target::Subdomains),
+            "example.com and its subdomains"
+        );
+    }
+
     /// F4: a device grant's target reads as its card did: card-safe, `text` cut.
     #[test]
     fn device_target_is_card_safe() {
         let args = json!({"text": format!("a\u{202E}\n{}", "x".repeat(600)), "title": "t"});
-        let shown = target_text(&Target::Exact(Params::Device { args }));
+        let shown = text_of("device:share", Target::Exact(Params::Device { args }));
         assert!(shown.starts_with("title: t, text: a\u{FFFD} x"), "{shown}");
         assert!(shown.ends_with("… (603 characters)"), "{shown}");
         assert!(!shown.chars().any(crate::broker::capability::card_unsafe));
@@ -469,7 +504,7 @@ mod tests {
             let v = notice_view(&n);
             assert_eq!(v.capability, Some(format!("{capability} {covers}")));
             assert!(v.body.contains(&format!("for {covers}, or")), "{}", v.body);
-            assert_eq!(target_text(&Target::FsPrefix(path.into())), covers);
+            assert_eq!(text_of(&capability, Target::FsPrefix(path.into())), covers);
         }
         assert_eq!(v.kind, "CapabilityRequired");
         // A notice with no stored request offers no grant.

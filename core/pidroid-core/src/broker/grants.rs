@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use super::capability::{
     parse_capability, Capability, CapabilityRequest, Mode, Params, ParsedCapability,
 };
-use super::{ApprovalId, Broker, BrokerError};
+use super::{site, ApprovalId, Broker, BrokerError};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError};
 
 /// How long a [`GrantScope::OneHour`] grant lasts.
@@ -30,11 +30,19 @@ pub enum Target {
     /// (canonical, as `net:` writes it). Only for that capability ([`validate_spec`]); an
     /// answer for `1 hour` or `Always` to an `http(s)` link mints it (G2, Task 15).
     Origin(String),
+    /// `net` only, on the capability `net:<scheme>://<domain>[:port]` of a registrable domain
+    /// ([`site::subdomain_origin`] of itself, [`validate_spec`]): any `net` page request whose
+    /// URL has that scheme and port and whose host is `<domain>` or a subdomain of it with the
+    /// same registrable domain. An `AllowSubdomains` answer mints it.
+    Subdomains,
 }
 
 impl Target {
-    /// Whether this target covers a use with `params`.
-    pub fn covers(&self, params: &Params) -> bool {
+    /// Whether this target, on a grant of `grant_capability`, covers request `req`. Only a
+    /// [`Target::Subdomains`] grant covers a request of another capability; every other target
+    /// covers `req.params()` and leaves the capability to [`Grant::applies_to`].
+    pub fn covers(&self, req: &CapabilityRequest, grant_capability: &Capability) -> bool {
+        let params = req.params();
         match (self, params) {
             (Self::Any, _) => true,
             (Self::FsPrefix(prefix), Params::Fs { path }) => {
@@ -50,6 +58,14 @@ impl Target {
                 .and_then(crate::device::http_origin)
                 .is_some_and(|o| o == *origin),
             (Self::Origin(_), _) => false,
+            (Self::Subdomains, Params::Net { url, .. }) => match grant_capability {
+                Capability::Net { origin } => url::Url::parse(url)
+                    .ok()
+                    .and_then(|u| site::subdomain_origin(&u))
+                    .is_some_and(|o| o == *origin),
+                _ => false,
+            },
+            (Self::Subdomains, _) => false,
         }
     }
 
@@ -59,6 +75,7 @@ impl Target {
             Self::FsPrefix(path) => json!({"kind": "prefix", "path": path}),
             Self::Exact(p) => json!({"kind": "exact", "params": params_json(p)}),
             Self::Origin(origin) => json!({"kind": "origin", "origin": origin}),
+            Self::Subdomains => json!({"kind": "subdomains"}),
         }
     }
 
@@ -68,6 +85,7 @@ impl Target {
             Some("prefix") => Ok(Self::FsPrefix(str_field(v, "path")?)),
             Some("exact") => Ok(Self::Exact(params_from_json(&v["params"])?)),
             Some("origin") => Ok(Self::Origin(str_field(v, "origin")?)),
+            Some("subdomains") => Ok(Self::Subdomains),
             _ => Err(corrupt(format!("bad grant target {v}"))),
         }
     }
@@ -118,6 +136,17 @@ pub struct Grant {
     pub consumed: bool,
     /// The approval whose answer minted it; `None` when set from Settings.
     pub approval: Option<ApprovalId>,
+}
+
+impl Grant {
+    /// Whether this grant decides `req` (preflight P1): a grant of `req`'s own capability whose
+    /// target covers it, or a [`Target::Subdomains`] grant of another capability (the
+    /// registrable domain's) that covers it. Any other grant of the registrable domain's
+    /// capability (an exact site, a deny) never reaches a subdomain.
+    pub(crate) fn applies_to(&self, req: &CapabilityRequest) -> bool {
+        (self.capability == *req.capability() || self.target == Target::Subdomains)
+            && self.target.covers(req, &self.capability)
+    }
 }
 
 /// A grant to add.
@@ -305,6 +334,34 @@ pub(crate) fn live_grants(
     )
 }
 
+/// [`live_grants`] for request `req`: those of its capability and, for a `net` page request
+/// whose registrable domain's origin ([`site::subdomain_origin`]) is another one, that origin's
+/// too, where a [`Target::Subdomains`] grant lives. [`decide`] keeps only the grants that
+/// apply ([`Grant::applies_to`]).
+pub(crate) fn request_grants(
+    c: &Connection,
+    req: &CapabilityRequest,
+    now_ms: u64,
+    leases: Leases<'_>,
+) -> Result<Vec<Grant>, PolicyError> {
+    let mut grants = live_grants(c, req.capability(), now_ms, leases)?;
+    if let Some(domain) = subdomain_capability(req) {
+        grants.extend(live_grants(c, &domain, now_ms, leases)?);
+    }
+    Ok(grants)
+}
+
+/// The registrable domain's `net:` capability for a `net` page request on a subdomain of it;
+/// `None` when the request's own origin is that one, or it has none.
+fn subdomain_capability(req: &CapabilityRequest) -> Option<Capability> {
+    let Params::Net { url, .. } = req.params() else {
+        return None;
+    };
+    let origin = site::subdomain_origin(&url::Url::parse(url).ok()?)?;
+    let capability = Capability::Net { origin };
+    (capability != *req.capability()).then_some(capability)
+}
+
 pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, PolicyError> {
     Ok(query_grants(c, "WHERE id = ?1", [id])?.into_iter().next())
 }
@@ -312,13 +369,12 @@ pub(crate) fn grant_by_id(c: &Connection, id: i64) -> Result<Option<Grant>, Poli
 /// Precedence (Global Constraints): a live capability-wide deny wins; otherwise an allow
 /// covering the request, a lasting one before a lease, newest first; otherwise a
 /// capability-wide ask; otherwise `None`, and the default decides. Deny and ask grants are
-/// always capability-wide ([`GrantAdmin::set`]).
+/// always capability-wide ([`GrantAdmin::set`]). Only grants that apply to `req`
+/// ([`Grant::applies_to`]) count, so of the registrable domain's grants
+/// ([`request_grants`]) only a [`Target::Subdomains`] allow can decide a subdomain's request.
 pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option<&'a Grant> {
-    let applicable = |mode: Mode| {
-        grants.iter().filter(move |g| {
-            g.mode == mode && g.capability == *req.capability() && g.target.covers(req.params())
-        })
-    };
+    let applicable =
+        |mode: Mode| grants.iter().filter(move |g| g.mode == mode && g.applies_to(req));
     applicable(Mode::Deny)
         .next()
         .or_else(|| applicable(Mode::Allow).max_by_key(|g| (g.scope != GrantScope::Once, g.id)))
@@ -328,9 +384,11 @@ pub(crate) fn decide<'a>(grants: &'a [Grant], req: &CapabilityRequest) -> Option
 /// The checks [`GrantAdmin::set`] applies to a grant before storing it (and a restore to every
 /// grant it keeps): no `Once` grant (only an approval mints a lease, ruling O9), a canonical
 /// capability, an `Exact` target that is a valid normalized use of it, an `Origin` target only
-/// for `device:intents.open` with a canonical origin, deny or ask grants capability-wide
-/// only (ruling O3), and no capability-wide allow of a [`card_only`](super::card_only)
-/// capability (its uses are approved on their cards; a capability-wide deny is fine).
+/// for `device:intents.open` with a canonical origin, a `Subdomains` target only for the
+/// `net:` origin of a registrable domain ([`site::subdomain_origin`]), deny or ask grants
+/// capability-wide only (ruling O3), and no capability-wide allow of a
+/// [`card_only`](super::card_only) capability (its uses are approved on their cards; a
+/// capability-wide deny is fine).
 pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
     let invalid = |why: String| Err(BrokerError::InvalidGrant(why));
     if spec.scope == GrantScope::Once {
@@ -359,6 +417,11 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
             return invalid(format!("{origin:?} is not a canonical http(s) origin"));
         }
     }
+    if spec.target == Target::Subdomains && !is_subdomain_capability(&spec.capability) {
+        return invalid(format!(
+            "{name} is not a registrable domain's origin: it cannot cover subdomains"
+        ));
+    }
     if let Target::Exact(p) = &spec.target {
         match CapabilityRequest::new(spec.capability.clone(), p.clone()) {
             Ok(r) if r.params() == p => {}
@@ -370,6 +433,19 @@ pub(crate) fn validate_spec(spec: &GrantSpec) -> Result<(), BrokerError> {
         }
     }
     Ok(())
+}
+
+/// Whether `capability` is a `net:` origin that a [`Target::Subdomains`] grant may be stored
+/// on: its own [`site::subdomain_origin`], so never a public suffix (`net:https://github.io`)
+/// nor a subdomain, an IP literal or a local name.
+fn is_subdomain_capability(capability: &Capability) -> bool {
+    let Capability::Net { origin } = capability else {
+        return false;
+    };
+    url::Url::parse(&format!("{origin}/"))
+        .ok()
+        .and_then(|u| site::subdomain_origin(&u))
+        .is_some_and(|o| o == *origin)
 }
 
 /// Grant management for the trusted UI only (spec §7.3: changing grants is core-only).
@@ -429,7 +505,7 @@ impl GrantAdmin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::capability::DeviceOp;
+    use crate::broker::capability::{DeviceOp, FsOp, Mount};
 
     fn open(url: &str) -> Params {
         Params::Device {
@@ -437,15 +513,29 @@ mod tests {
         }
     }
 
+    /// Whether `t` on the capability a use with `params` needs covers that use.
+    fn covers(t: &Target, params: Params) -> bool {
+        let cap = match params {
+            Params::Fs { .. } => Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Read,
+            },
+            _ => Capability::Device {
+                op: DeviceOp::IntentsOpen,
+            },
+        };
+        t.covers(&CapabilityRequest::new(cap.clone(), params).unwrap(), &cap)
+    }
+
     #[test]
     fn origin_target() {
         let t = Target::Origin("https://a.example".into());
-        assert!(t.covers(&open("https://a.example/x?y")));
-        assert!(t.covers(&open("HTTPS://A.EXAMPLE:443/")));
-        assert!(!t.covers(&open("http://a.example/x")));
-        assert!(!t.covers(&open("https://a.example.evil/x")));
-        assert!(!t.covers(&open("mailto:a@a.example")));
-        assert!(!t.covers(&Params::Fs { path: "/files".into() }));
+        assert!(covers(&t, open("https://a.example/x?y")));
+        assert!(covers(&t, open("HTTPS://A.EXAMPLE:443/")));
+        assert!(!covers(&t, open("http://a.example/x")));
+        assert!(!covers(&t, open("https://a.example.evil/x")));
+        assert!(!covers(&t, open("mailto:a@a.example")));
+        assert!(!covers(&t, Params::Fs { path: "/files".into() }));
         assert_eq!(Target::from_json(&t.to_json()).unwrap(), t);
         let spec = |capability, origin: &str| GrantSpec {
             capability,
