@@ -37,6 +37,8 @@ UiInbox twoApprovals() => UiInbox(
         taskId: 't',
         tool: 'write',
         what: 'write wants to write files at /files/d',
+        whatTool: 'write',
+        whatToolAt: 0,
         whatHostAt: 0,
         fields: const [],
         createdMs: 0,

@@ -99,28 +99,49 @@ class _ApprovalCardState extends State<ApprovalCard> {
     }
   }
 
-  /// Rust's line, with the host bold at the place Rust gives (never searched for: a tool
-  /// named like the host stays plain). A place that does not hold the host shows plain.
-  static TextSpan _what(UiApproval a, TextStyle? body) {
-    final host = a.whatHost;
-    final at = a.whatHostAt.toInt();
-    if (host == null ||
-        at < 0 ||
-        at > a.what.length ||
-        !a.what.startsWith(host, at)) {
-      return TextSpan(text: a.what);
+  /// Rust's line: the tool's name set apart as code and the host bold, each where Rust
+  /// places it (never searched for: a tool named like the host stays code, the host bold). A
+  /// place that does not hold its text is ignored, and that part shows plain.
+  static TextSpan _what(UiApproval a, TextStyle? body, ColorScheme scheme) {
+    final what = a.what;
+    final parts = <(int, String, TextStyle?)>[];
+    void place(String? text, int at, TextStyle? style) {
+      if (text == null ||
+          text.isEmpty ||
+          at < 0 ||
+          at > what.length ||
+          !what.startsWith(text, at)) {
+        return;
+      }
+      parts.add((at, text, style));
     }
-    return TextSpan(
-      children: [
-        if (at > 0) TextSpan(text: a.what.substring(0, at)),
-        TextSpan(
-          text: host,
-          style: body?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        if (at + host.length < a.what.length)
-          TextSpan(text: a.what.substring(at + host.length)),
-      ],
+
+    // The tool's name is the caller's: code, so it never reads as Rust's words.
+    place(
+      a.whatTool,
+      a.whatToolAt.toInt(),
+      body?.copyWith(
+        fontFamily: 'monospace',
+        backgroundColor: scheme.surfaceContainerHighest,
+      ),
     );
+    place(
+      a.whatHost,
+      a.whatHostAt.toInt(),
+      body?.copyWith(fontWeight: FontWeight.bold),
+    );
+    parts.sort((x, y) => x.$1.compareTo(y.$1));
+    final spans = <TextSpan>[];
+    var end = 0;
+    for (final (at, text, style) in parts) {
+      if (at < end) continue; // Overlapping places: the first wins.
+      if (at > end) spans.add(TextSpan(text: what.substring(end, at)));
+      spans.add(TextSpan(text: text, style: style));
+      end = at + text.length;
+    }
+    if (spans.isEmpty) return TextSpan(text: what);
+    if (end < what.length) spans.add(TextSpan(text: what.substring(end)));
+    return TextSpan(children: spans);
   }
 
   @override
@@ -150,7 +171,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
                 // cannot reorder the line around the host.
                 Directionality(
                   textDirection: TextDirection.ltr,
-                  child: Text.rich(_what(a, line), style: line),
+                  child: Text.rich(_what(a, line, scheme), style: line),
                 ),
                 for (final f in a.fields) ...[
                   const SizedBox(height: 8),

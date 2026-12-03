@@ -39,6 +39,8 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   taskId: 'ui-open:0123456789abcdef',
   tool: 'openUrl',
   what: 'openUrl wants to use the device action intents.open',
+  whatTool: 'openUrl',
+  whatToolAt: 0,
   whatHostAt: 0,
   fields: [for (final (n, v) in fields) UiField(name: n, value: v)],
   createdMs: 0,

@@ -2185,6 +2185,8 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_taskId = <String>::sse_decode(deserializer);
         let mut var_tool = <String>::sse_decode(deserializer);
         let mut var_what = <String>::sse_decode(deserializer);
+        let mut var_whatTool = <String>::sse_decode(deserializer);
+        let mut var_whatToolAt = <i64>::sse_decode(deserializer);
         let mut var_whatHost = <Option<String>>::sse_decode(deserializer);
         let mut var_whatHostAt = <i64>::sse_decode(deserializer);
         let mut var_fields = <Vec<crate::ui::api::types::UiField>>::sse_decode(deserializer);
@@ -2199,6 +2201,8 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             task_id: var_taskId,
             tool: var_tool,
             what: var_what,
+            what_tool: var_whatTool,
+            what_tool_at: var_whatToolAt,
             what_host: var_whatHost,
             what_host_at: var_whatHostAt,
             fields: var_fields,
@@ -2921,6 +2925,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.task_id.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
             self.what.into_into_dart().into_dart(),
+            self.what_tool.into_into_dart().into_dart(),
+            self.what_tool_at.into_into_dart().into_dart(),
             self.what_host.into_into_dart().into_dart(),
             self.what_host_at.into_into_dart().into_dart(),
             self.fields.into_into_dart().into_dart(),
@@ -4125,6 +4131,8 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <String>::sse_encode(self.task_id, serializer);
         <String>::sse_encode(self.tool, serializer);
         <String>::sse_encode(self.what, serializer);
+        <String>::sse_encode(self.what_tool, serializer);
+        <i64>::sse_encode(self.what_tool_at, serializer);
         <Option<String>>::sse_encode(self.what_host, serializer);
         <i64>::sse_encode(self.what_host_at, serializer);
         <Vec<crate::ui::api::types::UiField>>::sse_encode(self.fields, serializer);

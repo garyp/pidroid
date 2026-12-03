@@ -1911,22 +1911,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
       tool: dco_decode_String(arr[2]),
       what: dco_decode_String(arr[3]),
-      whatHost: dco_decode_opt_String(arr[4]),
-      whatHostAt: dco_decode_i_64(arr[5]),
-      fields: dco_decode_list_ui_field(arr[6]),
-      agentSays: dco_decode_opt_String(arr[7]),
-      createdMs: dco_decode_i_64(arr[8]),
-      onceAllowed: dco_decode_bool(arr[9]),
-      siteAllowed: dco_decode_bool(arr[10]),
-      localNetwork: dco_decode_bool(arr[11]),
-      domain: dco_decode_opt_String(arr[12]),
+      whatTool: dco_decode_String(arr[4]),
+      whatToolAt: dco_decode_i_64(arr[5]),
+      whatHost: dco_decode_opt_String(arr[6]),
+      whatHostAt: dco_decode_i_64(arr[7]),
+      fields: dco_decode_list_ui_field(arr[8]),
+      agentSays: dco_decode_opt_String(arr[9]),
+      createdMs: dco_decode_i_64(arr[10]),
+      onceAllowed: dco_decode_bool(arr[11]),
+      siteAllowed: dco_decode_bool(arr[12]),
+      localNetwork: dco_decode_bool(arr[13]),
+      domain: dco_decode_opt_String(arr[14]),
     );
   }
 
@@ -2873,6 +2875,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_taskId = sse_decode_String(deserializer);
     var var_tool = sse_decode_String(deserializer);
     var var_what = sse_decode_String(deserializer);
+    var var_whatTool = sse_decode_String(deserializer);
+    var var_whatToolAt = sse_decode_i_64(deserializer);
     var var_whatHost = sse_decode_opt_String(deserializer);
     var var_whatHostAt = sse_decode_i_64(deserializer);
     var var_fields = sse_decode_list_ui_field(deserializer);
@@ -2887,6 +2891,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       taskId: var_taskId,
       tool: var_tool,
       what: var_what,
+      whatTool: var_whatTool,
+      whatToolAt: var_whatToolAt,
       whatHost: var_whatHost,
       whatHostAt: var_whatHostAt,
       fields: var_fields,
@@ -3937,6 +3943,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.taskId, serializer);
     sse_encode_String(self.tool, serializer);
     sse_encode_String(self.what, serializer);
+    sse_encode_String(self.whatTool, serializer);
+    sse_encode_i_64(self.whatToolAt, serializer);
     sse_encode_opt_String(self.whatHost, serializer);
     sse_encode_i_64(self.whatHostAt, serializer);
     sse_encode_list_ui_field(self.fields, serializer);

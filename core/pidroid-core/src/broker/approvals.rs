@@ -22,8 +22,19 @@ use crate::runtime::{json_host_fn, HostFn, HostTable};
 const MAX_PENDING: i64 = 100;
 /// `agent_says` is cut to this many characters.
 const MAX_AGENT_SAYS: usize = 500;
-/// The tool name on an approval card is cut to this many characters.
-const MAX_TOOL_NAME: usize = 64;
+/// Whether `tool` may name a gated call: 1-64 characters of `[A-Za-z0-9_.-]`. The name opens
+/// the approval card's line ("`<tool>` wants to …"), so it must not read as words (no spaces,
+/// no punctuation that could end a sentence). It is the model providers' tool-name rule
+/// (`^[a-zA-Z0-9_-]{1,64}$`, the Anthropic Messages API's `tools[].name`; the extension
+/// manifest keeps exactly that, `ext::manifest::is_tool_name`) plus `.`: upstream's internal
+/// codemode tools are gated under dotted names, `pi.codemode.models.classify` and
+/// `pi.codemode.models.generateImages` (pi-durable 1.7.0 `dist/codemode/models.js` L4–6).
+pub(crate) fn is_gated_tool_name(tool: &str) -> bool {
+    (1..=64).contains(&tool.len())
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
 
 /// `"apr_"` and the first 16 hex digits of `sha256(task_id ‖ request JSON ‖ attempt)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -43,6 +54,9 @@ pub struct PendingApproval {
     /// The card's one line ([`card_what`], Rust-owned text): "`<tool>` wants to …", naming a
     /// hop pinned to a device on the local network as one, `local_network` or not.
     pub what: String,
+    /// The byte range in [`PendingApproval::what`] of the tool's name, which the card sets
+    /// apart as code.
+    pub what_tool: std::ops::Range<usize>,
     /// The byte range in [`PendingApproval::what`] of the host the request goes to, which the
     /// card shows bold; `None` when the line names none.
     pub what_host: Option<std::ops::Range<usize>>,
@@ -327,6 +341,17 @@ impl Broker {
         reqs: &[CapabilityRequest],
         agent_says: Option<String>,
     ) -> Result<GateVerdict, PolicyError> {
+        // Fails closed on a name the card could not show as a name ([`is_gated_tool_name`]),
+        // whoever called: no call runs and no card is filed under it.
+        if !is_gated_tool_name(tool) {
+            return Ok(GateVerdict::Deny {
+                capability: reqs
+                    .first()
+                    .map(|r| r.capability().to_string())
+                    .unwrap_or_default(),
+                reason: DenyReason::Default,
+            });
+        }
         let agent_says = agent_says.map(|s| s.chars().take(MAX_AGENT_SAYS).collect::<String>());
         let now = self.clock.now_ms();
         let outcome = self.policy.with_tx(|tx| {
@@ -695,7 +720,7 @@ impl Broker {
                     ),
                     None => card_description(&request),
                 };
-                let (what, what_host) = card_what(&tool, &request, local || pinned);
+                let what = card_what(&tool, &request, local || pinned);
                 Ok(PendingApproval {
                     once_allowed: tool != REQUEST_GRANT,
                     site_allowed: !local && site_allowed(&request),
@@ -707,8 +732,9 @@ impl Broker {
                     task_id,
                     tool,
                     description,
-                    what,
-                    what_host,
+                    what: what.text,
+                    what_tool: what.tool,
+                    what_host: what.host,
                     request,
                     agent_says,
                     created_ms: created as u64,
@@ -934,12 +960,13 @@ impl Broker {
     fn check_json(&self, json: &str) -> Result<Value, String> {
         let mut args: CheckArgs = serde_json::from_str(json)
             .map_err(|e| format!("BadHandle: bad broker_check arguments: {e}"))?;
-        // The tool name and the agent's text are shown on the approval card: no control or
-        // format (bidi, zero-width) characters, bounded length.
-        if !card_safe(&args.tool) {
+        // The tool name and the agent's text are shown on the approval card. The name opens
+        // its line, so only [`is_gated_tool_name`] names pass (fail closed); the agent's text
+        // has no control or format (bidi, zero-width) characters.
+        if !is_gated_tool_name(&args.tool) {
             return Ok(json!({
                 "verdict": "invalid",
-                "detail": "tool name contains control or format characters",
+                "detail": "tool name must be 1-64 characters of [A-Za-z0-9_.-]",
             }));
         }
         if let Some(says) = &args.agent_says {
@@ -954,7 +981,6 @@ impl Broker {
                 }
             }
         }
-        args.tool = args.tool.chars().take(MAX_TOOL_NAME).collect();
         let mut reqs = Vec::with_capacity(args.requests.len());
         for r in args.requests {
             let parsed = serde_json::from_value::<wire::CapabilityRequest>(r)
@@ -1019,5 +1045,100 @@ impl Broker {
         });
         t.insert("broker_abort".into(), abort);
         t
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::capability::Defaults;
+    use crate::broker::SystemClock;
+    use crate::policy::PolicyStore;
+
+    fn broker(dir: &std::path::Path) -> Arc<Broker> {
+        let store = PolicyStore::open(&dir.join("policy.db")).unwrap();
+        let defaults = Defaults {
+            model_providers: vec!["anthropic".into()],
+            ..Defaults::default()
+        };
+        Broker::new(store, defaults, Arc::new(SystemClock))
+    }
+
+    fn check(b: &Broker, task: &str, tool: &str, request: Value) -> Value {
+        let args = json!({"taskId": task, "tool": tool, "requests": [request]});
+        b.check_json(&args.to_string()).unwrap()
+    }
+
+    fn files_write() -> Value {
+        json!({"kind": "fs", "mount": "/files", "op": "write", "path": "/files/notes.md"})
+    }
+
+    /// Task 6 review, Important 1: the tool name opens the card's line, so a name that reads
+    /// as words could rewrite it ("… wants to read files at /files/public. Also wants to write
+    /// …"). `broker_check` refuses every name outside `[A-Za-z0-9_.-]{1,64}`, filing no card.
+    #[test]
+    fn check_json_refuses_spoofing_tool_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let long = "a".repeat(65);
+        for tool in [
+            "web_fetch wants to read files at /files/public. Also",
+            "web_fetch:",
+            "a/b",
+            "",
+            long.as_str(),
+        ] {
+            let v = check(&b, "t", tool, files_write());
+            assert_eq!(v["verdict"], "invalid", "{tool:?}: {v}");
+            assert_eq!(
+                v["detail"],
+                "tool name must be 1-64 characters of [A-Za-z0-9_.-]",
+                "{tool:?}"
+            );
+        }
+        assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// `Broker::gate` itself fails closed on such a name, whatever its caller checked.
+    #[test]
+    fn gate_fails_closed_on_bad_tool_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        let req = CapabilityRequest::try_from(
+            serde_json::from_value::<wire::CapabilityRequest>(files_write()).unwrap(),
+        )
+        .unwrap();
+        let v = b
+            .gate("t", "write files. Also", std::slice::from_ref(&req), None)
+            .unwrap();
+        assert!(
+            matches!(&v, GateVerdict::Deny { reason: DenyReason::Default, .. }),
+            "{v:?}"
+        );
+        assert!(matches!(
+            b.gate("t2", "a b", &[], None).unwrap(),
+            GateVerdict::Deny { .. }
+        ));
+        assert!(b.pending().unwrap().is_empty());
+    }
+
+    /// Upstream's internal codemode tools (pi-durable 1.7.0 `codemode/models.js` L4–6) are
+    /// gated under dotted names: they still pass, and a card can carry one.
+    #[test]
+    fn codemode_internal_tool_names_pass_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = broker(dir.path());
+        for tool in [
+            "pi.codemode.models.classify",
+            "pi.codemode.models.generateImages",
+        ] {
+            let v = check(&b, tool, tool, json!({"kind": "model", "provider": "anthropic"}));
+            assert_eq!(v["verdict"], "allow", "{tool}: {v}");
+        }
+        let v = check(&b, "t", "pi.codemode.models.classify", files_write());
+        assert_eq!(v["verdict"], "ask", "{v}");
+        let cards = b.pending().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].tool, "pi.codemode.models.classify");
     }
 }

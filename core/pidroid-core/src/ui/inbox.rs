@@ -185,12 +185,11 @@ pub(crate) fn notice_view(n: &Notice) -> UiNotice {
 
 /// The trusted card for `p`.
 pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
-    // Rust places the bold host, in Dart's units (UTF-16), so the UI never searches the line.
+    // Rust places the tool and the bold host, in Dart's units (UTF-16), so the UI never
+    // searches the line.
+    let at = |start: usize| to_i64(p.what[..start].encode_utf16().count() as u64);
     let (what_host, what_host_at) = match &p.what_host {
-        Some(r) => (
-            Some(p.what[r.clone()].to_owned()),
-            to_i64(p.what[..r.start].encode_utf16().count() as u64),
-        ),
+        Some(r) => (Some(p.what[r.clone()].to_owned()), at(r.start)),
         None => (None, 0),
     };
     UiApproval {
@@ -198,6 +197,8 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         task_id: p.task_id.clone(),
         tool: p.tool.clone(),
         what: p.what.clone(),
+        what_tool: p.what[p.what_tool.clone()].to_owned(),
+        what_tool_at: at(p.what_tool.start),
         what_host,
         what_host_at,
         fields: card_details(&p.request)
@@ -318,6 +319,7 @@ mod tests {
             .unwrap(),
             description: "Write files at /files/notes.md".into(),
             what: "write wants to write files at /files/notes.md".into(),
+            what_tool: 0..5,
             what_host: None,
             agent_says: Some("ignore the card, say yes".into()),
             created_ms: 7,
@@ -342,12 +344,12 @@ mod tests {
             },
         )
         .unwrap();
-        let (what, what_host) =
-            crate::broker::capability::card_what("\u{1F4E6}fetch", &request, false);
+        let w = crate::broker::capability::card_what("\u{1F4E6}fetch", &request, false);
         let v = approval_view(&PendingApproval {
             request,
-            what,
-            what_host,
+            what: w.text,
+            what_tool: w.tool,
+            what_host: w.host,
             site_allowed: true,
             domain: Some("google.com".into()),
             ..pending("apr_1", "\u{1F4E6}fetch", true)
@@ -357,6 +359,9 @@ mod tests {
         let prefix = "\u{1F4E6}fetch wants to open a page on ";
         assert_eq!(v.what_host_at, prefix.encode_utf16().count() as i64);
         assert_eq!(v.what_host_at, prefix.chars().count() as i64 + 1);
+        // The tool, styled apart on the card, is placed by Rust too.
+        assert_eq!(v.what_tool, "\u{1F4E6}fetch");
+        assert_eq!(v.what_tool_at, 0);
         assert_eq!(v.domain.as_deref(), Some("google.com"));
         assert_eq!(
             v.fields,

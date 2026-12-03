@@ -86,6 +86,8 @@ void main() {
       taskId: 't2',
       tool: 'fetch',
       what: 'fetch wants to write files at /files/notes.md',
+      whatTool: 'fetch',
+      whatToolAt: 0,
       whatHostAt: 0,
       fields: older.fields,
       createdMs: older.createdMs + 1000,

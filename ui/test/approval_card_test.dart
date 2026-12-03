@@ -55,13 +55,21 @@ OutlinedButton denyButton(WidgetTester tester) =>
 SegmentedButton<UiScope> durations(WidgetTester tester) => tester
     .widget<SegmentedButton<UiScope>>(find.byType(SegmentedButton<UiScope>));
 
-/// The spans of the card's line, and which are bold.
-List<(String, bool)> whatSpans(WidgetTester tester, String what) {
+/// How a span of the card's line is set: plain, the tool as code, or the host bold.
+enum Look { plain, code, bold }
+
+/// The spans of the card's line, and how each is set.
+List<(String, Look)> whatSpans(WidgetTester tester, String what) {
   final text = tester.widget<Text>(inCard(find.text(what)));
-  final spans = <(String, bool)>[];
+  final spans = <(String, Look)>[];
   text.textSpan!.visitChildren((s) {
     if (s is TextSpan && s.text != null) {
-      spans.add((s.text!, s.style?.fontWeight == FontWeight.bold));
+      final look = s.style?.fontFamily == 'monospace'
+          ? Look.code
+          : s.style?.fontWeight == FontWeight.bold
+          ? Look.bold
+          : Look.plain;
+      spans.add((s.text!, look));
     }
     return true;
   });
@@ -114,8 +122,9 @@ void main() {
     await pumpCard(tester, approval, size: const Size(400, 2700));
     // The host is bold in the line; the URL is the one detail, whole, monospace, unlabelled.
     expect(whatSpans(tester, approval.what), [
-      ('fetch wants to open a page on ', false),
-      (evilHost, true),
+      ('fetch', Look.code),
+      (' wants to open a page on ', Look.plain),
+      (evilHost, Look.bold),
     ]);
     final selectable = inCard(find.byType(SelectableText));
     expect(selectable, findsOneWidget);
@@ -168,8 +177,54 @@ void main() {
     const what =
         'nas wants to open a page on a device on your local network: nas';
     expect(whatSpans(tester, what), [
-      ('nas wants to open a page on a device on your local network: ', false),
-      ('nas', true),
+      ('nas', Look.code),
+      (' wants to open a page on a device on your local network: ', Look.plain),
+      ('nas', Look.bold),
+    ]);
+  });
+
+  // Task 6 review, Important 1: the tool's name is the caller's, so it is set apart as code
+  // where Rust places it, never read as the start of Rust's sentence.
+  testWidgets('tool_name_set_apart_as_code', (tester) async {
+    await pumpCard(tester, googleApproval());
+    expect(whatSpans(tester, googleWhat), [
+      ('web_fetch', Look.code),
+      (' wants to open a page on ', Look.plain),
+      ('www.google.com', Look.bold),
+    ]);
+    await pumpCard(tester, fsApproval());
+    expect(whatSpans(tester, 'write wants to write files at /files/notes.md'), [
+      ('write', Look.code),
+      (' wants to write files at /files/notes.md', Look.plain),
+    ]);
+  });
+
+  // A place that does not hold its text is ignored: that part shows plain, never searched for.
+  testWidgets('bad_positions_show_plain', (tester) async {
+    final good = googleApproval();
+    UiApproval at({int? tool, int? host}) => UiApproval(
+      id: good.id,
+      taskId: good.taskId,
+      tool: good.tool,
+      what: good.what,
+      whatTool: good.whatTool,
+      whatToolAt: tool ?? good.whatToolAt,
+      whatHost: good.whatHost,
+      whatHostAt: host ?? good.whatHostAt,
+      fields: good.fields,
+      createdMs: good.createdMs,
+      onceAllowed: true,
+      siteAllowed: true,
+      localNetwork: false,
+      domain: good.domain,
+    );
+    await pumpCard(tester, at(tool: 3, host: 999));
+    expect(whatSpans(tester, googleWhat), [(googleWhat, Look.plain)]);
+    await pumpCard(tester, fsApproval());
+    await pumpCard(tester, at(host: 1));
+    expect(whatSpans(tester, googleWhat), [
+      ('web_fetch', Look.code),
+      (' wants to open a page on www.google.com', Look.plain),
     ]);
   });
 
@@ -318,7 +373,7 @@ void main() {
       onAnswer: (a, s, r) async => answers.add((a, s, r)),
     );
     expect(inCard(find.text(localWhat)), findsOneWidget);
-    expect(whatSpans(tester, localWhat).last, ('192.168.1.10', true));
+    expect(whatSpans(tester, localWhat).last, ('192.168.1.10', Look.bold));
     // No durations and no site: only "Allow once" and "Deny".
     expect(find.byType(SegmentedButton<UiScope>), findsNothing);
     expect(inCard(find.textContaining('Allow site')), findsNothing);
@@ -390,6 +445,8 @@ void main() {
         taskId: 'ui-open:1',
         tool: 'openUrl',
         what: 'openUrl wants to use the device action intents.open',
+        whatTool: 'openUrl',
+        whatToolAt: 0,
         whatHostAt: 0,
         fields: [
           UiField(name: 'scheme', value: 'https'),

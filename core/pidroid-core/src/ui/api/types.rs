@@ -272,6 +272,11 @@ pub struct UiApproval {
     pub tool: String,
     /// The card's one line, Rust's text: "`<tool>` wants to open a page on `<host>`", …
     pub what: String,
+    /// The tool's name in [`UiApproval::what`], at [`UiApproval::what_tool_at`], which the card
+    /// shows as code: the caller chose it, so it must not read as Rust's words.
+    pub what_tool: String,
+    /// Where [`UiApproval::what_tool`] starts in [`UiApproval::what`], in UTF-16 code units.
+    pub what_tool_at: i64,
     /// The host in [`UiApproval::what`] to show bold, at [`UiApproval::what_host_at`]; `None`
     /// when the line names none.
     pub what_host: Option<String>,

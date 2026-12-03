@@ -667,21 +667,29 @@ fn card_host(url: &url::Url) -> Option<String> {
     })
 }
 
-/// The card's one line, "`<tool>` wants to …", and the byte range in it of the text to show
-/// bold: the host (or, for a `net` request without a URL, the origin) the request goes to.
-/// The range is Rust's, so a host that also appears earlier in the line (a tool named like
-/// it) is never the part shown bold. `local` is a hop to a device on the local network, or
-/// any hop pinned to one: the line says so.
-pub fn card_what(
-    tool: &str,
-    req: &CapabilityRequest,
-    local: bool,
-) -> (String, Option<std::ops::Range<usize>>) {
+/// The card's one line ([`card_what`]) and where its parts are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardWhat {
+    /// "`<tool>` wants to …".
+    pub text: String,
+    /// The byte range of the tool's name in `text`, which the card sets apart as code: the
+    /// name is the caller's, so it must never read as part of Rust's sentence.
+    pub tool: std::ops::Range<usize>,
+    /// The byte range of the text to show bold: the host (or, for a `net` request without a
+    /// URL, the origin) the request goes to; `None` when the line names none.
+    pub host: Option<std::ops::Range<usize>>,
+}
+
+/// The card's one line, "`<tool>` wants to …", and the places of the tool and of the host in
+/// it. The places are Rust's, so a host that also appears earlier in the line (a tool named
+/// like it) is never the part shown bold. `local` is a hop to a device on the local network,
+/// or any hop pinned to one: the line says so.
+pub fn card_what(tool: &str, req: &CapabilityRequest, local: bool) -> CardWhat {
     let with_host = |lead: String, host: &str| {
         let start = lead.len();
         (format!("{lead}{host}"), Some(start..start + host.len()))
     };
-    match (&req.capability, &req.params) {
+    let (text, host) = match (&req.capability, &req.params) {
         (Capability::Net { .. }, Params::Net { method, url }) => {
             let host = url::Url::parse(url)
                 .ok()
@@ -712,6 +720,11 @@ pub fn card_what(
             };
             (format!("{tool} wants to {lowered}"), None)
         }
+    };
+    CardWhat {
+        text,
+        tool: 0..tool.len(),
+        host,
     }
 }
 
@@ -750,11 +763,13 @@ mod tests {
         .unwrap()
     }
 
-    /// The line and its bold part.
+    /// The line and its bold part; the tool's range always holds the tool, at the start.
     fn what(tool: &str, req: &CapabilityRequest, local: bool) -> (String, Option<String>) {
-        let (line, host) = card_what(tool, req, local);
-        let bold = host.map(|r| line[r].to_owned());
-        (line, bold)
+        let w = card_what(tool, req, local);
+        assert_eq!(w.tool, 0..tool.len(), "{}", w.text);
+        assert_eq!(&w.text[w.tool.clone()], tool);
+        let bold = w.host.map(|r| w.text[r].to_owned());
+        (w.text, bold)
     }
 
     /// Each row of the card's Copy table.
@@ -855,11 +870,13 @@ mod tests {
     /// named like the host keeps its name plain (preflight P19).
     #[test]
     fn card_what_bolds_the_host_not_the_tool() {
-        let (line, host) = card_what("nas", &get("http://nas/"), true);
+        let w = card_what("nas", &get("http://nas/"), true);
+        let line = w.text;
         assert_eq!(line, "nas wants to open a page on a device on your local network: nas");
-        let range = host.unwrap();
+        let range = w.host.unwrap();
         assert_eq!(&line[range.clone()], "nas");
         assert_eq!(range.end, line.len());
+        assert_eq!(w.tool, 0..3);
     }
 
     #[test]

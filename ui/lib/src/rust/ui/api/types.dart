@@ -48,6 +48,13 @@ class UiApproval {
   /// The card's one line, Rust's text: "`<tool>` wants to open a page on `<host>`", …
   final String what;
 
+  /// The tool's name in [`UiApproval::what`], at [`UiApproval::what_tool_at`], which the card
+  /// shows as code: the caller chose it, so it must not read as Rust's words.
+  final String whatTool;
+
+  /// Where [`UiApproval::what_tool`] starts in [`UiApproval::what`], in UTF-16 code units.
+  final PlatformInt64 whatToolAt;
+
   /// The host in [`UiApproval::what`] to show bold, at [`UiApproval::what_host_at`]; `None`
   /// when the line names none.
   final String? whatHost;
@@ -84,6 +91,8 @@ class UiApproval {
     required this.taskId,
     required this.tool,
     required this.what,
+    required this.whatTool,
+    required this.whatToolAt,
     this.whatHost,
     required this.whatHostAt,
     required this.fields,
@@ -101,6 +110,8 @@ class UiApproval {
       taskId.hashCode ^
       tool.hashCode ^
       what.hashCode ^
+      whatTool.hashCode ^
+      whatToolAt.hashCode ^
       whatHost.hashCode ^
       whatHostAt.hashCode ^
       fields.hashCode ^
@@ -120,6 +131,8 @@ class UiApproval {
           taskId == other.taskId &&
           tool == other.tool &&
           what == other.what &&
+          whatTool == other.whatTool &&
+          whatToolAt == other.whatToolAt &&
           whatHost == other.whatHost &&
           whatHostAt == other.whatHostAt &&
           fields == other.fields &&

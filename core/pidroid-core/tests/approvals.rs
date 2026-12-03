@@ -611,21 +611,28 @@ async fn broker_check_refuses_nested_key() {
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
-    // The card's tool name: no control characters, and cut to 64 characters.
+    // The card's tool name: 1-64 characters of [A-Za-z0-9_.-] (it opens the card's line);
+    // anything else is refused, never cut, and files no card.
     let v = broker_check(
         &agent,
         json!({"taskId": "t1", "tool": "wri\nte", "requests": [write]}),
     )
     .await;
     assert_eq!(v["verdict"], "invalid", "{v}");
-    let long = "w".repeat(1000);
-    let v = broker_check(
-        &agent,
-        json!({"taskId": "t9", "tool": long, "requests": [write]}),
-    )
-    .await;
-    assert_eq!(v["verdict"], "ask", "{v}");
+    for (task, tool, verdict) in [
+        ("t9", "w".repeat(1000), "invalid"),
+        ("t10", "w".repeat(65), "invalid"),
+        ("t11", "w".repeat(64), "ask"),
+    ] {
+        let v = broker_check(
+            &agent,
+            json!({"taskId": task, "tool": tool, "requests": [write]}),
+        )
+        .await;
+        assert_eq!(v["verdict"], verdict, "{v}");
+    }
     let pending = agent.approvals().pending().unwrap();
+    assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].tool, "w".repeat(64));
     within("dismiss", agent.approvals().dismiss_all())
         .await
@@ -842,7 +849,7 @@ async fn no_host_fn_answers_approvals() {
 }
 
 /// The card's tool name refuses control, format (Cf: bidi overrides, zero-width) and line
-/// or paragraph separator characters, and so do capability fields shown on the card (a
+/// or paragraph separator characters (as every name outside [A-Za-z0-9_.-]), and so do capability fields shown on the card (a
 /// path). The agent's text has its line breaks and tabs turned into spaces and refuses the
 /// rest. A refusal creates nothing.
 #[tokio::test]
