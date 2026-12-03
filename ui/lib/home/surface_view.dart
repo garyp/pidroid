@@ -52,7 +52,9 @@ List<Map<String, Object?>> surfaceMessages(UiSurface s) => [
 /// `render_ui` call in the chat). A surface that fails to process, reports an error while
 /// it is processed, or throws while it builds shows only `This surface can't be shown.`
 /// (with **Remove** when [onRemove] is set); nothing else on the page is affected (Review
-/// Focus 5).
+/// Focus 5). A surface its messages delete (`deleteSurface`, upstream's
+/// `SurfaceGroupModel.onSurfaceDeleted`, a2ui_core 0.10.0 `surface_group_model.dart` L36) shows
+/// a short `Removed` line instead of its frame, without [footer].
 ///
 /// What the surface sends the agent takes upstream's renderer→agent path (plan 1d Task 16):
 /// the processor's `outboundListener` with `unifiedOutbound: true` (a2ui_core 0.10.0
@@ -120,6 +122,9 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
   final _subscriptions = <Subscription>[];
   SurfaceModel<ComponentImplementation>? _model;
   bool _broken = false;
+
+  /// The messages deleted the surface shown ([SurfaceView] doc).
+  bool _deleted = false;
   String _locale = _deviceLocale();
   SurfaceServices? _services;
 
@@ -204,6 +209,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
 
   void _load() {
     _broken = false;
+    _deleted = false;
     _model = null;
     final stored = widget.surface;
     final services = _services!;
@@ -226,6 +232,7 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
     );
     _subscriptions
       ..add(_processor.model.onSurfaceCreated.subscribe((s) => _model ??= s))
+      ..add(_processor.model.onSurfaceDeleted.subscribe(_onDeleted))
       ..add(_processor.model.onError.subscribe(_onError));
     try {
       _process(stored != null ? surfaceMessages(stored) : widget.messages!);
@@ -233,7 +240,16 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
       // A stored surface's JSON that does not parse.
       _fail(e);
     }
-    if (_model == null) _fail('no surface');
+    if (_model == null && !_deleted) _fail('no surface');
+  }
+
+  /// Upstream disposed the surface shown: from now on the view shows `Removed`. Called while
+  /// messages are processed ([_load], or [didUpdateWidget] for appended ones), before the
+  /// next build.
+  void _onDeleted(String id) {
+    if (id != _model?.id) return;
+    _model = null;
+    _deleted = true;
   }
 
   /// Runs [messages] through the processor; a message it refuses marks the surface broken.
@@ -340,6 +356,16 @@ class _SurfaceViewState extends State<SurfaceView> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (_deleted && !_broken) {
+      final theme = Theme.of(context);
+      // PiDroid's own words, as the chat's `Replaced below`: outside the agent's frame.
+      return Text(
+        'Removed',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
     final model = _model;
     if (_broken || model == null) {
       return BrokenSurface(onRemove: widget.onRemove);

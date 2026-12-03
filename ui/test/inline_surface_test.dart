@@ -176,6 +176,69 @@ void main() {
     )['tracker']!;
     expect(again.homeKey, 'tool:c3');
     expect(again.messages, [trackerCreate('New')]);
+    // Deleted with no create after it: the delete folds into its track, so the row shows
+    // "Removed".
+    final removed = surfaceTracks(
+      conversation([
+        createTracker('c1'),
+        renderCall('c2', [trackerDelete], resultId: 'r_c2'),
+      ]),
+    )['tracker']!;
+    expect(removed.homeKey, 'tool:c1');
+    expect(removed.renderId, 'r_c2');
+    expect(removed.messages, [trackerCreate('Tasks'), trackerDelete]);
+  });
+
+  // The agent deletes a surface (upstream `onSurfaceDeleted`, a2ui_core 0.10.0
+  // `surface_group_model.dart` L36): its row shows a short "Removed" line in place of the
+  // frame, with no Pin button. Home's pins are not touched.
+  testWidgets('deleted_surface_shows_removed', (tester) async {
+    final gateway = FakeGateway();
+    final create = createTracker('c1');
+    final delete = renderCall('c2', [trackerDelete], resultId: 'r_c2');
+    await pumpChat(tester, gateway, conv: conversation([create, delete]));
+    final removed = find.descendant(
+      of: find.byKey(const ValueKey('tool:c1')),
+      matching: find.text('Removed'),
+    );
+    expect(removed, findsOneWidget);
+    expect(find.text('Removed'), findsOneWidget);
+    expect(find.text('Tasks'), findsNothing);
+    expect(find.text('Pin to Home'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    // PiDroid's own line: outside every agent frame.
+    expect(
+      find.ancestor(of: removed, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    expect(find.text("This surface can't be shown."), findsNothing);
+    expect(gateway.calls.where((c) => c.startsWith('unpinSurface')), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('live_delete_shows_removed', (tester) async {
+    // The delete arrives after the surface showed.
+    final live = FakeGateway();
+    await pumpChat(tester, live, conv: conversation([createTracker('c3')]));
+    expect(find.text('Pin to Home'), findsOneWidget);
+    live.conversationController.add(
+      conversation([
+        createTracker('c3'),
+        renderCall('c4', [trackerDelete], resultId: 'r_c4'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('tool:c3')),
+        matching: find.text('Removed'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Pin to Home'), findsNothing);
+    expect(find.text('Tasks'), findsNothing);
+    expect(live.calls.where((c) => c.startsWith('unpinSurface')), isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('update_applies_in_place', (tester) async {

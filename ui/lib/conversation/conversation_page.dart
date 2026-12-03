@@ -34,8 +34,9 @@ import 'tool_row.dart';
 ///
 /// A done `render_ui` call shows each surface it created as an [InlineSurface], with every
 /// later update to it folded in ([surfaceTracks]: a conversation is a canvas, Task 4), unless a
-/// later call created that surface again: then it shows `Replaced below`. A call that updated
-/// a surface shows `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
+/// later call created that surface again: then it shows `Replaced below`. A surface a later
+/// call deleted shows `Removed` ([InlineSurface]). A call that updated a surface shows
+/// `Updated "<id>" above`. Other tool rows use the tool views ([ToolRow]).
 ///
 /// The shell's app bar shows the conversation's title; its drawer lists the conversations.
 /// Above the feed, the [ChatStatsLine] (model, thinking level, context use) opens the
@@ -345,8 +346,8 @@ class _ConversationPageState extends State<ConversationPage> {
 }
 
 /// A done `render_ui` call: each surface it created, with its later updates ([surfaceTracks]),
-/// or `Replaced below` for one a later call created again; then `Updated "<id>" above` for
-/// each surface it updated in place.
+/// or `Replaced below` for one a later call created again (`Removed` for one a later call
+/// deleted, [InlineSurface]); then `Updated "<id>" above` for each surface it updated in place.
 class _Surfaces extends StatelessWidget {
   const _Surfaces({
     super.key,

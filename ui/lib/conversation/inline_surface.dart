@@ -74,8 +74,8 @@ typedef SurfaceTrack = ({
 /// A conversation is a canvas (`@a2ui/agent` README "Chat and canvas"): a later `render_ui`
 /// call updates a surface where it was created, so the surface shows once, at its creating
 /// row, with every update folded in. An update whose creating call is not loaded (older than
-/// "Load earlier") has no track. A `deleteSurface` is not folded in: the surface stays as it
-/// was until a create starts a new track (a delete alone also keeps its pin on Home).
+/// "Load earlier") has no track. A `deleteSurface` folds in too: the row then shows `Removed`
+/// ([SurfaceView]), until a create starts a new track. A delete never touches a pin on Home.
 Map<String, SurfaceTrack> surfaceTracks(UiConversation conv) {
   final tracks = <String, SurfaceTrack>{};
   for (final item in conv.items) {
@@ -84,7 +84,7 @@ Map<String, SurfaceTrack> surfaceTracks(UiConversation conv) {
     final renderId = item.tool!.resultId;
     for (final m in call.messages) {
       final id = surfaceIdOf(m);
-      if (id == null || m.containsKey('deleteSurface')) continue;
+      if (id == null) continue;
       if (m.containsKey('createSurface')) {
         tracks[id] = (homeKey: item.key, renderId: renderId, messages: [m]);
       } else if (tracks[id] case final track?) {
@@ -148,8 +148,9 @@ class InlineSurface extends StatefulWidget {
   /// errors name it).
   final String? renderId;
 
-  /// The surface's messages: its create and every later update ([surfaceTracks]; those about
-  /// [surfaceId] are used). Updates appended to them apply in place ([SurfaceView]).
+  /// The surface's messages: its create and every later update or delete ([surfaceTracks];
+  /// those about [surfaceId] are used). Messages appended to them apply in place
+  /// ([SurfaceView]); after a delete it shows `Removed`, with no Pin button.
   final List<Map<String, Object?>> messages;
   final String conversationId;
   final Gateway gateway;
