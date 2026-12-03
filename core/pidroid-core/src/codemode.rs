@@ -835,7 +835,13 @@ impl Drop for CodemodeProcess {
 /// Why a run got no VM: every one of the host's `max_vms` was busy for
 /// [`CODEMODE_ADMISSION_WAIT`] (plan 2c, "Caps and values").
 pub fn admission_timeout_message(wait: Duration) -> String {
-    format!("no free codemode worker within {} s", wait.as_secs())
+    format!(
+        "No codemode worker became free within {} s. Every worker is held by another script, \
+         often one waiting for the user to answer an approval card. Do not retry now: wait until \
+         the user has answered, or ask the user to answer the pending approvals. You can still \
+         call tools directly.",
+        wait.as_secs()
+    )
 }
 
 /// The failure a budget trip becomes, as `inline.js` L43–48 reports it.
@@ -1597,7 +1603,13 @@ mod host_tests {
         let batch = next(&t, run).await;
         assert_eq!(
             batch["messages"],
-            json!([failure("sandbox", "no free codemode worker within 60 s")])
+            json!([failure(
+                "sandbox",
+                "No codemode worker became free within 60 s. Every worker is held by another \
+                 script, often one waiting for the user to answer an approval card. Do not retry \
+                 now: wait until the user has answered, or ask the user to answer the pending \
+                 approvals. You can still call tools directly."
+            )])
         );
         assert_eq!(next(&t, run).await, json!({ "end": true }));
         // Ended and gone.
@@ -1605,6 +1617,16 @@ mod host_tests {
             .await
             .unwrap_err()
             .contains("no codemode run"));
+    }
+
+    /// The admission error tells the model to wait for the user or ask them, not to retry.
+    #[test]
+    fn admission_text_says_wait_or_ask() {
+        let text = admission_timeout_message(Duration::from_secs(60));
+        assert!(text.contains("waiting for the user to answer an approval card"), "{text}");
+        assert!(text.contains("Do not retry"), "{text}");
+        assert!(!text.contains("Retry after"), "{text}");
+        assert!(text.contains("within 60 s"), "{text}");
     }
 
     /// A reply that does not parse, answers no waiting call or is too large stops the run with

@@ -230,7 +230,7 @@ for (const block of result.output) {
 ## Limits
 
 - A script's VM has 64 MiB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
-- At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running.
+- At most two codemode scripts run at once. At capacity, a new script waits for a free one in arrival order; one that gets none within 60 seconds fails without running. Slots can stay held for a long time by scripts waiting for the user to answer an approval card: when no worker became free, do not retry; wait for the user or ask them to answer the pending approvals, and call tools directly meanwhile.
 - A script runs in its own process. Time spent computing (not waiting for tools or for the user) is limited to 10 seconds per script; past it the script is stopped and fails with a timeout.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.
