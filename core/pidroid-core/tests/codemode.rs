@@ -1339,6 +1339,117 @@ async fn panicked_close_still_lets_the_plan_apply() {
     assert_eq!(app.last_plan(), Some(WakePlan::OFF));
 }
 
+/// Fresh reports the close for waiting on the user cannot get (the runtime fails them, say with
+/// `Terminal` after a failed storage recovery) are tried a bounded number of times
+/// (`SUSPEND_REPORT_TRIES`, 5), then the close is given up and the normal plan applies: the
+/// service stops without a close, instead of the last plan holding the service and the wakelock
+/// for good (final review M1). The card stays pending and the agent keeps running.
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_wake_report_gives_up_the_close() {
+    const FAULTS: u32 = 1000;
+    const TRIES: u32 = 5;
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = one_fetch_server(Duration::ZERO).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
+    app.debug_fail_next_wake_reports(FAULTS);
+    let card = app_submit_parks(&app).await;
+    within("the close tries its reports", async {
+        while app.debug_wake_report_failures_left() > FAULTS - TRIES {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    within("the plan stops the service", async {
+        while app.last_plan().is_none_or(|p| p.service) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    // No more tries while nothing changes.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(app.debug_wake_report_failures_left(), FAULTS - TRIES);
+    assert!(app.last_plan().is_some_and(|p| !p.service));
+    assert!(!app.debug_suspended());
+    assert_eq!(app.debug_suspend_closes(), 0);
+    assert_eq!(app.pending_approvals().await.unwrap(), vec![card]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A fresh report that never resolves is given up after `SUSPEND_REPORT_TIMEOUT` (3 s): the
+/// close is not made, `boot_lock` is released (an answer is served) and the normal plan applies
+/// (final review M1).
+#[tokio::test(flavor = "multi_thread")]
+async fn hanging_wake_report_times_out() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = one_fetch_server(Duration::ZERO).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
+    app.debug_hang_next_wake_report();
+    let card = app_submit_parks(&app).await;
+    let t0 = Instant::now();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while app.last_plan().is_none_or(|p| p.service) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the plan stops the service within 10 s of the hang");
+    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    assert!(!app.debug_suspended());
+    assert_eq!(app.debug_suspend_closes(), 0);
+    within(
+        "answer",
+        app.answer_approval(&card.id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    let text = script_completed(&app).await;
+    assert!(text.contains("page a"), "{text}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// UI calls other than submit and answer reopen an agent closed for waiting on the user, as
+/// those do (final review I1): with no UI attached, the suspended agent serves
+/// `open_conversation` and `grants()` instead of failing them with `NotRunning`. Each reopen
+/// wakes the agent, which waits on the same card and is closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_calls_reopen_a_suspended_agent() {
+    let _serial = SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = one_fetch_server(Duration::ZERO).await;
+    let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
+    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
+    let card = app_submit_parks(&app).await;
+    let conversation = app
+        .selected_conversation()
+        .expect("a conversation is shown");
+    suspended_within(&app, Duration::from_secs(20)).await;
+    assert_eq!(app.status(), AppStatus::Running);
+    let closes = app.debug_suspend_closes();
+
+    within("open_conversation", app.open_conversation(&conversation))
+        .await
+        .expect("open_conversation reopens the suspended agent");
+    suspended_within(&app, Duration::from_secs(20)).await;
+    within("grants", app.grants())
+        .await
+        .expect("grants() reopens the suspended agent");
+    within("closed again", async {
+        while app.debug_suspend_closes() < closes + 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        offline_broker(dir.path()).pending().unwrap(),
+        vec![card.clone()]
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
 /// Waiting on the user with no UI, `App` closes the agent cleanly (the plan stays off and the
 /// card stays pending). Killed while closed, answered while stopped and started again: no
 /// restart is counted, and the answer reopens the work, which completes (preflight F16: the

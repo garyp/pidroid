@@ -99,7 +99,7 @@ impl App {
         }
         let now = self.cfg.agent.clock.now_ms();
         let id = {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             self.running(&slot)?.surfaces().pin(&s.into(), now)?
         };
         self.reload_home();
@@ -109,7 +109,7 @@ impl App {
     /// Removes surface `id` from Home. Needs a running agent.
     pub async fn unpin_surface(&self, id: &str) -> Result<(), AppError> {
         {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             self.running(&slot)?.surfaces().unpin(id)?;
         }
         self.reload_home();
@@ -404,7 +404,7 @@ impl App {
     /// model: nothing is created.
     pub async fn new_conversation(&self) -> Result<String, AppError> {
         let id = {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             self.running(&slot)?
                 .create_conversation()
                 .await
@@ -417,7 +417,7 @@ impl App {
     /// pi-ai's models of the configured provider, for the model picker (capped and cleaned in
     /// Rust: [`crate::models::parse_models`]). Needs the running agent.
     pub async fn models(&self) -> Result<Vec<UiModel>, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let models = self.running(&slot)?.models().await?;
         Ok(models
             .into_iter()
@@ -443,7 +443,7 @@ impl App {
     ) -> Result<(), AppError> {
         check_conversation_id(id)?;
         check_choice(model_id, thinking_level).map_err(AppError::Invalid)?;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?
             .configure_conversation(id, model_id, thinking_level)
             .await
@@ -457,7 +457,7 @@ impl App {
     /// An unreadable stored default is `("", "off", false)`. Needs the running agent, as
     /// [`App::set_default_agent`] does.
     pub async fn default_agent(&self) -> Result<(String, String, bool), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         // An unreadable stored default is no default: unavailable, as a dropped model is.
         let Some((model_id, level)) = agent.default_agent() else {
@@ -472,7 +472,7 @@ impl App {
     /// conversations keep theirs.
     pub async fn set_default_agent(&self, model_id: &str, thinking_level: &str) -> Result<(), AppError> {
         check_choice(model_id, thinking_level).map_err(AppError::Invalid)?;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?
             .set_default_agent(model_id, thinking_level)
             .await
@@ -488,7 +488,7 @@ impl App {
         // One open at a time, so the feed's selection and the agent's always end on the same
         // conversation (overlapping taps, a route and a tap).
         let _one = self.select_lock.lock().await;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let before = self.feed.request(id);
         match agent.select_conversation(id).await {
@@ -522,7 +522,7 @@ impl App {
             }
             None => None,
         };
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?
             .set_conversation_meta(id, title.as_deref(), pinned)
             .await
@@ -551,7 +551,7 @@ impl App {
             }
         };
         let (entries, more) = {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             self.running(&slot)?
                 .entries_before(&oldest, EARLIER_PAGE, Some(&conversation))
                 .await
@@ -647,7 +647,7 @@ impl App {
             None
         };
         let id = prefixed_id("act_")?;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?
             .submit_ui_message(conversation.as_deref(), &m.surface_key, &message, &id, render)
             .await
@@ -662,7 +662,7 @@ impl App {
     pub async fn retry_conversation(&self, conversation_id: &str) -> Result<(), AppError> {
         check_conversation_id(conversation_id)?;
         let id = request_id()?;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         match self
             .running(&slot)?
             .retry_conversation(conversation_id, &id)
@@ -689,7 +689,7 @@ impl App {
     /// is returned (a run that failed again gets its own notice).
     pub async fn retry_notice(&self, id: i64) -> Result<(), AppError> {
         let conversation = {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             let notices = self.running(&slot)?.notices()?;
             notices
                 .iter()
@@ -712,7 +712,7 @@ impl App {
     /// settles `orphaned`). `Invalid`: a notice that is gone or of another kind, or an
     /// extension that is on is still loading.
     pub async fn stop_blocked_tasks(&self, id: i64) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         if !agent
             .notices()?
@@ -1060,7 +1060,7 @@ impl App {
     /// a file in the app cache ([`crate::media::stage`]): never asks; a refusal is
     /// [`AppError::Refused`] with the capability, after the usual `CapabilityRequired` notice.
     pub async fn media(&self, src: &str, kind: MediaKind) -> Result<UiMedia, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let staged = crate::media::stage(agent, src, kind).await.map_err(|e| match e {
             MediaError::Refused(capability) => AppError::Refused(capability),
@@ -1089,7 +1089,7 @@ impl App {
             },
         )
         .map_err(|e| AppError::Invalid(e.0))?;
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let broker = agent.broker();
         let status = |s: &str, id: Option<String>| UiOpenLink {
@@ -1133,7 +1133,7 @@ impl App {
 
     /// Dismisses Inbox notice `id`.
     pub async fn dismiss_notice(&self, id: i64) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(self.running(&slot)?.dismiss_notice(id)?)
     }
 
@@ -1147,7 +1147,7 @@ impl App {
                 "a notice grant lasts 1 hour or always".into(),
             ));
         }
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         match agent.grants().broker.grant_from_notice(id, scope)? {
             NoticeGrant::Granted(grant) => Ok(grant),
@@ -1158,7 +1158,7 @@ impl App {
     /// The grants in force (consumed and expired ones left out), oldest first.
     pub async fn grants(&self) -> Result<Vec<UiGrant>, AppError> {
         let now = self.cfg.agent.clock.now_ms();
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let grants = self.running(&slot)?.grants().list()?;
         Ok(grants
             .iter()
@@ -1169,7 +1169,7 @@ impl App {
 
     /// Removes grant `id` (an unknown id: nothing happens).
     pub async fn revoke_grant(&self, id: i64) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(self.running(&slot)?.grants().revoke(id)?)
     }
 
@@ -1177,7 +1177,7 @@ impl App {
     /// `detail_json` holds values the runtime influenced (extension names, origins, paths):
     /// the UI renders it as untrusted plain text.
     pub async fn activity(&self, limit: usize) -> Result<Vec<UiAudit>, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let rows = self.running(&slot)?.audit_tail(limit.min(MAX_ACTIVITY))?;
         Ok(rows
             .into_iter()
@@ -1194,7 +1194,7 @@ impl App {
     /// runtime (`harness.usage()`, model and tool names included): the UI renders it as
     /// untrusted plain text, never as Markdown or a link.
     pub async fn budget(&self) -> Result<UiBudget, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let status = agent.budget().status();
         let usage = agent.usage().await?;
@@ -1214,7 +1214,7 @@ impl App {
         requests: Option<u64>,
         bytes: Option<u64>,
     ) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?.budget().set_limits(BudgetLimits {
             daily_requests: requests,
             daily_bytes: bytes,
@@ -1224,7 +1224,7 @@ impl App {
 
     /// The sealed secrets' bindings, by name. Never their values.
     pub async fn secrets(&self) -> Result<Vec<UiSecret>, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let list = self
             .running(&slot)?
             .secrets()
@@ -1249,7 +1249,7 @@ impl App {
                 "{name:?} is the model provider's key: replace it with set_provider_key"
             )));
         }
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         self.running(&slot)?
             .secrets()
             .remove(name)
@@ -1294,7 +1294,7 @@ impl App {
     /// previous version stays active, and this is [`AppError::Failed`] with the reason. An
     /// unknown or answered proposal is [`AppError::Invalid`].
     pub async fn answer_extension_proposal(&self, id: String, install: bool) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         let store = agent.extensions().clone();
         let answered = tokio::task::spawn_blocking(move || {
@@ -1325,7 +1325,7 @@ impl App {
         name: String,
         version: Option<String>,
     ) -> Result<(), AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let agent = self.running(&slot)?;
         match version {
             Some(v) => agent.activate(&name, &v).await,
@@ -1336,7 +1336,7 @@ impl App {
 
     /// The installed extensions, by name, each with its versions in install order.
     pub async fn extensions(&self) -> Result<Vec<UiExtension>, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let store = self.running(&slot)?.extensions().clone();
         let versions = tokio::task::spawn_blocking(move || store.versions())
             .await

@@ -85,7 +85,11 @@
 //!   notifications stay as they are; the plan keeps the alarm of a sleep the report named.
 //! - **Reopening.** The next [`App::wake`] reopens it before it resumes: an alarm, an answer
 //!   ([`App::answer_approval`], from the notification or the Inbox), [`App::app_opened`] or the
-//!   UI attaching ([`App::set_ui_visible`]). Durable then reruns the replay-safe calls.
+//!   UI attaching ([`App::set_ui_visible`]). Durable then reruns the replay-safe calls. Every
+//!   other App or UI call that needs the agent (new input from a surface, opening a
+//!   conversation, Settings, a notice's action) reopens it too and waits for a reopen under way
+//!   ([`App::slot`]), so none fails with [`AppError::NotRunning`] while the status is `Running`
+//!   (final review I1).
 //! - **No suspend** while a replay-unsafe call runs ([`WakeState::suspendable`]): a close would
 //!   end it `interrupted` (owner answer 6). It still counts as idle.
 //! - **Just answered.** The decision is checked again with the agent's lock held (no call in
@@ -131,6 +135,13 @@ pub const TICK: Duration = Duration::from_secs(30);
 /// How soon a close for waiting on the user is tried again while a call is in flight (module doc
 /// "Waiting on the user"); the plan is kept meanwhile.
 const SUSPEND_RETRY: Duration = Duration::from_millis(200);
+/// How long a close for waiting on the user waits for the runtime's fresh report
+/// ([`Agent::wake_report`]) before it gives the close up (final review M1): it holds `boot_lock`
+/// and the slot meanwhile, so an answer waits on it.
+const SUSPEND_REPORT_TIMEOUT: Duration = Duration::from_secs(3);
+/// How many fresh reports in a row may fail before a close for waiting on the user is given up
+/// (final review M1); each failure is tried again after [`SUSPEND_RETRY`].
+const SUSPEND_REPORT_TRIES: u32 = 5;
 /// How often a resume is run again in a row while it returns [`AgentError::RuntimeRestarted`].
 const RESUME_RETRIES: u32 = 3;
 const LOG: &str = "pidroid::app";
@@ -329,6 +340,12 @@ pub struct App {
     suspending: AtomicBool,
     /// The agent was closed while it waited only on the user; the next wake reopens it.
     suspended: AtomicBool,
+    /// Fresh reports in a row a close for waiting on the user could not get (an error).
+    report_failures: AtomicU32,
+    /// A close for waiting on the user given up because the runtime gave no fresh report
+    /// (final review M1): the approval change count and the wake state it was given up at. No
+    /// close is tried again until either changes, a UI attaches or the agent boots again.
+    suspend_given_up: Mutex<Option<(u64, WakeState)>>,
     status: watch::Sender<AppStatus>,
     paused: AtomicBool,
     /// The awake cap state (module doc), guarded together.
@@ -368,6 +385,14 @@ pub struct App {
     /// ([`App::debug_suspend_closes`]).
     #[cfg(feature = "test-hooks")]
     suspend_closes: AtomicU32,
+    /// Test-only: this many next fresh reports for a close for waiting on the user fail
+    /// ([`App::debug_fail_next_wake_reports`]).
+    #[cfg(feature = "test-hooks")]
+    fail_next_wake_reports: AtomicU32,
+    /// Test-only: the next fresh report for a close for waiting on the user never resolves
+    /// ([`App::debug_hang_next_wake_report`]).
+    #[cfg(feature = "test-hooks")]
+    hang_next_wake_report: AtomicBool,
     /// Test-only: the next close for waiting on the user panics before [`Agent::close`]
     /// ([`App::debug_panic_next_close`]).
     #[cfg(feature = "test-hooks")]
@@ -403,6 +428,8 @@ impl App {
             approvals: Mutex::new(None),
             suspending: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
+            report_failures: AtomicU32::new(0),
+            suspend_given_up: Mutex::new(None),
             status: watch::Sender::new(AppStatus::Paused),
             paused: AtomicBool::new(false),
             awake: Mutex::new(AwakeCap::default()),
@@ -425,6 +452,10 @@ impl App {
             fail_next_resumes: AtomicU32::new(0),
             #[cfg(feature = "test-hooks")]
             suspend_closes: AtomicU32::new(0),
+            #[cfg(feature = "test-hooks")]
+            fail_next_wake_reports: AtomicU32::new(0),
+            #[cfg(feature = "test-hooks")]
+            hang_next_wake_report: AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             panic_next_close: AtomicBool::new(false),
         })
@@ -509,6 +540,9 @@ impl App {
     /// starts when the UI goes away. Returns at once.
     pub fn set_ui_visible(&self, visible: bool) {
         if self.ui_visible.swap(visible, Ordering::SeqCst) != visible {
+            if visible {
+                *self.suspend_given_up.lock().unwrap() = None;
+            }
             self.kick.send_replace(());
             // An agent closed while it waited on the user reopens for the UI.
             if visible && self.suspended.load(Ordering::SeqCst) {
@@ -631,12 +665,12 @@ impl App {
     }
 
     pub async fn pending_approvals(&self) -> Result<Vec<PendingApproval>, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(self.running(&slot)?.approvals().pending()?)
     }
 
     pub async fn grant(&self, spec: GrantSpec) -> Result<i64, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(self.running(&slot)?.grants().set(spec)?)
     }
 
@@ -648,7 +682,7 @@ impl App {
         capability: &Capability,
         prefix: &str,
     ) -> Result<usize, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         let admin = self.running(&slot)?.grants();
         let mut n = 0;
         let under = |p: &str| {
@@ -680,7 +714,7 @@ impl App {
         let read = shared_cap(FsOp::Read);
         let target = Target::FsPrefix(prefix.clone());
         let existing = {
-            let slot = self.agent.read().await;
+            let slot = self.slot().await;
             self.running(&slot)?
                 .grants()
                 .list()?
@@ -715,7 +749,7 @@ impl App {
     }
 
     pub async fn export(&self, out: &Path, passphrase: &str) -> Result<ExportSummary, AppError> {
-        let slot = self.agent.read().await;
+        let slot = self.slot().await;
         Ok(self.running(&slot)?.export(out, passphrase).await?)
     }
 
@@ -802,6 +836,26 @@ impl App {
         self.panic_next_close.store(true, Ordering::SeqCst);
     }
 
+    /// Test-only: the next `n` fresh reports a close for waiting on the user asks for
+    /// ([`Agent::wake_report`]) fail with [`AgentError::BadResult`], without calling the runtime.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_fail_next_wake_reports(&self, n: u32) {
+        self.fail_next_wake_reports.store(n, Ordering::SeqCst);
+    }
+
+    /// Test-only: how many of the failures [`App::debug_fail_next_wake_reports`] set are left.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_wake_report_failures_left(&self) -> u32 {
+        self.fail_next_wake_reports.load(Ordering::SeqCst)
+    }
+
+    /// Test-only: the next fresh report a close for waiting on the user asks for never resolves,
+    /// as a runtime that never answers.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hang_next_wake_report(&self) {
+        self.hang_next_wake_report.store(true, Ordering::SeqCst);
+    }
+
     /// Test-only: runs `f` on the running agent.
     #[cfg(feature = "test-hooks")]
     pub async fn with_agent<T>(&self, f: impl AsyncFnOnce(&Agent) -> T) -> Result<T, AppError> {
@@ -869,6 +923,7 @@ impl App {
         *self.boot_ms.lock().unwrap() = Some(t0.elapsed().as_secs_f64() * 1000.0);
         let status = match started {
             Ok(agent) => {
+                *self.suspend_given_up.lock().unwrap() = None;
                 *self.wake.lock().unwrap() = Some(agent.wake_state());
                 *self.approvals.lock().unwrap() = Some(agent.broker_changes());
                 self.feed.forward(
@@ -1000,6 +1055,27 @@ impl App {
         (self.agent.read().await, reopened)
     }
 
+    /// A read guard on the agent's slot for an App or UI call (final review I1): the slot as it
+    /// is, unless the agent is closed for waiting on the user or reopening (`suspended`, the slot
+    /// empty). Then it reopens the agent ([`App::slot_reopened`], waiting for a reopen under way)
+    /// and resumes it ([`App::wake`]), so the call is served instead of failing with
+    /// [`AppError::NotRunning`] while the status says `Running`. The caller must hold neither
+    /// `boot_lock` nor `apply_lock` (a reopen takes both), nor a guard on the slot.
+    pub(crate) async fn slot(&self) -> tokio::sync::RwLockReadGuard<'_, Option<Agent>> {
+        let slot = self.agent.read().await;
+        if slot.is_some() || !self.suspended.load(Ordering::SeqCst) {
+            return slot;
+        }
+        drop(slot);
+        let (slot, reopened) = self.slot_reopened().await;
+        if reopened {
+            if let Some(app) = self.me.upgrade() {
+                app.wake();
+            }
+        }
+        slot
+    }
+
     /// Whether the agent may be closed for waiting on the user now (module doc): it runs, its
     /// last report waits only on the user with no replay-unsafe call running, no UI is attached,
     /// nothing is paused, and the approvals have not changed since `seen`.
@@ -1014,6 +1090,10 @@ impl App {
             && wake.is_some_and(|w| w.waiting_on_user && w.suspendable)
             && approvals.is_some()
             && seen.is_none_or(|seen| approvals == Some(seen))
+            && !matches!(
+                (*self.suspend_given_up.lock().unwrap(), approvals, wake),
+                (Some(given_up), Some(a), Some(w)) if given_up == (a, w)
+            )
     }
 
     /// Closes the agent the clean way ([`Agent::close`]) because it waits only on the user with
@@ -1022,8 +1102,10 @@ impl App {
     /// for it and then reopens ([`App::slot_reopened`]). It takes the slot only when no call is
     /// in flight (`try_write`: it never holds up a call), and checks the decision again then.
     /// While a call is in flight it waits [`SUSPEND_RETRY`] before the next plan decides again;
-    /// the plan is kept until then ([`App::reapply`]). Keeps the closed agent's last report as
-    /// the wake state, so the plan keeps the alarm of a sleep it named.
+    /// the plan is kept until then ([`App::reapply`]). A fresh report that fails
+    /// [`SUSPEND_REPORT_TRIES`] times in a row, or takes longer than [`SUSPEND_REPORT_TIMEOUT`],
+    /// gives the close up ([`App::give_up_suspend`]), so the normal plan applies. Keeps the closed
+    /// agent's last report as the wake state, so the plan keeps the alarm of a sleep it named.
     async fn suspend_waiting(self: Arc<Self>, seen: u64) {
         let _done = Suspending(self.clone());
         let outcome = {
@@ -1051,17 +1133,38 @@ impl App {
         }
         // The runtime's report as it stands now, with no call in flight (module doc "Just
         // answered"); it also updates the wake state the check reads.
+        // Bounded (final review M1): a report that does not come gives the close up, and so do
+        // [`SUSPEND_REPORT_TRIES`] failed ones in a row; the normal plan then applies.
         let fresh = match slot.as_ref() {
-            Some(agent) => agent.wake_report().await,
+            Some(agent) => {
+                tokio::time::timeout(SUSPEND_REPORT_TIMEOUT, self.fresh_report(agent)).await
+            }
             None => return Suspend::NotNow,
         };
         match fresh {
-            Ok(w) if w.waiting_on_user && w.suspendable => {}
-            Ok(_) => return Suspend::NotNow,
-            // Tried again shortly, keeping the plan.
-            Err(e) => {
-                log::warn!(target: LOG, "waiting on the user: no fresh report: {e}");
+            Ok(Ok(w)) => {
+                self.report_failures.store(0, Ordering::SeqCst);
+                if !(w.waiting_on_user && w.suspendable) {
+                    return Suspend::NotNow;
+                }
+            }
+            Ok(Err(e)) => {
+                let failures = self.report_failures.fetch_add(1, Ordering::SeqCst) + 1;
+                log::warn!(target: LOG, "waiting on the user: no fresh report ({failures}): {e}");
+                if failures >= SUSPEND_REPORT_TRIES {
+                    self.give_up_suspend(seen);
+                    return Suspend::NotNow;
+                }
+                // Tried again shortly, keeping the plan.
                 return Suspend::Busy;
+            }
+            Err(_) => {
+                log::warn!(
+                    target: LOG,
+                    "waiting on the user: no fresh report within {SUSPEND_REPORT_TIMEOUT:?}"
+                );
+                self.give_up_suspend(seen);
+                return Suspend::NotNow;
             }
         }
         if !self.may_suspend(Some(seen)) {
@@ -1102,6 +1205,37 @@ impl App {
         #[cfg(feature = "test-hooks")]
         self.suspend_closes.fetch_add(1, Ordering::SeqCst);
         Suspend::Closed
+    }
+
+    /// Gives up closing the agent for waiting on the user (final review M1) at approval change
+    /// count `seen` and the current wake state: [`App::may_suspend`] holds no more until either
+    /// changes (or [`App::set_ui_visible`] attaches a UI, or a boot clears it), so the next plan
+    /// pass applies the normal plan instead of trying again.
+    fn give_up_suspend(&self, seen: u64) {
+        self.report_failures.store(0, Ordering::SeqCst);
+        let wake = self.wake.lock().unwrap().as_ref().map(|rx| *rx.borrow());
+        if let Some(wake) = wake {
+            log::warn!(target: LOG, "waiting on the user: close given up; the plan applies");
+            *self.suspend_given_up.lock().unwrap() = Some((seen, wake));
+        }
+    }
+
+    /// [`Agent::wake_report`] for [`App::suspend_locked`], with its test hooks.
+    async fn fresh_report(&self, agent: &Agent) -> Result<WakeState, AgentError> {
+        #[cfg(feature = "test-hooks")]
+        {
+            if self.hang_next_wake_report.swap(false, Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            let failed = self
+                .fail_next_wake_reports
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok();
+            if failed {
+                return Err(AgentError::BadResult("debug: wakeReport failed".into()));
+            }
+        }
+        agent.wake_report().await
     }
 
     /// [`Agent::resume`], again up to [`RESUME_RETRIES`] times in a row while the runtime was
@@ -1372,7 +1506,8 @@ impl Drop for Suspending {
 enum Suspend {
     /// The agent was closed.
     Closed,
-    /// A call was in flight, or the runtime gave no report; tried again shortly.
+    /// A call was in flight, or the runtime's report failed (fewer than
+    /// [`SUSPEND_REPORT_TRIES`] times in a row); tried again shortly.
     Busy,
     /// The decision no longer holds.
     NotNow,
