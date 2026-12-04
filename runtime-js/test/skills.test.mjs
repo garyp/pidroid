@@ -303,7 +303,7 @@ const at = (name, source, dir, extra = {}) => ({
   ...extra,
 });
 
-test("index: built-ins win, then the first user skill; off and unreviewed skills are not listed", () => {
+test("index: built-ins win, then the first user skill that is on; off and unreviewed skills neither listed nor competing", () => {
   const a2ui = at("a2ui", "builtin", "a2ui");
   const mineA2ui = at("a2ui", "user", "a2ui");
   const zeta = at("zeta", "user", "a-zeta");
@@ -318,10 +318,14 @@ test("index: built-ins win, then the first user skill; off and unreviewed skills
   assert.equal(takenBy.get(mineA2ui), a2ui);
   assert.equal(takenBy.get(zeta2), zeta);
   assert.equal(takenBy.size, 2);
-  // A clash's winner depends on the files only: an unreviewed first skill still holds its name.
+  // Only skills that are on compete (controller ruling, Task 3): an unreviewed or off first skill never hides an on
+  // one, and is itself not `takenBy` anything (Settings shows its own state).
   const r = resolveIndex([zeta, zeta2], s => s === zeta2);
-  assert.deepEqual(r.on, []);
-  assert.equal(r.takenBy.get(zeta2), zeta);
+  assert.deepEqual(r.on, [zeta2]);
+  assert.deepEqual(r.listed, [zeta2]);
+  assert.equal(r.takenBy.size, 0);
+  // An off user skill named like a built-in is not taken either.
+  assert.equal(resolveIndex([a2ui, mineA2ui], s => s === a2ui).takenBy.size, 0);
 });
 
 test("index: at most MAX_LISTED_SKILLS listed, built-ins first, then by name", () => {

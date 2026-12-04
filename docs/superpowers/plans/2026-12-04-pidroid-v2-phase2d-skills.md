@@ -217,6 +217,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 | Description over 1024 loads with a warning | Loads with the warning; the section cuts it at 1024 characters | It bounds the standing prompt. |
 | `/skill:name args` typed text | A composer picker, with the same block | No typed commands in the app (spec Appendix B: "commands become app actions"). |
 | Every discovered skill listed | Only reviewed skills (owner answer 2) | Persistent prompt injection (see "Security"). |
+| Every loaded skill competes for a name; the first discovered wins (`skills.js` L321–358) | Only skills that are on (built-ins, reviewed and enabled user skills) compete; the first wins, built-ins before user skills. An unreviewed or Off skill shows its own state, never `Name taken` | An unreviewed skill must not hide a reviewed one (controller ruling, Task 3). |
 | `bash` runs `scripts/` | Nothing runs; codemode JS by the model only | There is no shell (spec Appendix B). |
 | Packages contribute skills from `pi.skills` or `skills/`, resolved at load | The same rule, resolved by Rust once at proposal time, and SKILL.md directories only | The card must show which skills it brings, and the pinned snapshot never changes after install. |
 | `pi.skills` globs via `minimatch` | Globs via Rust's `globset` (already a dependency), same `!` semantics | No new package. |
@@ -267,7 +268,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
   - A user skill has the single version `user`.
   - An extension skill keeps one reviewed hash per installed version, so a rollback needs no new review; a version's hash is dropped when the version is removed.
   - Any other `version` is refused with `skills.json version <n> is not supported; delete the data directory` (CLAUDE.md). No migration. `policy.db` is untouched (`VERSION` stays 6). The extension store's own format is unchanged: skill roots are recomputed from the pinned snapshot's manifest.
-- **Precedence on a name clash** (owner answers 1 and 8): built-in, then user, then extension (extensions by name). The loser is unlisted and shows `Name taken by …`.
+- **Precedence on a name clash** (owner answers 1 and 8): built-in, then user, then extension (extensions by name), among skills that are on only (controller ruling, Task 3). The loser is unlisted and shows `Name taken by …`; an unreviewed or Off skill never takes a name.
 - **Hash.** SHA-256 over the directory's regular files, sorted by relative path. Each file contributes `<path>\0<len as u64 LE><bytes>`. The same function hashes a snapshot (`ext/snapshot.rs` `digest`, L198–212, generalized). The skill caps below apply; a skill past a cap is `TooLarge` and never listed.
 - **Snapshot rules are parameterized.** `ext::snapshot::read_with(dir, &Rules)`. Extension rules are unchanged; skill rules allow any file type (assets may be binary) under the skill caps.
 - **Invocation needs a valid name.** The block quotes the name and location unescaped, as upstream does. So the picker offers only names that pass `validateName` and live at one of:

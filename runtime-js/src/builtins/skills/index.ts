@@ -12,6 +12,7 @@
 // - no leading "\n\n": Durable tags the section (`<skills>\n…\n</skills>`), so the text starts at its first line;
 // - descriptions are cut at 1024 characters (`MAX_DESCRIPTION_LENGTH`), which upstream only warns about;
 // - only reviewed user skills that are on are listed, at most `MAX_LISTED_SKILLS`, built-ins first, then by name;
+// - only skills that are on compete for a name (`resolveIndex`): an unreviewed or turned-off skill never hides one;
 // - user skills are `/files/skills/<dir>/SKILL.md`, one level deep (plan 2d F5); deeper ones are not listed;
 // - re-rendered per request from a cached discovery (Durable re-renders sections before each request and resends
 //   only what changed: pi-durable README "System Prompt"), not loaded once at startup.
@@ -23,9 +24,10 @@
 // Rust (`skills_check`), so a changed file or a record change applies at the next request. That makes the record
 // generation `skills_check` returns (plan 2d F8) unnecessary here: there is no state cache for it to invalidate.
 //
-// Settings: after each scan the discovered index goes to Rust (`ui_skills`), with each name
-// clash's winner (`takenBy`, plan 2d F6). The scan runs at boot (`primeSkills`) and again whenever the watch reports a
-// change, so Settings is current without a request (Task 2 review M9).
+// Settings: after each scan, and at a request whose clash winners changed, the discovered index goes to Rust
+// (`ui_skills`), with each name clash's winner among the skills that are on (`takenBy`, plan 2d F6). The scan runs
+// at boot (`primeSkills`) and again whenever the watch reports a change, so Settings follows the files without a
+// request (Task 2 review M9). A record change that moves a clash's winner reaches Settings at the next scan or request.
 //
 // Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json` and
 // the host calls `skills_check` / `ui_skills`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
@@ -116,11 +118,13 @@ const byName = (a: Skill, b: Skill): number => (a.name < b.name ? -1 : a.name > 
 
 /**
  * Upstream's first-wins pass (`loadSkills`, `skills.js` L321–358) over `skills` in precedence order (built-ins, then
- * user skills in discovery order; Task 7 adds extension skills last): the first skill of each name wins, and every
- * later one is `takenBy` it. Every discovered skill takes part, reviewed or not, as upstream's loaded skills all do, so
- * a clash's winner, and what Settings shows, depend only on the files. `on` is the winners `isOn` accepts (`isOn` is
- * Rust's record for user skills), `disableModelInvocation` skills included, for the composer's picker (Task 4);
- * `listed` is what the prompt lists: `on` without those, built-ins first, then by name, at most `MAX_LISTED_SKILLS`.
+ * user skills in discovery order; Task 7 adds extension skills last), with one divergence (controller ruling on Task 3,
+ * plan 2d "Where PiDroid differs from Pi"): only skills that are on (`isOn`: built-ins, and user skills Rust's record
+ * reports reviewed and on) compete. Upstream has no review, so every loaded skill competes there; here an unreviewed
+ * or turned-off skill never hides an on one, and shows its own state in Settings, not "Name taken". Among on skills
+ * the first of each name wins, and every later one is `takenBy` it. `on` is the winners, `disableModelInvocation`
+ * skills included, for the composer's picker (Task 4); `listed` is what the prompt lists: `on` without those, built-ins
+ * first, then by name, at most `MAX_LISTED_SKILLS`.
  */
 export function resolveIndex(
   skills: readonly Skill[],
@@ -129,11 +133,12 @@ export function resolveIndex(
   const winners = new Map<string, Skill>();
   const takenBy = new Map<Skill, Skill>();
   for (const skill of skills) {
+    if (!isOn(skill)) continue;
     const winner = winners.get(skill.name);
     if (winner === undefined) winners.set(skill.name, skill);
     else takenBy.set(skill, winner);
   }
-  const on = skills.filter(s => !takenBy.has(s) && isOn(s));
+  const on = skills.filter(s => isOn(s) && !takenBy.has(s));
   const visible = on.filter(s => !s.disableModelInvocation);
   const listed = [...visible.filter(s => s.source === "builtin"), ...visible.filter(s => s.source !== "builtin").sort(byName)];
   return { listed: listed.slice(0, MAX_LISTED_SKILLS), on, takenBy };
@@ -220,7 +225,7 @@ function discovered(): Promise<Discovered> {
       const started = epoch;
       const found = await scan();
       if (started === epoch && watcher !== undefined) cache = found;
-      await push(found);
+      await push(found, await onDirs(found.skills), true);
       return found;
     };
     scanning = run().finally(() => {
@@ -250,10 +255,13 @@ type Row = {
   takenBy: { source: Skill["source"]; name?: string; extension?: string } | null;
 };
 
-/** Settings' rows for `found`: built-ins, then user skills; each clash's loser names its winner. */
-function rows(found: Discovered, compact: boolean): Row[] {
+/** Whether `skill` is on: a built-in, or a user skill whose directory is in `on` (Rust's record). */
+const isOnIn = (on: ReadonlySet<string>) => (skill: Skill): boolean => skill.source === "builtin" || on.has(skill.baseDir);
+
+/** Settings' rows for `found`, given the on directories: built-ins, then user skills; each clash's loser names its winner. */
+function rows(found: Discovered, on: ReadonlySet<string>, compact: boolean): Row[] {
   const all = [...BUILTINS, ...found.skills];
-  const { takenBy } = resolveIndex(all, () => true);
+  const { takenBy } = resolveIndex(all, isOnIn(on));
   return all.map(s => {
     const winner = takenBy.get(s);
     return {
@@ -282,16 +290,27 @@ function rows(found: Discovered, compact: boolean): Row[] {
 
 const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
 
+/** The `ui_skills` push Rust last accepted. */
+let lastPushed: string | undefined;
+
 /**
- * Pushes Settings' rows for `found` to Rust, after every scan even when they did not change: Rust merges each push with
- * the record and the files' current hashes, so a push after a file change shows `Changed since review`.
+ * Pushes Settings' rows for `found` to Rust. `always` (after every scan) pushes even unchanged rows: Rust merges each
+ * push with the record and the files' current hashes, so a push after a file change shows `Changed since review`.
+ * Otherwise (each request) it pushes only when the rows changed, which a record change can do, since which skills are
+ * on decides each clash's winner.
  */
-async function push(found: Discovered): Promise<void> {
-  let json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, false) });
+async function push(found: Discovered, on: ReadonlySet<string>, always: boolean): Promise<void> {
+  let json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, on, false) });
   // Within Rust's cap: shorter descriptions and no diagnostics, if need be.
-  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, true) });
-  // A refused push changes nothing in Rust; the next scan pushes again.
-  await hostCall("ui_skills", JSON.parse(json)).catch(() => {});
+  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, on, true) });
+  if (!always && json === lastPushed) return;
+  try {
+    await hostCall("ui_skills", JSON.parse(json));
+    lastPushed = json;
+  } catch {
+    // A refused push changes nothing in Rust; the next one tries again.
+    lastPushed = undefined;
+  }
 }
 
 /** Which user skills Rust's record reports on (`skills_check`); none when the call fails (closed). */
@@ -316,7 +335,9 @@ async function onDirs(skills: readonly Skill[]): Promise<Set<string>> {
 export async function skillIndex(_context: Context): Promise<{ listed: Skill[]; on: Skill[] }> {
   const found = await discovered();
   const on = await onDirs(found.skills);
-  const { listed, on: onSkills } = resolveIndex([...BUILTINS, ...found.skills], s => s.source === "builtin" || on.has(s.baseDir));
+  // Settings follows a record change that moves a clash's winner from the next request on.
+  await push(found, on, false);
+  const { listed, on: onSkills } = resolveIndex([...BUILTINS, ...found.skills], isOnIn(on));
   return { listed, on: onSkills };
 }
 

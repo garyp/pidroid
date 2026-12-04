@@ -1337,6 +1337,75 @@ async fn builtin_wins_name_collision() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Controller ruling (Task 3): only skills that are on compete for a name. An unreviewed skill
+/// that sorts first does not hide a reviewed one of the same name; it shows its own state.
+#[tokio::test]
+async fn unreviewed_skill_does_not_hide_reviewed() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let md = "---\nname: shared\ndescription: One of two.\n---\nbody\n";
+    seed(dir.path(), "a-first", &[("SKILL.md", md)]);
+    seed(dir.path(), "b-second", &[("SKILL.md", md)]);
+    let agent = agent_on(dir.path(), &server).await;
+    agent
+        .skills()
+        .debug_approve_current(&user("b-second"))
+        .unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        locations(&skills_section(&server, 0)),
+        vec![
+            "/resources/skills/a2ui/SKILL.md".to_string(),
+            "/files/skills/b-second/SKILL.md".to_string()
+        ]
+    );
+    let states = |l: &[UiSkill]| {
+        let mut v: Vec<(String, String)> = l
+            .iter()
+            .filter(|s| s.name == "shared")
+            .map(|s| (s.state.clone(), s.state_text.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    let list = settings_until(&agent, "both rows, own states", |l| {
+        states(l)
+            == vec![
+                ("needs_review".into(), "Needs review".into()),
+                ("on".into(), "On".into()),
+            ]
+    })
+    .await;
+    assert!(!list.iter().any(|s| s.state == "name_taken"), "{list:?}");
+
+    // Once both are on, the first (by directory) wins and the second shows the name taken.
+    agent
+        .skills()
+        .debug_approve_current(&user("a-first"))
+        .unwrap();
+    within("submit", agent.submit("again", "r2", None))
+        .await
+        .unwrap();
+    assert!(locations(&skills_section(&server, 1))
+        .contains(&"/files/skills/a-first/SKILL.md".to_string()));
+    assert!(!locations(&skills_section(&server, 1))
+        .contains(&"/files/skills/b-second/SKILL.md".to_string()));
+    settings_until(&agent, "second taken", |l| {
+        states(l)
+            == vec![
+                (
+                    "name_taken".into(),
+                    "Name taken by your skill shared".into(),
+                ),
+                ("on".into(), "On".into()),
+            ]
+    })
+    .await;
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn disabled_model_invocation_hidden_from_prompt_but_on() {
     let server = provider(&[]).await;
