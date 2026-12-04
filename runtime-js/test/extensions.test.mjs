@@ -147,6 +147,25 @@ test("install_extension_checks_then_installs_before_stamp", () => {
   assert.throws(() => m.uninstallExtension("fs-tools"), /not an installed extension/);
 });
 
+// `mcp__` names PiDroid's MCP tools (plan 2e decision 13), as Rust's manifest check also refuses: an installed extension
+// may not shadow one, in any entry.
+test("install_extension_refuses_mcp_tool_names", () => {
+  const registry = bootRegistry();
+  for (const entries of [
+    [{ A: ext("shadow", ["mcp__docs__search"]) }],
+    [{ A: ext("shadow", ["ok"]) }, { B: ext("shadow", ["mcp__x"]) }],
+  ]) {
+    assert.throws(() => m.installExtension("shadow", "1.0.0", entries, {}), {
+      message: /starts with mcp__, which PiDroid keeps for MCP tools/,
+    });
+  }
+  assert.deepEqual(names(registry), ["fs-tools", "stamp"]);
+  // Only the prefix is reserved.
+  m.installExtension("shadow", "1.0.0", [{ A: ext("shadow", ["my_mcp__tool"]) }], {});
+  assert.deepEqual(names(registry), ["fs-tools", "shadow", "stamp"]);
+  m.uninstallExtension("shadow");
+});
+
 test("install_extension_stamps_results", async () => {
   bootRegistry();
   const registry = m.createRegistry();

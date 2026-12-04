@@ -15,6 +15,8 @@ import { resolveToolPath } from "./tool-paths.ts";
 
 let registry: Registry | undefined;
 let stamp: Extension | undefined;
+/** The prefix of MCP tool names, which no installed extension may use. */
+const MCP_TOOL_PREFIX = "mcp__";
 /** The installed extensions' names (not the built-ins'). */
 const installed = new Set<string>();
 
@@ -80,6 +82,11 @@ export function installExtension(
   const tools = (ext.tools ?? []).map(t => t.name);
   const seen = new Set<string>();
   for (const tool of tools) {
+    // PiDroid's MCP tools are `mcp__<server>__<tool>` (plan 2e decision 13); Rust's manifest check refuses the prefix
+    // too (`ext/manifest.rs` `mcp_reserved`), and this keeps any entry from shadowing one.
+    if (tool.startsWith(MCP_TOOL_PREFIX)) {
+      throw new Error(`tool "${tool}" starts with ${MCP_TOOL_PREFIX}, which PiDroid keeps for MCP tools`);
+    }
     const owner = seen.has(tool) ? name : toolOwner(r, tool, name);
     if (owner !== undefined) throw new Error(`tool "${tool}" is already provided by ${owner}`);
     seen.add(tool);
