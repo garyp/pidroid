@@ -45,6 +45,7 @@ provider; it is the owner's real-key path (paste the key in the app's key field)
 | build-tools | 37.0.0 |
 | NDK | r30, `ndk;30.0.16248370` |
 | cargo-ndk | 4.1.2 |
+| cargo-nextest | 0.9.152 (`cargo install cargo-nextest --version 0.9.152 --locked`; `scripts/test.sh` runs the Rust tests with it) |
 | Gradle | 9.9.2 (wrapper committed, distribution SHA-256 pinned) |
 | AGP | 9.5.2 |
 | Kotlin Gradle plugin | 2.4.21 (AGP 9 built-in Kotlin; pinned from the root `build.gradle.kts`) |
@@ -65,6 +66,7 @@ yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
   "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" "ndk;30.0.16248370"
 rustup target add aarch64-linux-android x86_64-linux-android
 cargo install cargo-ndk --version 4.1.2 --locked
+cargo install cargo-nextest --version 0.9.152 --locked   # the Rust test runner (core/.config/nextest.toml)
 scripts/install-flutter.sh      # Flutter, frb codegen, ui/android/local.properties
 export FLUTTER_ROOT="$HOME/.cache/pidroid-flutter/3.50.1/flutter" PATH="$FLUTTER_ROOT/bin:$PATH"
 ```

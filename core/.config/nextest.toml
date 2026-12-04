@@ -1,0 +1,17 @@
+# cargo-nextest configuration (scripts/test.sh runs `cargo nextest run`). Install it with
+# scripts/install-nextest.sh. nextest runs each test in its own process, so the tests of one
+# binary overlap with other binaries' tests.
+
+[profile.default]
+# Nothing legitimate runs a minute: the product's own deadlines (10 s compute limit, 30 s fetch)
+# are shorter. A hung test is killed after five periods.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Tests that assert a short wall-clock bound (< 200 ms on the agent or on a killed child) run one
+# at a time, so CPU contention from other tests cannot fail them. Everything else runs in parallel.
+[test-groups.timing-sensitive]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(codemode) & (test(stop_kills_script_mid_native_call) | test(agent_stays_responsive_while_script_spins))'
+test-group = 'timing-sensitive'

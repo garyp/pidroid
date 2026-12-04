@@ -14,6 +14,8 @@ npm ci
 # Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
 npm run build
 npm run build:conformance
+# The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
+export PIDROID_JS_BUILT=1
 npm run typecheck
 npm test
 npm run intl-audit
@@ -22,14 +24,27 @@ echo "== core: format =="
 cd "$ROOT/core"
 cargo fmt --all --check
 
+if ! cargo nextest --version >/dev/null 2>&1; then
+  echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
+  exit 1
+fi
+
 echo "== core: no test hooks =="
 # pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
-# `cargo test -p pidroid-core` does not build: build it first, so it is never missing or stale.
+# `cargo nextest run -p pidroid-core` does not build: build it first, so it is never missing or stale.
 cargo build -p pidroid-codemode --bins
-cargo test -p pidroid-core
+# The lib's unit tests only, which include the one test of the no-hooks build
+# (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
+# integration test has the same assertions in the test-hooks pass below, so repeating them here
+# only cost time. This pass still compiles the `not(test-hooks)` code paths.
+cargo nextest run -p pidroid-core --lib
 
 echo "== core: workspace with test hooks =="
-cargo test --workspace --features pidroid-core/test-hooks
+# nextest runs each test in its own process, so tests of different binaries overlap; the few that
+# assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
+cargo nextest run --workspace --features pidroid-core/test-hooks
+# nextest does not run doctests.
+cargo test --workspace --doc --features pidroid-core/test-hooks
 
 if command -v flutter >/dev/null; then
   for tool in flutter_rust_bridge_codegen cargo-expand; do
