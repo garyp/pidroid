@@ -56,7 +56,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 38;
+const _expected = 36;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -885,7 +885,7 @@ void main() {
     }
   });
 
-  pidroidTest('instructions_saved', (tester) async {
+  pidroidTest('instructions_saved_and_reach_model', (tester) async {
     await startApp(tester);
     final text = await openInstructions(tester);
     text.text = 'Be brief.';
@@ -896,6 +896,13 @@ void main() {
     if (again.text != 'Be brief.') {
       throw StateError('the instructions read "${again.text}"');
     }
+    // The next request carries them (back to Settings, then to the shell).
+    await back(tester);
+    await back(tester);
+    await openNewConversation(tester);
+    final before = _answers().length;
+    await send(tester, 'pidroid-probe:Be brief.');
+    await waitAnswer(tester, before, 'Probe found');
   });
 
   journeys();
@@ -906,15 +913,6 @@ const _backupPass = 'pw-journey';
 
 /// The user journeys (docs/testing/user-journeys.md), after the plan 1c and 1d tests.
 void journeys() {
-  pidroidTest('instructions_reach_model', (tester) async {
-    // `instructions_saved` stored "Be brief.": the next request carries it.
-    await startApp(tester);
-    await openNewConversation(tester);
-    final before = _answers().length;
-    await send(tester, 'pidroid-probe:Be brief.');
-    await waitAnswer(tester, before, 'Probe found');
-  });
-
   pidroidTest('approval_deny_inline', (tester) async {
     await startApp(tester);
     await openNewConversation(tester);
@@ -1169,7 +1167,7 @@ void journeys() {
   });
 
   pidroidTest('web_site_grant_and_redirect', (tester) async {
-    // J8b: a page that redirects within its site. web_fetch asks for each redirect hop that
+    // J8b (then J8c, below): a page that redirects within its site. web_fetch asks for each redirect hop that
     // needs approval on its own card in the chat (the call parks again): "Allow page" (Once)
     // covers only that page, so the hop to its target raises a second card; "Allow site"
     // (1 hour) covers the target too, so the redirect is followed with no second card. A
@@ -1251,26 +1249,21 @@ void journeys() {
     await answerCard(tester, card, 'Allow once');
     await waitAnswer(tester, before, 'heron');
 
-    // Later tests start clean.
-    await revokePageTestGrants(tester);
-  });
-
-  pidroidTest('web_subdomain_grant_redirect', (tester) async {
     // J8c: a "site and subdomains" grant. http://example.com/page/sub.html redirects to
     // http://www.example.com/page/article.html (the debug core sends both origins to the mock;
     // `.test` is not in the Public Suffix List, `example.com` is a registrable domain). The card
     // reads `web_fetch wants to open a page on example.com`, shows the URL once and offers
     // "Allow site and subdomains"; with it (1 hour, picked) the hop to www.example.com is
     // covered, so no second card shows.
-    const url = 'http://example.com/page/sub.html';
-    await startApp(tester);
-    await openNewConversation(tester);
-    final before = await callTool(tester, 'web_fetch', {'url': url});
-    final card = await cardWith(
+    const subUrl = 'http://example.com/page/sub.html';
+    before = await callTool(tester, 'web_fetch', {'url': subUrl});
+    card = await cardWith(
       tester,
       'web_fetch wants to open a page on example.com',
     );
-    final urls = find.descendant(of: card, matching: anyText(url)).evaluate();
+    final urls = find
+        .descendant(of: card, matching: anyText(subUrl))
+        .evaluate();
     if (urls.length != 1) {
       throw StateError('the card shows the URL ${urls.length} times');
     }
@@ -1283,9 +1276,12 @@ void journeys() {
     await waitUntil(
       tester,
       () => find.byType(ApprovalCard).evaluate().isEmpty,
-      'the card answered',
+      'the subdomain card answered',
     );
     await answerWithoutCard(tester, before, 'heron');
+
+    // Later tests start clean.
+    await revokePageTestGrants(tester);
   });
 
   pidroidTest('codemode_card_in_chat', (tester) async {
@@ -1845,9 +1841,7 @@ void journeys() {
     });
     await cardWith(tester, allowed);
     var away = _lifecycle.away;
-    drive(
-      'home ; sleep 1 ; shade ; press Allow once ; back ; launch',
-    );
+    drive('home ; sleep 1 ; shade ; press Allow once ; back ; launch');
     await waitOffscreen(
       () =>
           _answers().length > before &&

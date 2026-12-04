@@ -509,8 +509,8 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
 | J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page) |
-| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card) |
-| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_subdomain_grant_redirect` |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card; J8c continues in the same journey) |
+| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_site_grant_and_redirect` (its last part: the "Allow site and subdomains" card and the covered hop) |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
 | J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles`; J10c update in place: `ui:surface_updates_in_place` |
 | J10c Update in place, chat and Home | not (new in the app-test fix-ups; desktop `render_ui.rs` `render_ui_update_reaches_pin`) | `ui:surface_updates_in_place` |
@@ -519,7 +519,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
 | J14 Conversations | partly: new and switch (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated`, `ui:conversations_manage` |
 | J15 Failed run, Retry | not (desktop `retry.rs` only) | `ui:failed_run_retry` (conversation Retry); the Inbox notice of a crashed run stays desktop-only (`retry.rs`) |
-| J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved`, `ui:instructions_reach_model` |
+| J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved_and_reach_model` (saved, reopened, then the next request carries them) |
 | J17 Budgets, permissions, activity | partly: `ui:budget_roundtrip`, `ui:activity_lists_answer` | plus `ui:approval_always_and_revoke` (Permissions), `ui:budget_counts_requests` |
 | J18 Export and restore | partly: `all/restore` `export_inspect_restore` (core and the restore screen with a debug passphrase; no Backup page or pickers) | `ui:export_restore` (and `all/restore`) |
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |
