@@ -41,7 +41,8 @@ and the UI code in `ui/lib/`.
   `debugCall configureModelUnchecked` sets a conversation's stored model to an id pi-ai does not
   list, as a model pi-ai later dropped would be. Another, `debugCall seedSkill`, writes a skill
   to `/files/skills/<dir>/SKILL.md`, approves it as the review screen will and waits until
-  Settings lists it as on (J28).
+  Settings lists it as on (J28). The test channel's `download` also takes `base64` content (J29's
+  skill archive, which the test builds as a stored zip).
 - **Navigation.** The app bar's hamburger (tooltip `Open navigation menu`, with the approvals
   badge) opens the drawer: Home, Inbox, Chat, Settings, **New conversation**, the search field
   and the conversations. The tests go everywhere through it (`goTo`).
@@ -467,13 +468,39 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `skillBlock`, the `pidroid.user-input` entry) → mock → JS feed (`skill`, typed text) → core
   conversation watch → UI.
 
+### J29. Import a skill, review it, and the agent sees it
+
+- **Preconditions:** the J28 data dir; `j29-skill.zip` (one folder `j29-checklist/` with a
+  `SKILL.md`: `name: j29-checklist`, `description: Journey 29 checklist.`, body
+  `Check every item.`) in the shared Downloads, put there through the debug channel.
+- **Steps:** Settings → Skills → **Import**; in the document picker Show roots → Downloads →
+  `j29-skill.zip`; the review screen shows `j29-checklist` and the `SKILL.md` text; **Turn on**.
+  In a new conversation `pidroid-probe:<name>j29-checklist`. In another,
+  `pidroid-call:edit` appending one character to `/files/skills/j29-checklist/SKILL.md` (the
+  write card, Allow, Once; the frontmatter is kept, preflight F11). In another, the probe again.
+  Settings → Skills; **Review**; **Turn on**; the probe again in a new conversation.
+- **Expected:** after the first Turn on the row's chip is `On` and the probe answers
+  `Probe found`; after the edit, `Probe missing` and the chip `Changed since review`; the review
+  shows the edited text; after Turn on, `On` and `Probe found` again.
+- **Crosses:** host document picker → Kotlin staging → frb `import_skill` → core (`read_archive`:
+  zip's `enclosed_name` and PiDroid's own path and size checks, staged in memory) → UI review
+  screen → frb `approve_skill` (`replace_at`, read back, record) → JS (`skillsChanged` rescans: the
+  watch excludes the hidden folder the import renames into place; `skills_check`) → mock (the prompt's `<available_skills>`); the agent's `edit` → broker
+  card → VFS write → JS watch → `ui_skills` → core state `Changed` → UI.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-03, run.cloud API 36, app-test fix-ups final fix wave): `ui` 37 of 37 in one
+Last runs (2026-12-04, run.cloud API 36, plan 2d Task 5): `ui` 39 of 39 in one run, all 18 drives
+OK; J28 and J29 pass. Earlier runs of Task 5 failed only in J29's own test (fixed there: Back to
+Settings before the drawer, the review route gone before Back, a probe needle without `</`, which
+the mock's org.json writes as `<\/`) and once in a flaky `plan.txt` pick (DRIVE 16, passed on the
+rerun). Chasing J29 found on the desktop that the watch missed an import, so `skillsChanged`
+now rescans (`skills.rs` `imported_skill_reaches_next_turn`). Before
+(2026-12-03, app-test fix-ups final fix wave): `ui` 37 of 37 in one
 run, all 17 drives OK, on the final code (Deny on a card is Once unless a duration is picked; every
 re-create reaches Home's pins; the "Removed" line; J10c's update block written
 `surface("tracker", update=true)`); J3, J8, J8b, J8c and J10c pass. Before (2026-12-03, app-test
@@ -531,6 +558,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` |
 | J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | `ui:tool_row_and_thinking` (the tool row; thinking: desktop `thinking_shows_in_feed`) |
 | J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
+| J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` |
 
 ### Run notes
 

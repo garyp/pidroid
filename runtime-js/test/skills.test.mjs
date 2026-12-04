@@ -18,7 +18,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
 await build({
   stdin: {
-    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
+    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, skillsChanged, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -45,6 +45,7 @@ const {
   resolveIndex,
   skillIndex,
   debugSkillsDeps,
+  skillsChanged,
 } = await import(pathToFileURL(bundled).href);
 
 const ctx = BACKGROUND_CONTEXT;
@@ -484,5 +485,86 @@ test("checks_at_most_16_dirs_a_call", async () => {
   });
   assert.equal((await skillIndex(ctx)).listed.filter(s => s.source === "user").length, 40);
   assert.ok(sizes.every(n => n <= 16), `${sizes}`);
+  await debugSkillsDeps();
+});
+
+// --- Settings → Skills (plan 2d Task 5): problems, the discovery cap, and a direct refresh ---
+
+/** Deps over `files` whose watch never reports, Rust's states from `state(dir)`, and every `ui_skills` payload. */
+async function settingsDeps(files, state = () => "needs_review") {
+  const root = tree(files);
+  const env = new NodeExecutionEnv({ cwd: root });
+  env.watch = async () => ({ ok: true, value: { mode: "native", stop: async () => {} } });
+  const pushed = [];
+  const checked = [];
+  await debugSkillsDeps({
+    root,
+    env: () => env,
+    check: async dirs => {
+      checked.push(...dirs);
+      return dirs.flatMap(dir => {
+        const p = path.join(dir, "SKILL.md");
+        if (!fs.existsSync(p)) return [];
+        const read = fs.readFileSync(p, "utf8");
+        const s = state(dir.slice(dir.lastIndexOf("/") + 1));
+        return [{ dir, hash: sha(read), state: s, ...(s === "on" ? { skillMd: read } : {}) }];
+      });
+    },
+    ui: async payload => {
+      pushed.push(payload);
+      return {};
+    },
+  });
+  return { root, pushed, checked };
+}
+
+test("unlisted_skills_reach_settings_as_problems", async () => {
+  const { root, pushed } = await settingsDeps({
+    "ok/SKILL.md": skillMd("ok"),
+    "nodesc/SKILL.md": "---\nname: nodesc\n---\nbody\n",
+    "group/deep/SKILL.md": skillMd("deep"),
+    "bad name/SKILL.md": skillMd("bad-name"),
+  });
+  await skillIndex(ctx);
+  const last = pushed.at(-1);
+  assert.deepEqual(
+    last.skills.filter(r => r.source === "user").map(r => r.name),
+    ["ok"],
+  );
+  assert.deepEqual(last.problems, [
+    `${root}/nodesc/SKILL.md: description is required`,
+    `${root}/bad name/SKILL.md: not listed: its folder name must be 1-64 characters of A-Z, a-z, 0-9, ".", "_" and "-"`,
+    `${root}/group/deep/SKILL.md: not listed: a skill must be ${root}/<folder>/SKILL.md`,
+  ]);
+  await debugSkillsDeps();
+});
+
+test("scan_checks_at_most_max_discovered_dirs", async () => {
+  const files = {};
+  for (let i = 0; i < MAX_DISCOVERED_SKILLS + 5; i++) files[`s${String(i).padStart(3, "0")}/SKILL.md`] = skillMd(`s${String(i).padStart(3, "0")}`);
+  const { root, pushed, checked } = await settingsDeps(files);
+  await skillIndex(ctx);
+  assert.equal(new Set(checked).size, MAX_DISCOVERED_SKILLS);
+  assert.ok(!checked.includes(`${root}/s${MAX_DISCOVERED_SKILLS}`));
+  assert.deepEqual(pushed.at(-1).problems, [`${root}: Too many skills; only the first ${MAX_DISCOVERED_SKILLS} are read`]);
+  await debugSkillsDeps();
+});
+
+test("skills_changed_pushes_new_name_winner_without_a_request", async () => {
+  // Two user skills named `notes`, both on: b's name is taken by a. When a is turned off (a record change, no file
+  // change and no request), `skillsChanged` pushes rows where b wins.
+  const on = new Set(["a", "b"]);
+  const { pushed } = await settingsDeps(
+    { "a/SKILL.md": skillMd("notes"), "b/SKILL.md": skillMd("notes") },
+    dir => (on.has(dir) ? "on" : "off"),
+  );
+  await skillIndex(ctx);
+  const rowOf = (p, dir) => p.skills.find(r => r.dir.endsWith(`/${dir}`));
+  assert.deepEqual(rowOf(pushed.at(-1), "b").takenBy, { source: "user", name: "notes" });
+  on.delete("a");
+  const before = pushed.length;
+  await skillsChanged();
+  assert.ok(pushed.length > before);
+  assert.equal(rowOf(pushed.at(-1), "b").takenBy, null);
   await debugSkillsDeps();
 });

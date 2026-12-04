@@ -30,6 +30,15 @@
 //!   the last [`RACY_WINDOW`] is never cached: file times tick coarsely, so a same-size edit
 //!   right after the hash could otherwise keep its times.
 //!
+//! - **Settings → Skills** (plan 2d Task 5, trusted UI only): [`Skills::review`] reads a user
+//!   skill's directory and [`Skills::import`] a `.zip`/`.skill` archive ([`read_archive`]) into
+//!   a [`Snapshot`] staged in memory under a review id; [`Skills::approve_review`] records
+//!   exactly the reviewed hash (an imported snapshot is written first, with
+//!   [`Snapshot::replace_at`], and read back), and refuses with "Changed while reviewing; review
+//!   again" when the files differ from what was shown. [`Skills::delete`] removes a user skill's
+//!   directory and its record entry. Rust parses the name and description the review shows
+//!   itself ([`frontmatter`]), never the runtime's parse.
+//!
 //! JS only discovers and formats; the filter on [`Skills::check`] is UX, not a boundary against
 //! a compromised runtime, which can already read `/files` (plan 2d, Security).
 
@@ -51,8 +60,9 @@ use crate::broker::capability::card_unsafe;
 use crate::ext::manifest::{is_name, is_version};
 use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
 use crate::ext::snapshot::EXTENSION_RULES;
+use crate::ext::Snapshot;
 use crate::runtime::{json_host_fn, HostFn, HostTable};
-use crate::ui::api::types::UiSkill;
+use crate::ui::api::types::{UiSkill, UiSkillFile, UiSkillReview};
 
 /// One skill directory: at most 256 regular files of at most 1 MiB each and 4 MiB in all, at
 /// most 8 path segments, any file type (assets may be binary).
@@ -101,6 +111,17 @@ pub const MAX_CHECK_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// Most bytes of `SKILL.md` a skill invoked from the composer may have (plan 2d Caps,
 /// `MAX_INVOKE_BYTES`); the runtime checks the same.
 pub const MAX_INVOKE_BYTES: usize = 128 * 1024;
+/// Largest archive [`Skills::import`] reads (plan 2d Caps, "Import archive").
+pub const MAX_IMPORT_ARCHIVE_BYTES: u64 = 8 * 1024 * 1024;
+/// Most entries (files and directories) an imported archive may list.
+pub const MAX_ARCHIVE_ENTRIES: usize = SKILL_RULES.max_files * 4;
+/// Most `SKILL.md` text a review shows (plan 2d Caps: the install card's `MAX_DIFF_BYTES`); the
+/// rest is counted ([`UiSkillReview::skill_md_more_bytes`]).
+pub const MAX_REVIEW_TEXT_BYTES: usize = crate::ext::proposal::MAX_DIFF_BYTES;
+/// Most reviews staged at once; past it the oldest is dropped.
+pub const MAX_STAGED_REVIEWS: usize = 8;
+/// Most problems (skills that are not listed, and why) Settings shows.
+pub const MAX_PROBLEMS: usize = 32;
 
 const LOG: &str = "pidroid::skills";
 
@@ -209,6 +230,13 @@ pub enum SkillsError {
     /// [`Skills::check_invocable`]: its `SKILL.md` is over [`MAX_INVOKE_BYTES`].
     #[error("LimitExceeded: skill {name} is {bytes} bytes; at most {MAX_INVOKE_BYTES} can be used from the composer. Ask the agent to read it instead.")]
     InvokeTooLarge { name: String, bytes: usize },
+    /// [`Skills::import`] or [`Skills::review`]: the archive or directory is not a skill PiDroid
+    /// takes (plan 2d Copy, "Import refusal").
+    #[error("Not a skill: {0}")]
+    NotASkill(String),
+    /// [`Skills::approve_review`]: the files differ from the ones the review showed.
+    #[error("Changed while reviewing; review again")]
+    ChangedWhileReviewing,
 }
 
 /// One skill's record entry.
@@ -437,6 +465,363 @@ pub(crate) fn clean(s: &str, max: usize) -> String {
         .collect()
 }
 
+/// `s` as untrusted plain text of several lines for the review screen: line breaks become
+/// `\n`, a tab a space, every other card-unsafe character U+FFFD; then at most `max` bytes
+/// (at a character boundary). Returns the text and how many bytes of it were left out.
+fn clean_text(s: &str, max: usize) -> (String, usize) {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let cleaned: String = s
+        .chars()
+        .map(|c| match c {
+            '\n' => '\n',
+            '\t' => ' ',
+            c if card_unsafe(c) => '\u{FFFD}',
+            c => c,
+        })
+        .collect();
+    if cleaned.len() <= max {
+        return (cleaned, 0);
+    }
+    let mut end = max;
+    while !cleaned.is_char_boundary(end) {
+        end -= 1;
+    }
+    let more = cleaned.len() - end;
+    (cleaned[..end].to_string(), more)
+}
+
+/// What the review screen shows of `snapshot`, a skill for `/files/skills/<dir>` hashing to
+/// `hash` (its id set by [`Skills::stage`]): the name and description Rust parsed (the name
+/// falls back to `dir`, as upstream's does to the directory), `SKILL.md` as plain text (at most
+/// [`MAX_REVIEW_TEXT_BYTES`]), every file with its size, and the scripts count (files under
+/// `scripts/` not ending `.js`, as the built-in counts them).
+fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -> UiSkillReview {
+    let md = snapshot
+        .files
+        .get("SKILL.md")
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    let md = md.strip_prefix('\u{feff}').unwrap_or(&md);
+    let fm = frontmatter(md);
+    let (skill_md, more) = clean_text(md, MAX_REVIEW_TEXT_BYTES);
+    let name = fm
+        .name
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| dir.to_owned());
+    UiSkillReview {
+        id: String::new(),
+        key: SkillKey::User(dir.to_owned()).to_string(),
+        name: clean(name.trim(), MAX_NAME_CHARS),
+        description: clean(fm.description.unwrap_or_default().trim(), MAX_DESCRIPTION_CHARS),
+        skill_md,
+        skill_md_more_bytes: more as i64,
+        files: snapshot
+            .files
+            .iter()
+            .map(|(path, bytes)| UiSkillFile {
+                path: clean(path, 600),
+                bytes: bytes.len() as i64,
+            })
+            .collect(),
+        scripts: snapshot
+            .files
+            .keys()
+            .filter(|p| p.starts_with("scripts/") && !p.ends_with(".js"))
+            .count() as i64,
+        replaces,
+        hash: hex(&hash),
+    }
+}
+
+/// The Agent Skills name rule as pi-coding-agent 1.8.0 checks it (`validateName`,
+/// `dist/core/skills.js` L60–75; the runtime's port is `format.ts` `validateName`), with its
+/// messages. Empty when `name` is valid.
+pub fn validate_name(name: &str) -> Vec<String> {
+    let mut errors = Vec::new();
+    let len = name.encode_utf16().count();
+    if len > MAX_NAME_CHARS {
+        errors.push(format!("name exceeds {MAX_NAME_CHARS} characters ({len})"));
+    }
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        errors.push(
+            "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)".into(),
+        );
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        errors.push("name must not start or end with a hyphen".into());
+    }
+    if name.contains("--") {
+        errors.push("name must not contain consecutive hyphens".into());
+    }
+    errors
+}
+
+/// The `name` and `description` scalars of a `SKILL.md`'s frontmatter, as Rust reads them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Frontmatter {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+/// A minimal reader of `SKILL.md`'s frontmatter for what Settings shows: the block is found as
+/// upstream finds it (pi-coding-agent 1.8.0 `dist/utils/frontmatter.js` `extractFrontmatter`:
+/// a leading BOM stripped, line breaks normalised, `---` first, up to the next `\n---`), and
+/// only the top-level `name:` and `description:` scalars are read: plain (continued on more
+/// indented lines), single- or double-quoted on one line, or a `|`/`>` block. Anything else
+/// gives `None` for that key; no other key is read.
+pub fn frontmatter(text: &str) -> Frontmatter {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = Frontmatter::default();
+    if !text.starts_with("---") {
+        return out;
+    }
+    let Some(end) = text[3..].find("\n---").map(|i| i + 3) else {
+        return out;
+    };
+    let yaml = text.get(4..end).unwrap_or("");
+    let lines: Vec<&str> = yaml.split('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        i += 1;
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let slot = match key {
+            "name" => &mut out.name,
+            "description" => &mut out.description,
+            _ => continue,
+        };
+        // The lines that belong to this key: the more indented (or empty) ones after it.
+        let start = i;
+        while i < lines.len() && (lines[i].trim().is_empty() || lines[i].starts_with([' ', '\t'])) {
+            i += 1;
+        }
+        *slot = scalar(value.trim(), &lines[start..i]);
+    }
+    out
+}
+
+/// One YAML scalar: `first` (the text after `key:`) and its continuation `more` lines.
+fn scalar(first: &str, more: &[&str]) -> Option<String> {
+    if let Some(style) = first.chars().next().filter(|c| matches!(c, '|' | '>')) {
+        let header = &first[1..];
+        if !header.chars().all(|c| matches!(c, '-' | '+' | '1'..='9')) {
+            return None;
+        }
+        let indent = more
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| l.len() - l.trim_start().len())
+            .min()?;
+        let body: Vec<&str> = more
+            .iter()
+            .map(|l| l.get(indent..).unwrap_or(""))
+            .collect();
+        let text = if style == '|' {
+            body.join("\n")
+        } else {
+            // Folded: lines join with a space; an empty line is a line break.
+            let mut t = String::new();
+            for (n, l) in body.iter().enumerate() {
+                if l.is_empty() {
+                    t.push('\n');
+                } else {
+                    if n > 0 && !t.is_empty() && !t.ends_with('\n') {
+                        t.push(' ');
+                    }
+                    t.push_str(l);
+                }
+            }
+            t
+        };
+        return Some(if header.contains('+') {
+            text
+        } else {
+            text.trim_end_matches('\n').to_string()
+        });
+    }
+    if let Some(rest) = first.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return chars.as_str().trim().is_empty().then_some(out),
+                '\\' => match chars.next()? {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    'u' => {
+                        let code: String = chars.by_ref().take(4).collect();
+                        out.push(char::from_u32(u32::from_str_radix(&code, 16).ok()?)?);
+                    }
+                    c @ ('"' | '\\' | '/' | ' ') => out.push(c),
+                    _ => return None,
+                },
+                c => out.push(c),
+            }
+        }
+        return None;
+    }
+    if let Some(rest) = first.strip_prefix('\'') {
+        let (body, after) = rest.rsplit_once('\'')?;
+        if !after.trim().is_empty() {
+            return None;
+        }
+        return Some(body.replace("''", "'"));
+    }
+    // Plain: up to a ` #` comment, folded with its continuation lines.
+    let plain = |l: &str| -> String {
+        let l = l.trim();
+        match l.find(" #") {
+            Some(at) => l[..at].trim_end().to_string(),
+            None => l.to_string(),
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !first.is_empty() {
+        parts.push(plain(first));
+    }
+    parts.extend(more.iter().filter(|l| !l.trim().is_empty()).map(|l| plain(l)));
+    let text = parts.join(" ");
+    if text.is_empty() || matches!(text.as_str(), "~" | "null" | "Null" | "NULL") {
+        return None;
+    }
+    Some(text)
+}
+
+/// Reads a `.zip`/`.skill` archive (at most [`MAX_IMPORT_ARCHIVE_BYTES`]) as a skill's files,
+/// in memory, under [`SKILL_RULES`]. Each entry's path must be safe by the `zip` crate's own
+/// check ([`zip::read::ZipFile::enclosed_name`]: no NUL, never resolving outside), equal to the
+/// raw name (that check drops a leading `/` and resolves `..`, so this refuses both), and then
+/// pass PiDroid's path rules (segments of `[A-Za-z0-9._-]`, never `.` or `..`); a
+/// symbolic link or encrypted entry is refused. Each file's declared size is checked against
+/// the per-file cap before it is read, and the bytes read against the declared size and the
+/// caps while they are read (at most one byte past either), so a size lie or a zip bomb stops
+/// at the cap. The archive holds one top-level folder with the skill in it (as
+/// skill-creator's `package_skill.py` packs it) or the skill's files at its root, with
+/// `SKILL.md` either way. Returns the reason for the user otherwise.
+pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
+    use std::path::Component;
+    if archive.len() as u64 > MAX_IMPORT_ARCHIVE_BYTES {
+        return Err(format!(
+            "the archive is {} bytes; at most {MAX_IMPORT_ARCHIVE_BYTES}",
+            archive.len()
+        ));
+    }
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive))
+        .map_err(|e| format!("not a zip archive ({e})"))?;
+    if zip.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(format!(
+            "the archive has {} entries; at most {MAX_ARCHIVE_ENTRIES}",
+            zip.len()
+        ));
+    }
+    let rules = SKILL_RULES;
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut tops: Vec<String> = Vec::new();
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
+        let raw = String::from_utf8_lossy(f.name_raw()).into_owned();
+        let shown = clean(&raw, 200);
+        let outside = || format!("{shown} is outside the archive's folder");
+        // `enclosed_name` normalises what it accepts (zip 9.9.0 `src/path.rs` L235–274: a
+        // leading `/` is dropped, `a/../b` resolves to `b`), so the name must also be exactly
+        // what it gives: no root, `.` or `..` at all.
+        let enclosed = f
+            .enclosed_name()
+            .filter(|p| p.components().all(|c| matches!(c, Component::Normal(_))))
+            .ok_or_else(outside)?;
+        let rel = enclosed
+            .to_str()
+            .ok_or_else(|| format!("{shown}: the name is not UTF-8"))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        if rel != raw.strip_suffix('/').unwrap_or(&raw) {
+            return Err(outside());
+        }
+        if f.is_symlink() {
+            return Err(format!("{rel} is a symbolic link"));
+        }
+        if f.encrypted() {
+            return Err(format!("{rel} is encrypted"));
+        }
+        // One level more than a skill's own: the archive's folder.
+        check_path_within(&rel, rules.max_depth + 1)?;
+        let top = rel.split('/').next().unwrap_or("").to_owned();
+        if f.is_dir() {
+            if !tops.contains(&top) {
+                tops.push(top);
+            }
+            continue;
+        }
+        if files.contains_key(&rel) {
+            return Err(format!("{rel} appears twice"));
+        }
+        if files.len() == rules.max_files {
+            return Err(format!("{rel}: more than {} files", rules.max_files));
+        }
+        let declared = f.size();
+        if declared > rules.max_file_bytes {
+            return Err(format!(
+                "{rel}: {declared} bytes; a file may have at most {}",
+                rules.max_file_bytes
+            ));
+        }
+        let mut bytes = Vec::with_capacity(declared as usize);
+        std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, declared + 1), &mut bytes)
+            .map_err(|e| format!("{rel}: {e}"))?;
+        let len = bytes.len() as u64;
+        if len > declared {
+            return Err(format!("{rel} holds more than the {declared} bytes it declares"));
+        }
+        if len < declared {
+            return Err(format!("{rel} holds fewer than the {declared} bytes it declares"));
+        }
+        total += len;
+        if total > rules.max_total_bytes {
+            return Err(format!(
+                "{rel}: the files reach {total} bytes; at most {} in total",
+                rules.max_total_bytes
+            ));
+        }
+        if !tops.contains(&top) {
+            tops.push(top);
+        }
+        files.insert(rel, bytes);
+    }
+    if files.contains_key("SKILL.md") {
+        for rel in files.keys() {
+            check_path_within(rel, rules.max_depth)?;
+        }
+        return Ok(Snapshot { files });
+    }
+    tops.sort();
+    if tops.len() > 1 {
+        return Err(format!(
+            "the archive holds more than one folder ({})",
+            tops.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let prefix = format!("{}/", tops.first().map_or("", String::as_str));
+    let mut inner = BTreeMap::new();
+    for (rel, bytes) in files {
+        let Some(rel) = rel.strip_prefix(&prefix) else {
+            return Err("the archive has no SKILL.md".into());
+        };
+        check_path_within(rel, rules.max_depth)?;
+        inner.insert(rel.to_owned(), bytes);
+    }
+    if !inner.contains_key("SKILL.md") {
+        return Err("the archive has no SKILL.md".into());
+    }
+    Ok(Snapshot { files: inner })
+}
+
 /// Where a skill comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -502,8 +887,8 @@ struct Listed {
 enum Hashed {
     /// The hash, and the directory's `SKILL.md` from the same read, if it is there and UTF-8.
     Hash([u8; 32], Option<Arc<str>>),
-    /// Past a [`SKILL_RULES`] cap, or holding something other than regular files.
-    TooLarge,
+    /// Past a [`SKILL_RULES`] cap, or holding something other than regular files: which.
+    TooLarge(String),
     /// Not there (or not a directory), or unreadable right now.
     Absent,
 }
@@ -533,6 +918,25 @@ pub struct Skills {
     /// Held across each merge and its publish, so an older view never replaces a newer one.
     publish: Mutex<()>,
     ui: watch::Sender<Arc<Vec<UiSkill>>>,
+    /// Skills the built-in found but does not list, and why ([`Skills::watch_problems`]).
+    problems: watch::Sender<Arc<Vec<String>>>,
+    /// Reviews shown and not yet answered, oldest first ([`Skills::review`], [`Skills::import`]).
+    staged: Mutex<Vec<(String, Staged)>>,
+    /// Held across each [`Skills::approve_review`] and [`Skills::delete`], so two never write
+    /// the same directory at once.
+    writing: Mutex<()>,
+}
+
+/// A review shown in Settings: what Turn on records.
+struct Staged {
+    /// The `<dir>` of `/files/skills/<dir>`.
+    dir: String,
+    /// An import's files, written on Turn on; `None` for a directory already there.
+    snapshot: Option<Snapshot>,
+    /// The hash of the files the review showed.
+    hash: [u8; 32],
+    /// Whether `/files/skills/<dir>` was there when the review was made.
+    replaces: bool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -552,6 +956,9 @@ impl Skills {
             listing: Mutex::new(Vec::new()),
             publish: Mutex::new(()),
             ui: watch::Sender::new(Arc::new(Vec::new())),
+            problems: watch::Sender::new(Arc::new(Vec::new())),
+            staged: Mutex::new(Vec::new()),
+            writing: Mutex::new(()),
         }))
     }
 
@@ -567,6 +974,13 @@ impl Skills {
         self.ui.subscribe()
     }
 
+    /// Skills the built-in found but does not list (nested too deep, a folder name Rust cannot
+    /// name, no description, past the discovery cap), each as `<path>: <why>`, cleaned and cut:
+    /// untrusted plain text, as of the last `ui_skills` push.
+    pub fn watch_problems(&self) -> watch::Receiver<Arc<Vec<String>>> {
+        self.problems.subscribe()
+    }
+
     /// The state of user skill `key` now (its files hashed, or the cached hash).
     pub fn state(&self, key: &SkillKey) -> SkillState {
         let SkillKey::User(name) = key else {
@@ -574,10 +988,167 @@ impl Skills {
         };
         let hash = match self.hash_user(name) {
             Hashed::Hash(h, _) => Some(h),
-            Hashed::TooLarge => None,
+            Hashed::TooLarge(_) => None,
             Hashed::Absent => return SkillState::NeedsReview,
         };
         lock(&self.record).state(key, USER_VERSION, hash)
+    }
+
+    /// Stages user skill `key`'s directory as it is now for review (trusted UI: Settings →
+    /// Skills). [`SkillsError::NotFound`] for another kind of key or a directory that is not
+    /// there; [`SkillsError::NotASkill`] past a [`SKILL_RULES`] cap or without `SKILL.md`.
+    pub fn review(&self, key: &SkillKey) -> Result<UiSkillReview, SkillsError> {
+        let SkillKey::User(dir) = key else {
+            return Err(SkillsError::NotFound(format!(
+                "{key}: only your own skills are reviewed here"
+            )));
+        };
+        let path = self.user_root().join(dir);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => {}
+            _ => {
+                return Err(SkillsError::NotFound(format!(
+                    "no skill at {USER_SKILLS}/{dir}"
+                )))
+            }
+        }
+        let snapshot = read_with(&path, &SKILL_RULES).map_err(|e| match e {
+            ReadError::Rules(m) => SkillsError::NotASkill(self.vfs_text(&m)),
+            ReadError::Io(m) => SkillsError::Io(self.vfs_text(&m)),
+        })?;
+        if !snapshot.files.contains_key("SKILL.md") {
+            return Err(SkillsError::NotASkill("the folder has no SKILL.md".into()));
+        }
+        let hash = snapshot.digest();
+        let review = review_view(dir, &snapshot, hash, true);
+        self.stage(review, dir, None, hash, true)
+    }
+
+    /// Reads `archive` (a `.zip`/`.skill` file's bytes) as a skill ([`read_archive`]) and
+    /// stages it for review, in memory: nothing is written until [`Skills::approve_review`].
+    /// Its `SKILL.md` must be UTF-8 with a `name` that passes the Agent Skills name rule
+    /// (pi-coding-agent 1.8.0 `validateName`, `dist/core/skills.js` L60–75; required here, since
+    /// it names the directory, `/files/skills/<name>`) and is no built-in skill's, and a
+    /// description. Every refusal is [`SkillsError::NotASkill`].
+    pub fn import(&self, archive: &[u8]) -> Result<UiSkillReview, SkillsError> {
+        let snapshot = read_archive(archive).map_err(SkillsError::NotASkill)?;
+        let not = |m: &str| SkillsError::NotASkill(m.into());
+        let md = snapshot.files.get("SKILL.md").expect("read_archive checks it");
+        let md = std::str::from_utf8(md).map_err(|_| not("SKILL.md is not UTF-8 text"))?;
+        let fm = frontmatter(md);
+        let name = fm
+            .name
+            .filter(|n| !n.trim().is_empty())
+            .ok_or_else(|| not("SKILL.md has no name"))?;
+        let errors = validate_name(&name);
+        if !errors.is_empty() {
+            return Err(SkillsError::NotASkill(errors.join("; ")));
+        }
+        if fm.description.is_none_or(|d| d.trim().is_empty()) {
+            return Err(not("SKILL.md has no description"));
+        }
+        if self.builtin_exists(&name) {
+            return Err(SkillsError::NotASkill(format!(
+                "{name} is the name of a built-in skill"
+            )));
+        }
+        let hash = snapshot.digest();
+        let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
+        let review = review_view(&name, &snapshot, hash, replaces);
+        self.stage(review, &name, Some(snapshot), hash, replaces)
+    }
+
+    /// Keeps a review under a fresh id (dropping the oldest past [`MAX_STAGED_REVIEWS`]).
+    fn stage(
+        &self,
+        mut review: UiSkillReview,
+        dir: &str,
+        snapshot: Option<Snapshot>,
+        hash: [u8; 32],
+        replaces: bool,
+    ) -> Result<UiSkillReview, SkillsError> {
+        let mut id = [0u8; 12];
+        getrandom::fill(&mut id).map_err(|e| SkillsError::Io(format!("random: {e}")))?;
+        review.id = hex(&id);
+        let mut staged = lock(&self.staged);
+        if staged.len() >= MAX_STAGED_REVIEWS {
+            staged.remove(0);
+        }
+        staged.push((
+            review.id.clone(),
+            Staged {
+                dir: dir.into(),
+                snapshot,
+                hash,
+                replaces,
+            },
+        ));
+        Ok(review)
+    }
+
+    /// Turn on for review `id` (used once): an import's staged files are written to
+    /// `/files/skills/<name>` ([`Snapshot::replace_at`]); then the directory is read again, and
+    /// unless its hash is the reviewed one ([`SkillsError::ChangedWhileReviewing`], also when an
+    /// import's target appeared or went away since the review), that hash is recorded and the
+    /// skill turned on.
+    pub fn approve_review(&self, id: &str) -> Result<(), SkillsError> {
+        let staged = {
+            let mut list = lock(&self.staged);
+            let at = list.iter().position(|(i, _)| i == id).ok_or_else(|| {
+                SkillsError::NotFound("This review is no longer open; review again".into())
+            })?;
+            list.remove(at).1
+        };
+        let _one = lock(&self.writing);
+        let path = self.user_root().join(&staged.dir);
+        if let Some(snapshot) = &staged.snapshot {
+            if std::fs::symlink_metadata(&path).is_ok() != staged.replaces {
+                return Err(SkillsError::ChangedWhileReviewing);
+            }
+            let io = |e: std::io::Error| SkillsError::Io(format!("writing the skill: {e}"));
+            std::fs::create_dir_all(self.user_root()).map_err(io)?;
+            snapshot.replace_at(&path, &SKILL_RULES).map_err(io)?;
+            lock(&self.cache).remove(&path);
+        }
+        match read_with(&path, &SKILL_RULES) {
+            Ok(s) if s.digest() == staged.hash => {}
+            _ => return Err(SkillsError::ChangedWhileReviewing),
+        }
+        self.approve(&SkillKey::User(staged.dir), USER_VERSION, staged.hash)
+    }
+
+    /// Deletes user skill `key`: its directory under `/files/skills` and its record entry (a
+    /// directory already gone is not an error). An extension's skill is never deleted here: it
+    /// goes away with its extension ([`SkillsError::NotFound`]).
+    pub fn delete(&self, key: &SkillKey) -> Result<(), SkillsError> {
+        let SkillKey::User(dir) = key else {
+            return Err(SkillsError::NotFound(
+                "An extension's skill goes away with its extension; turn it off instead".into(),
+            ));
+        };
+        let _one = lock(&self.writing);
+        let path = self.user_root().join(dir);
+        let io = |e: std::io::Error| SkillsError::Io(format!("deleting the skill: {e}"));
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path).map_err(io)?,
+            Ok(_) => std::fs::remove_file(&path).map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+        lock(&self.cache).remove(&path);
+        lock(&self.listing).retain(|l| l.source != Source::User || l.dir != *dir);
+        self.forget(key)
+    }
+
+    /// `<vfs>/files/skills`.
+    fn user_root(&self) -> PathBuf {
+        self.vfs_root.join("files/skills")
+    }
+
+    /// `m` (a read error) with the VFS root on disk spelled as the VFS's `/`.
+    fn vfs_text(&self, m: &str) -> String {
+        let root = format!("{}/", self.vfs_root.display());
+        m.replace(&root, "/")
     }
 
     /// [`SkillRecord::approve`], then a new generation and view.
@@ -658,7 +1229,7 @@ impl Skills {
             let name = user_dir(dir).expect("checked by the host function");
             let (hash, md) = match self.hash_user(name) {
                 Hashed::Hash(h, md) => (Some(h), md),
-                Hashed::TooLarge => (None, None),
+                Hashed::TooLarge(_) => (None, None),
                 Hashed::Absent => continue,
             };
             let key = SkillKey::User(name.into());
@@ -774,7 +1345,7 @@ impl Skills {
                 }
                 Hashed::Hash(h, md)
             }
-            Err(ReadError::Rules(_)) => Hashed::TooLarge,
+            Err(ReadError::Rules(m)) => Hashed::TooLarge(self.vfs_text(&m)),
             Err(ReadError::Io(e)) => {
                 log::warn!(target: LOG, "hashing {}: {e}", dir.display());
                 Hashed::Absent
@@ -791,22 +1362,38 @@ impl Skills {
     }
 
     fn view(&self, l: &Listed) -> UiSkill {
+        let mut diagnostics = l.diagnostics.clone();
         let (state, state_text) = match (&l.taken_by, l.source) {
             (Some(t), _) => (SkillState::NameTaken, t.text()),
             (None, Source::Builtin) => (SkillState::On, SkillState::On.text().into()),
             (None, Source::User) => {
-                let s = self.state(&SkillKey::User(l.dir.clone()));
+                let key = SkillKey::User(l.dir.clone());
+                let s = match self.hash_user(&l.dir) {
+                    Hashed::Hash(h, _) => lock(&self.record).state(&key, USER_VERSION, Some(h)),
+                    // Which file broke which cap (Task 2 review M3).
+                    Hashed::TooLarge(why) => {
+                        diagnostics.insert(0, clean(&why, MAX_DIAGNOSTIC_CHARS));
+                        diagnostics.truncate(MAX_DIAGNOSTICS);
+                        SkillState::TooLarge
+                    }
+                    Hashed::Absent => SkillState::NeedsReview,
+                };
                 (s, s.text().into())
             }
         };
+        let key = match l.source {
+            Source::Builtin => format!("builtin/{}", l.dir),
+            Source::User => SkillKey::User(l.dir.clone()).to_string(),
+        };
         UiSkill {
+            key,
             name: l.name.clone(),
             description: l.description.clone(),
             source: l.source.code().into(),
             source_text: l.source.text().into(),
             state: state.code().into(),
             state_text,
-            diagnostics: l.diagnostics.clone(),
+            diagnostics,
             scripts: l.scripts,
         }
     }
@@ -1008,8 +1595,10 @@ fn listed(a: ListedArg) -> Result<Listed, String> {
 }
 
 /// Host function `ui_skills` `{ext: "skills", skills: [{name, description, dir, source,
-/// diagnostics: [string], scripts, takenBy: {source, name?, extension?} | null}]}` -> `{}`:
-/// the built-in's discovered index for Settings. More than [`MAX_UI_SKILLS_BYTES`] of JSON or
+/// diagnostics: [string], scripts, takenBy: {source, name?, extension?} | null}],
+/// problems?: [string]}` -> `{}`: the built-in's discovered index for Settings, and the skills
+/// it found but does not list, each `<path>: <why>` (at most [`MAX_PROBLEMS`] kept, each cleaned
+/// and cut to [`MAX_DIAGNOSTIC_CHARS`]; [`Skills::watch_problems`]). More than [`MAX_UI_SKILLS_BYTES`] of JSON or
 /// [`MAX_UI_SKILLS`] skills is `LimitExceeded`; a malformed item (unknown fields, a `source`
 /// other than `builtin` or `user`, a `dir` outside that source's directory) is `BadHandle`.
 /// Strings are cleaned and cut ([`MAX_NAME_CHARS`], [`MAX_DESCRIPTION_CHARS`],
@@ -1045,12 +1634,25 @@ fn ui_skills_fn(skills: Arc<Skills>) -> HostFn {
                     .map_err(|e| format!("BadHandle: bad ui_skills item: {e}"))?;
                 list.push(listed(a)?);
             }
+            let problems = match v.get("problems") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|p| p.as_str().map(|p| clean(p, MAX_DIAGNOSTIC_CHARS)))
+                    .collect::<Option<Vec<String>>>()
+                    .ok_or("BadHandle: ui_skills problems must be [string]")?
+                    .into_iter()
+                    .take(MAX_PROBLEMS)
+                    .collect(),
+                Some(_) => return Err("BadHandle: ui_skills problems must be [string]".into()),
+            };
             blocking("ui_skills", move || {
                 // A built-in row only for a built-in skill that is there (Task 2 review M4):
                 // JS cannot write `/resources`, so a pushed row cannot invent one.
                 let mut list = list;
                 list.retain(|l| l.source != Source::Builtin || skills.builtin_exists(&l.dir));
                 *lock(&skills.listing) = list;
+                skills.problems.send_replace(Arc::new(problems));
                 skills.publish();
             })
             .await?;

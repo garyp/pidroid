@@ -33,7 +33,8 @@
 // Settings: after each scan, and at a request whose clash winners changed, the discovered index goes to Rust
 // (`ui_skills`), with each name clash's winner among the skills that are on (`takenBy`, plan 2d F6). The scan runs
 // at boot (`primeSkills`) and again whenever the watch reports a change, so Settings follows the files without a
-// request (Task 2 review M9). A record change that moves a clash's winner reaches Settings at the next scan or request.
+// request (Task 2 review M9). A record change made in Settings (`skillsChanged`, called by Rust) pushes again at once,
+// so a clash's new winner shows without a request. Skills found but not listed reach Settings as `problems`.
 //
 // Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json` and
 // the host calls `skills_check` / `ui_skills`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
@@ -44,7 +45,7 @@ import type { ExecutionEnv, FileChange, FileWatcher } from "@earendil-works/pi-d
 import skillsJson from "../../../dist/skills.json";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
-import { discoverSkills } from "./discover.ts";
+import { MAX_DISCOVERED_SKILLS, discoverSkills } from "./discover.ts";
 import { MAX_DESCRIPTION_LENGTH, type Skill, type SkillDiagnostic, skillFromText } from "./format.ts";
 
 /** Where the user's skills live: `/files/skills/<dir>/SKILL.md`. */
@@ -190,10 +191,17 @@ let deps: SkillsDeps = DEFAULT_DEPS;
 
 /**
  * One scan of `/files/skills`, for Settings and for which directories to ask Rust about: `dirs`, the directories one
- * level down that Rust can name, by name; the skills found in them (one level deep), their diagnostics, and each
- * directory's scripts count. Its text is never listed (`effective`).
+ * level down that Rust can name, by name (at most `MAX_DISCOVERED_SKILLS`); the skills found in them (one level deep),
+ * their diagnostics, each directory's scripts count, and the skills found that are not listed, with why (`unlisted`,
+ * plan 2d Task 5: nested deeper, or in a folder Rust cannot name). Its text is never listed (`effective`).
  */
-type Discovered = { dirs: string[]; skills: Skill[]; diagnostics: SkillDiagnostic[]; scripts: Map<string, number> };
+type Discovered = {
+  dirs: string[];
+  skills: Skill[];
+  diagnostics: SkillDiagnostic[];
+  scripts: Map<string, number>;
+  unlisted: { skill: Skill; why: string }[];
+};
 
 /** The last scan, while the watch vouches for it. */
 let cache: Discovered | undefined;
@@ -270,18 +278,41 @@ async function countScripts(env: ExecutionEnv, dir: string): Promise<number> {
 /** Whether `name` is a directory name Rust accepts as `<root>/<dir>` (`is_segment`). */
 const nameable = (name: string): boolean => SEGMENT.test(name) && name !== "." && name !== "..";
 
-/** Reads the skills root: the directories one level down that Rust can name, and the skills in them. */
+/** The diagnostic for a root with more skill folders than are read (`discover.ts`'s text). */
+const TOO_MANY = `Too many skills; only the first ${MAX_DISCOVERED_SKILLS} are read`;
+
+/**
+ * Reads the skills root: the directories one level down that Rust can name (the first `MAX_DISCOVERED_SKILLS` by name,
+ * so one scan asks Rust about at most that many: Task 3 review), and the skills in them.
+ */
 async function scan(): Promise<Discovered> {
   const env = deps.env();
   const root = deps.root;
   const top = await env.listDir(root, BACKGROUND_CONTEXT);
   const names = top.ok ? top.value.filter(e => e.kind === "directory" && nameable(e.name)).map(e => e.name) : [];
-  const dirs = names.sort().map(n => `${root}/${n}`);
+  const dirs = names
+    .sort()
+    .slice(0, MAX_DISCOVERED_SKILLS)
+    .map(n => `${root}/${n}`);
   const found = await discoverSkills(env, root, BACKGROUND_CONTEXT, "user");
-  const skills = found.skills.filter(s => !s.dir.includes("/") && nameable(s.dir));
+  const diagnostics = [...found.diagnostics];
+  if (names.length > MAX_DISCOVERED_SKILLS && !diagnostics.some(d => d.message === TOO_MANY)) {
+    diagnostics.push({ type: "warning", message: TOO_MANY, path: root });
+  }
+  const skills: Skill[] = [];
+  const unlisted: { skill: Skill; why: string }[] = [];
+  for (const s of found.skills) {
+    if (s.dir.includes("/")) unlisted.push({ skill: s, why: `not listed: a skill must be ${root}/<folder>/SKILL.md` });
+    else if (!nameable(s.dir))
+      unlisted.push({
+        skill: s,
+        why: 'not listed: its folder name must be 1-64 characters of A-Z, a-z, 0-9, ".", "_" and "-"',
+      });
+    else if (dirs.includes(s.baseDir)) skills.push(s);
+  }
   const scripts = new Map<string, number>();
   for (const dir of dirs) scripts.set(dir, await countScripts(env, `${dir}/scripts`));
-  return { dirs, skills, diagnostics: found.diagnostics, scripts };
+  return { dirs, skills, diagnostics, scripts, unlisted };
 }
 
 /** The discovered user skills: the cache, or a scan (pushed to Settings once done). */
@@ -385,6 +416,19 @@ function rows(found: Discovered, states: ReadonlyMap<string, Checked>, compact: 
   });
 }
 
+/**
+ * What Settings shows of the skills it does not list (Task 3 review: they were invisible), each `<path>: <why>`:
+ * diagnostics on no listed row (a missing description, an unreadable or malformed SKILL.md, the discovery cap), then
+ * the skills found but not listed (`Discovered.unlisted`). At most `MAX_UI_DIAGNOSTICS`, as Rust keeps.
+ */
+function problems(found: Discovered, rowPaths: ReadonlySet<string>): string[] {
+  const out = [
+    ...found.diagnostics.filter(d => !rowPaths.has(d.path)).map(d => `${d.path}: ${d.message}`),
+    ...found.unlisted.map(u => `${u.skill.filePath}: ${u.why}`),
+  ];
+  return out.slice(0, MAX_UI_DIAGNOSTICS).map(p => cutChars(p, MAX_DIAGNOSTIC_CHARS));
+}
+
 const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
 
 /**
@@ -394,9 +438,11 @@ const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
  * on decides each clash's winner.
  */
 async function push(found: Discovered, states: ReadonlyMap<string, Checked>, always: boolean): Promise<void> {
-  let json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, false) });
-  // Within Rust's cap: shorter descriptions and no diagnostics, if need be.
-  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, true) });
+  const full = rows(found, states, false);
+  const shown = problems(found, new Set(effective(found, states).all.map(s => s.filePath)));
+  let json = JSON.stringify({ ext: SKILLS_EXT, skills: full, problems: shown });
+  // Within Rust's cap: shorter descriptions and no diagnostics or problems, if need be.
+  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, true), problems: [] });
   if (!always && json === lastPushed) return;
   try {
     await deps.ui(JSON.parse(json));
@@ -439,6 +485,23 @@ export async function skillInvocation(name: string, _context: Context): Promise<
     skill === undefined ? undefined : skill.source === "builtin" ? await deps.readBuiltin(skill.filePath) : text.get(skill);
   if (skill === undefined || raw === undefined) throw new Error(`NotFound: no skill named ${name} is on`);
   return { skill, raw };
+}
+
+/**
+ * Rust's Settings → Skills changed the review record (an approval, on or off, a delete; `Agent::skills_changed`): scans
+ * again, asks Rust for the states now and pushes Settings' rows, so a name clash whose winner moved shows without waiting
+ * for a request (Task 3 review). The scan is not taken from the cache: an import or a delete changed the files too, and
+ * the watch may not report it (an import's folder appears by renaming a hidden one, which the watch excludes).
+ */
+export async function skillsChanged(): Promise<void> {
+  if (stopped) return;
+  // A scan already running may have read the folder before the change: wait it out, then scan anew (any scan started
+  // from here on sees the change).
+  epoch++;
+  cache = undefined;
+  await scanning?.catch(() => undefined);
+  const found = await discovered();
+  await push(found, await check(found.dirs), true);
 }
 
 /** The section, for every request. */

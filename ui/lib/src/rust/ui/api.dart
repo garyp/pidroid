@@ -265,6 +265,40 @@ Future<List<UiSkill>> skills() => RustLib.instance.api.crateUiApiSkills();
 Stream<List<UiSkill>> watchSkills() =>
     RustLib.instance.api.crateUiApiWatchSkills();
 
+/// Skills found but not listed (nested too deep, a folder name PiDroid cannot use, no
+/// description, past the discovery cap), each `<path>: <why>`, then each change. Untrusted
+/// plain text.
+Stream<List<String>> watchSkillProblems() =>
+    RustLib.instance.api.crateUiApiWatchSkillProblems();
+
+/// Stages skill `key` (a [`UiSkill::key`] of yours, `user/<dir>`) as its files are now for
+/// the review screen. `invalid`: no such skill, an extension's (not reviewed here yet), past a
+/// cap (`Not a skill: <reason>`).
+Future<UiSkillReview> reviewSkill({required String key}) =>
+    RustLib.instance.api.crateUiApiReviewSkill(key: key);
+
+/// Turn on, from the review screen: records exactly the reviewed files and turns the skill
+/// on; an imported skill's files are written first. `invalid`: `Changed while reviewing;
+/// review again`, or a review that is no longer open.
+Future<void> approveSkill({required String reviewId}) =>
+    RustLib.instance.api.crateUiApiApproveSkill(reviewId: reviewId);
+
+/// Turns skill `key` on or off. `invalid`: never reviewed, or not a key.
+Future<void> setSkillOn({required String key, required bool on_}) =>
+    RustLib.instance.api.crateUiApiSetSkillOn(key: key, on_: on_);
+
+/// Deletes skill `key` (`user/<dir>` only): its folder and its review record. `invalid` for
+/// an extension's skill, which goes away with its extension.
+Future<void> deleteSkill({required String key}) =>
+    RustLib.instance.api.crateUiApiDeleteSkill(key: key);
+
+/// Reads the archive the host staged at `path` (the document picker's file, directly inside
+/// the staging directory; `.zip` or `.skill`, at most 8 MiB) as a skill and stages it for
+/// review, in memory; the staged file is removed either way. `invalid`: `Not a skill:
+/// <reason>`, or not a staged file.
+Future<UiSkillReview> importSkill({required String path}) =>
+    RustLib.instance.api.crateUiApiImportSkill(path: path);
+
 /// A refused or failed call.
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be

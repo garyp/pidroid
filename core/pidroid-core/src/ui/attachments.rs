@@ -116,7 +116,7 @@ fn io_err(what: &str, e: io::Error) -> AppError {
 
 /// Opens `src`, which must be a regular file directly inside `staging` (F3), with
 /// `O_NOFOLLOW` (a symlink fails to open) and `O_NONBLOCK` (a FIFO never blocks the open).
-fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metadata), AppError> {
+pub(crate) fn open_staged(staging: &Path, src: &Path) -> Result<(File, fs::Metadata), AppError> {
     let invalid = |why: &str| AppError::Invalid(format!("not a staged file: {why}"));
     let mut comps = src.components();
     let name = match comps.next_back() {

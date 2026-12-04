@@ -111,8 +111,12 @@ object DebugHooks {
                     val name = call.argument<String>("name")
                     val asset = call.argument<String>("asset")
                     val text = call.argument<String>("text")
+                    // Binary content a test built (J29's skill archive).
+                    val base64 = call.argument<String>("base64")
                     try {
-                        val bytes = asset?.let { app.assets.open(it).use { s -> s.readBytes() } } ?: text?.toByteArray()
+                        val bytes = asset?.let { app.assets.open(it).use { s -> s.readBytes() } }
+                            ?: text?.toByteArray()
+                            ?: base64?.let { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }
                         requireNotNull(name); requireNotNull(bytes)
                         val values = android.content.ContentValues().apply {
                             put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)

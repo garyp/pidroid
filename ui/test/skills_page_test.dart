@@ -1,0 +1,298 @@
+// Flutter 3.47 deprecated this library; see lib/shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/host.dart';
+import 'package:pidroid/settings/skill_review_page.dart';
+import 'package:pidroid/settings/skills_page.dart';
+import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
+
+UiSkill skill(
+  String dir, {
+  String source = 'user',
+  String state = 'needs_review',
+  String? stateText,
+  int scripts = 0,
+  List<String> diagnostics = const [],
+}) => UiSkill(
+  key: source == 'builtin' ? 'builtin/$dir' : 'user/$dir',
+  name: dir,
+  description: 'About $dir, **not markdown**.',
+  source: source,
+  sourceText: source == 'builtin' ? 'Built in' : 'Your skill',
+  state: state,
+  stateText:
+      stateText ??
+      switch (state) {
+        'on' => 'On',
+        'off' => 'Off',
+        'changed' => 'Changed since review',
+        _ => 'Needs review',
+      },
+  diagnostics: diagnostics,
+  scripts: scripts,
+);
+
+UiSkillReview review({String name = 'trip-notes', bool replaces = false}) =>
+    UiSkillReview(
+      id: 'r1',
+      key: 'user/$name',
+      name: name,
+      description: 'Notes for trips.',
+      skillMd: '---\nname: $name\n---\n# Heading\n**bold** [link](http://e)\n',
+      skillMdMoreBytes: 12,
+      files: const [
+        UiSkillFile(path: 'SKILL.md', bytes: 64),
+        UiSkillFile(path: 'scripts/pack.py', bytes: 9),
+      ],
+      scripts: 1,
+      replaces: replaces,
+      hash: 'ab' * 32,
+    );
+
+Future<(FakeGateway, FakeHost)> pumpPage(
+  WidgetTester tester,
+  List<UiSkill> skills,
+) async {
+  tester.view.physicalSize = const Size(600, 2400);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final gateway = FakeGateway()..nextSkills = skills;
+  final host = FakeHost();
+  await tester.pumpWidget(
+    MaterialApp(
+      home: SkillsPage(gateway: gateway, host: host),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (gateway, host);
+}
+
+/// [label]'s button in the row of skill [key].
+Finder rowButton(String key, String label) => find.descendant(
+  of: find.byKey(ValueKey('skill:$key')),
+  matching: find.widgetWithText(TextButton, label),
+);
+
+void main() {
+  testWidgets('skills_page_states_and_actions', (tester) async {
+    final (gateway, host) = await pumpPage(tester, [
+      skill('a2ui', source: 'builtin', state: 'on'),
+      skill('fresh'),
+      skill('edited', state: 'changed'),
+      skill('daily', state: 'on', scripts: 2),
+      skill('paused', state: 'off'),
+      skill(
+        'big',
+        state: 'too_large',
+        stateText: 'Too large',
+        diagnostics: ['huge.bin: 2 bytes; a file may have at most 1'],
+      ),
+    ]);
+    // State chips are Rust's text; names and descriptions sit in agent frames, as plain text.
+    for (final t in [
+      'On',
+      'Needs review',
+      'Changed since review',
+      'Off',
+      'Too large',
+    ]) {
+      expect(find.widgetWithText(Chip, t), findsWidgets, reason: t);
+    }
+    expect(find.text('Built in'), findsOneWidget);
+    expect(find.text('Your skill'), findsNWidgets(5));
+    expect(find.text('Has scripts PiDroid cannot run (2)'), findsOneWidget);
+    final description = find.text('About fresh, **not markdown**.');
+    expect(description, findsOneWidget);
+    expect(
+      find.ancestor(of: description, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    final diagnostic = find.text(
+      'huge.bin: 2 bytes; a file may have at most 1',
+    );
+    expect(
+      find.ancestor(of: diagnostic, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+
+    // Actions by state: built-ins have none.
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('skill:builtin/a2ui')),
+        matching: find.byType(TextButton),
+      ),
+      findsNothing,
+    );
+    expect(rowButton('user/fresh', 'Review'), findsOneWidget);
+    expect(rowButton('user/edited', 'Review'), findsOneWidget);
+    expect(rowButton('user/daily', 'Review'), findsNothing);
+    expect(rowButton('user/daily', 'Turn off'), findsOneWidget);
+    expect(rowButton('user/paused', 'Turn on'), findsOneWidget);
+    for (final k in ['fresh', 'edited', 'daily', 'paused', 'big']) {
+      expect(rowButton('user/$k', 'Delete'), findsOneWidget, reason: k);
+    }
+
+    await tester.tap(rowButton('user/daily', 'Turn off'));
+    await tester.pumpAndSettle();
+    await tester.tap(rowButton('user/paused', 'Turn on'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setSkillOn(user/daily, false)'));
+    expect(gateway.calls, contains('setSkillOn(user/paused, true)'));
+
+    // Delete asks first; Cancel deletes nothing.
+    await tester.tap(rowButton('user/paused', 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete this skill?'), findsOneWidget);
+    expect(find.textContaining('/files/skills/paused'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.where((c) => c.startsWith('deleteSkill')), isEmpty);
+    await tester.tap(rowButton('user/paused', 'Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Delete'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('deleteSkill(user/paused)'));
+
+    // A watch event replaces the list; problems show under it, framed.
+    gateway.skillsController.add([skill('fresh', state: 'on')]);
+    gateway.skillProblemsController.add([
+      '/files/skills/x/y/SKILL.md: not listed: a skill must be /files/skills/<folder>/SKILL.md',
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('skill:user/edited')), findsNothing);
+    expect(find.text('Not listed'), findsOneWidget);
+    final problem = find.textContaining('/files/skills/x/y/SKILL.md');
+    expect(
+      find.ancestor(of: problem, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+
+    // Review opens the review screen; Turn on approves that review.
+    gateway.nextReview = review(name: 'fresh');
+    gateway.skillsController.add([skill('fresh')]);
+    await tester.pumpAndSettle();
+    await tester.tap(rowButton('user/fresh', 'Review'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('reviewSkill(user/fresh)'));
+    expect(find.byType(SkillReviewPage), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Turn on'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('approveSkill(r1)'));
+    expect(find.byType(SkillReviewPage), findsNothing);
+
+    // Import: the document picker, then the review; a refusal shows Rust's text.
+    host.nextAttachments = [
+      StagedFile(
+        name: 'trip.skill',
+        path: '/stage/att1',
+        mime: 'application/zip',
+      ),
+    ];
+    gateway.nextReview = review();
+    await tester.tap(find.widgetWithText(TextButton, 'Import'));
+    await tester.pumpAndSettle();
+    expect(host.calls, contains('pickAttachments(files)'));
+    expect(gateway.calls, contains('importSkill(/stage/att1)'));
+    expect(find.byType(SkillReviewPage), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Not now'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SkillReviewPage), findsNothing);
+    expect(gateway.calls.where((c) => c == 'approveSkill(r1)').length, 1);
+    gateway.failOnce['importSkill'] = const UiError(
+      code: 'invalid',
+      message: 'Not a skill: the archive has no SKILL.md',
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Import'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Not a skill: the archive has no SKILL.md'),
+      findsOneWidget,
+    );
+    expect(find.byType(SkillReviewPage), findsNothing);
+  });
+
+  testWidgets('review_page_shows_agent_text_framed', (tester) async {
+    tester.view.physicalSize = const Size(600, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final gateway = FakeGateway();
+    bool? answer;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async {
+              answer = await Navigator.of(context).push<bool>(
+                MaterialPageRoute(
+                  builder: (_) => SkillReviewPage(
+                    gateway: gateway,
+                    review: review(replaces: true),
+                    imported: true,
+                  ),
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    // Rust's name and description, framed.
+    for (final t in ['trip-notes', 'Notes for trips.']) {
+      expect(
+        find.ancestor(
+          of: find.text(t),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsOneWidget,
+        reason: t,
+      );
+    }
+    // SKILL.md as plain text in a frame: the Markdown is shown as typed, never rendered.
+    final md = find.text(review().skillMd);
+    expect(md, findsOneWidget);
+    expect(
+      find.ancestor(of: md, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    expect(find.text('12 more bytes not shown'), findsOneWidget);
+    // The files with their sizes, the scripts note, and what Turn on replaces.
+    expect(find.text('SKILL.md'), findsWidgets);
+    expect(find.text('scripts/pack.py'), findsOneWidget);
+    expect(find.text('9 bytes'), findsOneWidget);
+    expect(find.text('Has scripts PiDroid cannot run (1)'), findsOneWidget);
+    expect(
+      find.text(
+        'Turning it on replaces your skill in /files/skills/trip-notes.',
+      ),
+      findsOneWidget,
+    );
+
+    // A refused Turn on shows Rust's text and stays.
+    gateway.failOnce['approveSkill'] = const UiError(
+      code: 'invalid',
+      message: 'Changed while reviewing; review again',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Turn on'));
+    await tester.pumpAndSettle();
+    expect(find.text('Changed while reviewing; review again'), findsOneWidget);
+    expect(find.byType(SkillReviewPage), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Turn on'));
+    await tester.pumpAndSettle();
+    expect(answer, isTrue);
+    expect(gateway.calls.where((c) => c == 'approveSkill(r1)').length, 2);
+  });
+}

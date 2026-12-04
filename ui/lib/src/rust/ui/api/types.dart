@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -1031,6 +1031,14 @@ class UiSecret {
 /// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);
 /// `state_text` and `source_text` are Rust's own copy.
 class UiSkill {
+  /// The review record's key: `user/<dir>` for a skill of yours (what [`review_skill`],
+  /// [`set_skill_on`] and [`delete_skill`] take), `builtin/<dir>` for a built-in one (which
+  /// none takes).
+  ///
+  /// [`review_skill`]: crate::ui::api::review_skill
+  /// [`set_skill_on`]: crate::ui::api::set_skill_on
+  /// [`delete_skill`]: crate::ui::api::delete_skill
+  final String key;
   final String name;
   final String description;
 
@@ -1053,6 +1061,7 @@ class UiSkill {
   final PlatformInt64 scripts;
 
   const UiSkill({
+    required this.key,
     required this.name,
     required this.description,
     required this.source,
@@ -1065,6 +1074,7 @@ class UiSkill {
 
   @override
   int get hashCode =>
+      key.hashCode ^
       name.hashCode ^
       description.hashCode ^
       source.hashCode ^
@@ -1079,6 +1089,7 @@ class UiSkill {
       identical(this, other) ||
       other is UiSkill &&
           runtimeType == other.runtimeType &&
+          key == other.key &&
           name == other.name &&
           description == other.description &&
           source == other.source &&
@@ -1087,6 +1098,102 @@ class UiSkill {
           stateText == other.stateText &&
           diagnostics == other.diagnostics &&
           scripts == other.scripts;
+}
+
+/// One file of a [`UiSkillReview`].
+class UiSkillFile {
+  /// Relative to the skill's folder, `/`-separated.
+  final String path;
+  final PlatformInt64 bytes;
+
+  const UiSkillFile({required this.path, required this.bytes});
+
+  @override
+  int get hashCode => path.hashCode ^ bytes.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSkillFile &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          bytes == other.bytes;
+}
+
+/// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its
+/// files are now ([`crate::ui::api::review_skill`]) or an imported archive, held in memory
+/// ([`crate::ui::api::import_skill`]). `name` and `description` are Rust's own parse of the
+/// `SKILL.md` frontmatter ([`crate::skills::frontmatter`]); they, `skill_md` and the paths are
+/// untrusted plain text (card-unsafe characters replaced). Turn on
+/// ([`crate::ui::api::approve_skill`]) records exactly these files' `hash`.
+class UiSkillReview {
+  /// What [`crate::ui::api::approve_skill`] takes (used once).
+  final String id;
+
+  /// `user/<name>`: where Turn on puts it.
+  final String key;
+  final String name;
+  final String description;
+
+  /// `SKILL.md` as plain text, at most 256 KiB of it.
+  final String skillMd;
+
+  /// How many bytes of `SKILL.md` were left out of `skill_md`.
+  final PlatformInt64 skillMdMoreBytes;
+
+  /// Every file, in path order.
+  final List<UiSkillFile> files;
+
+  /// Files under `scripts/` that PiDroid cannot run (not `.js`).
+  final PlatformInt64 scripts;
+
+  /// Turn on replaces the files now at `/files/skills/<name>` (always, for a skill of yours).
+  final bool replaces;
+
+  /// The SHA-256 of the files (lowercase hex) that Turn on records.
+  final String hash;
+
+  const UiSkillReview({
+    required this.id,
+    required this.key,
+    required this.name,
+    required this.description,
+    required this.skillMd,
+    required this.skillMdMoreBytes,
+    required this.files,
+    required this.scripts,
+    required this.replaces,
+    required this.hash,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      key.hashCode ^
+      name.hashCode ^
+      description.hashCode ^
+      skillMd.hashCode ^
+      skillMdMoreBytes.hashCode ^
+      files.hashCode ^
+      scripts.hashCode ^
+      replaces.hashCode ^
+      hash.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSkillReview &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          key == other.key &&
+          name == other.name &&
+          description == other.description &&
+          skillMd == other.skillMd &&
+          skillMdMoreBytes == other.skillMdMoreBytes &&
+          files == other.files &&
+          scripts == other.scripts &&
+          replaces == other.replaces &&
+          hash == other.hash;
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

@@ -1202,6 +1202,23 @@ impl Agent {
         &self.settings.skills
     }
 
+    /// Tells the `skills` built-in that Settings → Skills changed the review record (an
+    /// approval, on/off, a delete): it pushes Settings' rows again (`skillsChanged`), so a name
+    /// clash whose winner moved shows at once rather than at the next request (plan 2d Task 3
+    /// carry). Best effort: a failure is logged, and the next scan or request pushes anyway.
+    pub async fn skills_changed(&self) {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.call(MODULE, "skillsChanged", Message::json("[]"))
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "refreshing Settings' skills: {e}");
+        }
+    }
+
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
     pub fn extension_tests(&self) -> &Arc<ExtTests> {
         &self.settings.tests

@@ -65,6 +65,7 @@ notify = { workspace = true }
 age = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
+zip = { workspace = true }
 tempfile = { workspace = true }
 unicode-general-category = { workspace = true }
 rustix = { workspace = true }
@@ -297,4 +298,8 @@ required-features = ["test-hooks"]
 
 [[test]]
 name = "skills"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "skills_import"
 required-features = ["test-hooks"]

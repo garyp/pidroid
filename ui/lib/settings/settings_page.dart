@@ -19,6 +19,7 @@ import 'grants_page.dart';
 import 'instructions_page.dart';
 import 'key_page.dart';
 import 'secrets_page.dart';
+import 'skills_page.dart';
 
 /// The Settings tab: the default model and thinking level new conversations start from
 /// ([DefaultAgentTiles]), then one tile per section; each opens its own page.
@@ -81,6 +82,12 @@ class SettingsPage extends StatelessWidget {
         'Extensions',
         'Installed extensions and their versions',
         (_) => ExtensionsPage(gateway: gateway),
+      ),
+      (
+        Icons.menu_book_outlined,
+        'Skills',
+        'Instructions the agent can load when a task needs them',
+        (_) => SkillsPage(gateway: gateway, host: host),
       ),
       (
         Icons.edit_note,

@@ -28,7 +28,7 @@ use crate::surfaces::SurfaceError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
     UiInbox, UiLive, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope,
-    UiSecret, UiSkill, UiSurface, UiSurfaceInput, UiToolView,
+    UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -134,7 +134,12 @@ impl From<AppError> for UiError {
             AppError::Invalid(_)
             | AppError::Broker(BrokerError::InvalidGrant(_))
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
-            AppError::Agent(AgentError::Skills(SkillsError::NotOn(_))) => "invalid",
+            AppError::Agent(AgentError::Skills(
+                SkillsError::NotOn(_)
+                | SkillsError::NotFound(_)
+                | SkillsError::NotASkill(_)
+                | SkillsError::ChangedWhileReviewing,
+            )) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
             | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. })) => "limit",
@@ -630,6 +635,47 @@ pub async fn skills() -> Result<Vec<UiSkill>, UiError> {
 pub fn watch_skills(sink: StreamSink<Vec<UiSkill>>) -> Result<(), UiError> {
     let rx = attached()?.app.watch_skills();
     spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
+/// Skills found but not listed (nested too deep, a folder name PiDroid cannot use, no
+/// description, past the discovery cap), each `<path>: <why>`, then each change. Untrusted
+/// plain text.
+pub fn watch_skill_problems(sink: StreamSink<Vec<String>>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_skill_problems();
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
+/// Stages skill `key` (a [`UiSkill::key`] of yours, `user/<dir>`) as its files are now for
+/// the review screen. `invalid`: no such skill, an extension's (not reviewed here yet), past a
+/// cap (`Not a skill: <reason>`).
+pub async fn review_skill(key: String) -> Result<UiSkillReview, UiError> {
+    run(|app| async move { app.review_skill(&key).await }).await
+}
+
+/// Turn on, from the review screen: records exactly the reviewed files and turns the skill
+/// on; an imported skill's files are written first. `invalid`: `Changed while reviewing;
+/// review again`, or a review that is no longer open.
+pub async fn approve_skill(review_id: String) -> Result<(), UiError> {
+    run(|app| async move { app.approve_skill(&review_id).await }).await
+}
+
+/// Turns skill `key` on or off. `invalid`: never reviewed, or not a key.
+pub async fn set_skill_on(key: String, on: bool) -> Result<(), UiError> {
+    run(|app| async move { app.set_skill_on(&key, on).await }).await
+}
+
+/// Deletes skill `key` (`user/<dir>` only): its folder and its review record. `invalid` for
+/// an extension's skill, which goes away with its extension.
+pub async fn delete_skill(key: String) -> Result<(), UiError> {
+    run(|app| async move { app.delete_skill(&key).await }).await
+}
+
+/// Reads the archive the host staged at `path` (the document picker's file, directly inside
+/// the staging directory; `.zip` or `.skill`, at most 8 MiB) as a skill and stages it for
+/// review, in memory; the staged file is removed either way. `invalid`: `Not a skill:
+/// <reason>`, or not a staged file.
+pub async fn import_skill(path: String) -> Result<UiSkillReview, UiError> {
+    run(|app| async move { app.import_skill(&path).await }).await
 }
 
 #[cfg(test)]

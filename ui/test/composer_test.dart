@@ -32,6 +32,7 @@ Future<void> pickFiles(WidgetTester tester) async {
 /// A Settings → Skills row in [state] (`on`, `needs_review`, …).
 UiSkill skill(String name, {String state = 'on', String source = 'user'}) =>
     UiSkill(
+      key: source == 'builtin' ? 'builtin/$name' : 'user/$name',
       name: name,
       description: 'About $name.',
       source: source,

@@ -325,6 +325,9 @@ pub struct App {
     /// The skills for Settings ([`App::watch_skills`]): each running agent's
     /// ([`crate::skills::Skills::watch`]); the last list stays while the agent is stopped.
     pub(crate) skills: watch::Sender<Arc<Vec<crate::ui::api::types::UiSkill>>>,
+    /// The skills the built-in found but does not list ([`App::watch_skill_problems`]),
+    /// forwarded as [`App::skills`] is.
+    pub(crate) skill_problems: watch::Sender<Arc<Vec<String>>>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
@@ -425,6 +428,7 @@ impl App {
             inbox_lock: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
             skills: watch::Sender::new(Arc::new(Vec::new())),
+            skill_problems: watch::Sender::new(Arc::new(Vec::new())),
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
@@ -938,7 +942,7 @@ impl App {
                     agent.selected_conversation(),
                 );
                 self.feed.forward_list(agent.watch_conversations());
-                self.forward_skills(agent.skills().watch());
+                self.forward_skills(agent.skills().watch(), agent.skills().watch_problems());
                 inbox_changes = Some((
                     agent.broker_changes(),
                     agent.notice_changes(),

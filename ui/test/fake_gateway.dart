@@ -24,6 +24,12 @@ class FakeGateway implements Gateway {
   final extensionsController = StreamController<List<UiExtension>>.broadcast(
     sync: true,
   );
+  final skillsController = StreamController<List<UiSkill>>.broadcast(
+    sync: true,
+  );
+  final skillProblemsController = StreamController<List<String>>.broadcast(
+    sync: true,
+  );
 
   /// Every call as `name` or `name(args)`, in order.
   final calls = <String>[];
@@ -130,6 +136,37 @@ class FakeGateway implements Gateway {
 
   @override
   Future<List<UiSkill>> skills() => _call('skills', nextSkills);
+
+  @override
+  Stream<List<UiSkill>> watchSkills() => skillsController.stream;
+
+  @override
+  Stream<List<String>> watchSkillProblems() => skillProblemsController.stream;
+
+  /// What [reviewSkill] and [importSkill] answer.
+  UiSkillReview? nextReview;
+
+  UiSkillReview get _review =>
+      nextReview ?? (throw StateError('set FakeGateway.nextReview'));
+
+  @override
+  Future<UiSkillReview> reviewSkill(String key) =>
+      _call('reviewSkill($key)', _review);
+
+  @override
+  Future<UiSkillReview> importSkill(String path) =>
+      _call('importSkill($path)', _review);
+
+  @override
+  Future<void> approveSkill(String reviewId) =>
+      _call('approveSkill($reviewId)', null);
+
+  @override
+  Future<void> setSkillOn(String key, bool on) =>
+      _call('setSkillOn($key, $on)', null);
+
+  @override
+  Future<void> deleteSkill(String key) => _call('deleteSkill($key)', null);
 
   /// Every message [sendUiMessage] got, in order.
   final uiMessages = <UiRendererMessage>[];

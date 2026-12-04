@@ -23,6 +23,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 // Flutter 3.47 deprecated this library; see lib/shell.dart.
 // ignore: deprecated_member_use
@@ -44,6 +45,8 @@ import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/settings_page.dart';
+import 'package:pidroid/settings/skill_review_page.dart';
+import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/shell_drawer.dart';
 import 'package:pidroid/src/rust/frb_generated.dart';
@@ -56,7 +59,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 38;
+const _expected = 39;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -621,6 +624,65 @@ Future<void> waitUntil(
   }
 }
 
+/// A zip archive of [files] (name → bytes), stored without compression: what J29 imports,
+/// built here rather than kept as a binary fixture.
+List<int> storedZip(Map<String, List<int>> files) {
+  final out = BytesBuilder();
+  final central = BytesBuilder();
+  void u16(BytesBuilder b, int v) => b.add([v & 0xff, (v >> 8) & 0xff]);
+  void u32(BytesBuilder b, int v) =>
+      b.add([v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]);
+  int crc32(List<int> data) {
+    var crc = 0xffffffff;
+    for (final byte in data) {
+      crc ^= byte;
+      for (var k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320 : crc >> 1;
+      }
+    }
+    return crc ^ 0xffffffff;
+  }
+
+  files.forEach((name, data) {
+    final n = utf8.encode(name);
+    final crc = crc32(data);
+    final offset = out.length;
+    // Local file header (APPNOTE 4.3.7): version 2.0, UTF-8 names, stored, 1980-01-01.
+    for (final (b, isCentral) in [(out, false), (central, true)]) {
+      u32(b, isCentral ? 0x02014b50 : 0x04034b50);
+      if (isCentral) u16(b, 20);
+      for (final v in [20, 0x0800, 0, 0, 0x21]) {
+        u16(b, v);
+      }
+      for (final v in [crc, data.length, data.length]) {
+        u32(b, v);
+      }
+      u16(b, n.length);
+      u16(b, 0);
+      if (isCentral) {
+        for (final v in [0, 0, 0]) {
+          u16(b, v);
+        }
+        u32(b, 0);
+        u32(b, offset);
+      }
+      b.add(n);
+      if (!isCentral) b.add(data);
+    }
+  });
+  final cd = central.toBytes();
+  final cdOffset = out.length;
+  out.add(cd);
+  u32(out, 0x06054b50);
+  for (final v in [0, 0, files.length, files.length]) {
+    u16(out, v);
+  }
+  u32(out, cd.length);
+  u32(out, cdOffset);
+  u16(out, 0);
+  return out.toBytes();
+}
+
 /// Sends [text] from the composer.
 Future<void> send(WidgetTester tester, String text) async {
   final composer = find.byType(Composer);
@@ -1106,6 +1168,121 @@ void journeys() {
     }
     await goTo(tester, 'Inbox');
     await waitFor(tester, find.text('Nothing needs you.'));
+  });
+
+  pidroidTest('skill_import_review', (tester) async {
+    // J29 (plan 2d Task 5, owner answers 1 and 2): a skill archive imported in Settings →
+    // Skills is reviewed (Rust's name and SKILL.md) and turned on, and the next request lists
+    // it. An edit through the agent's own tools (one character appended, the frontmatter
+    // kept: preflight F11) unlists it and shows `Changed since review` until it is reviewed
+    // and turned on again. Each probe runs in a new conversation: a conversation's later
+    // requests still carry the section its first one sent.
+    const name = 'j29-checklist';
+    const skillMd =
+        '---\nname: $name\ndescription: Journey 29 checklist.\n---\nCheck every item.\n';
+    // In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
+    await _debug.invokeMethod<String>('download', {
+      'name': 'j29-skill.zip',
+      'base64': base64Encode(
+        storedZip({'$name/SKILL.md': utf8.encode(skillMd)}),
+      ),
+    });
+    await startApp(tester);
+    final row = find.byKey(const ValueKey('skill:user/$name'));
+    Finder chip(String text) =>
+        find.descendant(of: row, matching: find.widgetWithText(Chip, text));
+
+    // Turn on pops the review; the Skills page under it already shows the chip, so the route
+    // must be gone before Back leaves Skills for Settings (which has the drawer).
+    Future<void> reviewClosedOn() async {
+      await waitFor(tester, chip('On'), timeout: const Duration(seconds: 30));
+      await waitUntil(
+        tester,
+        () => find.byType(SkillReviewPage).evaluate().isEmpty,
+        'the review closed',
+      );
+      await tester.pump(
+        const Duration(milliseconds: 400),
+      ); // the route transition
+      await back(tester);
+    }
+
+    Future<void> probe(String want) async {
+      await openNewConversation(tester);
+      final before = _answers().length;
+      // Not `</name>`: the mock re-serializes the request with org.json, which writes `</` as
+      // `<\/`.
+      await send(tester, 'pidroid-probe:<name>$name');
+      try {
+        await waitAnswer(tester, before, want);
+      } on TimeoutException catch (e) {
+        throw TimeoutException('${e.message} (showing: ${shownTexts()})');
+      }
+    }
+
+    await openSettings(tester, 'Skills');
+    await waitFor(tester, find.byType(SkillsPage));
+    final away = _lifecycle.away;
+    drive(
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick j29-skill.zip',
+    );
+    await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
+    await awayAndBack(tester, away);
+    await waitFor(
+      tester,
+      find.byType(SkillReviewPage),
+      timeout: const Duration(seconds: 30),
+    );
+    await waitFor(tester, find.text(name), timeout: const Duration(seconds: 5));
+    await waitFor(
+      tester,
+      find.text(skillMd),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
+    await reviewClosedOn();
+    await probe('Probe found');
+
+    // One character appended to SKILL.md with `edit` (the write card, Allow once).
+    await openNewConversation(tester);
+    const path = '/files/skills/$name/SKILL.md';
+    final before = await callTool(tester, 'edit', {
+      'path': path,
+      'edits': [
+        {'oldText': 'Check every item.', 'newText': 'Check every item.!'},
+      ],
+    });
+    await answerCard(
+      tester,
+      await cardWith(tester, path),
+      'Allow',
+      scope: 'Once',
+    );
+    await waitAnswer(tester, before, 'Tool result:');
+    await probe('Probe missing');
+
+    await openSettings(tester, 'Skills');
+    await waitFor(
+      tester,
+      chip('Changed since review'),
+      timeout: const Duration(seconds: 30),
+    );
+    await tap(
+      tester,
+      find.descendant(
+        of: row,
+        matching: find.widgetWithText(TextButton, 'Review'),
+      ),
+    );
+    await waitFor(tester, find.byType(SkillReviewPage));
+    await waitFor(
+      tester,
+      anyText('Check every item.!'),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
+    await reviewClosedOn();
+    await probe('Probe found');
   });
 
   pidroidTest('web_fetch_html', (tester) async {

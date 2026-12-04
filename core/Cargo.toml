@@ -49,6 +49,8 @@ age = "=0.12.1"
 tar = "=0.4.46"
 # Default features: the pure-Rust miniz_oxide backend.
 flate2 = "=1.1.11"
+# Skill import (plan 2d Task 5): reads `.zip`/`.skill` archives; only the `deflate` method.
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 unicode-general-category = "=1.1.0"
 rustix = { version = "=1.1.6", features = ["fs", "process", "time"] }
 ipnet = "=2.12.2"

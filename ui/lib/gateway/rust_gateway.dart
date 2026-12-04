@@ -74,6 +74,29 @@ class RustGateway implements Gateway {
   Future<List<UiSkill>> skills() => api.skills();
 
   @override
+  Stream<List<UiSkill>> watchSkills() => api.watchSkills();
+
+  @override
+  Stream<List<String>> watchSkillProblems() => api.watchSkillProblems();
+
+  @override
+  Future<UiSkillReview> reviewSkill(String key) => api.reviewSkill(key: key);
+
+  @override
+  Future<UiSkillReview> importSkill(String path) => api.importSkill(path: path);
+
+  @override
+  Future<void> approveSkill(String reviewId) =>
+      api.approveSkill(reviewId: reviewId);
+
+  @override
+  Future<void> setSkillOn(String key, bool on) =>
+      api.setSkillOn(key: key, on_: on);
+
+  @override
+  Future<void> deleteSkill(String key) => api.deleteSkill(key: key);
+
+  @override
   Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) =>
       api.submitUiMessage(m: message);
 

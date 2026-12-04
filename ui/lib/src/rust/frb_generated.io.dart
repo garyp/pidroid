@@ -27,6 +27,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<List<String>> dco_decode_StreamSink_list_String_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<List<UiConversationMeta>>
   dco_decode_StreamSink_list_ui_conversation_meta_Sse(dynamic raw);
 
@@ -147,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSkill> dco_decode_list_ui_skill(dynamic raw);
 
   @protected
+  List<UiSkillFile> dco_decode_list_ui_skill_file(dynamic raw);
+
+  @protected
   List<UiSlot> dco_decode_list_ui_slot(dynamic raw);
 
   @protected
@@ -264,6 +272,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSkill dco_decode_ui_skill(dynamic raw);
 
   @protected
+  UiSkillFile dco_decode_ui_skill_file(dynamic raw);
+
+  @protected
+  UiSkillReview dco_decode_ui_skill_review(dynamic raw);
+
+  @protected
   UiSlot dco_decode_ui_slot(dynamic raw);
 
   @protected
@@ -292,6 +306,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<List<String>> sse_decode_StreamSink_list_String_Sse(
+    SseDeserializer deserializer,
+  );
 
   @protected
   RustStreamSink<List<UiConversationMeta>>
@@ -438,6 +457,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSkill> sse_decode_list_ui_skill(SseDeserializer deserializer);
 
   @protected
+  List<UiSkillFile> sse_decode_list_ui_skill_file(SseDeserializer deserializer);
+
+  @protected
   List<UiSlot> sse_decode_list_ui_slot(SseDeserializer deserializer);
 
   @protected
@@ -569,6 +591,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSkill sse_decode_ui_skill(SseDeserializer deserializer);
 
   @protected
+  UiSkillFile sse_decode_ui_skill_file(SseDeserializer deserializer);
+
+  @protected
+  UiSkillReview sse_decode_ui_skill_review(SseDeserializer deserializer);
+
+  @protected
   UiSlot sse_decode_ui_slot(SseDeserializer deserializer);
 
   @protected
@@ -598,6 +626,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_list_String_Sse(
+    RustStreamSink<List<String>> self,
     SseSerializer serializer,
   );
 
@@ -776,6 +810,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_skill(List<UiSkill> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_skill_file(
+    List<UiSkillFile> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_slot(List<UiSlot> self, SseSerializer serializer);
 
   @protected
@@ -927,6 +967,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_skill(UiSkill self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_skill_file(UiSkillFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_skill_review(UiSkillReview self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_slot(UiSlot self, SseSerializer serializer);

@@ -26,11 +26,12 @@ use crate::ui::api::types::{
     UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
-    UiRendererMessage, UiSkill, UiSurface, UiSurfaceInput, UiToolView,
+    UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
 };
+use crate::skills::SkillKey;
 use crate::ui::attachments;
 use crate::ui::inbox::{approval_view, grant_view, notice_conversation, notice_view};
 
@@ -1377,6 +1378,97 @@ impl App {
         Ok((**self.skills.borrow()).clone())
     }
 
+    /// The skills the built-in found but does not list, each `<path>: <why>` (untrusted plain
+    /// text), then each change. The list stays while the agent is stopped.
+    pub fn watch_skill_problems(&self) -> watch::Receiver<Arc<Vec<String>>> {
+        self.skill_problems.subscribe()
+    }
+
+    /// The running agent's skills ([`crate::agent::Agent::skills`]).
+    async fn running_skills(&self) -> Result<Arc<crate::skills::Skills>, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.skills().clone())
+    }
+
+    /// Runs `f` on the running agent's skills on a blocking thread; a refusal is the
+    /// [`crate::skills::SkillsError`] itself (its text is the user's). With `refresh`, the
+    /// `skills` built-in then pushes Settings' rows again ([`crate::agent::Agent::skills_changed`]).
+    async fn on_skills<T: Send + 'static>(
+        &self,
+        refresh: bool,
+        f: impl FnOnce(&crate::skills::Skills) -> Result<T, crate::skills::SkillsError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let skills = self.running_skills().await?;
+        let out = tokio::task::spawn_blocking(move || f(&skills))
+            .await
+            .map_err(|e| AppError::Failed(format!("skills: {e}")))?
+            .map_err(|e| AppError::Agent(e.into()))?;
+        if refresh {
+            let slot = self.slot().await;
+            if let Some(agent) = slot.as_ref() {
+                agent.skills_changed().await;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stages user skill `key` (`user/<dir>`) as its files are now, for the review screen
+    /// (Settings → Skills; trusted UI only). Needs a running agent.
+    pub async fn review_skill(&self, key: &str) -> Result<UiSkillReview, AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(false, move |s| s.review(&key)).await
+    }
+
+    /// Reads the archive Kotlin staged at `path` (directly inside the attachments staging
+    /// directory, as [`App::import_attachment`] takes; at most 8 MiB) as a skill and stages it
+    /// for review, in memory. The staged file is removed whether or not it is a skill. Trusted
+    /// UI only. Refusals are `Not a skill: <reason>`.
+    pub async fn import_skill(&self, path: &str) -> Result<UiSkillReview, AppError> {
+        let Some(staging) = self.cfg.attachments_staging.clone() else {
+            return Err(AppError::Invalid("no staging directory".into()));
+        };
+        let skills = self.running_skills().await?;
+        let src = std::path::PathBuf::from(path);
+        let bytes = tokio::task::spawn_blocking(move || {
+            let (file, _) = attachments::open_staged(&staging, &src)?;
+            let mut bytes = Vec::new();
+            let read = std::io::Read::read_to_end(
+                &mut std::io::Read::take(file, crate::skills::MAX_IMPORT_ARCHIVE_BYTES + 1),
+                &mut bytes,
+            );
+            let _ = std::fs::remove_file(&src);
+            read.map_err(|e| AppError::Io(format!("reading the archive: {e}")))?;
+            Ok::<_, AppError>(bytes)
+        })
+        .await
+        .map_err(|e| AppError::Failed(format!("import: {e}")))??;
+        tokio::task::spawn_blocking(move || skills.import(&bytes))
+            .await
+            .map_err(|e| AppError::Failed(format!("import: {e}")))?
+            .map_err(|e| AppError::Agent(e.into()))
+    }
+
+    /// Turn on for review `review_id` ([`crate::skills::Skills::approve_review`]): `Changed
+    /// while reviewing; review again` when the files differ from the ones shown. Trusted UI
+    /// only.
+    pub async fn approve_skill(&self, review_id: &str) -> Result<(), AppError> {
+        let id = review_id.to_owned();
+        self.on_skills(true, move |s| s.approve_review(&id)).await
+    }
+
+    /// Turns skill `key` on or off (it must have been reviewed). Trusted UI only.
+    pub async fn set_skill_on(&self, key: &str, on: bool) -> Result<(), AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(true, move |s| s.set_on(&key, on)).await
+    }
+
+    /// Deletes user skill `key` (`user/<dir>`): its folder and its record entry. An extension's
+    /// skill is not deleted (it goes away with its extension). Trusted UI only.
+    pub async fn delete_skill(&self, key: &str) -> Result<(), AppError> {
+        let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
+        self.on_skills(true, move |s| s.delete(&key)).await
+    }
+
     /// Test-only (plan 2d F7): approves the user skill `key` (`user/<dir>`) with its files as
     /// they are now, as the review screen will, and returns their hash. Needs a running agent.
     #[cfg(feature = "test-hooks")]
@@ -1392,20 +1484,19 @@ impl App {
             .map_err(|e| AppError::Invalid(e.to_string()))
     }
 
-    /// Spawns the task that forwards a booted agent's skills view ([`App::watch_skills`]);
-    /// it ends with that agent's [`crate::skills::Skills`].
-    pub(crate) fn forward_skills(&self, mut rx: watch::Receiver<Arc<Vec<UiSkill>>>) {
-        let app: Weak<App> = self.me.clone();
-        tokio::spawn(async move {
-            loop {
-                let list = rx.borrow_and_update().clone();
-                let Some(a) = app.upgrade() else { return };
-                a.skills.send_replace(list);
-                drop(a);
-                if rx.changed().await.is_err() {
-                    return;
-                }
-            }
+    /// Spawns the tasks that forward a booted agent's skills view ([`App::watch_skills`]) and
+    /// problems ([`App::watch_skill_problems`]); they end with that agent's
+    /// [`crate::skills::Skills`].
+    pub(crate) fn forward_skills(
+        &self,
+        rx: watch::Receiver<Arc<Vec<UiSkill>>>,
+        problems: watch::Receiver<Arc<Vec<String>>>,
+    ) {
+        forward(self.me.clone(), rx, |a, list| {
+            a.skills.send_replace(list);
+        });
+        forward(self.me.clone(), problems, |a, list| {
+            a.skill_problems.send_replace(list);
         });
     }
 
@@ -1688,4 +1779,23 @@ mod tests {
         let other = "Error: Unanswered: faulted: provider said NotFound: model";
         assert!(matches!(not_found(js(other)), AppError::Agent(_)));
     }
+}
+
+/// Sends `rx`'s value, then each change, to `send` with the app, while both are there.
+fn forward<T: Clone + Send + Sync + 'static>(
+    app: Weak<App>,
+    mut rx: watch::Receiver<T>,
+    send: impl Fn(&App, T) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        loop {
+            let v = rx.borrow_and_update().clone();
+            let Some(a) = app.upgrade() else { return };
+            send(&a, v);
+            drop(a);
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    });
 }

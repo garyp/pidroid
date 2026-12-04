@@ -937,8 +937,15 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
   - It is the YAML parser pi-coding-agent 1.8.0 uses for this exact purpose (`package.json` L66 pins 2.9.0; 2.9.1 is the latest patch). It is widely used, pure ESM, and has no Node built-ins on the parse path.
   - CLAUDE.md's dependency rules name Kotlin, Dart and Rust only. This one follows "don't reinvent" and upstream's own choice.
   - `js-yaml` 5.5.0 is already a devDependency but is not upstream's, and frontmatter parity depends on the parser.
-- **`zip` =9.9.0** (Rust, crates.io; `default-features = false`, `features = ["deflate"]`), for import (owner answer 1).
+- **`zip` =9.9.0** (Rust, crates.io; `default-features = false`, `features = ["deflate-flate2"]`), for import (owner answer 1).
   - It is the de facto Rust zip crate, allowed by "use a widely used third-party package" (CLAUDE.md, Rust).
+  - 9.9.0 is still the latest (crates.io `max_stable_version`, checked 2026-12-04 in Task 5).
+  - Task 5: `deflate-flate2`, not `deflate`. Import only reads, and zip 9.9.0's `deflate` also pulls `zopfli` (a
+    compressor) and switches the shared `flate2` to the `zlib-rs` backend for every user of it (export's `.tar.gz`
+    included); `deflate-flate2` decompresses with the `flate2` (miniz_oxide) the workspace already builds.
+  - Its `ZipFile::enclosed_name` (zip 9.9.0 `src/read/zipfile.rs` L120–131, `src/path.rs` L235–274) is the first path
+    check, but it accepts and normalises a leading `/` and `a/../b`, so `read_archive` also requires the name to equal
+    what it returns, then applies PiDroid's own path rules and size checks.
   - Import was accepted (owner answer 1); extension skills (Task 7) need no new crate.
 - **No new Kotlin or Dart dependency.**
 

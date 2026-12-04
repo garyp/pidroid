@@ -544,6 +544,14 @@ pub struct UiOpenLink {
 /// `state_text` and `source_text` are Rust's own copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSkill {
+    /// The review record's key: `user/<dir>` for a skill of yours (what [`review_skill`],
+    /// [`set_skill_on`] and [`delete_skill`] take), `builtin/<dir>` for a built-in one (which
+    /// none takes).
+    ///
+    /// [`review_skill`]: crate::ui::api::review_skill
+    /// [`set_skill_on`]: crate::ui::api::set_skill_on
+    /// [`delete_skill`]: crate::ui::api::delete_skill
+    pub key: String,
     pub name: String,
     pub description: String,
     /// `builtin` or `user`.
@@ -559,4 +567,40 @@ pub struct UiSkill {
     pub diagnostics: Vec<String>,
     /// Files under `scripts/` that PiDroid cannot run (not `.js`).
     pub scripts: i64,
+}
+
+/// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its
+/// files are now ([`crate::ui::api::review_skill`]) or an imported archive, held in memory
+/// ([`crate::ui::api::import_skill`]). `name` and `description` are Rust's own parse of the
+/// `SKILL.md` frontmatter ([`crate::skills::frontmatter`]); they, `skill_md` and the paths are
+/// untrusted plain text (card-unsafe characters replaced). Turn on
+/// ([`crate::ui::api::approve_skill`]) records exactly these files' `hash`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkillReview {
+    /// What [`crate::ui::api::approve_skill`] takes (used once).
+    pub id: String,
+    /// `user/<name>`: where Turn on puts it.
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    /// `SKILL.md` as plain text, at most 256 KiB of it.
+    pub skill_md: String,
+    /// How many bytes of `SKILL.md` were left out of `skill_md`.
+    pub skill_md_more_bytes: i64,
+    /// Every file, in path order.
+    pub files: Vec<UiSkillFile>,
+    /// Files under `scripts/` that PiDroid cannot run (not `.js`).
+    pub scripts: i64,
+    /// Turn on replaces the files now at `/files/skills/<name>` (always, for a skill of yours).
+    pub replaces: bool,
+    /// The SHA-256 of the files (lowercase hex) that Turn on records.
+    pub hash: String,
+}
+
+/// One file of a [`UiSkillReview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkillFile {
+    /// Relative to the skill's folder, `/`-separated.
+    pub path: String,
+    pub bytes: i64,
 }

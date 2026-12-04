@@ -1992,3 +1992,51 @@ async fn invocation_refuses_oversize_body() {
     assert!(last_user_text(&server, 0).starts_with("<skill name=\"notes\""));
     within("close", agent.close()).await.unwrap();
 }
+
+/// J29 on the desktop: an archive imported and approved as Settings does (then
+/// `skills_changed`), a turn lists it; an edit unlists it until it is reviewed again.
+#[tokio::test]
+async fn imported_skill_reaches_next_turn() {
+    use std::io::Write;
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    let md =
+        "---\nname: j29-checklist\ndescription: Journey 29 checklist.\n---\nCheck every item.\n";
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file(
+        "j29-checklist/SKILL.md",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(md.as_bytes()).unwrap();
+    let archive = zip.finish().unwrap().into_inner();
+
+    let review = agent.skills().import(&archive).unwrap();
+    agent.skills().approve_review(&review.id).unwrap();
+    within("changed", agent.skills_changed()).await;
+    within("submit", agent.submit("probe", "r1", None))
+        .await
+        .unwrap();
+    assert!(
+        skills_section(&server, 0).contains("<name>j29-checklist</name>"),
+        "{}",
+        skills_section(&server, 0)
+    );
+
+    let path = dir.path().join("vfs/files/skills/j29-checklist/SKILL.md");
+    std::fs::write(&path, md.replace("item.", "item.!")).unwrap();
+    within("submit", agent.submit("probe", "r2", None))
+        .await
+        .unwrap();
+    assert!(!skills_section(&server, 1).contains("<name>j29-checklist</name>"));
+
+    let review = agent.skills().review(&user("j29-checklist")).unwrap();
+    agent.skills().approve_review(&review.id).unwrap();
+    within("changed", agent.skills_changed()).await;
+    within("submit", agent.submit("probe", "r3", None))
+        .await
+        .unwrap();
+    assert!(skills_section(&server, 2).contains("<name>j29-checklist</name>"));
+    within("close", agent.close()).await.unwrap();
+}

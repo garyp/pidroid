@@ -80,6 +80,36 @@ abstract interface class Gateway {
   /// untrusted plain text: never Markdown.
   Future<List<UiSkill>> skills();
 
+  /// [skills], then each change (Settings → Skills).
+  Stream<List<UiSkill>> watchSkills();
+
+  /// Skills found but not listed (nested too deep, a folder name PiDroid cannot use, no
+  /// description, past the discovery cap), each `<path>: <why>`, then each change. Untrusted
+  /// plain text.
+  Stream<List<String>> watchSkillProblems();
+
+  /// Stages skill [key] (a [UiSkill.key] of yours, `user/<dir>`) as its files are now for the
+  /// review screen. Throws [UiError] (`invalid`: no such skill, past a cap).
+  Future<UiSkillReview> reviewSkill(String key);
+
+  /// Reads the archive the host staged at [path] (a `.zip` or `.skill` the document picker
+  /// gave, at most 8 MiB) as a skill and stages it for review; nothing is written until
+  /// [approveSkill]. The staged file is removed either way. Throws [UiError] (`invalid`:
+  /// `Not a skill: <reason>`).
+  Future<UiSkillReview> importSkill(String path);
+
+  /// Turn on for review [reviewId]: records exactly the reviewed files and turns the skill on
+  /// (an imported skill's files are written first). Throws [UiError] (`invalid`: `Changed
+  /// while reviewing; review again`).
+  Future<void> approveSkill(String reviewId);
+
+  /// Turns skill [key] on or off. Throws [UiError] (`invalid`: never reviewed).
+  Future<void> setSkillOn(String key, bool on);
+
+  /// Deletes skill [key] (`user/<dir>` only): its folder and its review record. Throws
+  /// [UiError] (`invalid` for an extension's skill).
+  Future<void> deleteSkill(String key);
+
   /// Sends a surface's action or renderer error to the agent as a turn in
   /// `message.conversationId` (null: the conversation shown), and waits until it is answered or
   /// parks; [UiSubmitStatus.dropped] when it became no turn (a repeat, an error past the cap, an
