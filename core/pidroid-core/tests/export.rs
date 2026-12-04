@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{within};
+use common::within;
 
 use std::collections::BTreeMap;
 use std::io::Read;

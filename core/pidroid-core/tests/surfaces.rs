@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{within};
+use common::within;
 
 use std::path::Path;
 use std::sync::Arc;

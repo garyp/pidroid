@@ -1867,8 +1867,7 @@ async fn agent_stays_responsive_while_script_spins() {
         )),
         "{js}"
     );
-    let native =
-        responsive_while(
+    let native = responsive_while(
         r#"const s = "a".repeat(4 << 20); for(;;) s.indexOf("x");"#,
         Some(RESPONSIVE_COMPUTE_MS),
     )

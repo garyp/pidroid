@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{within};
+use common::within;
 
 use std::io::Cursor;
 use std::path::Path;
