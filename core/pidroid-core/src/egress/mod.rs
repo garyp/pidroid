@@ -889,6 +889,15 @@ impl Inner {
         let hop = self
             .authorize_hop(req, origin, &set, auths, who, pin, cancelled.as_deref_mut())
             .await?;
+        // A body to an endpoint goes as exactly `application/json`, so the server decodes the
+        // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
+        // `charset=utf-8`).
+        if hop.3.is_some() && req.body.as_ref().is_some_and(|b| !b.is_empty()) {
+            req.headers
+                .retain(|h| !h.name.eq_ignore_ascii_case("content-type"));
+            req.headers
+                .push(PreparedHeader::new("content-type", "application/json"));
+        }
         for name in used {
             let inject = CapabilityRequest::new(
                 Capability::Secret {
@@ -956,7 +965,10 @@ impl Inner {
             &req.url,
             req.body.as_deref(),
             pin.is_some(),
-            mcp::is_encoded(req.headers.iter().map(|h| (h.name.as_str(), h.value.as_str()))),
+            &req.headers
+                .iter()
+                .map(|h| (h.name.as_str(), h.value.as_str()))
+                .collect::<Vec<_>>(),
         )?;
         let use_of = |e: &Endpoint, list| {
             Some(McpUse {

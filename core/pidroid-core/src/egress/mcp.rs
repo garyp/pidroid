@@ -7,7 +7,9 @@
 //!   body; other HTTP methods but `POST` are refused.
 //! - On a configured server's origin (the endpoint included), a body sent with a
 //!   `Content-Encoding` other than `identity` is refused: the server may decode it into a
-//!   message egress never read.
+//!   message egress never read. So is one with more than one `Content-Type` or a `charset`
+//!   other than `utf-8`; at the endpoint the type must be `application/json` (at most
+//!   `charset=utf-8`), and egress sends exactly `content-type: application/json`.
 //! - A `POST` body must be one JSON-RPC 2.0 object, with no key repeated anywhere in it (so the
 //!   server cannot read a different message from the one checked here).
 //! - A response (no `method`) and the allowlisted methods pass: `initialize`, `ping`,
@@ -51,6 +53,7 @@ const ALLOWED: &[&str] = &[
 ];
 const NOT_ONE_MESSAGE: &str = "an MCP request body must be one JSON-RPC message";
 const ENCODED: &str = "PiDroid does not send an encoded request body to MCP servers";
+const ONLY_UTF8: &str = "PiDroid sends MCP servers only UTF-8 JSON";
 /// Longest method or tool name repeated in a refusal, in characters.
 const MAX_SHOWN: usize = 128;
 
@@ -85,21 +88,33 @@ pub fn classify(
     url: &Url,
     body: Option<&[u8]>,
 ) -> Result<McpHop, EgressError> {
-    classify_hop(state, method, url, body, false, false)
+    classify_hop(
+        state,
+        method,
+        url,
+        body,
+        false,
+        &[("content-type", "application/json")],
+    )
 }
 
-/// Classifies the hop `method url` with request body `body` (see the module docs). `pinned`: a
-/// redirect hop pinned to an address, which never gets the endpoint rule. `encoded`: the
-/// request has a `Content-Encoding` other than `identity` ([`is_encoded`]); on a configured
-/// server's origin a body so encoded is refused, since the server may decode it into a message
-/// egress never read (fix round 2, I1).
+/// Classifies the hop `method url` with request body `body` and request headers `headers`
+/// (`(name, value)`; see the module docs). `pinned`: a redirect hop pinned to an address, which
+/// never gets the endpoint rule.
+///
+/// On a configured server's origin a body must reach the server as the very bytes egress
+/// parsed (fix rounds 2 and 3, I1): one sent with a `Content-Encoding` other than `identity`
+/// ([`is_encoded`]) is refused, and so is one with more than one `Content-Type` or a `charset`
+/// other than `utf-8` (a server may decode, say, UTF-7 into another message). At the exact
+/// endpoint the `Content-Type` must be `application/json`, with no parameter but
+/// `charset=utf-8`; egress then sends exactly `content-type: application/json`.
 pub fn classify_hop(
     state: &McpState,
     method: &Method,
     url: &Url,
     body: Option<&[u8]>,
     pinned: bool,
-    encoded: bool,
+    headers: &[(&str, &str)],
 ) -> Result<McpHop, EgressError> {
     let found = state.endpoint_and_generation(url).filter(|_| !pinned);
     #[cfg(test)]
@@ -108,13 +123,61 @@ pub fn classify_hop(
         return Ok(McpHop::NotMcp);
     }
     let body = body.filter(|b| !b.is_empty());
-    if encoded && body.is_some() {
-        return Err(EgressError::McpRefused(ENCODED.into()));
+    if body.is_some() {
+        if is_encoded(headers.iter().copied()) {
+            return Err(EgressError::McpRefused(ENCODED.into()));
+        }
+        check_content_type(headers, found.is_some())?;
     }
     match found {
         Some((endpoint, generation)) => at_endpoint(endpoint, generation, method, body),
         None => on_origin(state, url, body),
     }
+}
+
+/// Checks the `Content-Type` of a request with a body on a configured server's origin (see
+/// [`classify_hop`]); `exact`: the hop is to an endpoint's exact URL. Parameters are split at
+/// every `;`, so a quoted value cannot hide a `charset` from this check.
+fn check_content_type(headers: &[(&str, &str)], exact: bool) -> Result<(), EgressError> {
+    let refused = || EgressError::McpRefused(ONLY_UTF8.into());
+    let mut types = headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| *v);
+    let ct = types.next();
+    if types.next().is_some() {
+        return Err(refused());
+    }
+    let Some(ct) = ct else {
+        return if exact { Err(refused()) } else { Ok(()) };
+    };
+    let mut parts = ct.split(';');
+    let media = parts.next().unwrap_or_default().trim();
+    if exact && !media.eq_ignore_ascii_case("application/json") {
+        return Err(refused());
+    }
+    for param in parts {
+        let (key, value) = param.split_once('=').unwrap_or((param, ""));
+        let key = key.trim();
+        let is_charset = key
+            .get(..7)
+            .is_some_and(|k| k.eq_ignore_ascii_case("charset"));
+        if !is_charset {
+            if exact {
+                return Err(refused());
+            }
+            continue;
+        }
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        if !key.eq_ignore_ascii_case("charset") || !value.eq_ignore_ascii_case("utf-8") {
+            return Err(refused());
+        }
+    }
+    Ok(())
 }
 
 /// Whether request headers `headers` (`(name, value)`) carry a `Content-Encoding` other than
@@ -447,6 +510,64 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const JSON: &[(&str, &str)] = &[("content-type", "application/json")];
+    const GZIP: &[(&str, &str)] = &[
+        ("content-type", "application/json"),
+        ("content-encoding", "gzip"),
+    ];
+
+    /// Fix round 3, I1: only UTF-8 JSON, one `Content-Type`; at the endpoint exactly
+    /// `application/json` (with at most `charset=utf-8`).
+    #[test]
+    fn content_type_rules() {
+        let s = state();
+        let endpoint = Url::parse("https://mcp.test/v1?x=1").unwrap();
+        let other = Url::parse("https://mcp.test/v1?x=2").unwrap();
+        let ping = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let at = |url: &Url, h: &[(&str, &str)]| {
+            classify_hop(&s, &Method::POST, url, Some(ping), false, h)
+        };
+        let only = |r: Result<McpHop, EgressError>| {
+            assert!(
+                matches!(&r, Err(EgressError::McpRefused(m)) if m == ONLY_UTF8),
+                "{r:?}"
+            )
+        };
+        for ok in [
+            "application/json",
+            "Application/JSON; charset=UTF-8",
+            "application/json;charset=\"utf-8\"",
+        ] {
+            assert!(at(&endpoint, &[("content-type", ok)]).is_ok(), "{ok}");
+            assert!(at(&other, &[("Content-Type", ok)]).is_ok(), "{ok}");
+        }
+        for bad in [
+            "application/json; charset=utf-7",
+            "application/json; charset=utf8",
+            "application/json; foo=\"a;charset=utf-16\"",
+            "application/json; charset*=utf-8''x",
+            "text/plain; Charset=UTF-16BE",
+        ] {
+            only(at(&endpoint, &[("content-type", bad)]));
+            only(at(&other, &[("content-type", bad)]));
+        }
+        // Elsewhere any type with no other charset passes; at the endpoint only JSON does.
+        for elsewhere_only in ["text/plain", "application/json; foo=bar"] {
+            assert!(at(&other, &[("content-type", elsewhere_only)]).is_ok());
+            only(at(&endpoint, &[("content-type", elsewhere_only)]));
+        }
+        only(at(&endpoint, &[]));
+        assert!(at(&other, &[]).is_ok());
+        let two = [
+            ("content-type", "application/json"),
+            ("Content-Type", "application/json"),
+        ];
+        only(at(&endpoint, &two));
+        only(at(&other, &two));
+        // No body, nothing to check.
+        assert!(classify_hop(&s, &Method::GET, &endpoint, None, false, &[]).is_ok());
+    }
+
     fn state() -> McpState {
         let s = McpState::default();
         s.replace_endpoints(vec![Endpoint {
@@ -506,7 +627,7 @@ mod tests {
         // The endpoint itself, pinned: the ordinary rules plus the call.
         let url = Url::parse("https://mcp.test/v1?x=1").unwrap();
         assert!(matches!(
-            classify_hop(&s, &Method::POST, &url, Some(call), true, false),
+            classify_hop(&s, &Method::POST, &url, Some(call), true, JSON),
             Ok(McpHop::OnOrigin(Some(_)))
         ));
         let elsewhere = Url::parse("https://other.test/v1").unwrap();
@@ -589,17 +710,17 @@ mod tests {
                     url,
                     Some(&[0x1f, 0x8b, 8]),
                     false,
-                    true
+                    GZIP
                 )),
                 ENCODED
             );
         }
         // With no body it is nothing to check.
-        assert!(classify_hop(&s, &Method::GET, &endpoint, None, false, true).is_ok());
+        assert!(classify_hop(&s, &Method::GET, &endpoint, None, false, GZIP).is_ok());
         // Elsewhere: never NotMcp's business.
         let far = Url::parse("https://far.test/").unwrap();
         assert_eq!(
-            classify_hop(&s, &Method::POST, &far, Some(b"x"), false, true).unwrap(),
+            classify_hop(&s, &Method::POST, &far, Some(b"x"), false, GZIP).unwrap(),
             McpHop::NotMcp
         );
         assert!(is_encoded([("Content-Encoding", "GZip")]));

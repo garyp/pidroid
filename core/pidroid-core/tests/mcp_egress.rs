@@ -944,7 +944,8 @@ async fn utf16_body_on_origin_refused() {
         .collect();
     let le_no_bom: Vec<u8> = call.encode_utf16().flat_map(u16::to_le_bytes).collect();
     for body in [with_bom, le_no_bom] {
-        let headers = json!([["content-type", "application/json; charset=utf-16"]]);
+        // No charset named: the bytes themselves are detected (a named one is refused first).
+        let headers = json!([["content-type", "application/json"]]);
         let url = format!("{ENDPOINT}?x=1");
         let r = open_bytes(&agent, "POST", &url, headers, Some(&body), None).await;
         assert_eq!(
@@ -974,5 +975,115 @@ async fn put_tools_call_on_origin_checked() {
     let r = fetch(&agent, "PUT", ENDPOINT, json_headers(), Some(&echo), None).await;
     refused(r, "McpRefused");
     assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 3, I1: body-parser decodes any `utf-*` charset, so a UTF-7 body that egress reads
+/// as an allowlisted `ping` would reach the server as a `tools/call`. Only UTF-8 is sent.
+#[tokio::test]
+async fn utf7_charset_at_endpoint_refused() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping","x":"+ACI-,+ACI-method+ACI-:+ACI-tools/call+ACI-,+ACI-params+ACI-:+AHsAIg-name+ACI-:+ACI-delete+AF8-all+ACIAfQ-,+ACI-y+ACI-:+ACI-"}"#;
+    let headers = json!([["content-type", "application/json; charset=utf-7"]]);
+    let r = fetch(&agent, "POST", ENDPOINT, headers, Some(body), None).await;
+    assert_eq!(
+        r.unwrap_err(),
+        "McpRefused: PiDroid sends MCP servers only UTF-8 JSON"
+    );
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 3, I1: elsewhere on the origin a UTF-7 body (`+AHs-` decodes to `{`) does not
+/// look like JSON to egress, so its charset is refused instead.
+#[tokio::test]
+async fn utf7_charset_on_origin_refused() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let body = "+AHsAIg-jsonrpc+ACI-:+ACI-2.0+ACI-,+ACI-id+ACI-:1,+ACI-method+ACI-:+ACI-tools/call+ACI-,+ACI-params+ACI-:+AHsAIg-name+ACI-:+ACI-echo+ACIAfQB9-";
+    let headers = json!([["content-type", "application/json; charset=UTF-7"]]);
+    let url = format!("{ENDPOINT}?x=2");
+    let r = fetch(&agent, "POST", &url, headers, Some(body), None).await;
+    assert_eq!(
+        r.unwrap_err(),
+        "McpRefused: PiDroid sends MCP servers only UTF-8 JSON"
+    );
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 3, I1: which of two `Content-Type`s a server reads is its own choice: refused.
+#[tokio::test]
+async fn two_content_types_refused() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let headers = json!([
+        ["content-type", "application/json"],
+        ["Content-Type", "application/json; charset=utf-16"]
+    ]);
+    let ping = rpc(1, "ping", json!({}));
+    for url in [ENDPOINT.to_string(), format!("{ORIGIN}/other")] {
+        let r = fetch(&agent, "POST", &url, headers.clone(), Some(&ping), None).await;
+        assert_eq!(
+            r.unwrap_err(),
+            "McpRefused: PiDroid sends MCP servers only UTF-8 JSON",
+            "{url}"
+        );
+    }
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 3, I1: at the endpoint egress sends exactly `content-type: application/json`.
+#[tokio::test]
+async fn endpoint_content_type_normalized() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    let headers = json!([
+        ["Content-Type", "application/json; charset=UTF-8"],
+        ["accept", "application/json, text/event-stream"]
+    ]);
+    let (status, _) = fetch(
+        &agent,
+        "POST",
+        ENDPOINT,
+        headers,
+        Some(&rpc(1, "ping", json!({}))),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    let reqs = server.requests();
+    let types: Vec<&str> = reqs[0]
+        .headers
+        .iter()
+        .filter(|(k, _)| k == "content-type")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(types, ["application/json"]);
+    // A body that is not JSON-typed is refused at the endpoint.
+    let text = json!([["content-type", "text/plain"]]);
+    let r = fetch(
+        &agent,
+        "POST",
+        ENDPOINT,
+        text,
+        Some(&rpc(2, "ping", json!({}))),
+        None,
+    )
+    .await;
+    assert_eq!(
+        r.unwrap_err(),
+        "McpRefused: PiDroid sends MCP servers only UTF-8 JSON"
+    );
+    assert_eq!(server.requests().len(), 1);
     agent.close().await.unwrap();
 }
