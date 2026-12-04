@@ -594,8 +594,24 @@ impl App {
         text: &str,
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
+        self.submit_composer(text, attachments, None).await
+    }
+
+    /// [`App::submit_text`] with `skill`, the skill chosen in the composer's picker (plan 2d
+    /// Task 4, owner answer 6): refused unless it is on now (`NotFound: no skill named <name>
+    /// is on`, code `invalid`; over 128 KiB of `SKILL.md`, `LimitExceeded: …`, code `limit`),
+    /// before anything is admitted. The turn's user message is upstream's skill block followed
+    /// by the text; the transcript shows a `Skill: <name>` chip and the text only
+    /// ([`crate::ui::api::types::UiItem::skill`]).
+    pub async fn submit_composer(
+        &self,
+        text: &str,
+        attachments: Vec<String>,
+        skill: Option<String>,
+    ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
-        self.submit_with(text, &id, &attachments).await
+        self.submit_with(text, &id, &attachments, skill.as_deref())
+            .await
     }
 
     /// Sends a surface's renderer message to the agent as a turn (plan 1d Task 16: upstream's

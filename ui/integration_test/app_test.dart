@@ -8,7 +8,8 @@
 // before it. The mock scripts a turn by marker (`MockServer`): `pidroid-tool-write`,
 // `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
 // (docs/testing/user-journeys.md) `pidroid-call:<tool> <json>` (any tool call; the answer echoes
-// its result), `pidroid-probe:<needle>`, `pidroid-attach-echo` and `pidroid-fail-runs:<token>`;
+// its result), `pidroid-probe:<needle>`, `pidroid-probe-user:<needle>`, `pidroid-attach-echo`
+// and `pidroid-fail-runs:<token>`;
 // every other turn answers `Hello there.`.
 //
 // Journeys that need the device's own UI (the system pickers, the notification shade, Home,
@@ -55,7 +56,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 37;
+const _expected = 38;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1049,6 +1050,62 @@ void journeys() {
         .isNotEmpty) {
       throw StateError('the expanded row shows "_pidroid"');
     }
+  });
+
+  pidroidTest('skill_invoke_from_composer', (tester) async {
+    // J28 (plan 2d Task 4, owner answer 6): a reviewed skill chosen with the composer's Skills
+    // button reaches the model as upstream's skill block before the typed text; the
+    // transcript shows a `Skill: <name>` chip and the typed text, never the body. The skill is
+    // seeded through the debug channel (written to /files/skills and approved as the review
+    // screen will), and the mock's `pidroid-probe-user:` looks for the body's marker in the
+    // user message outside the typed text.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const name = 'j28-notes';
+    final out = await _debug.invokeMethod<String>('debugCall', {
+      'op': 'seedSkill',
+      'args': jsonEncode({
+        'dir': name,
+        'name': name,
+        'skillMd':
+            '---\nname: $name\ndescription: Journey 28 notes.\n---\n'
+            'Keep the notes short. J28-BODY-MARKER\n',
+      }),
+    });
+    if (out == null || out.contains('"error"')) {
+      throw StateError('seedSkill: $out');
+    }
+    await tap(tester, find.byTooltip('Skills'));
+    await waitFor(tester, inSheet(find.text('Use a skill')));
+    await tap(tester, inSheet(find.text(name)));
+    await waitFor(
+      tester,
+      find.widgetWithText(InputChip, 'Skill: $name'),
+      timeout: const Duration(seconds: 5),
+    );
+    const typed = 'pidroid-probe-user:J28-BODY-MARKER';
+    final before = _answers().length;
+    await send(tester, typed);
+    await waitAnswer(tester, before, 'Probe found');
+    // The chip and the typed text show in the transcript; the body does not.
+    await waitFor(
+      tester,
+      find.widgetWithText(Chip, 'Skill: $name'),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitFor(tester, anyText(typed), timeout: const Duration(seconds: 5));
+    final user = _conv!.items.lastWhere((i) => i.kind == UiItemKind.user);
+    if (user.skill != name || user.text != typed) {
+      throw StateError('the user row is ${user.skill}: ${user.text}');
+    }
+    if (anyText('Keep the notes short').evaluate().isNotEmpty) {
+      throw StateError("the transcript shows the skill's body");
+    }
+    if (find.widgetWithText(InputChip, 'Skill: $name').evaluate().isNotEmpty) {
+      throw StateError('the composer still holds the skill');
+    }
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
   });
 
   pidroidTest('web_fetch_html', (tester) async {

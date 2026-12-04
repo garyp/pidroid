@@ -1,10 +1,11 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 /// Shared values for the conversation, overlay and Inbox tests.
-UiItem userItem(String key, String text) => UiItem(
+UiItem userItem(String key, String text, {String? skill}) => UiItem(
   key: key,
   kind: UiItemKind.user,
   text: text,
+  skill: skill,
   redacted: false,
   truncatedBytes: 0,
 );

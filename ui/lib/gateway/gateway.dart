@@ -64,10 +64,21 @@ abstract interface class Gateway {
   /// nothing to send again. Throws [UiError] when nothing was admitted (`invalid`: an
   /// attachment is not in `/inbox`; `limit`: more than 8; `not_running`; `model_unavailable`:
   /// pi-ai no longer lists the conversation's model, so the user picks another).
+  ///
+  /// [skill] is a skill chosen in the composer (a [skills] row whose state is `on`): the turn
+  /// starts with that skill's instructions and the transcript shows a `Skill: <name>` chip
+  /// with the text. Throws `invalid` (`NotFound: no skill named <name> is on`) or `limit`
+  /// (its `SKILL.md` is over 128 KiB) and admits nothing then.
   Future<UiSubmitResult> submit(
     String text, {
     List<String> attachments = const [],
+    String? skill,
   });
+
+  /// The skills as Settings → Skills lists them (plan 2d): name, description, source and
+  /// state. The composer's picker offers those whose state is `on`. Names and descriptions are
+  /// untrusted plain text: never Markdown.
+  Future<List<UiSkill>> skills();
 
   /// Sends a surface's action or renderer error to the agent as a turn in
   /// `message.conversationId` (null: the conversation shown), and waits until it is answered or

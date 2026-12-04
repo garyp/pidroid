@@ -590,11 +590,11 @@ each field's controller: the binding registers no test text input.
 
 After those, the user journeys (`docs/testing/user-journeys.md`, which maps each journey to its
 test): `instructions_reach_model`, `approval_deny_inline`, `approval_always_and_revoke`,
-`files_search`, `web_fetch_html`, `failed_run_retry`, `conversations_manage`,
+`files_search`, `skill_invoke_from_composer` (J28), `web_fetch_html`, `failed_run_retry`, `conversations_manage`,
 `approval_from_notification`, `notify_opens_conversation`, `share_text`, `surface_link`,
 `shared_folder`, `attachments_pick_and_send`, `budget_counts_requests` and `export_restore`. The
 mock adds the journey markers (`pidroid-call:<tool> <json>`, whose answer echoes the tool's
-result; `pidroid-probe:`, `pidroid-attach-echo`, `pidroid-fail-runs:`) and serves the test web
+result; `pidroid-probe:`, `pidroid-probe-user:`, `pidroid-attach-echo`, `pidroid-fail-runs:`) and serves the test web
 pages under `/page/`, which the debug core reaches as `http://page.test`. What only the device's
 own UI can do (the system photo, document, folder and save pickers, the notification shade,
 Home, Back, the keyboard, the native restore screen) a test asks of the run's driver: it logs

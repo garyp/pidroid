@@ -184,6 +184,7 @@ abstract class RustLibApi extends BaseApi {
   Future<UiSubmitResult> crateUiApiSubmit({
     required String text,
     required List<String> attachments,
+    String? skill,
   });
 
   Future<UiSubmitResult> crateUiApiSubmitUiMessage({
@@ -1195,6 +1196,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<UiSubmitResult> crateUiApiSubmit({
     required String text,
     required List<String> attachments,
+    String? skill,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1202,6 +1204,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(text, serializer);
           sse_encode_list_String(attachments, serializer);
+          sse_encode_opt_String(skill, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1214,7 +1217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSubmitConstMeta,
-        argValues: [text, attachments],
+        argValues: [text, attachments, skill],
         apiImpl: this,
       ),
     );
@@ -1222,7 +1225,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateUiApiSubmitConstMeta => const TaskConstMeta(
     debugName: "submit",
-    argNames: ["text", "attachments"],
+    argNames: ["text", "attachments", "skill"],
   );
 
   @override
@@ -2214,8 +2217,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiItem dco_decode_ui_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return UiItem(
       key: dco_decode_String(arr[0]),
       kind: dco_decode_ui_item_kind(arr[1]),
@@ -2223,8 +2226,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: dco_decode_opt_String(arr[3]),
       tool: dco_decode_opt_box_autoadd_ui_tool_call(arr[4]),
       origin: dco_decode_opt_String(arr[5]),
-      redacted: dco_decode_bool(arr[6]),
-      truncatedBytes: dco_decode_i_64(arr[7]),
+      skill: dco_decode_opt_String(arr[6]),
+      redacted: dco_decode_bool(arr[7]),
+      truncatedBytes: dco_decode_i_64(arr[8]),
     );
   }
 
@@ -3248,6 +3252,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_error = sse_decode_opt_String(deserializer);
     var var_tool = sse_decode_opt_box_autoadd_ui_tool_call(deserializer);
     var var_origin = sse_decode_opt_String(deserializer);
+    var var_skill = sse_decode_opt_String(deserializer);
     var var_redacted = sse_decode_bool(deserializer);
     var var_truncatedBytes = sse_decode_i_64(deserializer);
     return UiItem(
@@ -3257,6 +3262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       error: var_error,
       tool: var_tool,
       origin: var_origin,
+      skill: var_skill,
       redacted: var_redacted,
       truncatedBytes: var_truncatedBytes,
     );
@@ -4278,6 +4284,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.error, serializer);
     sse_encode_opt_box_autoadd_ui_tool_call(self.tool, serializer);
     sse_encode_opt_String(self.origin, serializer);
+    sse_encode_opt_String(self.skill, serializer);
     sse_encode_bool(self.redacted, serializer);
     sse_encode_i_64(self.truncatedBytes, serializer);
   }

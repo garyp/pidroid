@@ -1252,11 +1252,13 @@ fn wire__crate__ui__api__submit_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_text = <String>::sse_decode(&mut deserializer);
             let api_attachments = <Vec<String>>::sse_decode(&mut deserializer);
+            let api_skill = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok = crate::ui::api::submit(api_text, api_attachments).await?;
+                        let output_ok =
+                            crate::ui::api::submit(api_text, api_attachments, api_skill).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2558,6 +2560,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
         let mut var_error = <Option<String>>::sse_decode(deserializer);
         let mut var_tool = <Option<crate::ui::api::types::UiToolCall>>::sse_decode(deserializer);
         let mut var_origin = <Option<String>>::sse_decode(deserializer);
+        let mut var_skill = <Option<String>>::sse_decode(deserializer);
         let mut var_redacted = <bool>::sse_decode(deserializer);
         let mut var_truncatedBytes = <i64>::sse_decode(deserializer);
         return crate::ui::api::types::UiItem {
@@ -2567,6 +2570,7 @@ impl SseDecode for crate::ui::api::types::UiItem {
             error: var_error,
             tool: var_tool,
             origin: var_origin,
+            skill: var_skill,
             redacted: var_redacted,
             truncated_bytes: var_truncatedBytes,
         };
@@ -3405,6 +3409,7 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiItem {
             self.error.into_into_dart().into_dart(),
             self.tool.into_into_dart().into_dart(),
             self.origin.into_into_dart().into_dart(),
+            self.skill.into_into_dart().into_dart(),
             self.redacted.into_into_dart().into_dart(),
             self.truncated_bytes.into_into_dart().into_dart(),
         ]
@@ -4470,6 +4475,7 @@ impl SseEncode for crate::ui::api::types::UiItem {
         <Option<String>>::sse_encode(self.error, serializer);
         <Option<crate::ui::api::types::UiToolCall>>::sse_encode(self.tool, serializer);
         <Option<String>>::sse_encode(self.origin, serializer);
+        <Option<String>>::sse_encode(self.skill, serializer);
         <bool>::sse_encode(self.redacted, serializer);
         <i64>::sse_encode(self.truncated_bytes, serializer);
     }

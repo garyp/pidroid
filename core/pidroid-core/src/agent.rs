@@ -1366,11 +1366,36 @@ impl Agent {
         conversation: Option<&str>,
         attachments: &[String],
     ) -> Result<SubmitOutcome, AgentError> {
+        self.submit_skill(text, request_id, conversation, attachments, None)
+            .await
+    }
+
+    /// [`Agent::submit_with`] with `skill`, a skill chosen in the composer (plan 2d Task 4,
+    /// owner answer 6): Rust refuses it first unless it is on now
+    /// ([`crate::skills::Skills::check_invocable`]: a built-in, or a user skill approved with
+    /// its current files and on; [`crate::skills::SkillsError::NotOn`] or
+    /// [`crate::skills::SkillsError::InvokeTooLarge`]), and then the runtime admits upstream's
+    /// skill block, built from the `SKILL.md` text Rust hashed, followed by `text`.
+    pub async fn submit_skill(
+        &self,
+        text: &str,
+        request_id: &str,
+        conversation: Option<&str>,
+        attachments: &[String],
+        skill: Option<&str>,
+    ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
+        if let Some(name) = skill {
+            let skills = self.settings.skills.clone();
+            let name = name.to_owned();
+            tokio::task::spawn_blocking(move || skills.check_invocable(&name))
+                .await
+                .map_err(|e| AgentError::BadResult(format!("checking the skill: {e}")))??;
+        }
         let v = self
             .call(
                 "submit",
-                json!([text, request_id, conversation, attachments]),
+                json!([text, request_id, conversation, attachments, skill]),
             )
             .await?;
         match v["status"].as_str() {

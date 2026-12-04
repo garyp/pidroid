@@ -3,9 +3,12 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'chat_fixtures.dart';
 import 'drawer_helpers.dart';
@@ -26,7 +29,155 @@ Future<void> pickFiles(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// A Settings → Skills row in [state] (`on`, `needs_review`, …).
+UiSkill skill(String name, {String state = 'on', String source = 'user'}) =>
+    UiSkill(
+      name: name,
+      description: 'About $name.',
+      source: source,
+      sourceText: source == 'builtin' ? 'Built in' : 'Your skill',
+      state: state,
+      stateText: state,
+      diagnostics: const [],
+      scripts: 0,
+    );
+
+/// The composer's skill chip, if shown.
+Finder skillChip(String name) => find.widgetWithText(InputChip, 'Skill: $name');
+
 void main() {
+  // Plan 2d Task 4 (owner answer 6): the Skills button opens a picker of the skills that are
+  // on; the chosen one is a chip above the text, sent with it and cleared with it.
+  testWidgets('composer_skill_chip_sends_and_clears', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSkills = [
+        skill('a2ui', source: 'builtin'),
+        skill('notes'),
+        skill('draft', state: 'needs_review'),
+        skill('old', state: 'off'),
+      ];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.tap(find.byTooltip('Skills'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('skills'));
+    expect(find.text('Use a skill'), findsOneWidget);
+    // Only skills that are on, built-ins included.
+    expect(find.text('a2ui'), findsOneWidget);
+    expect(find.text('notes'), findsOneWidget);
+    expect(find.text('draft'), findsNothing);
+    expect(find.text('old'), findsNothing);
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    expect(skillChip('notes'), findsOneWidget);
+    // Removable, then chosen again.
+    await tester.tap(
+      find.descendant(
+        of: skillChip('notes'),
+        matching: find.byTooltip('Remove skill'),
+      ),
+    );
+    await tester.pump();
+    expect(skillChip('notes'), findsNothing);
+    await tester.tap(find.byTooltip('Skills'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'summarise');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(gateway.calls, contains('submit(summarise, skill: notes)'));
+    expect(skillChip('notes'), findsNothing);
+    expect(composerText(tester).text, isEmpty);
+    // A skill alone can be sent.
+    await tester.tap(find.byTooltip('Skills'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('a2ui'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(gateway.calls, contains('submit(, skill: a2ui)'));
+  });
+
+  testWidgets('skill_refusal_restores_chip', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSkills = [skill('notes')]
+      ..failOn['submit'] = const UiError(
+        code: 'invalid',
+        message: 'NotFound: no skill named notes is on',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await tester.tap(find.byTooltip('Skills'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'go');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(find.text('NotFound: no skill named notes is on'), findsOneWidget);
+    expect(skillChip('notes'), findsOneWidget);
+    expect(composerText(tester).text, 'go');
+  });
+
+  testWidgets('slash_opens_picker_only_when_empty', (tester) async {
+    final gateway = FakeGateway()..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    // `/` first in an empty field opens the picker; choosing takes the `/` away.
+    await tester.enterText(find.byType(TextField), '/');
+    await tester.pumpAndSettle();
+    expect(find.text('Use a skill'), findsOneWidget);
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    expect(skillChip('notes'), findsOneWidget);
+    expect(composerText(tester).text, isEmpty);
+    // Dismissed: the `/` stays as typed.
+    await tester.enterText(find.byType(TextField), '/');
+    await tester.pumpAndSettle();
+    expect(find.text('Use a skill'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Use a skill'), findsNothing);
+    expect(composerText(tester).text, '/');
+    // Not when the field holds text.
+    await tester.enterText(find.byType(TextField), 'a/');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'see /b');
+    await tester.pumpAndSettle();
+    expect(find.text('Use a skill'), findsNothing);
+    expect(gateway.calls.where((c) => c == 'skills').length, 2);
+  });
+
+  testWidgets('user_row_shows_skill_chip', (tester) async {
+    final gateway = FakeGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ConversationPage(gateway: gateway)),
+      ),
+    );
+    gateway.conversationController.add(
+      conversation([
+        userItem('u1', 'summarise it', skill: 'notes'),
+        userItem('u2', '', skill: 'a2ui'),
+        userItem('u3', 'plain'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Skill: notes'), findsOneWidget);
+    expect(find.text('Skill: a2ui'), findsOneWidget);
+    expect(
+      find.textContaining('summarise it', findRichText: true),
+      findsOneWidget,
+    );
+    // Runtime-reported: the chip sits inside the agent box with the text.
+    expect(
+      find.ancestor(
+        of: find.text('Skill: notes'),
+        matching: find.byType(AgentContentFrame),
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Skill:'), findsNWidgets(2));
+  });
+
   testWidgets('failed_turn_does_not_restore', (tester) async {
     final gateway = FakeGateway()
       ..nextSubmit = const UiSubmitResult(

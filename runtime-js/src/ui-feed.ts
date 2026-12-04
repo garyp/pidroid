@@ -48,7 +48,7 @@ export type FeedToolCall = { id: string; name: string; args?: unknown };
  * `thinking` is its shown reasoning ({@link joinThinking}); `thinkingRedacted` is set when the provider redacted some.
  */
 export type FeedEntry =
-  | { id: string; role: "user"; text: string; origin?: "action" | "error"; truncatedBytes?: number }
+  | { id: string; role: "user"; text: string; origin?: "action" | "error"; skill?: string; truncatedBytes?: number }
   | {
       id: string;
       role: "assistant";
@@ -103,9 +103,31 @@ const USER = "pi.user";
 /**
  * A user input with attachments (plan 1d Task 11, `builtins/attachments`): placed as this entry kind with
  * `data.attachments`; its model message is the user message (text with the attachments' path lines and notes, then the
- * fitted images), shown as a user entry.
+ * fitted images), shown as a user entry. With `data.skill` (plan 2d Task 4, a skill invoked from the composer) the
+ * message starts with the skill's block, which is not shown: the entry carries `skill` and the text after the block.
  */
 const USER_INPUT = "pidroid.user-input";
+
+/**
+ * Splits a skill block off the start of a user message: upstream's `parseSkillBlock` regex (pi-coding-agent 1.8.0
+ * `dist/core/agent-session.js` L63–73, which its interactive mode uses to show a skill invocation apart from the typed
+ * text: `modes/interactive/interactive-mode.js` L3383) with two differences. The body is matched greedily, so a body
+ * holding `\n</skill>\n\n` never shows as typed text (only the user's own text can then be cut); and what follows
+ * the block may start after one newline, as an attachment's path line does when nothing was typed (`userContent`).
+ */
+const SKILL_BLOCK = /^<skill name="[^"]+" location="[^"]+">\n[\s\S]*\n<\/skill>(?:\n\n?([\s\S]+))?$/;
+
+/** The text shown for a user message that starts with a skill block: what follows it, trimmed; `""` when none. */
+function afterSkillBlock(text: string): string {
+  return SKILL_BLOCK.exec(text)?.[1]?.trim() ?? "";
+}
+
+/** The skill name of a `pidroid.user-input` entry's `data.skill`, if any. */
+function skillOf(e: EntryRecord): string | undefined {
+  const name = (e.data as { skill?: { name?: unknown } } | null | undefined)?.skill?.name;
+  return typeof name === "string" ? name : undefined;
+}
+
 /** A surface's action turn (plan 1d Task 16, builtins/a2ui): a user item showing `userMessage`, else `Action: <name>`. */
 export const UI_ACTION_KIND = "pidroid.ui-action";
 /** A surface's renderer error turn (Task 16): a user item `Surface error: <code>`. */
@@ -338,7 +360,13 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
   }
   if ((e.kind === USER || e.kind === USER_INPUT) && m.role === "user") {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.
-    const text = cut.text(joinText(m.content, e.kind === USER));
+    const joined = joinText(m.content, e.kind === USER);
+    const skill = e.kind === USER_INPUT ? skillOf(e) : undefined;
+    if (skill !== undefined) {
+      const text = cut.text(afterSkillBlock(joined));
+      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...cut.field };
+    }
+    const text = cut.text(joined);
     return { id: String(e.id), role: "user", text, ...cut.field };
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {

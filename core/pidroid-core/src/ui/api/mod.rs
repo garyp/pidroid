@@ -19,10 +19,11 @@ use flutter_rust_bridge::handler::{NoOpErrorListener, SimpleExecutor, SimpleHand
 use flutter_rust_bridge::{frb, BaseAsyncRuntime, JoinHandle};
 use tokio::sync::watch;
 
-use crate::agent::SubmitOutcome;
+use crate::agent::{AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
+use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
@@ -133,8 +134,10 @@ impl From<AppError> for UiError {
             AppError::Invalid(_)
             | AppError::Broker(BrokerError::InvalidGrant(_))
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
+            AppError::Agent(AgentError::Skills(SkillsError::NotOn(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
-            | AppError::LimitExceeded(_) => "limit",
+            | AppError::LimitExceeded(_)
+            | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. })) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             AppError::Refused(_) => "refused",
             AppError::ModelUnavailable { .. } => "model_unavailable",
@@ -434,10 +437,17 @@ pub async fn load_earlier() -> Result<bool, UiError> {
 }
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
-/// most 8) and waits until it is answered or parks.
+/// most 8) and `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`), and
+/// waits until it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no
+/// skill named <name> is on`), one over 128 KiB `limit`; nothing is admitted then.
 /// An admitted input whose run fails is `Failed` (with the reason), not an error.
-pub async fn submit(text: String, attachments: Vec<String>) -> Result<UiSubmitResult, UiError> {
-    run(|app| async move { submit_result(app.submit_text(&text, attachments).await) }).await
+pub async fn submit(
+    text: String,
+    attachments: Vec<String>,
+    skill: Option<String>,
+) -> Result<UiSubmitResult, UiError> {
+    run(|app| async move { submit_result(app.submit_composer(&text, attachments, skill).await) })
+        .await
 }
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
@@ -666,6 +676,31 @@ mod tests {
                 status: UiSubmitStatus::Parked,
                 error: None
             }
+        );
+    }
+
+    /// Plan 2d Task 4: Rust's refusal of a composer skill is shown to the user as it is.
+    #[test]
+    fn skill_refusals_map_to_codes() {
+        let not_on = UiError::from(AppError::Agent(AgentError::Skills(SkillsError::NotOn(
+            "notes".into(),
+        ))));
+        assert_eq!(
+            not_on,
+            UiError::new("invalid", "NotFound: no skill named notes is on")
+        );
+        let big = UiError::from(AppError::Agent(AgentError::Skills(
+            SkillsError::InvokeTooLarge {
+                name: "notes".into(),
+                bytes: 131_073,
+            },
+        )));
+        assert_eq!(
+            big,
+            UiError::new(
+                "limit",
+                "LimitExceeded: skill notes is 131073 bytes; at most 131072 can be used from the composer. Ask the agent to read it instead."
+            )
         );
     }
 

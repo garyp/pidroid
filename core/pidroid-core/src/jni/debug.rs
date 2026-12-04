@@ -289,6 +289,7 @@ fn call(op: &str, args: Value) -> Result<Value, String> {
         }
         "grantAlways" => grant_always(core()?, parse(op, args)?),
         "configureModelUnchecked" => configure_model_unchecked(core()?, parse(op, args)?),
+        "seedSkill" => seed_skill(core()?, parse(op, args)?),
         "awakePause" => {
             let core = core()?;
             core.rt.block_on(core.app.debug_awake_pause());
@@ -661,6 +662,46 @@ fn configure_model_unchecked(core: &Core, a: ModelArgs) -> Result<Value, String>
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     Ok(json!({}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SkillArgs {
+    dir: String,
+    name: String,
+    skill_md: String,
+}
+
+/// `seedSkill {dir, name, skillMd}` (plan 2d Task 4, journey J28): writes `skillMd` as
+/// `/files/skills/<dir>/SKILL.md` (straight to disk, as a file manager would), approves the
+/// directory as it is now (`debug_approve_skill`, as the review screen will), and waits up to
+/// 20 s until Settings lists skill `name` as on (the `skills` built-in rescans on its watch).
+/// Returns `{"hash"}`.
+fn seed_skill(core: &Core, a: SkillArgs) -> Result<Value, String> {
+    if !crate::ext::snapshot::is_segment(&a.dir) {
+        return Err(format!("seedSkill: bad directory {:?}", a.dir));
+    }
+    let dir = core.app.cfg.agent.data_dir.join("vfs/files/skills").join(&a.dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(dir.join("SKILL.md"), a.skill_md.as_bytes())
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let hash = core
+        .rt
+        .block_on(core.app.debug_approve_skill(&format!("user/{}", a.dir)))
+        .map_err(|e| e.to_string())?;
+    let mut rx = core.app.watch_skills();
+    let on = core.rt.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            rx.wait_for(|l| l.iter().any(|s| s.name == a.name && s.source == "user" && s.state == "on")),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+    });
+    if !on {
+        return Err(format!("seedSkill: {} is not listed as on", a.name));
+    }
+    Ok(json!({ "hash": crate::skills::hex(&hash) }))
 }
 
 /// The running agent's pending approvals, oldest first: `{"approvals":[{"id","taskId","tool"}]}`.

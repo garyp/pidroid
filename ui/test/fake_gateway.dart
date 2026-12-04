@@ -45,6 +45,7 @@ class FakeGateway implements Gateway {
   List<UiToolView> nextToolViews = const [];
   List<UiExtension> nextExtensions = const [];
   String nextConversationId = '2';
+  List<UiSkill> nextSkills = const [];
 
   /// When set, every Future method throws it.
   UiError? failWith;
@@ -121,12 +122,14 @@ class FakeGateway implements Gateway {
   Future<UiSubmitResult> submit(
     String text, {
     List<String> attachments = const [],
+    String? skill,
   }) => _call(
-    attachments.isEmpty
-        ? 'submit($text)'
-        : 'submit($text, ${attachments.join(', ')})',
+    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill'].join(', ')})',
     nextSubmit,
   );
+
+  @override
+  Future<List<UiSkill>> skills() => _call('skills', nextSkills);
 
   /// Every message [sendUiMessage] got, in order.
   final uiMessages = <UiRendererMessage>[];

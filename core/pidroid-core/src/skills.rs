@@ -98,6 +98,9 @@ const MAX_CACHED: usize = 1024;
 const MAX_CACHED_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// Most `skillMd` text one `skills_check` answer carries (16 of the largest `SKILL.md`s).
 pub const MAX_CHECK_TEXT_BYTES: usize = 16 * 1024 * 1024;
+/// Most bytes of `SKILL.md` a skill invoked from the composer may have (plan 2d Caps,
+/// `MAX_INVOKE_BYTES`); the runtime checks the same.
+pub const MAX_INVOKE_BYTES: usize = 128 * 1024;
 
 const LOG: &str = "pidroid::skills";
 
@@ -200,6 +203,12 @@ pub enum SkillsError {
     NotFound(String),
     #[error("skills.json: {0}")]
     Io(String),
+    /// [`Skills::check_invocable`]: no skill of that name is on (the name cleaned and cut).
+    #[error("NotFound: no skill named {0} is on")]
+    NotOn(String),
+    /// [`Skills::check_invocable`]: its `SKILL.md` is over [`MAX_INVOKE_BYTES`].
+    #[error("LimitExceeded: skill {name} is {bytes} bytes; at most {MAX_INVOKE_BYTES} can be used from the composer. Ask the agent to read it instead.")]
+    InvokeTooLarge { name: String, bytes: usize },
 }
 
 /// One skill's record entry.
@@ -417,7 +426,7 @@ fn cut(s: &str, n: usize) -> String {
 /// `s` as untrusted plain text for Settings: tabs and line breaks become spaces, other
 /// card-unsafe characters (controls, format characters such as bidi overrides, separators)
 /// U+FFFD; then cut to `max` characters.
-fn clean(s: &str, max: usize) -> String {
+pub(crate) fn clean(s: &str, max: usize) -> String {
     s.chars()
         .map(|c| match c {
             '\t' | '\n' | '\r' => ' ',
@@ -668,6 +677,43 @@ impl Skills {
             out.push(entry);
         }
         json!({ "skills": out, "generation": generation })
+    }
+
+    /// Whether skill `name` may be invoked from the composer now (plan 2d Task 4): a built-in
+    /// (F26: `/resources/skills/<name>/SKILL.md` is a file in the read-only resources tree), or
+    /// a user skill the last `ui_skills` push lists under that name, with no name clash, whose
+    /// directory is approved and on with its current files ([`SkillRecord::state`] over a
+    /// fresh hash) and whose `SKILL.md`, from that same read, is UTF-8 and at most
+    /// [`MAX_INVOKE_BYTES`]. Otherwise [`SkillsError::NotOn`] or
+    /// [`SkillsError::InvokeTooLarge`]. The runtime checks again when it builds the block,
+    /// from the text `skills_check` sends; this check is Rust's own gate, so a refused name
+    /// never reaches the runtime.
+    pub fn check_invocable(&self, name: &str) -> Result<(), SkillsError> {
+        let shown = || clean(name, MAX_NAME_CHARS);
+        if is_segment(name) && self.builtin_exists(name) {
+            return Ok(());
+        }
+        let dir = lock(&self.listing)
+            .iter()
+            .find(|l| l.source == Source::User && l.name == name && l.taken_by.is_none())
+            .map(|l| l.dir.clone());
+        let Some(dir) = dir else {
+            return Err(SkillsError::NotOn(shown()));
+        };
+        let Hashed::Hash(h, Some(md)) = self.hash_user(&dir) else {
+            return Err(SkillsError::NotOn(shown()));
+        };
+        let key = SkillKey::User(dir);
+        if lock(&self.record).state(&key, USER_VERSION, Some(h)) != SkillState::On {
+            return Err(SkillsError::NotOn(shown()));
+        }
+        if md.len() > MAX_INVOKE_BYTES {
+            return Err(SkillsError::InvokeTooLarge {
+                name: shown(),
+                bytes: md.len(),
+            });
+        }
+        Ok(())
     }
 
     /// Whether `/resources/skills/<dir>/SKILL.md` is a regular file on disk.

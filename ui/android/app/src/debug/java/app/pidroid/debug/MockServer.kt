@@ -44,6 +44,9 @@ import org.json.JSONObject
  * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request
  *   holds `<needle>` (the rest of the line) outside its last message (in the system prompt, or
  *   an earlier message), else `Probe missing`.
+ * - `pidroid-probe-user:<needle>` ([PROBE_USER_MARKER]): the same answer when the last message
+ *   holds `<needle>` outside the marker's own line(s) (everything the turn added to what the user
+ *   typed, such as an invoked skill's block: journey J28).
  * - `pidroid-attach-echo` ([ATTACH_ECHO_MARKER]): the answer lists the message's images (type and
  *   size from their bytes) and the `/inbox/attachments/` paths its text names.
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
@@ -76,6 +79,8 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         const val CALL_MARKER = "pidroid-call:"
         /** `pidroid-probe:<needle>`: whether the request holds `<needle>` before its last message. */
         const val PROBE_MARKER = "pidroid-probe:"
+        /** `pidroid-probe-user:<needle>`: whether the last message holds `<needle>` outside the marker. */
+        const val PROBE_USER_MARKER = "pidroid-probe-user:"
         /** The answer describes the message's attachments. */
         const val ATTACH_ECHO_MARKER = "pidroid-attach-echo"
         /** `pidroid-fail-runs:<token>`: one failing run (see the class doc). */
@@ -408,6 +413,13 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             val request = JSONObject(body)
             request.optJSONArray("messages")?.let { it.remove(lastIndex(it)) }
             return textSse(if (request.toString().contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
+        }
+        Regex(Regex.escape(PROBE_USER_MARKER) + "([^\\n]+)").find(text)?.let { m ->
+            // The user message without every occurrence of the marker and its needle (what the
+            // user typed), so only what the turn added around it can hold the needle.
+            val needle = m.groupValues[1].trim()
+            val rest = text.replace(PROBE_USER_MARKER + m.groupValues[1], "")
+            return textSse(if (rest.contains(needle)) "Probe found" else "Probe missing")
         }
         if (text.contains(ATTACH_ECHO_MARKER)) {
             val images = mutableListOf<String>()

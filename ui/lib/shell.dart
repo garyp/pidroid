@@ -285,18 +285,25 @@ class _PidroidShellState extends State<PidroidShell> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// Submits [text] and [files] to the conversation Rust shows. The turn may run for a long
+  /// Submits [text], [files] and [skill] (chosen in the composer) to the conversation Rust shows. The turn may run for a long
   /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
   /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
   /// for another for the conversation shown first, then sends again ([withModelPick]).
-  Future<void> _send(String text, List<StagedAttachment> files) async {
+  Future<void> _send(
+    String text,
+    List<StagedAttachment> files,
+    String? skill,
+  ) async {
     setState(() => _tab = ShellTab.chat);
     final shown = _shown;
-    Future<UiSubmitResult> submit() =>
-        _gateway.submit(text, attachments: [for (final f in files) f.vfsPath]);
+    Future<UiSubmitResult> submit() => _gateway.submit(
+      text,
+      attachments: [for (final f in files) f.vfsPath],
+      skill: skill,
+    );
     final UiSubmitResult result;
     try {
       result = shown == null
@@ -443,7 +450,12 @@ class _PidroidShellState extends State<PidroidShell> {
             ),
             // The composer sends to the conversation Rust shows: not from Settings.
             if (_tab != ShellTab.settings)
-              Composer(state: _composer, onSend: _send, onAttach: _attach),
+              Composer(
+                state: _composer,
+                onSend: _send,
+                onAttach: _attach,
+                skills: _gateway.skills,
+              ),
           ],
         ),
       ),

@@ -22,6 +22,9 @@ and the UI code in `ui/lib/`.
     output (folded to one line, Markdown marks dropped).
   - `pidroid-probe:<needle>`: `Probe found` when the request carries `<needle>` outside the
     user's message (the system prompt).
+  - `pidroid-probe-user:<needle>`: `Probe found` when the user's message carries `<needle>`
+    outside the marker itself, that is, in what the turn added to the typed text (an invoked
+    skill's block, J28).
   - `pidroid-attach-echo`: lists the images the request carries (type and pixel size read from
     their bytes) and the attachment paths its text names.
   - `pidroid-fail-runs:<token>`: the first 4 requests (one run and Durable's 3 retries) get 500.
@@ -36,7 +39,9 @@ and the UI code in `ui/lib/`.
   (`302 Found`, `MockServer.REDIRECTS`), `/page/lan.html` to the mock's loopback address and
   `/page/sub.html` to `http://www.example.com/page/article.html`. One debug hook drops a model: the test channel's
   `debugCall configureModelUnchecked` sets a conversation's stored model to an id pi-ai does not
-  list, as a model pi-ai later dropped would be.
+  list, as a model pi-ai later dropped would be. Another, `debugCall seedSkill`, writes a skill
+  to `/files/skills/<dir>/SKILL.md`, approves it as the review screen will and waits until
+  Settings lists it as on (J28).
 - **Navigation.** The app bar's hamburger (tooltip `Open navigation menu`, with the approvals
   badge) opens the drawer: Home, Inbox, Chat, Settings, **New conversation**, the search field
   and the conversations. The tests go everywhere through it (`goTo`).
@@ -447,6 +452,21 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Crosses:** JS (upstream `read`, the row's view) → core VFS (`/resources`) → frb conversation
   watch → UI (`ToolRow`, `argsLines`, `detailsFacts`).
 
+### J28. Use a skill from the composer
+
+- **Preconditions:** the `files_search` journey's data dir; a reviewed skill `j28-notes` (body
+  `Keep the notes short. J28-BODY-MARKER`) seeded through the debug channel (`seedSkill`).
+- **Steps:** the composer's **Skills** button → `Use a skill` → `j28-notes`; type
+  `pidroid-probe-user:J28-BODY-MARKER`; Send.
+- **Expected:** the composer shows the chip `Skill: j28-notes` until Send; the transcript's user
+  row shows the chip `Skill: j28-notes` and the typed text, and not the body; the mock answers
+  `Probe found` (the body's marker is in the request's user message outside the typed text:
+  upstream's `<skill name location>` block came first); the Inbox stays empty.
+- **Crosses:** UI (composer picker and chip, the user row's chip) → frb `submit(…, skill)` → core
+  (`Skills::check_invocable`: on, and at most 128 KiB) → JS (`skills_check`'s hashed text,
+  `skillBlock`, the `pidroid.user-input` entry) → mock → JS feed (`skill`, typed text) → core
+  conversation watch → UI.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -510,6 +530,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J25 Codemode waits, stops, resumes | not (new in plan 2c; desktop `kill_while_parked_replays_after_answer`) | `all/lifecycle` `codemode_kill_replay` |
 | J26 Extension fetch card | not (new in plan 2c; desktop `ext_web_fetch_copy.rs`) | `ui:extension_fetch_card` |
 | J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | `ui:tool_row_and_thinking` (the tool row; thinking: desktop `thinking_shows_in_feed`) |
+| J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
 
 ### Run notes
 

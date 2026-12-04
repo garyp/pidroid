@@ -153,6 +153,11 @@ pub struct UiItem {
     /// `userMessage` or `Action: <name>`, agent-written) or `error`; `None` for typed input.
     /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
     pub origin: Option<String>,
+    /// A user item whose turn invoked a skill from the composer (plan 2d Task 4): its name (at
+    /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
+    /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
+    /// like the rest.
+    pub skill: Option<String>,
     /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
     /// for other kinds. Runtime-reported, like the rest.
     pub redacted: bool,

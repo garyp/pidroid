@@ -88,6 +88,10 @@ pub enum FeedEntry {
         /// other value is dropped by [`FeedEntry::cap`].
         #[serde(default)]
         origin: Option<String>,
+        /// The skill a composer turn invoked (plan 2d Task 4); `text` is then the typed text
+        /// only. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
+        #[serde(default)]
+        skill: Option<String>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
@@ -573,12 +577,16 @@ impl FeedEntry {
             Self::User {
                 text,
                 origin,
+                skill,
                 truncated_bytes: cut,
                 ..
             } => {
                 cap_text(text, cut);
                 if !matches!(origin.as_deref(), None | Some("action" | "error")) {
                     *origin = None;
+                }
+                if let Some(name) = skill {
+                    *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
                 }
             }
             Self::Assistant {
@@ -1015,7 +1023,11 @@ impl ConvHolder {
         for (i, e) in shown.iter().enumerate() {
             match e {
                 FeedEntry::User {
-                    id, text, origin, ..
+                    id,
+                    text,
+                    origin,
+                    skill,
+                    ..
                 } => items.push(UiItem {
                     key: id.clone(),
                     kind: UiItemKind::User,
@@ -1023,6 +1035,7 @@ impl ConvHolder {
                     error: None,
                     tool: None,
                     origin: origin.clone(),
+                    skill: skill.clone(),
                     redacted: false,
                     truncated_bytes: to_i64(e.truncated()),
                 }),
@@ -1043,6 +1056,7 @@ impl ConvHolder {
                             error: None,
                             tool: None,
                             origin: None,
+                            skill: None,
                             redacted: *thinking_redacted,
                             truncated_bytes: 0,
                         });
@@ -1056,6 +1070,7 @@ impl ConvHolder {
                             error: error.clone(),
                             tool: None,
                             origin: None,
+                            skill: None,
                             redacted: false,
                             truncated_bytes: to_i64(own),
                         });
@@ -1146,6 +1161,7 @@ fn tool_item(
             ver,
         }),
         origin: None,
+        skill: None,
         redacted: false,
         truncated_bytes: to_i64(cut),
     }
@@ -1175,6 +1191,7 @@ mod tests {
             id: id.to_string(),
             text: text.into(),
             origin: None,
+            skill: None,
             truncated_bytes: 0,
         }
     }
@@ -1700,6 +1717,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.starts_with("LimitExceeded:"), "{e}");
+    }
+
+    /// Plan 2d Task 4: a composer turn that invoked a skill shows its name (cleaned, at most
+    /// 64 characters) and the typed text; other items have none.
+    #[test]
+    fn user_item_carries_skill() {
+        let long = "n".repeat(70);
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [
+                {"id": "1", "role": "user", "text": "go", "skill": "notes"},
+                {"id": "2", "role": "user", "text": "", "skill": format!("a\u{202e}b\n{long}")},
+                {"id": "3", "role": "user", "text": "plain"},
+            ],
+            "live": {"busy": false, "slots": []},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, p.entries.unwrap().to_vec());
+        let items = h.snapshot().items;
+        assert_eq!(items[0].skill.as_deref(), Some("notes"));
+        assert_eq!(items[0].text, "go");
+        let odd = items[1].skill.clone().unwrap();
+        assert_eq!(odd.chars().count(), 64);
+        assert!(odd.starts_with("a\u{FFFD}b "), "{odd:?}");
+        assert_eq!(items[2].skill, None);
     }
 
     #[test]

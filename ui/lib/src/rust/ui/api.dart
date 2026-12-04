@@ -101,13 +101,19 @@ Future<void> setConversationMeta({
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
-/// most 8) and waits until it is answered or parks.
+/// most 8) and `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`), and
+/// waits until it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no
+/// skill named <name> is on`), one over 128 KiB `limit`; nothing is admitted then.
 /// An admitted input whose run fails is `Failed` (with the reason), not an error.
 Future<UiSubmitResult> submit({
   required String text,
   required List<String> attachments,
-}) =>
-    RustLib.instance.api.crateUiApiSubmit(text: text, attachments: attachments);
+  String? skill,
+}) => RustLib.instance.api.crateUiApiSubmit(
+  text: text,
+  attachments: attachments,
+  skill: skill,
+);
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
 /// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits

@@ -1727,3 +1727,268 @@ async fn builtin_rows_need_their_resources() {
         ]
     );
 }
+
+// --- Plan 2d Task 4: a skill invoked from the composer (owner answer 6) ---
+
+const NOTES_MD: &str =
+    "---\nname: notes\ndescription: Notes skill.\n---\n\nNOTES-BODY: keep it short.\n\n";
+
+/// Upstream's block for `notes` as [`NOTES_MD`] (pi-coding-agent 1.8.0 `_expandSkillCommand`).
+fn notes_block(text: &str) -> String {
+    let block = "<skill name=\"notes\" location=\"/files/skills/notes/SKILL.md\">\nReferences are relative to /files/skills/notes.\n\nNOTES-BODY: keep it short.\n</skill>".to_string();
+    if text.is_empty() {
+        block
+    } else {
+        format!("{block}\n\n{text}")
+    }
+}
+
+/// The text of request `i`'s last user message (its text blocks joined). A changed section
+/// may follow it as a system message.
+fn last_user_text(server: &test_support::ScriptedServer, i: usize) -> String {
+    let body: Value = serde_json::from_slice(&server.requests()[i].body).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "user")
+        .unwrap_or_else(|| panic!("request {i} has no user message: {body}"));
+    match &last["content"] {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(""),
+        other => panic!("content {other}"),
+    }
+}
+
+/// How often `needle` occurs in request `i`'s body.
+fn occurrences(server: &test_support::ScriptedServer, i: usize, needle: &str) -> usize {
+    String::from_utf8_lossy(&server.requests()[i].body)
+        .matches(needle)
+        .count()
+}
+
+/// An agent over `dir` whose `notes` skill (`md`) is reviewed and on, once Settings lists it.
+async fn notes_agent(dir: &Path, server: &test_support::ScriptedServer, md: &str) -> Agent {
+    seed(dir, "notes", &[("SKILL.md", md)]);
+    let agent = agent_on(dir, server).await;
+    agent
+        .skills()
+        .debug_approve_current(&user("notes"))
+        .unwrap();
+    settings_until(&agent, "notes on", |l| {
+        row(l, "notes", "user").is_some_and(|s| s.state == "on")
+    })
+    .await;
+    agent
+}
+
+#[tokio::test]
+async fn invocation_reaches_model_once() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = notes_agent(dir.path(), &server, NOTES_MD).await;
+    within(
+        "submit",
+        agent.submit_skill("  summarise it ", "r1", None, &[], Some("notes")),
+    )
+    .await
+    .unwrap();
+    // The model gets upstream's block, then the typed text, once.
+    assert_eq!(last_user_text(&server, 0), notes_block("summarise it"));
+    assert_eq!(occurrences(&server, 0, "NOTES-BODY"), 1);
+    // The next turn reads nothing and adds nothing.
+    within("submit", agent.submit("next", "r2", None))
+        .await
+        .unwrap();
+    assert_eq!(last_user_text(&server, 1), "next");
+    // Later requests continue the provider's thread (pi-durable README "System Prompt"), so the
+    // block is not sent again.
+    assert_eq!(occurrences(&server, 1, "NOTES-BODY"), 0);
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(transcript[0], ("user".into(), notes_block("summarise it")));
+    // A built-in skill, with no typed text: its block alone.
+    within(
+        "submit",
+        agent.submit_skill("", "r3", None, &[], Some("a2ui")),
+    )
+    .await
+    .unwrap();
+    let text = last_user_text(&server, 2);
+    assert!(
+        text.starts_with("<skill name=\"a2ui\" location=\"/resources/skills/a2ui/SKILL.md\">\nReferences are relative to /resources/skills/a2ui.\n\n"),
+        "{text}"
+    );
+    assert!(text.ends_with("\n</skill>"), "{text}");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Review Focus 4: the block is fixed when the turn is admitted. A process killed mid-run and
+/// a `SKILL.md` edited before the restart change neither the stored user message nor what the
+/// resumed run sends.
+#[tokio::test]
+async fn invocation_block_fixed_at_admission() {
+    let mut stalled: Vec<test_support::Step> = HELLO
+        .split_inclusive("\n\n")
+        .take(3)
+        .map(|ev| test_support::Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    stalled.push(test_support::Step::Sleep(Duration::from_secs(600)));
+    let server = test_support::ScriptedServer::start(vec![(
+        "/v1/messages",
+        vec![stalled, script(HELLO), script(HELLO)],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Arc::new(notes_agent(dir.path(), &server, NOTES_MD).await);
+    let a = agent.clone();
+    let turn =
+        tokio::spawn(async move { a.submit_skill("go", "r1", None, &[], Some("notes")).await });
+    within("model request", async {
+        while server.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    turn.abort();
+    let _ = turn.await;
+    drop(agent);
+
+    // Edited while the process is gone: the restart must not read it.
+    seed(
+        dir.path(),
+        "notes",
+        &[(
+            "SKILL.md",
+            "---\nname: notes\ndescription: Notes skill.\n---\nEDITED-BODY\n",
+        )],
+    );
+    let agent = within("start 2", async {
+        loop {
+            match Agent::start(test_config(dir.path(), &server.origin())).await {
+                Err(AgentError::DataDirLocked) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                res => return res,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    within("resume", agent.resume()).await.unwrap();
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(last_user_text(&server, 0), notes_block("go"));
+    assert_eq!(last_user_text(&server, 1), notes_block("go"));
+    assert_eq!(occurrences(&server, 1, "EDITED-BODY"), 0);
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert_eq!(transcript[0], ("user".into(), notes_block("go")));
+    within("close", agent.close()).await.unwrap();
+}
+
+/// The `AgentError` text of a refused invocation, with nothing admitted or sent.
+async fn refused(agent: &Agent, server: &test_support::ScriptedServer, name: &str) -> String {
+    let before = server.requests().len();
+    let e = within(
+        "submit",
+        agent.submit_skill("go", "rx", None, &[], Some(name)),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(e, AgentError::Skills(_)), "{e:?}");
+    assert_eq!(server.requests().len(), before);
+    e.to_string()
+}
+
+#[tokio::test]
+async fn invocation_refuses_off_or_unknown_skill() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    seed(
+        dir.path(),
+        "draft",
+        &[(
+            "SKILL.md",
+            "---\nname: draft\ndescription: Not reviewed.\n---\nDRAFT-BODY\n",
+        )],
+    );
+    let agent = notes_agent(dir.path(), &server, NOTES_MD).await;
+    settings_until(&agent, "draft listed", |l| {
+        row(l, "draft", "user").is_some()
+    })
+    .await;
+
+    assert_eq!(
+        refused(&agent, &server, "nope").await,
+        "NotFound: no skill named nope is on"
+    );
+    // Needs review.
+    assert_eq!(
+        refused(&agent, &server, "draft").await,
+        "NotFound: no skill named draft is on"
+    );
+    // Turned off.
+    agent.skills().set_on(&user("notes"), false).unwrap();
+    assert_eq!(
+        refused(&agent, &server, "notes").await,
+        "NotFound: no skill named notes is on"
+    );
+    agent.skills().set_on(&user("notes"), true).unwrap();
+    // Changed after review: refused, so the changed text is never sent.
+    seed(
+        dir.path(),
+        "notes",
+        &[(
+            "SKILL.md",
+            "---\nname: notes\ndescription: Notes skill.\n---\nCHANGED-BODY\n",
+        )],
+    );
+    assert_eq!(
+        refused(&agent, &server, "notes").await,
+        "NotFound: no skill named notes is on"
+    );
+    // A name that is no plain name.
+    let e = within(
+        "submit",
+        agent.submit_skill("go", "ry", None, &[], Some("../x")),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.to_string(), "NotFound: no skill named ../x is on");
+    assert!(server.requests().is_empty());
+    let transcript = within("transcript", agent.transcript()).await.unwrap();
+    assert!(transcript.is_empty(), "{transcript:?}");
+    within("close", agent.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn invocation_refuses_oversize_body() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let head = "---\nname: notes\ndescription: Big.\n---\n";
+    let big = format!("{head}{}", "x".repeat(128 * 1024 + 1 - head.len()));
+    assert_eq!(big.len(), 131_073);
+    let agent = notes_agent(dir.path(), &server, &big).await;
+    assert_eq!(
+        refused(&agent, &server, "notes").await,
+        "LimitExceeded: skill notes is 131073 bytes; at most 131072 can be used from the composer. Ask the agent to read it instead."
+    );
+    // At the cap exactly, it is used.
+    let fits = &big[..big.len() - 1];
+    seed(dir.path(), "notes", &[("SKILL.md", fits)]);
+    agent
+        .skills()
+        .debug_approve_current(&user("notes"))
+        .unwrap();
+    within(
+        "submit",
+        agent.submit_skill("", "r1", None, &[], Some("notes")),
+    )
+    .await
+    .unwrap();
+    assert!(last_user_text(&server, 0).starts_with("<skill name=\"notes\""));
+    within("close", agent.close()).await.unwrap();
+}

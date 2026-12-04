@@ -298,5 +298,157 @@
       "input": "---\nname: [unterminated\n---\nbody",
       "error": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 20:\n\nname: [unterminated\n                   ^\n"
     }
-  }
+  },
+  "blocks": [
+    {
+      "path": "allowed-tools/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"allowed-tools\" location=\"/fixtures/allowed-tools/SKILL.md\">\nReferences are relative to /fixtures/allowed-tools.\n\nbody\n</skill>"
+    },
+    {
+      "path": "allowed-tools/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"allowed-tools\" location=\"/fixtures/allowed-tools/SKILL.md\">\nReferences are relative to /fixtures/allowed-tools.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "bad-name/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"Bad_Name!\" location=\"/fixtures/bad-name/SKILL.md\">\nReferences are relative to /fixtures/bad-name.\n\nbody\n</skill>"
+    },
+    {
+      "path": "bad-name/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"Bad_Name!\" location=\"/fixtures/bad-name/SKILL.md\">\nReferences are relative to /fixtures/bad-name.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "bom/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"bom\" location=\"/fixtures/bom/SKILL.md\">\nReferences are relative to /fixtures/bom.\n\nbody\n</skill>"
+    },
+    {
+      "path": "bom/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"bom\" location=\"/fixtures/bom/SKILL.md\">\nReferences are relative to /fixtures/bom.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "collide-a/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"shared\" location=\"/fixtures/collide-a/SKILL.md\">\nReferences are relative to /fixtures/collide-a.\n\nbody\n</skill>"
+    },
+    {
+      "path": "collide-a/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"shared\" location=\"/fixtures/collide-a/SKILL.md\">\nReferences are relative to /fixtures/collide-a.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "crlf/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"crlf\" location=\"/fixtures/crlf/SKILL.md\">\nReferences are relative to /fixtures/crlf.\n\n# Body\n</skill>"
+    },
+    {
+      "path": "crlf/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"crlf\" location=\"/fixtures/crlf/SKILL.md\">\nReferences are relative to /fixtures/crlf.\n\n# Body\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "disable-model/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"disable-model\" location=\"/fixtures/disable-model/SKILL.md\">\nReferences are relative to /fixtures/disable-model.\n\nbody\n</skill>"
+    },
+    {
+      "path": "disable-model/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"disable-model\" location=\"/fixtures/disable-model/SKILL.md\">\nReferences are relative to /fixtures/disable-model.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "double-hyphen/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"double--hyphen\" location=\"/fixtures/double-hyphen/SKILL.md\">\nReferences are relative to /fixtures/double-hyphen.\n\nbody\n</skill>"
+    },
+    {
+      "path": "double-hyphen/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"double--hyphen\" location=\"/fixtures/double-hyphen/SKILL.md\">\nReferences are relative to /fixtures/double-hyphen.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "edge-hyphens/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"-edge-\" location=\"/fixtures/edge-hyphens/SKILL.md\">\nReferences are relative to /fixtures/edge-hyphens.\n\nbody\n</skill>"
+    },
+    {
+      "path": "edge-hyphens/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"-edge-\" location=\"/fixtures/edge-hyphens/SKILL.md\">\nReferences are relative to /fixtures/edge-hyphens.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "long-description/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"long-description\" location=\"/fixtures/long-description/SKILL.md\">\nReferences are relative to /fixtures/long-description.\n\nbody\n</skill>"
+    },
+    {
+      "path": "long-description/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"long-description\" location=\"/fixtures/long-description/SKILL.md\">\nReferences are relative to /fixtures/long-description.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "long-name/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\" location=\"/fixtures/long-name/SKILL.md\">\nReferences are relative to /fixtures/long-name.\n\nbody\n</skill>"
+    },
+    {
+      "path": "long-name/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\" location=\"/fixtures/long-name/SKILL.md\">\nReferences are relative to /fixtures/long-name.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "name-fallback/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"name-fallback\" location=\"/fixtures/name-fallback/SKILL.md\">\nReferences are relative to /fixtures/name-fallback.\n\nbody\n</skill>"
+    },
+    {
+      "path": "name-fallback/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"name-fallback\" location=\"/fixtures/name-fallback/SKILL.md\">\nReferences are relative to /fixtures/name-fallback.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "nested/group/inner/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"inner\" location=\"/fixtures/nested/group/inner/SKILL.md\">\nReferences are relative to /fixtures/nested/group/inner.\n\nbody\n</skill>"
+    },
+    {
+      "path": "nested/group/inner/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"inner\" location=\"/fixtures/nested/group/inner/SKILL.md\">\nReferences are relative to /fixtures/nested/group/inner.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "root-note.md",
+      "args": "",
+      "block": "<skill name=\"skills\" location=\"/fixtures/root-note.md\">\nReferences are relative to /fixtures.\n\nbody\n</skill>"
+    },
+    {
+      "path": "root-note.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"skills\" location=\"/fixtures/root-note.md\">\nReferences are relative to /fixtures.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "uppercase/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"UpperCase\" location=\"/fixtures/uppercase/SKILL.md\">\nReferences are relative to /fixtures/uppercase.\n\nbody\n</skill>"
+    },
+    {
+      "path": "uppercase/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"UpperCase\" location=\"/fixtures/uppercase/SKILL.md\">\nReferences are relative to /fixtures/uppercase.\n\nbody\n</skill>\n\nlook at the notes\n  twice"
+    },
+    {
+      "path": "valid/SKILL.md",
+      "args": "",
+      "block": "<skill name=\"valid\" location=\"/fixtures/valid/SKILL.md\">\nReferences are relative to /fixtures/valid.\n\n# Valid\n\nBody.\n</skill>"
+    },
+    {
+      "path": "valid/SKILL.md",
+      "args": "  look at the notes\n  twice  ",
+      "block": "<skill name=\"valid\" location=\"/fixtures/valid/SKILL.md\">\nReferences are relative to /fixtures/valid.\n\n# Valid\n\nBody.\n</skill>\n\nlook at the notes\n  twice"
+    }
+  ]
 }

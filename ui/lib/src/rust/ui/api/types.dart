@@ -666,6 +666,12 @@ class UiItem {
   /// The UI marks such items in its own chrome. Runtime-reported, like the rest.
   final String? origin;
 
+  /// A user item whose turn invoked a skill from the composer (plan 2d Task 4): its name (at
+  /// most 64 characters, card-unsafe characters replaced); the item's `text` is then only what
+  /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
+  /// like the rest.
+  final String? skill;
+
   /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
   /// for other kinds. Runtime-reported, like the rest.
   final bool redacted;
@@ -682,6 +688,7 @@ class UiItem {
     this.error,
     this.tool,
     this.origin,
+    this.skill,
     required this.redacted,
     required this.truncatedBytes,
   });
@@ -694,6 +701,7 @@ class UiItem {
       error.hashCode ^
       tool.hashCode ^
       origin.hashCode ^
+      skill.hashCode ^
       redacted.hashCode ^
       truncatedBytes.hashCode;
 
@@ -708,6 +716,7 @@ class UiItem {
           error == other.error &&
           tool == other.tool &&
           origin == other.origin &&
+          skill == other.skill &&
           redacted == other.redacted &&
           truncatedBytes == other.truncatedBytes;
 }

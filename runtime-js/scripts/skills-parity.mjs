@@ -10,7 +10,10 @@
 //   node scripts/skills-parity.mjs <path to up/package>
 //
 // It runs upstream's `loadSkills({ cwd, agentDir, skillPaths: [fixtures], includeDefaults: false })`
-// (`dist/core/skills.js` L321), `formatSkillsForPrompt` (L283) and `parseFrontmatter` (`dist/utils/frontmatter.js` L18).
+// (`dist/core/skills.js` L321), `formatSkillsForPrompt` (L283) and `parseFrontmatter` (`dist/utils/frontmatter.js` L18),
+// and (plan 2d Task 4) `AgentSession.prototype._expandSkillCommand` (`dist/core/agent-session.js` L1850–1874), the
+// `/skill:<name> <args>` expansion, for every loaded skill with and without arguments. The fixtures directory's
+// absolute path in each block is written as `/fixtures`, so the recording does not depend on where it was made.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -64,6 +67,21 @@ const agentDir = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR ?? 
 const { skills, diagnostics } = loadSkills({ cwd: agentDir, agentDir, skillPaths: [fixtures], includeDefaults: false });
 fs.rmSync(agentDir, { recursive: true, force: true });
 
+// `_expandSkillCommand` reads only `this.resourceLoader.getSkills().skills` (and `this._extensionRunner` on a failed
+// read, which none of these has), so it runs on a stand-in `this`.
+const { AgentSession } = await load("dist/core/agent-session.js");
+const session = { resourceLoader: { getSkills: () => ({ skills }) } };
+const ARGS = ["", "  look at the notes\n  twice  "];
+const blocks = [];
+for (const s of [...skills].sort((a, b) => (a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0))) {
+  for (const args of ARGS) {
+    const command = args === "" ? `/skill:${s.name}` : `/skill:${s.name} ${args}`;
+    const expanded = AgentSession.prototype._expandSkillCommand.call(session, command);
+    if (expanded === command) throw new Error(`upstream did not expand ${command}`);
+    blocks.push({ path: rel(s.filePath), args, block: expanded.split(fixtures).join("/fixtures") });
+  }
+}
+
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 const out = {
   upstream: "@earendil-works/pi-coding-agent@1.8.0",
@@ -87,6 +105,10 @@ const out = {
   // The prompt section, with `filePath` made relative; for Task 3's parity test.
   section: formatSkillsForPrompt(skills.map(s => ({ ...s, filePath: rel(s.filePath) }))),
   frontmatter,
+  // `/skill:<name> <args>` as `_expandSkillCommand` expands it; for Task 4's `block_matches_upstream`.
+  blocks,
 };
 fs.writeFileSync(path.join(fixtures, "pi-1.8.0.json"), JSON.stringify(out, null, 2) + "\n");
-console.log(`recorded ${out.skills.length} skills, ${out.diagnostics.length} diagnostics, ${Object.keys(frontmatter).length} frontmatter cases`);
+console.log(
+  `recorded ${out.skills.length} skills, ${out.diagnostics.length} diagnostics, ${Object.keys(frontmatter).length} frontmatter cases, ${blocks.length} blocks`,
+);

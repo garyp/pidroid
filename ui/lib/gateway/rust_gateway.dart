@@ -67,7 +67,11 @@ class RustGateway implements Gateway {
   Future<UiSubmitResult> submit(
     String text, {
     List<String> attachments = const [],
-  }) => api.submit(text: text, attachments: attachments);
+    String? skill,
+  }) => api.submit(text: text, attachments: attachments, skill: skill);
+
+  @override
+  Future<List<UiSkill>> skills() => api.skills();
 
   @override
   Future<UiSubmitResult> sendUiMessage(UiRendererMessage message) =>

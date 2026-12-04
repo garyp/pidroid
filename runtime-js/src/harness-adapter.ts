@@ -57,6 +57,7 @@ import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { Skills, primeSkills, stopSkills } from "./builtins/skills/index.ts";
+import { invocationContent } from "./builtins/skills/invoke.ts";
 import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
@@ -702,30 +703,41 @@ function configuredModel() {
  * Conversations", example 34): both are stored or neither is. Input admitted behind a parked run queues in Durable's
  * inbox and changes nothing the watch would report, so the conversation's live state right after the commit is checked
  * first; a resubmitted `requestId` that has already settled reports its outcome instead.
+ *
+ * With `skill` (plan 2d Task 4: a skill chosen in the composer, owner answer 6), the message is upstream's skill block
+ * followed by the typed text (`invocationContent`: `NotFound: no skill named <name> is on` unless it is on now;
+ * `LimitExceeded: …` past `MAX_INVOKE_BYTES`), then the attachments' lines and images as without one, and the entry is
+ * `pidroid.user-input` with `data.skill`. The block is built before the commit, as attachments are fitted, and stored
+ * in the admitted entry: a replay or a resumed run sends that entry, never reads the skill again.
  */
 export async function submit(
   text: string,
   requestId: string,
   conversationId?: string,
   attachments?: string[],
+  skill?: string | null,
 ): Promise<SubmitOutcome> {
   const { harness } = booted();
   if (typeof text !== "string") throw new Error("invalid: text must be a string");
   const paths = attachments ?? [];
   if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) throw new Error("invalid: attachments must be paths");
   if (paths.length > MAX_ATTACHMENTS) throw new Error(`LimitExceeded: at most ${MAX_ATTACHMENTS} attachments`);
+  if (skill != null && (typeof skill !== "string" || skill === "")) throw new Error("invalid: skill must be a name");
   const conversation = await conversationFor(conversationId ?? undefined);
   await checkModel(conversation);
-  // Fitted before the commit (it reads files and prepares images), as example 47 fits before it submits.
-  let content: UserInput = text;
+  // Built before the commit (it reads files and prepares images), as example 47 fits before it submits.
+  const typed = skill == null ? text : await invocationContent(skill, text, BACKGROUND_CONTEXT);
+  let content: UserInput = typed;
   let entry: InputEntry | undefined;
-  if (paths.length > 0) {
-    content = await userContent(text, paths, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
-    entry = { kind: USER_INPUT_KIND, data: { attachments: [...paths] } };
+  if (paths.length > 0 || skill != null) {
+    if (paths.length > 0) {
+      content = await userContent(typed, paths, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
+    }
+    entry = { kind: USER_INPUT_KIND, data: { attachments: [...paths], ...(skill == null ? {} : { skill: { name: skill } }) } };
   }
   const id = await harness.commit(async tx => {
     // Documents may be written before and after the admission; table writes may not come before it.
-    await touch(tx, String(conversation.id), text);
+    await touch(tx, String(conversation.id), skill == null || text.trim() !== "" ? text : `Skill: ${skill}`);
     return conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
   }, BACKGROUND_CONTEXT);
   const submission = await harness.submission(id, BACKGROUND_CONTEXT);

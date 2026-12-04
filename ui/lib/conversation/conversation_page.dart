@@ -194,6 +194,7 @@ class _ConversationPageState extends State<ConversationPage> {
         key: ValueKey(item.key),
         text: item.text,
         origin: item.origin,
+        skill: item.skill,
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -404,13 +405,18 @@ class _Surfaces extends StatelessWidget {
 }
 
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({super.key, required this.text, this.origin});
+  const _UserBubble({super.key, required this.text, this.origin, this.skill});
 
   final String text;
 
   /// `action` or `error` for a turn a surface made (its text is agent-written); null for
   /// what the user typed.
   final String? origin;
+
+  /// The skill the turn invoked from the composer (plan 2d Task 4): a `Skill: <name>` chip
+  /// above the typed text; the skill's body is never in [text]. Runtime-reported, so the chip
+  /// sits inside the agent box with the text.
+  final String? skill;
 
   @override
   Widget build(BuildContext context) {
@@ -463,7 +469,31 @@ class _UserBubble extends StatelessWidget {
                     horizontal: 12,
                     vertical: 8,
                   ),
-                  child: SafeMarkdown(text),
+                  child: skill == null
+                      ? SafeMarkdown(text)
+                      : Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Chip(
+                              key: const ValueKey('skill'),
+                              avatar: const Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 16,
+                              ),
+                              label: Text(
+                                'Skill: $skill',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            if (text.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              SafeMarkdown(text),
+                            ],
+                          ],
+                        ),
                 ),
               ),
             ),

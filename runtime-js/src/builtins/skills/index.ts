@@ -165,6 +165,8 @@ export type SkillsDeps = {
   env(): ExecutionEnv;
   check(dirs: readonly string[]): Promise<Checked[]>;
   ui(payload: unknown): Promise<unknown>;
+  /** A built-in skill's `SKILL.md` text (under `/resources`, which the runtime cannot write), or `undefined`. */
+  readBuiltin(path: string): Promise<string | undefined>;
 };
 
 /**
@@ -179,6 +181,10 @@ const DEFAULT_DEPS: SkillsDeps = {
   env: () => new VfsExecutionEnv(DEFAULT_CWD),
   check: async dirs => (await hostCall<{ skills: Checked[] }>("skills_check", { ext: SKILLS_EXT, dirs })).skills,
   ui: payload => hostCall("ui_skills", payload),
+  readBuiltin: async path => {
+    const read = await new VfsExecutionEnv(DEFAULT_CWD).readTextFile(path, BACKGROUND_CONTEXT);
+    return read.ok ? read.value : undefined;
+  },
 };
 let deps: SkillsDeps = DEFAULT_DEPS;
 
@@ -324,8 +330,12 @@ type Row = {
  * to a skill: the skill is then parsed from Rust's text (`skillFromText`, as discovery does), not taken from the
  * discovery. Every other directory keeps its discovered skill, if any, which is not on.
  */
-function effective(found: Discovered, states: ReadonlyMap<string, Checked>): { all: Skill[]; on: Set<Skill> } {
+function effective(
+  found: Discovered,
+  states: ReadonlyMap<string, Checked>,
+): { all: Skill[]; on: Set<Skill>; text: Map<Skill, string> } {
   const on = new Set<Skill>(BUILTINS);
+  const text = new Map<Skill, string>();
   const user: Skill[] = [];
   for (const dir of found.dirs) {
     const now = states.get(dir);
@@ -335,13 +345,14 @@ function effective(found: Discovered, states: ReadonlyMap<string, Checked>): { a
       if (parsed != null) {
         user.push(parsed);
         on.add(parsed);
+        text.set(parsed, now.skillMd);
         continue;
       }
     }
     const seen = found.skills.find(s => s.baseDir === dir);
     if (seen !== undefined) user.push(seen);
   }
-  return { all: [...BUILTINS, ...user], on };
+  return { all: [...BUILTINS, ...user], on, text };
 }
 
 /** Settings' rows for `found`, given Rust's states: built-ins, then user skills; each clash's loser names its winner. */
@@ -410,6 +421,24 @@ export async function skillIndex(_context: Context): Promise<{ listed: Skill[]; 
   const { all, on } = effective(found, states);
   const index = resolveIndex(all, s => on.has(s));
   return { listed: index.listed, on: index.on };
+}
+
+/**
+ * Skill `name` for explicit invocation from the composer (Task 4), with its `SKILL.md` text, checked now: it must be
+ * on (`skillIndex`'s `on`, the winner of its name). A user skill's text is the one Rust sent with its `on` state
+ * (`skillMd`: the bytes it hashed and reports on, never the built-in's own read; controller ruling on Task 4); a
+ * built-in's is read from `/resources`, which the runtime cannot write. Anything else throws
+ * `NotFound: no skill named <name> is on`.
+ */
+export async function skillInvocation(name: string, _context: Context): Promise<{ skill: Skill; raw: string }> {
+  const found = await discovered();
+  const states = await check(found.dirs);
+  const { all, on, text } = effective(found, states);
+  const skill = resolveIndex(all, s => on.has(s)).on.find(s => s.name === name);
+  const raw =
+    skill === undefined ? undefined : skill.source === "builtin" ? await deps.readBuiltin(skill.filePath) : text.get(skill);
+  if (skill === undefined || raw === undefined) throw new Error(`NotFound: no skill named ${name} is on`);
+  return { skill, raw };
 }
 
 /** The section, for every request. */
