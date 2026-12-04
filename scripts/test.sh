@@ -46,6 +46,20 @@ cargo nextest run --workspace --features pidroid-core/test-hooks
 # nextest does not run doctests.
 cargo test --workspace --doc --features pidroid-core/test-hooks
 
+# Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
+# source leaves the old-hash copy behind: delete the test executables this run did not use. Ones
+# younger than an hour stay, so a checkout sharing this target dir keeps what it just built.
+deps="${CARGO_TARGET_DIR:-$ROOT/core/target}/debug/deps"
+used="$(cargo nextest list --workspace --features pidroid-core/test-hooks --message-format json |
+  python3 -c 'import json,sys; print("\n".join(s["binary-path"] for s in json.load(sys.stdin)["rust-suites"].values()))')"
+freed=0
+while IFS= read -r -d '' f; do
+  grep -qxF "$f" <<<"$used" && continue
+  freed=$((freed + $(stat -c %s "$f")))
+  rm -f -- "$f" "$f.d"
+done < <(find "$deps" -maxdepth 1 -type f -perm -u+x -name '*-????????????????' -mmin +60 -print0)
+echo "== stale test binaries removed: $((freed / 1048576)) MB freed =="
+
 if command -v flutter >/dev/null; then
   for tool in flutter_rust_bridge_codegen cargo-expand; do
     if ! command -v "$tool" >/dev/null; then
