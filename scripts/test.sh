@@ -49,43 +49,46 @@ cargo test --workspace --doc --features pidroid-core/test-hooks
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
 # source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
 # files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
-# in debug/deps, and only when untouched for an hour, so a checkout sharing this target dir keeps what
-# it just built or reused. Any failure here skips the cleanup; it never fails the run.
-(cd "$ROOT/core" && python3 - <<'PY'
-import json, os, subprocess, time
-
-def run(*cmd):
-    return json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
-
-try:
-    meta = run("cargo", "metadata", "--format-version", "1", "--no-deps")
-    deps = os.path.realpath(os.path.join(meta["target_directory"], "debug", "deps"))
-    bins = {t["name"].replace("-", "_") for p in meta["packages"] for t in p["targets"] if "bin" in t["kind"]}
-    used = set()
-    for extra in (["--workspace", "--features", "pidroid-core/test-hooks"], ["-p", "pidroid-core", "--lib"]):
-        listing = run("cargo", "nextest", "list", *extra, "--message-format", "json")
-        used |= {os.path.basename(os.path.realpath(s["binary-path"])) for s in listing["rust-suites"].values()}
-    names = {u.rsplit("-", 1)[0] for u in used} - bins
-    freed = 0
-    for f in os.listdir(deps):
-        path = os.path.join(deps, f)
-        name, _, hash_ = f.rpartition("-")
-        if f in used or name not in names or len(hash_) != 16:
-            continue
-        try:
-            st = os.stat(path)
-            if not os.path.isfile(path) or not st.st_mode & 0o100 or time.time() - max(st.st_mtime, st.st_atime) < 3600:
-                continue
-            os.remove(path)
-            freed += st.st_size
-            if os.path.exists(path + ".d"):
-                os.remove(path + ".d")
-        except OSError:
-            pass
-    print(f"== stale test binaries removed: {freed // 2**20} MB freed ==")
-except Exception as e:
-    print(f"== stale test binary cleanup skipped: {e} ==")
-PY
+# in debug/deps, and only when neither modified nor read for an hour, so a checkout sharing this
+# target dir keeps what it just built or reused (access times can be off on a noatime mount, where
+# only the modification time protects a binary). Any failure here skips the cleanup; it never fails
+# the run.
+(cd "$ROOT/core" && node - <<'JS'
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const run = (...cmd) =>
+  JSON.parse(execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8", maxBuffer: 1 << 28 }));
+try {
+  const meta = run("cargo", "metadata", "--format-version", "1", "--no-deps");
+  const deps = fs.realpathSync(path.join(meta.target_directory, "debug", "deps"));
+  const bins = new Set(
+    meta.packages.flatMap((p) => p.targets.filter((t) => t.kind.includes("bin")).map((t) => t.name.replace(/-/g, "_"))),
+  );
+  const used = new Set();
+  for (const extra of [["--workspace", "--features", "pidroid-core/test-hooks"], ["-p", "pidroid-core", "--lib"]]) {
+    const list = run("cargo", "nextest", "list", ...extra, "--message-format", "json");
+    for (const s of Object.values(list["rust-suites"])) used.add(path.basename(fs.realpathSync(s["binary-path"])));
+  }
+  const names = new Set([...used].map((u) => u.slice(0, u.lastIndexOf("-"))).filter((n) => !bins.has(n)));
+  let freed = 0;
+  for (const f of fs.readdirSync(deps)) {
+    const i = f.lastIndexOf("-");
+    if (used.has(f) || !names.has(f.slice(0, i)) || f.length - i - 1 !== 16) continue;
+    const file = path.join(deps, f);
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || !(st.mode & 0o100) || Date.now() - Math.max(st.mtimeMs, st.atimeMs) < 3600e3) continue;
+      fs.rmSync(file);
+      freed += st.size;
+      fs.rmSync(file + ".d", { force: true });
+    } catch {}
+  }
+  console.log(`== stale test binaries removed: ${Math.floor(freed / 2 ** 20)} MB freed ==`);
+} catch (e) {
+  console.log(`== stale test binary cleanup skipped: ${e.message.split("\n")[0]} ==`);
+}
+JS
 ) || echo "== stale test binary cleanup skipped =="
 
 if command -v flutter >/dev/null; then
