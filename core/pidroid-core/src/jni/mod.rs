@@ -170,6 +170,11 @@ fn init(
     };
     let mut agent = AgentConfig::new(cfg.data_dir, Arc::new(cipher));
     agent.close_timeout = CLOSE_TIMEOUT;
+    // On device every build, the debug APK's `test-hooks` one included, fsyncs `/resources`.
+    #[cfg(feature = "test-hooks")]
+    {
+        agent.debug_skip_resources_sync = false;
+    }
     agent.clock = Arc::new(SystemClock);
     // `/shared`: the trees the user picked, through the Storage Access Framework.
     agent.shared = Some(bridge.clone());

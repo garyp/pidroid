@@ -332,9 +332,10 @@ pub struct AgentConfig {
     /// Test-only: the wall cap of the agent's [`ExtTests`] runs, instead of 30 s.
     #[cfg(feature = "test-hooks")]
     pub debug_ext_tests_wall: Option<Duration>,
-    /// Test-only: unpack the bundled resources without syncing every file to disk (the default
-    /// here; the sync costs about a second per start). Set `false` to keep the shipped
-    /// behavior.
+    /// Test-only: unpack the bundled resources without syncing every file to disk (the sync
+    /// costs about a second per start). `false` by default, the shipped behavior, so the debug
+    /// APK (built with `test-hooks`) still fsyncs on device; the desktop tests' helpers
+    /// (`tests/common`) set it.
     #[cfg(feature = "test-hooks")]
     pub debug_skip_resources_sync: bool,
     /// Test-only: an image download's deadline instead of [`crate::media::IMAGE_FETCH_TIMEOUT`] (30 s).
@@ -400,7 +401,7 @@ impl AgentConfig {
             #[cfg(feature = "test-hooks")]
             debug_ext_tests_wall: None,
             #[cfg(feature = "test-hooks")]
-            debug_skip_resources_sync: true,
+            debug_skip_resources_sync: false,
             #[cfg(feature = "test-hooks")]
             debug_image_fetch_timeout: None,
             #[cfg(feature = "test-hooks")]

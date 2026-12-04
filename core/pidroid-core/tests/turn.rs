@@ -115,6 +115,24 @@ async fn missing_secret() {
     assert!(server.requests().is_empty());
 }
 
+/// Every config the debug APK builds (`jni/mod.rs`, `jni/debug.rs`) starts from
+/// `AgentConfig::new`, so it must keep the shipped `/resources` fsync even in a `test-hooks`
+/// build; only the desktop tests' helpers opt out to save the second per start.
+#[test]
+fn resources_sync_skipped_only_by_desktop_test_helpers() {
+    let dir = tempfile::tempdir().unwrap();
+    let shipped = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
+    assert!(
+        !shipped.debug_skip_resources_sync,
+        "AgentConfig::new must fsync /resources"
+    );
+    let desktop = config_without_key(dir.path(), "http://127.0.0.1:1");
+    assert!(
+        desktop.debug_skip_resources_sync,
+        "desktop test helpers skip the fsync"
+    );
+}
+
 #[tokio::test]
 async fn non_loopback_rewrite_refused() {
     let dir = tempfile::tempdir().unwrap();

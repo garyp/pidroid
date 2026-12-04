@@ -47,6 +47,8 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
     let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));
     cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, mock_origin.to_string())];
     cfg.retry_base_delay_ms = Some(100);
+    // Desktop only: skip the per-file `/resources` fsync (about a second per start).
+    cfg.debug_skip_resources_sync = true;
     cfg
 }
 
