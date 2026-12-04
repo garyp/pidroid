@@ -2,6 +2,8 @@
 
 mod common;
 
+use common::{within};
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -44,12 +46,6 @@ async fn hello_server(turns: usize) -> ScriptedServer {
         (0..turns).map(|_| hello_script()).collect(),
     )])
     .await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// Keeps scrypt cheap in tests (the default targets about a second per use).

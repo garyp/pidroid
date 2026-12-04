@@ -5,10 +5,10 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
@@ -26,27 +26,11 @@ const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write_instruction
 const LEAD: &str = "The user's standing instructions (the user edits them in PiDroid's Settings). Follow them unless they conflict with a request in the conversation:\n\n";
 const MAX: usize = 32 * 1024;
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// Request 0 gets `first` (if any), every later request the hello fixture.
 async fn server(first: Option<&str>) -> ScriptedServer {
     let mut scripts: Vec<Vec<Step>> = first.into_iter().map(script).collect();
     scripts.extend((0..4).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 async fn app(dir: &Path, server: &ScriptedServer) -> Arc<App> {

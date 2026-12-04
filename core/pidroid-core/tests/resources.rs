@@ -4,6 +4,8 @@
 
 mod common;
 
+use common::{script, tool_results, within};
+
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
@@ -32,27 +34,11 @@ const DOCS_SECTION: &str = "PiDroid documentation (read only when the user asks 
 - When asked about: how PiDroid works (docs/how-pi-works.md), extensions (docs/extensions.md, examples/durable/, examples/extensions/), skills (docs/skills.md), codemode scripts (docs/codemode.md)
 - Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.";
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// Request 0 gets `first` (if any), every later request the hello fixture.
 async fn server(first: Option<&str>) -> ScriptedServer {
     let mut scripts: Vec<Vec<Step>> = first.into_iter().map(script).collect();
     scripts.extend((0..4).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// Starts an agent on `dir`, waiting for an earlier one's lock to go.
@@ -100,14 +86,6 @@ async fn host_bufs(
             v["error"]["message"].as_str().unwrap().to_string(),
         ))
     }
-}
-
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 #[tokio::test]

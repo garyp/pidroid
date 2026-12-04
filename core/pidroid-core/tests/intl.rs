@@ -53,21 +53,25 @@ async fn intl_members_work() {
     let bundle = std::fs::read_to_string(format!("{DIST}/agent.mjs"))
         .expect("runtime-js/dist/agent.mjs (run `npm run build`)");
 
+    // One runtime and one load of the 3.4 MB bundle for every member (a runtime per member spent
+    // about 0.8 s each on the load); each smoke call is its own module, so one that throws leaves
+    // the others unaffected.
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
+    rt.load_module("agent", bundle).await.unwrap();
     let mut failures = Vec::new();
-    for member in members.keys() {
+    for (i, member) in members.keys().enumerate() {
         let Some(expr) = smoke(member) else {
             failures.push(format!("{member}: no smoke call defined in tests/intl.rs"));
             continue;
         };
-        let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
-        rt.load_module("agent", bundle.clone()).await.unwrap();
+        let module = format!("smoke{i}");
         rt.load_module(
-            "smoke",
+            &module,
             format!("export async function f(){{ return {expr}; }}"),
         )
         .await
         .unwrap();
-        let out = tokio::time::timeout(Duration::from_secs(5), rt.call("smoke", "f", "[]".into()))
+        let out = tokio::time::timeout(Duration::from_secs(5), rt.call(&module, "f", "[]".into()))
             .await
             .expect("smoke call timed out");
         match out {

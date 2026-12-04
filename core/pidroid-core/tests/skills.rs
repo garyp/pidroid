@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::{tool_results, within};
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,12 +29,6 @@ use serde_json::{json, Value};
 
 /// Test passphrase only.
 const PASS: &str = "test-passphrase";
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
-}
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
@@ -1185,15 +1181,6 @@ fn locations(section: &str) -> Vec<String> {
         .skip(1)
         .map(|s| s[..s.find("</location>").unwrap()].to_string())
         .collect()
-}
-
-/// The text of every tool result in the root conversation (test-only adapter export).
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 /// Waits (at most 20 s) until Settings' list satisfies `f`, and returns it.

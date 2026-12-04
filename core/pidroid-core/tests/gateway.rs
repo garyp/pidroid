@@ -3,8 +3,9 @@
 
 mod common;
 
+use common::{within};
+
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::{net, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
@@ -43,12 +44,6 @@ async fn server(n: usize) -> ScriptedServer {
         ),
     ])
     .await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 async fn start(dir: &std::path::Path, server: &ScriptedServer) -> Agent {

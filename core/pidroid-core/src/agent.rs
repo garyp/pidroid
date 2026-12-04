@@ -337,6 +337,21 @@ pub struct AgentConfig {
     /// behavior.
     #[cfg(feature = "test-hooks")]
     pub debug_skip_resources_sync: bool,
+    /// Test-only: an image download's deadline instead of [`crate::media::IMAGE_FETCH_TIMEOUT`] (30 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_image_fetch_timeout: Option<Duration>,
+    /// Test-only: the converter's deadline for a model image instead of
+    /// [`crate::images::PREPARE_TIMEOUT`] (10 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_prepare_timeout: Option<Duration>,
+    /// Test-only: the converter's deadline for HTML to text instead of
+    /// [`crate::html_text::CONVERT_TIMEOUT`] (3 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_convert_timeout: Option<Duration>,
+    /// Test-only: a codemode script's compute limit in ms instead of
+    /// [`wire::CODEMODE_COMPUTE_MS`] (10 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_codemode_compute_ms: Option<u64>,
 }
 
 impl AgentConfig {
@@ -386,6 +401,14 @@ impl AgentConfig {
             debug_ext_tests_wall: None,
             #[cfg(feature = "test-hooks")]
             debug_skip_resources_sync: true,
+            #[cfg(feature = "test-hooks")]
+            debug_image_fetch_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_prepare_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_convert_timeout: None,
+            #[cfg(feature = "test-hooks")]
+            debug_codemode_compute_ms: None,
         }
     }
 }
@@ -597,6 +620,12 @@ struct Settings {
     codemode_spawner: Arc<dyn CodemodeSpawner>,
     /// The codemode VMs' caps: the defaults, or a test's interrupt budget.
     codemode_limits: wire::VmLimits,
+    /// A codemode script's compute limit in ms ([`wire::CODEMODE_COMPUTE_MS`]).
+    codemode_compute_ms: u64,
+    /// The converter's deadline for a model image ([`crate::images::PREPARE_TIMEOUT`]).
+    prepare_timeout: Duration,
+    /// The converter's deadline for HTML to text ([`crate::html_text::CONVERT_TIMEOUT`]).
+    convert_timeout: Duration,
     /// The platform's device actions, for every runtime's `device_call`.
     device: Option<Arc<dyn Device>>,
     /// The `notify.post` rate window, kept across runtime restarts.
@@ -818,6 +847,18 @@ impl Agent {
             shared: cfg.shared,
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
+            #[cfg(feature = "test-hooks")]
+            codemode_compute_ms: cfg.debug_codemode_compute_ms.unwrap_or(wire::CODEMODE_COMPUTE_MS),
+            #[cfg(not(feature = "test-hooks"))]
+            codemode_compute_ms: wire::CODEMODE_COMPUTE_MS,
+            #[cfg(feature = "test-hooks")]
+            prepare_timeout: cfg.debug_prepare_timeout.unwrap_or(crate::images::PREPARE_TIMEOUT),
+            #[cfg(not(feature = "test-hooks"))]
+            prepare_timeout: crate::images::PREPARE_TIMEOUT,
+            #[cfg(feature = "test-hooks")]
+            convert_timeout: cfg.debug_convert_timeout.unwrap_or(crate::html_text::CONVERT_TIMEOUT),
+            #[cfg(not(feature = "test-hooks"))]
+            convert_timeout: crate::html_text::CONVERT_TIMEOUT,
             codemode_limits: wire::VmLimits {
                 #[cfg(feature = "test-hooks")]
                 interrupt_budget: cfg
@@ -827,15 +868,23 @@ impl Agent {
             },
             device: cfg.device,
             notify_window: Arc::new(NotifyWindow::default()),
-            media: crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
+            media: {
+                let cache = crate::media::MediaCache::new(cfg.cache_dir.join("media"), {
+                    #[cfg(feature = "test-hooks")]
+                    let cap = cfg
+                        .debug_media_cache_bytes
+                        .unwrap_or(crate::media::CACHE_BYTES);
+                    #[cfg(not(feature = "test-hooks"))]
+                    let cap = crate::media::CACHE_BYTES;
+                    cap
+                });
                 #[cfg(feature = "test-hooks")]
-                let cap = cfg
-                    .debug_media_cache_bytes
-                    .unwrap_or(crate::media::CACHE_BYTES);
-                #[cfg(not(feature = "test-hooks"))]
-                let cap = crate::media::CACHE_BYTES;
-                cap
-            }),
+                let cache = match cfg.debug_image_fetch_timeout {
+                    Some(t) => cache.with_image_fetch_timeout(t),
+                    None => cache,
+                };
+                cache
+            },
             #[cfg(feature = "test-hooks")]
             cwd: cfg.debug_cwd,
             #[cfg(not(feature = "test-hooks"))]
@@ -2091,14 +2140,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         CodemodeHost::new(
             wire::MAX_CODEMODE_VMS,
             settings.codemode_limits,
-            wire::CODEMODE_COMPUTE_MS,
+            settings.codemode_compute_ms,
             settings.codemode_spawner.clone(),
         )
         .host_fns(),
     );
     host.extend(settings.diag.clone().host_fns());
-    host.extend(crate::html_text::host_fns(settings.converter.clone()));
-    host.extend(crate::images::host_fns(settings.converter.clone()));
+    host.extend(crate::html_text::host_fns(settings.converter.clone(), settings.convert_timeout));
+    host.extend(crate::images::host_fns(settings.converter.clone(), settings.prepare_timeout));
     host.insert(
         "wake_changed".into(),
         wake_changed_fn(settings.wake.clone()),

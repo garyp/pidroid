@@ -4,11 +4,11 @@
 
 mod common;
 
+use common::{script, within};
+
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::test_config;
 use pidroid_core::a2ui::check_tool_view;
@@ -20,7 +20,7 @@ use pidroid_core::surfaces::MAX_SURFACE_BYTES;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -113,21 +113,6 @@ fn tool_view_checks_name_the_field() {
         let e = check_tool_view(&view).unwrap_err();
         assert!(e.starts_with(field), "{view}: {e}");
     }
-}
-
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// A running app over `dir` whose first model request writes `/files/notes.md` and whose

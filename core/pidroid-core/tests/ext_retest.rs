@@ -7,6 +7,8 @@
 
 mod common;
 
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Arc;
@@ -19,7 +21,7 @@ use pidroid_core::datadir::DataDir;
 use pidroid_core::ext::{api_stamp, read_draft, ExtensionStore, ExtensionVersion, Snapshot};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const RETEST_FAILED: &str = "its tests failed after PiDroid was updated";
@@ -83,15 +85,6 @@ fn stored_versions(dir: &Path) -> Vec<ExtensionVersion> {
         .unwrap()
 }
 
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// One Anthropic SSE answer that calls `greet` for Ada.
 fn greet_sse() -> String {
     let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
@@ -125,12 +118,6 @@ async fn model(turns: usize) -> ScriptedServer {
         .flat_map(|_| [script(&greet_sse()), script(HELLO)])
         .collect();
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
 }
 
 async fn start(cfg: AgentConfig) -> Agent {

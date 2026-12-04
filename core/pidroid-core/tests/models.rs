@@ -4,7 +4,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,25 +25,9 @@ const FIRST: &str = "2";
 const SONNET: &str = "claude-sonnet-5-5";
 const HAIKU: &str = "claude-haiku-5-5";
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: Vec<Step>) -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![first, script(HELLO)])]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
