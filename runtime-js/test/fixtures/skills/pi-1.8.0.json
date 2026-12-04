@@ -1,0 +1,302 @@
+{
+  "upstream": "@earendil-works/pi-coding-agent@1.8.0",
+  "skills": [
+    {
+      "name": "allowed-tools",
+      "description": "Declares allowed-tools.",
+      "path": "allowed-tools/SKILL.md",
+      "baseDir": "allowed-tools",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "Bad_Name!",
+      "description": "Name with invalid characters.",
+      "path": "bad-name/SKILL.md",
+      "baseDir": "bad-name",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "bom",
+      "description": "Starts with a byte order mark.",
+      "path": "bom/SKILL.md",
+      "baseDir": "bom",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "shared",
+      "description": "First of two skills with one name.",
+      "path": "collide-a/SKILL.md",
+      "baseDir": "collide-a",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "crlf",
+      "description": "Windows line endings.",
+      "path": "crlf/SKILL.md",
+      "baseDir": "crlf",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "disable-model",
+      "description": "Hidden from the prompt.",
+      "path": "disable-model/SKILL.md",
+      "baseDir": "disable-model",
+      "disableModelInvocation": true
+    },
+    {
+      "name": "double--hyphen",
+      "description": "Consecutive hyphens.",
+      "path": "double-hyphen/SKILL.md",
+      "baseDir": "double-hyphen",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "-edge-",
+      "description": "Leading and trailing hyphen.",
+      "path": "edge-hyphens/SKILL.md",
+      "baseDir": "edge-hyphens",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "long-description",
+      "description": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "path": "long-description/SKILL.md",
+      "baseDir": "long-description",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+      "description": "Name of 65 characters.",
+      "path": "long-name/SKILL.md",
+      "baseDir": "long-name",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "name-fallback",
+      "description": "No name field; the directory names it.",
+      "path": "name-fallback/SKILL.md",
+      "baseDir": "name-fallback",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "inner",
+      "description": "Found by recursion.",
+      "path": "nested/group/inner/SKILL.md",
+      "baseDir": "nested/group/inner",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "skills",
+      "description": "A root markdown file, a skill upstream only.",
+      "path": "root-note.md",
+      "baseDir": "",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "UpperCase",
+      "description": "Uppercase name.",
+      "path": "uppercase/SKILL.md",
+      "baseDir": "uppercase",
+      "disableModelInvocation": false
+    },
+    {
+      "name": "valid",
+      "description": "A valid skill for the parity fixtures.",
+      "path": "valid/SKILL.md",
+      "baseDir": "valid",
+      "disableModelInvocation": false
+    }
+  ],
+  "diagnostics": [
+    {
+      "type": "warning",
+      "message": "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+      "path": "bad-name/SKILL.md"
+    },
+    {
+      "type": "collision",
+      "message": "name \"shared\" collision",
+      "path": "collide-b/SKILL.md",
+      "winnerPath": "collide-a/SKILL.md",
+      "loserPath": "collide-b/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "name must not contain consecutive hyphens",
+      "path": "double-hyphen/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "name must not start or end with a hyphen",
+      "path": "edge-hyphens/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "description is required",
+      "path": "empty-description/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "description exceeds 1024 characters (1025)",
+      "path": "long-description/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "name exceeds 64 characters (65)",
+      "path": "long-name/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 27:\n\ndescription: [unterminated\n                          ^\n",
+      "path": "malformed-yaml/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "description is required",
+      "path": "missing-description/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "description is required",
+      "path": "no-frontmatter/SKILL.md"
+    },
+    {
+      "type": "warning",
+      "message": "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+      "path": "uppercase/SKILL.md"
+    }
+  ],
+  "section": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>allowed-tools</name>\n    <description>Declares allowed-tools.</description>\n    <location>allowed-tools/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Bad_Name!</name>\n    <description>Name with invalid characters.</description>\n    <location>bad-name/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>bom</name>\n    <description>Starts with a byte order mark.</description>\n    <location>bom/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>shared</name>\n    <description>First of two skills with one name.</description>\n    <location>collide-a/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>crlf</name>\n    <description>Windows line endings.</description>\n    <location>crlf/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>double--hyphen</name>\n    <description>Consecutive hyphens.</description>\n    <location>double-hyphen/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>-edge-</name>\n    <description>Leading and trailing hyphen.</description>\n    <location>edge-hyphens/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>long-description</name>\n    <description>ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd</description>\n    <location>long-description/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn</name>\n    <description>Name of 65 characters.</description>\n    <location>long-name/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>name-fallback</name>\n    <description>No name field; the directory names it.</description>\n    <location>name-fallback/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>inner</name>\n    <description>Found by recursion.</description>\n    <location>nested/group/inner/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>skills</name>\n    <description>A root markdown file, a skill upstream only.</description>\n    <location>root-note.md</location>\n  </skill>\n  <skill>\n    <name>UpperCase</name>\n    <description>Uppercase name.</description>\n    <location>uppercase/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>valid</name>\n    <description>A valid skill for the parity fixtures.</description>\n    <location>valid/SKILL.md</location>\n  </skill>\n</available_skills>",
+  "frontmatter": {
+    "plain": {
+      "input": "---\nname: a\ndescription: b\n---\nbody\n",
+      "output": {
+        "frontmatter": {
+          "name": "a",
+          "description": "b"
+        },
+        "body": "body"
+      }
+    },
+    "bom": {
+      "input": "﻿---\nname: a\n---\nbody",
+      "output": {
+        "frontmatter": {
+          "name": "a"
+        },
+        "body": "body"
+      }
+    },
+    "crlf": {
+      "input": "---\r\nname: a\r\ndescription: b\r\n---\r\nline1\r\nline2\r\n",
+      "output": {
+        "frontmatter": {
+          "name": "a",
+          "description": "b"
+        },
+        "body": "line1\nline2"
+      }
+    },
+    "lone_cr": {
+      "input": "---\rname: a\r---\rbody",
+      "output": {
+        "frontmatter": {
+          "name": "a"
+        },
+        "body": "body"
+      }
+    },
+    "no_frontmatter": {
+      "input": "# Title\n\nText\n",
+      "output": {
+        "frontmatter": {},
+        "body": "# Title\n\nText\n"
+      }
+    },
+    "empty": {
+      "input": "",
+      "output": {
+        "frontmatter": {},
+        "body": ""
+      }
+    },
+    "unterminated": {
+      "input": "---\nname: a\ndescription: b\nbody without a closing fence\n",
+      "output": {
+        "frontmatter": {},
+        "body": "---\nname: a\ndescription: b\nbody without a closing fence\n"
+      }
+    },
+    "yaml_null": {
+      "input": "---\n~\n---\nbody\n",
+      "output": {
+        "frontmatter": {},
+        "body": "body"
+      }
+    },
+    "yaml_null_keyword": {
+      "input": "---\nnull\n---\nbody\n",
+      "output": {
+        "frontmatter": {},
+        "body": "body"
+      }
+    },
+    "empty_block": {
+      "input": "---\n---\nbody\n",
+      "output": {
+        "frontmatter": {},
+        "body": "body"
+      }
+    },
+    "body_trimmed": {
+      "input": "---\nname: a\n---\n\n\n  padded  \n\n",
+      "output": {
+        "frontmatter": {
+          "name": "a"
+        },
+        "body": "padded"
+      }
+    },
+    "fence_in_body": {
+      "input": "---\nname: a\n---\nbefore\n---\nafter\n",
+      "output": {
+        "frontmatter": {
+          "name": "a"
+        },
+        "body": "before\n---\nafter"
+      }
+    },
+    "dashes_prefix": {
+      "input": "----\nname: a\n---\nbody",
+      "output": {
+        "frontmatter": {
+          "name": "a"
+        },
+        "body": "body"
+      }
+    },
+    "scalar_list": {
+      "input": "---\n- a\n- b\n---\nbody",
+      "output": {
+        "frontmatter": [
+          "a",
+          "b"
+        ],
+        "body": "body"
+      }
+    },
+    "disable_true": {
+      "input": "---\ndisable-model-invocation: true\n---\n",
+      "output": {
+        "frontmatter": {
+          "disable-model-invocation": true
+        },
+        "body": ""
+      }
+    },
+    "malformed": {
+      "input": "---\nname: [unterminated\n---\nbody",
+      "error": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 20:\n\nname: [unterminated\n                   ^\n"
+    }
+  }
+}

@@ -56,6 +56,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
+import { Skills } from "./builtins/skills/index.ts";
 import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
@@ -81,6 +82,7 @@ import approvalsPkg from "./builtins/approvals/package.json";
 import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
 import docsPkg from "./builtins/docs/package.json";
+import skillsPkg from "./builtins/skills/package.json";
 import a2uiPkg from "./builtins/a2ui/package.json";
 import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
@@ -383,6 +385,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "fs-tools", fsToolsPkg, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg, RequestGrant);
   installBuiltin(registry, "docs", docsPkg, Docs);
+  // Empty until plan 2d Task 3 gives it the `skills` section; every built-in under src/builtins is installed (tool_views.rs `registry_names_are_reserved`).
+  installBuiltin(registry, "skills", skillsPkg, Skills);
   installBuiltin(registry, "a2ui", a2uiPkg, A2ui);
   setRenderHistory(readRenderHistory);
   installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
