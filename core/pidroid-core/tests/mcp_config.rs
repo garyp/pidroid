@@ -1,0 +1,455 @@
+//! The MCP server store `config/mcp.json`, its tokens as secrets `mcp-<name>` and the
+//! Settings API (plan 2e Task 2; decisions 1, 10–12).
+
+mod common;
+
+use common::{test_config, within};
+
+use std::path::Path;
+use std::sync::Arc;
+
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::broker::capability::{Capability, Mode};
+use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::egress::SecretBinding;
+use pidroid_core::export::{self, RestoreConfirm};
+use pidroid_core::mcp::{self, McpError, McpServer, McpStore};
+use pidroid_core::ui::api::types::{UiMcpServer, UiMcpServerInput};
+use pidroid_core::waker::RecordingPlatform;
+
+/// Test passphrase only.
+const PASS: &str = "test-passphrase";
+/// A test token, never a real one.
+const TOKEN: &str = "t";
+/// A loopback origin nothing listens on: these tests send no model request.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+async fn app(dir: &Path) -> Arc<App> {
+    let app = App::new(AppConfig::new(
+        test_config(dir, NO_SERVER),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+fn input(name: &str, url: &str) -> UiMcpServerInput {
+    UiMcpServerInput {
+        original_name: None,
+        name: name.into(),
+        url: url.into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        ask_always: false,
+        auth_header: None,
+        token: None,
+        clear_token: false,
+    }
+}
+
+fn server(name: &str, url: &str) -> McpServer {
+    McpServer {
+        name: name.into(),
+        url: url.into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        ask_always: false,
+        auth: None,
+    }
+}
+
+/// The text of an `invalid` refusal.
+#[track_caller]
+fn invalid<T: std::fmt::Debug>(r: Result<T, AppError>) -> String {
+    match r {
+        Err(AppError::Mcp(McpError::Invalid(m))) => m,
+        other => panic!("expected an invalid refusal, got {other:?}"),
+    }
+}
+
+async fn mcp_secrets(app: &App) -> Vec<(String, Vec<String>, String)> {
+    app.secrets()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.name.starts_with("mcp-"))
+        .map(|s| (s.name, s.origins, s.header))
+        .collect()
+}
+
+async fn one(app: &App, name: &str) -> UiMcpServer {
+    app.mcp_servers()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no server {name}"))
+}
+
+#[test]
+fn config_roundtrip_and_version_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let mut store = McpStore::open(&config).unwrap();
+    assert!(store.servers().is_empty());
+    let mut s = server("docs", "HTTPS://MCP.example.com:443/v1/mcp");
+    s.description = "  Search the docs  ".into();
+    s.auth = Some(mcp::McpAuth::for_header(None));
+    store.save(s, None).unwrap();
+    let saved = McpStore::open(&config).unwrap().servers();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].url, "https://mcp.example.com/v1/mcp",
+        "stored normalized"
+    );
+    assert_eq!(saved[0].description, "Search the docs");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        raw,
+        serde_json::json!({"version": 1, "servers": [{
+            "name": "docs", "url": "https://mcp.example.com/v1/mcp",
+            "description": "Search the docs", "on": true, "localNetwork": false,
+            "askAlways": false, "auth": {"header": "authorization", "prefix": "Bearer "}
+        }]})
+    );
+
+    std::fs::write(config.join("mcp.json"), br#"{"version":2,"servers":[]}"#).unwrap();
+    let e = McpStore::open(&config).unwrap_err();
+    assert_eq!(e, McpError::Version(2));
+    assert_eq!(
+        e.to_string(),
+        "mcp.json version 2 is not supported; delete the data directory"
+    );
+}
+
+#[test]
+fn name_and_url_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = McpStore::open(dir.path()).unwrap();
+    let refused = |store: &mut McpStore, s: McpServer| match store.save(s, None) {
+        Err(McpError::Invalid(m)) => m,
+        other => panic!("expected invalid, got {other:?}"),
+    };
+    let name_rule = "Name must be 1–32 letters, digits, - or _";
+    assert_eq!(
+        refused(&mut store, server("a b", "https://a.example/")),
+        name_rule
+    );
+    assert_eq!(
+        refused(&mut store, server(&"n".repeat(33), "https://a.example/")),
+        name_rule
+    );
+    assert_eq!(
+        refused(&mut store, server("", "https://a.example/")),
+        name_rule
+    );
+    let url_rule = "Enter an http or https URL";
+    for url in ["ftp://x", "https://u:p@x/", "https://x/#frag", "not a url"] {
+        assert_eq!(refused(&mut store, server("a", url)), url_rule, "{url}");
+    }
+    store
+        .save(server("my_srv", "https://a.example/mcp"), None)
+        .unwrap();
+    assert_eq!(
+        refused(&mut store, server("b", "https://A.example/mcp")),
+        "Another server uses this URL"
+    );
+    assert_eq!(
+        refused(&mut store, server("my_srv", "https://b.example/mcp")),
+        "Another server is named my_srv"
+    );
+    assert_eq!(
+        refused(&mut store, server("my-srv", "https://b.example/mcp")),
+        "my-srv and my_srv would share tool names; rename one"
+    );
+    let mut two_lines = server("b", "https://b.example/mcp");
+    two_lines.description = "one\ntwo".into();
+    assert_eq!(
+        refused(&mut store, two_lines),
+        "Description must be one line of at most 250 characters"
+    );
+    let mut long = server("b", "https://b.example/mcp");
+    long.description = "d".repeat(251);
+    assert_eq!(
+        refused(&mut store, long),
+        "Description must be one line of at most 250 characters"
+    );
+    for i in 1..16 {
+        store
+            .save(
+                server(&format!("s{i}"), &format!("https://s{i}.example/")),
+                None,
+            )
+            .unwrap();
+    }
+    assert_eq!(store.servers().len(), 16);
+    assert_eq!(
+        refused(&mut store, server("s16", "https://s16.example/")),
+        "At most 16 servers"
+    );
+    // Editing at the cap is not adding.
+    let mut edit = server("s1", "https://s1.example/");
+    edit.on = false;
+    store.save(edit, Some("s1")).unwrap();
+}
+
+#[tokio::test]
+async fn token_binding_origin_and_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    app.save_mcp_server(add.clone()).await.unwrap();
+    let saved = one(&app, "docs").await;
+    assert!(saved.has_token);
+    assert_eq!(saved.auth_header.as_deref(), Some("authorization"));
+    assert_eq!(saved.state, "stopped");
+    assert_eq!(
+        mcp::binding(
+            &McpStore::open(&dir.path().join("config"))
+                .unwrap()
+                .servers()[0]
+        ),
+        Some(SecretBinding {
+            name: "mcp-docs".into(),
+            origins: vec!["https://mcp.example.com".into()],
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            provider: None,
+        })
+    );
+    assert_eq!(
+        mcp_secrets(&app).await,
+        vec![(
+            "mcp-docs".into(),
+            vec!["https://mcp.example.com".into()],
+            "authorization".into()
+        )]
+    );
+
+    // A custom header: lowercased, no prefix.
+    let mut custom = add.clone();
+    custom.original_name = Some("docs".into());
+    custom.auth_header = Some("X-Api-Key".into());
+    app.save_mcp_server(custom.clone()).await.unwrap();
+    let server = McpStore::open(&dir.path().join("config"))
+        .unwrap()
+        .servers()[0]
+        .clone();
+    let b = mcp::binding(&server).unwrap();
+    assert_eq!((b.header.as_str(), b.prefix.as_str()), ("x-api-key", ""));
+    assert_eq!(mcp_secrets(&app).await[0].2, "x-api-key");
+
+    // No token in the save: the stored one stays.
+    let mut keep = custom.clone();
+    keep.token = None;
+    keep.description = "Docs search".into();
+    app.save_mcp_server(keep.clone()).await.unwrap();
+    assert!(one(&app, "docs").await.has_token);
+    assert_eq!(mcp_secrets(&app).await.len(), 1);
+
+    // clear_token removes it, and the server takes none.
+    let mut clear = keep;
+    clear.clear_token = true;
+    app.save_mcp_server(clear).await.unwrap();
+    let cleared = one(&app, "docs").await;
+    assert!(!cleared.has_token);
+    assert_eq!(cleared.auth_header, None);
+    assert_eq!(cleared.state, "stopped");
+    assert!(mcp_secrets(&app).await.is_empty());
+
+    // The token never reaches the UI's view.
+    let shown = format!("{:?}", app.mcp_servers().await.unwrap());
+    assert!(!shown.contains("pidroid-secret"), "{shown}");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn http_token_refused_unless_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let mut add = input("lan", "http://x.example/mcp");
+    add.token = Some(TOKEN.into());
+    assert_eq!(
+        invalid(app.save_mcp_server(add.clone()).await),
+        "A token is sent only over https or to a server on your local network"
+    );
+    assert!(app.mcp_servers().await.unwrap().is_empty(), "nothing saved");
+    assert!(mcp_secrets(&app).await.is_empty());
+    // Without a token, plain http is fine.
+    let mut plain = add.clone();
+    plain.token = None;
+    plain.name = "plain".into();
+    plain.url = "http://y.example/mcp".into();
+    app.save_mcp_server(plain).await.unwrap();
+
+    add.local_network = true;
+    app.save_mcp_server(add).await.unwrap();
+    assert!(one(&app, "lan").await.has_token);
+    assert_eq!(
+        mcp_secrets(&app).await,
+        vec![(
+            "mcp-lan".into(),
+            vec!["http://x.example".into()],
+            "authorization".into()
+        )]
+    );
+    app.shutdown().await.unwrap();
+}
+
+async fn mcp_grants(app: &App) -> Vec<String> {
+    app.grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|g| g.capability)
+        .filter(|c| c.starts_with("mcp:"))
+        .collect()
+}
+
+async fn grant_search(app: &App, server: &str) {
+    app.grant(GrantSpec {
+        capability: Capability::Mcp {
+            server: server.into(),
+            tool: "search".into(),
+        },
+        target: Target::Any,
+        mode: Mode::Allow,
+        scope: GrantScope::Always,
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn delete_or_url_change_revokes_grants_and_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    app.save_mcp_server(add.clone()).await.unwrap();
+    app.save_mcp_server(input("docs2", "https://other.example/mcp"))
+        .await
+        .unwrap();
+    grant_search(&app, "docs").await;
+    grant_search(&app, "docs2").await;
+
+    // An edit that keeps the URL keeps the grants.
+    let mut edit = add.clone();
+    edit.original_name = Some("docs".into());
+    edit.token = None;
+    edit.ask_always = true;
+    app.save_mcp_server(edit.clone()).await.unwrap();
+    assert_eq!(
+        mcp_grants(&app).await,
+        ["mcp:docs/search", "mcp:docs2/search"]
+    );
+
+    // A URL change revokes them and removes the token: it is needed again.
+    edit.url = "https://mcp.example.com/v2/mcp".into();
+    app.save_mcp_server(edit.clone()).await.unwrap();
+    assert_eq!(mcp_grants(&app).await, ["mcp:docs2/search"]);
+    let moved = one(&app, "docs").await;
+    assert!(!moved.has_token);
+    assert_eq!(moved.state, "token-needed");
+    assert!(mcp_secrets(&app).await.is_empty());
+
+    // Delete revokes them and removes the token.
+    edit.token = Some(TOKEN.into());
+    app.save_mcp_server(edit).await.unwrap();
+    grant_search(&app, "docs").await;
+    assert_eq!(mcp_secrets(&app).await.len(), 1);
+    app.remove_mcp_server("docs").await.unwrap();
+    assert_eq!(mcp_grants(&app).await, ["mcp:docs2/search"]);
+    assert!(mcp_secrets(&app).await.is_empty());
+    let names: Vec<_> = app
+        .mcp_servers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["docs2"]);
+    assert!(app.remove_mcp_server("docs").await.is_err());
+    app.reconnect_mcp_server("docs2").await.unwrap();
+    assert!(app.reconnect_mcp_server("docs").await.is_err());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn config_exported_token_not() {
+    export::debug_set_work_factor(Some(10));
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("data");
+    let source = app(&src).await;
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    source.save_mcp_server(add).await.unwrap();
+    let archive = tmp.path().join("out.age");
+    source.export(&archive, PASS).await.unwrap();
+    source.shutdown().await.unwrap();
+
+    let digest: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(std::fs::read(&archive).unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let dest = tmp.path().join("restored");
+    export::restore(&dest, &archive, PASS, RestoreConfirm::Digest(digest)).unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("config/mcp.json")).unwrap(),
+        std::fs::read(src.join("config/mcp.json")).unwrap()
+    );
+    let restored = app(&dest).await;
+    let docs = one(&restored, "docs").await;
+    assert!(!docs.has_token);
+    assert_eq!(docs.auth_header.as_deref(), Some("authorization"));
+    assert_eq!(docs.state, "token-needed");
+    restored.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn name_is_fixed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    app.save_mcp_server(input("a", "https://a.example/mcp"))
+        .await
+        .unwrap();
+    let mut rename = input("b", "https://a.example/mcp");
+    rename.original_name = Some("a".into());
+    let e = app.save_mcp_server(rename).await.unwrap_err();
+    assert_eq!(pidroid_core::ui::api::UiError::from(e).code, "invalid");
+    let names: Vec<_> = app
+        .mcp_servers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert_eq!(names, ["a"]);
+    app.shutdown().await.unwrap();
+}
+
+/// Without a running agent the store, tokens and grants are changed in the data directory.
+#[tokio::test]
+async fn saves_while_the_agent_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = App::new(AppConfig::new(
+        test_config(dir.path(), NO_SERVER),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(true)).await, AppStatus::Paused);
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    app.save_mcp_server(add).await.unwrap();
+    let docs = one(&app, "docs").await;
+    assert!(docs.has_token);
+    assert_eq!(docs.state, "stopped");
+    app.remove_mcp_server("docs").await.unwrap();
+    assert!(app.mcp_servers().await.unwrap().is_empty());
+}

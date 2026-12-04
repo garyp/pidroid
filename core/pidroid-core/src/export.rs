@@ -11,6 +11,8 @@
 //! vfs/inbox/**         the attachments, `inbox/attachments/<conversation id>/…` (format 2)
 //! config/instructions.md   the user's instructions, when set (at most 32 KiB)
 //! config/skills.json       the skills' review record, when any (at most 1 MiB; crate::skills)
+//! config/mcp.json          the MCP servers, when any (at most 64 KiB; crate::mcp); their
+//!                          tokens are secrets, so a restored server needs its token again
 //! ```
 //!
 //! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
@@ -54,8 +56,9 @@ use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, 
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
     EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING,
-    SKILLS_RECORD, SWAPPED,
+    MCP_CONFIG, SKILLS_RECORD, SWAPPED,
 };
+use crate::mcp::config::MAX_CONFIG_BYTES;
 use crate::skills::MAX_RECORD_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
@@ -346,8 +349,16 @@ fn write_archive(
     // atomically. One over the cap (changed outside PiDroid) is left out: its skills then
     // restore as Needs review.
     let path = root.join(SKILLS_RECORD);
-    match exported_record(&path) {
+    match exported_record(&path, MAX_RECORD_BYTES) {
         Ok(Some(bytes)) => config.push((SKILLS_RECORD, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    // The MCP servers (plan 2e decision 1), replaced atomically too; their tokens are secrets
+    // and stay behind. One over the cap (changed outside PiDroid) is left out.
+    let path = root.join(MCP_CONFIG);
+    match exported_record(&path, MAX_CONFIG_BYTES) {
+        Ok(Some(bytes)) => config.push((MCP_CONFIG, bytes)),
         Ok(None) => {}
         Err(e) => return Err(io_err(&path)(e)),
     }
@@ -399,20 +410,21 @@ fn exported_instructions(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text.as_bytes()[..end].to_vec()))
 }
 
-/// The bytes to archive for the skills' record at `path`: `None` when it is absent or over
-/// [`MAX_RECORD_BYTES`] (a warning logged).
-fn exported_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// The bytes to archive for the config record at `path` (the skills' record, the MCP servers):
+/// `None` when it is absent or over `max` bytes (a warning logged).
+fn exported_record(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
     let f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     let mut bytes = Vec::new();
-    f.take(MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_RECORD_BYTES {
+    f.take(max as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max {
         log::warn!(
             target: "pidroid::export",
-            "the skills record is over {MAX_RECORD_BYTES} bytes; not exported"
+            "{} is over {max} bytes; not exported",
+            path.display()
         );
         return Ok(None);
     }
@@ -753,6 +765,13 @@ fn stage(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&staging.join(SKILLS_RECORD))(e)),
     }
+    // So must the MCP servers.
+    match std::fs::read(staging.join(MCP_CONFIG)) {
+        Ok(bytes) => crate::mcp::config::check_config(&bytes)
+            .map_err(|e| corrupt(format!("{MCP_CONFIG}: {e}")))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(MCP_CONFIG))(e)),
+    }
 
     // Only now is the staged policy.db trusted enough to open as a PolicyStore.
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
@@ -890,6 +909,7 @@ fn check_entry(
         [CONFIG] => is_dir,
         ["config", "instructions.md"] => !is_dir,
         ["config", "skills.json"] => !is_dir,
+        ["config", "mcp.json"] => !is_dir,
         _ => false,
     };
     if !allowed {
@@ -900,6 +920,9 @@ fn check_entry(
     }
     if rel == SKILLS_RECORD && size > MAX_RECORD_BYTES as u64 {
         return unsafe_("the skills record is over 1 MiB");
+    }
+    if rel == MCP_CONFIG && size > MAX_CONFIG_BYTES as u64 {
+        return unsafe_("mcp.json is over 64 KiB");
     }
     Ok((rel, is_dir))
 }

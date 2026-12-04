@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -842,6 +842,184 @@ class UiLive {
           failure == other.failure &&
           slots == other.slots &&
           agent == other.agent;
+}
+
+/// One MCP server for Settings → MCP servers (plan 2e). The token is never here: only whether
+/// one is stored.
+class UiMcpServer {
+  final String name;
+  final String url;
+  final String description;
+  final bool on_;
+
+  /// "On my local network".
+  final bool localNetwork;
+
+  /// "Ask before every tool".
+  final bool askAlways;
+
+  /// The header the token goes in (`authorization`, or a custom one); `None` when the server
+  /// takes no token.
+  final String? authHeader;
+
+  /// The token (secret `mcp-<name>`) is stored.
+  final bool hasToken;
+
+  /// `off`, `token-needed` or `stopped` (the runtime does not connect to MCP servers yet).
+  final String state;
+
+  /// Why the server is not reachable (untrusted plain text), for a later `unreachable` state.
+  final String? error;
+
+  /// The tools the server listed (none until the runtime connects to it).
+  final List<UiMcpTool> tools;
+
+  /// Tools left out because their names are not supported.
+  final int skipped;
+
+  const UiMcpServer({
+    required this.name,
+    required this.url,
+    required this.description,
+    required this.on_,
+    required this.localNetwork,
+    required this.askAlways,
+    this.authHeader,
+    required this.hasToken,
+    required this.state,
+    this.error,
+    required this.tools,
+    required this.skipped,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^
+      url.hashCode ^
+      description.hashCode ^
+      on_.hashCode ^
+      localNetwork.hashCode ^
+      askAlways.hashCode ^
+      authHeader.hashCode ^
+      hasToken.hashCode ^
+      state.hashCode ^
+      error.hashCode ^
+      tools.hashCode ^
+      skipped.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiMcpServer &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          url == other.url &&
+          description == other.description &&
+          on_ == other.on_ &&
+          localNetwork == other.localNetwork &&
+          askAlways == other.askAlways &&
+          authHeader == other.authHeader &&
+          hasToken == other.hasToken &&
+          state == other.state &&
+          error == other.error &&
+          tools == other.tools &&
+          skipped == other.skipped;
+}
+
+/// An MCP server as the add or edit sheet saves it ([`crate::app::App::save_mcp_server`]).
+class UiMcpServerInput {
+  /// The server edited (its name cannot change); `None` adds one.
+  final String? originalName;
+  final String name;
+  final String url;
+  final String description;
+  final bool on_;
+  final bool localNetwork;
+  final bool askAlways;
+
+  /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
+  final String? authHeader;
+
+  /// A new token; `None` keeps the saved one.
+  final String? token;
+
+  /// Removes the saved token (the server then takes none).
+  final bool clearToken;
+
+  const UiMcpServerInput({
+    this.originalName,
+    required this.name,
+    required this.url,
+    required this.description,
+    required this.on_,
+    required this.localNetwork,
+    required this.askAlways,
+    this.authHeader,
+    this.token,
+    required this.clearToken,
+  });
+
+  @override
+  int get hashCode =>
+      originalName.hashCode ^
+      name.hashCode ^
+      url.hashCode ^
+      description.hashCode ^
+      on_.hashCode ^
+      localNetwork.hashCode ^
+      askAlways.hashCode ^
+      authHeader.hashCode ^
+      token.hashCode ^
+      clearToken.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiMcpServerInput &&
+          runtimeType == other.runtimeType &&
+          originalName == other.originalName &&
+          name == other.name &&
+          url == other.url &&
+          description == other.description &&
+          on_ == other.on_ &&
+          localNetwork == other.localNetwork &&
+          askAlways == other.askAlways &&
+          authHeader == other.authHeader &&
+          token == other.token &&
+          clearToken == other.clearToken;
+}
+
+/// One tool of an MCP server. Name, title and description are the server's (untrusted plain
+/// text).
+class UiMcpTool {
+  final String name;
+  final String title;
+  final String description;
+
+  /// The server marks it read-only and the server's "Ask before every tool" is off: it runs
+  /// without asking.
+  final bool readOnly;
+
+  const UiMcpTool({
+    required this.name,
+    required this.title,
+    required this.description,
+    required this.readOnly,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ title.hashCode ^ description.hashCode ^ readOnly.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiMcpTool &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          title == other.title &&
+          description == other.description &&
+          readOnly == other.readOnly;
 }
 
 /// A staged media file in the app cache: Flutter shows the file at `path` (an image already

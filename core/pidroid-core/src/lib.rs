@@ -35,6 +35,7 @@ frb_hidden! {
     mod host_args;
     pub mod html_text;
     pub mod images;
+    pub mod mcp;
     pub mod media;
     pub mod models;
     #[cfg(target_os = "android")]

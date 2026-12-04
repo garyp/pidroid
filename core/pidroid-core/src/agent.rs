@@ -221,6 +221,16 @@ impl AgentSecrets<'_> {
         set.and(self.refresh())
     }
 
+    /// [`SecretStore::set_on_local_network`], then refreshes egress.
+    pub fn set_on_local_network(
+        &self,
+        binding: SecretBinding,
+        value: &str,
+    ) -> Result<(), SecretError> {
+        let set = self.store.set_on_local_network(binding, value);
+        set.and(self.refresh())
+    }
+
     /// [`SecretStore::remove`], then refreshes egress.
     pub fn remove(&self, name: &str) -> Result<(), SecretError> {
         let removed = self.store.remove(name);

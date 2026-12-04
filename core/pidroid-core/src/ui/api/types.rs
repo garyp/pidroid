@@ -652,3 +652,78 @@ pub struct UiSkillFile {
     pub path: String,
     pub bytes: i64,
 }
+
+/// One MCP server for Settings → MCP servers (plan 2e). The token is never here: only whether
+/// one is stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiMcpServer {
+    pub name: String,
+    pub url: String,
+    pub description: String,
+    pub on: bool,
+    /// "On my local network".
+    pub local_network: bool,
+    /// "Ask before every tool".
+    pub ask_always: bool,
+    /// The header the token goes in (`authorization`, or a custom one); `None` when the server
+    /// takes no token.
+    pub auth_header: Option<String>,
+    /// The token (secret `mcp-<name>`) is stored.
+    pub has_token: bool,
+    /// `off`, `token-needed` or `stopped` (the runtime does not connect to MCP servers yet).
+    pub state: String,
+    /// Why the server is not reachable (untrusted plain text), for a later `unreachable` state.
+    pub error: Option<String>,
+    /// The tools the server listed (none until the runtime connects to it).
+    pub tools: Vec<UiMcpTool>,
+    /// Tools left out because their names are not supported.
+    pub skipped: u32,
+}
+
+/// One tool of an MCP server. Name, title and description are the server's (untrusted plain
+/// text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiMcpTool {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    /// The server marks it read-only and the server's "Ask before every tool" is off: it runs
+    /// without asking.
+    pub read_only: bool,
+}
+
+/// An MCP server as the add or edit sheet saves it ([`crate::app::App::save_mcp_server`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct UiMcpServerInput {
+    /// The server edited (its name cannot change); `None` adds one.
+    pub original_name: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub description: String,
+    pub on: bool,
+    pub local_network: bool,
+    pub ask_always: bool,
+    /// The token header; `None` or empty: `authorization` (sent as `Bearer <token>`).
+    pub auth_header: Option<String>,
+    /// A new token; `None` keeps the saved one.
+    pub token: Option<String>,
+    /// Removes the saved token (the server then takes none).
+    pub clear_token: bool,
+}
+
+impl std::fmt::Debug for UiMcpServerInput {
+    /// Never shows the token.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiMcpServerInput")
+            .field("original_name", &self.original_name)
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("on", &self.on)
+            .field("local_network", &self.local_network)
+            .field("ask_always", &self.ask_always)
+            .field("auth_header", &self.auth_header)
+            .field("token", &self.token.as_ref().map(|_| "<token>"))
+            .field("clear_token", &self.clear_token)
+            .finish_non_exhaustive()
+    }
+}

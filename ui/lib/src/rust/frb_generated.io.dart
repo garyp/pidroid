@@ -41,6 +41,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<UiMcpServer>>
+  dco_decode_StreamSink_list_ui_mcp_server_Sse(dynamic raw);
+
+  @protected
   RustStreamSink<List<UiSkill>> dco_decode_StreamSink_list_ui_skill_Sse(
     dynamic raw,
   );
@@ -81,6 +85,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw);
+
+  @protected
+  UiMcpServerInput dco_decode_box_autoadd_ui_mcp_server_input(dynamic raw);
 
   @protected
   UiRendererMessage dco_decode_box_autoadd_ui_renderer_message(dynamic raw);
@@ -143,6 +150,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> dco_decode_list_ui_item(dynamic raw);
 
   @protected
+  List<UiMcpServer> dco_decode_list_ui_mcp_server(dynamic raw);
+
+  @protected
+  List<UiMcpTool> dco_decode_list_ui_mcp_tool(dynamic raw);
+
+  @protected
   List<UiModel> dco_decode_list_ui_model(dynamic raw);
 
   @protected
@@ -186,6 +199,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolCall? dco_decode_opt_box_autoadd_ui_tool_call(dynamic raw);
+
+  @protected
+  int dco_decode_u_32(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -249,6 +265,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiLive dco_decode_ui_live(dynamic raw);
+
+  @protected
+  UiMcpServer dco_decode_ui_mcp_server(dynamic raw);
+
+  @protected
+  UiMcpServerInput dco_decode_ui_mcp_server_input(dynamic raw);
+
+  @protected
+  UiMcpTool dco_decode_ui_mcp_tool(dynamic raw);
 
   @protected
   UiMedia dco_decode_ui_media(dynamic raw);
@@ -336,6 +361,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<UiMcpServer>>
+  sse_decode_StreamSink_list_ui_mcp_server_Sse(SseDeserializer deserializer);
+
+  @protected
   RustStreamSink<List<UiSkill>> sse_decode_StreamSink_list_ui_skill_Sse(
     SseDeserializer deserializer,
   );
@@ -382,6 +411,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiChatAgent sse_decode_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiMcpServerInput sse_decode_box_autoadd_ui_mcp_server_input(
     SseDeserializer deserializer,
   );
 
@@ -462,6 +496,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiItem> sse_decode_list_ui_item(SseDeserializer deserializer);
 
   @protected
+  List<UiMcpServer> sse_decode_list_ui_mcp_server(SseDeserializer deserializer);
+
+  @protected
+  List<UiMcpTool> sse_decode_list_ui_mcp_tool(SseDeserializer deserializer);
+
+  @protected
   List<UiModel> sse_decode_list_ui_model(SseDeserializer deserializer);
 
   @protected
@@ -511,6 +551,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiToolCall? sse_decode_opt_box_autoadd_ui_tool_call(
     SseDeserializer deserializer,
   );
+
+  @protected
+  int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -582,6 +625,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiLive sse_decode_ui_live(SseDeserializer deserializer);
+
+  @protected
+  UiMcpServer sse_decode_ui_mcp_server(SseDeserializer deserializer);
+
+  @protected
+  UiMcpServerInput sse_decode_ui_mcp_server_input(SseDeserializer deserializer);
+
+  @protected
+  UiMcpTool sse_decode_ui_mcp_tool(SseDeserializer deserializer);
 
   @protected
   UiMedia sse_decode_ui_media(SseDeserializer deserializer);
@@ -676,6 +728,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_list_ui_mcp_server_Sse(
+    RustStreamSink<List<UiMcpServer>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_list_ui_skill_Sse(
     RustStreamSink<List<UiSkill>> self,
     SseSerializer serializer,
@@ -732,6 +790,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_chat_agent(
     UiChatAgent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_mcp_server_input(
+    UiMcpServerInput self,
     SseSerializer serializer,
   );
 
@@ -832,6 +896,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_item(List<UiItem> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_mcp_server(
+    List<UiMcpServer> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_mcp_tool(
+    List<UiMcpTool> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_model(List<UiModel> self, SseSerializer serializer);
 
   @protected
@@ -896,6 +972,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     UiToolCall? self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
@@ -980,6 +1059,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_live(UiLive self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_mcp_server(UiMcpServer self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_mcp_server_input(
+    UiMcpServerInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_mcp_tool(UiMcpTool self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_media(UiMedia self, SseSerializer serializer);

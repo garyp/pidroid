@@ -1276,11 +1276,19 @@ impl App {
                 "{name:?} is the model provider's key: replace it with set_provider_key"
             )));
         }
-        let slot = self.slot().await;
-        self.running(&slot)?
-            .secrets()
-            .remove(name)
-            .map_err(crate::agent::AgentError::from)?;
+        {
+            let slot = self.slot().await;
+            self.running(&slot)?
+                .secrets()
+                .remove(name)
+                .map_err(crate::agent::AgentError::from)?;
+        }
+        // An MCP server's token (`mcp-<name>`): Settings → MCP servers shows it needed now.
+        if name.starts_with("mcp-") {
+            if let Err(e) = self.mcp_servers().await {
+                log::warn!(target: LOG, "republishing the MCP servers: {e}");
+            }
+        }
         Ok(())
     }
 

@@ -134,7 +134,7 @@ pub const NO_CALL_HINT: &str = " (the request names no tool call, so PiDroid cou
 /// Request headers Rust controls itself; JS-supplied ones are dropped (fetch's forbidden
 /// request headers that matter for the wire format and routing). `accept-encoding` is among
 /// them because the client does not decompress, so JS must never ask for an encoding.
-const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
+pub(crate) const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
     "host",
     "accept-encoding",
     "content-length",

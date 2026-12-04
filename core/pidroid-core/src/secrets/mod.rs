@@ -108,8 +108,28 @@ impl SecretStore {
 
     /// Stores (or replaces) secret `binding.name` with `value`, and audits `SecretChanged`.
     /// Errors never contain `value`.
-    pub fn set(&self, mut binding: SecretBinding, value: &str) -> Result<(), SecretError> {
-        validate(&binding, value)?;
+    pub fn set(&self, binding: SecretBinding, value: &str) -> Result<(), SecretError> {
+        self.store(binding, value, false)
+    }
+
+    /// [`Self::set`] for a server the user marked as on their local network (an MCP server's
+    /// "On my local network", plan 2e decision 10): its origins may be plain `http` on any
+    /// host, as upstream's credential rule allows for a local server.
+    pub fn set_on_local_network(
+        &self,
+        binding: SecretBinding,
+        value: &str,
+    ) -> Result<(), SecretError> {
+        self.store(binding, value, true)
+    }
+
+    fn store(
+        &self,
+        mut binding: SecretBinding,
+        value: &str,
+        local_network: bool,
+    ) -> Result<(), SecretError> {
+        validate(&binding, value, local_network)?;
         // Stored as bare origins: no userinfo, path or default port.
         binding.origins = binding
             .origins
@@ -223,8 +243,9 @@ fn check_name(name: &str, binding: &SecretBinding) -> Result<(), SecretError> {
 }
 
 /// Refuses a binding egress could not apply as written, or a value that cannot be sent in a
-/// header. Messages name the binding, never the value.
-fn validate(b: &SecretBinding, value: &str) -> Result<(), SecretError> {
+/// header. Messages name the binding, never the value. `local_network`: plain `http` origins
+/// are allowed ([`SecretStore::set_on_local_network`]).
+fn validate(b: &SecretBinding, value: &str, local_network: bool) -> Result<(), SecretError> {
     let invalid = |m: String| Err(SecretError::InvalidBinding(m));
     let name_ok = !b.name.is_empty()
         && b.name.len() <= MAX_NAME_LEN
@@ -246,7 +267,7 @@ fn validate(b: &SecretBinding, value: &str) -> Result<(), SecretError> {
         }
         // Over plain http the key would cross the network in the clear.
         let https = Url::parse(o).is_ok_and(|u| u.scheme() == "https");
-        if !https && !crate::egress::is_loopback_origin(o) {
+        if !https && !local_network && !crate::egress::is_loopback_origin(o) {
             return invalid(format!("origin {o:?} must be https (or loopback)"));
         }
     }

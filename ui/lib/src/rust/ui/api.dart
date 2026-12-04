@@ -306,6 +306,30 @@ Future<void> deleteSkill({required String key}) =>
 Future<UiSkillReview> importSkill({required String path}) =>
     RustLib.instance.api.crateUiApiImportSkill(path: path);
 
+/// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
+/// user's; a token is never here, only `has_token`.
+Future<List<UiMcpServer>> mcpServers() =>
+    RustLib.instance.api.crateUiApiMcpServers();
+
+/// The MCP servers ([`mcp_servers`]), then each change.
+Stream<List<UiMcpServer>> watchMcpServers() =>
+    RustLib.instance.api.crateUiApiWatchMcpServers();
+
+/// Adds (`original_name` unset) or edits an MCP server. `invalid` with the text to show (the
+/// Copy table's save errors; the name cannot change). The token is moved into `Zeroizing` as
+/// [`crate::app::App::save_mcp_server`]'s first step, as [`set_provider_key`] does, and never
+/// returned.
+Future<void> saveMcpServer({required UiMcpServerInput input}) =>
+    RustLib.instance.api.crateUiApiSaveMcpServer(input: input);
+
+/// Deletes an MCP server with its token and its permissions. `invalid`: no such server.
+Future<void> removeMcpServer({required String name}) =>
+    RustLib.instance.api.crateUiApiRemoveMcpServer(name: name);
+
+/// Connects to an MCP server again. `invalid`: no such server.
+Future<void> reconnectMcpServer({required String name}) =>
+    RustLib.instance.api.crateUiApiReconnectMcpServer(name: name);
+
 /// A refused or failed call.
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be

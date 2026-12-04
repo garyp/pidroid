@@ -117,15 +117,26 @@ use crate::runtime::RuntimeError;
 use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
 use crate::export::{ExportError, ExportSummary};
+use crate::broker::capability::Defaults;
+use crate::broker::{Broker, GrantAdmin, SystemClock};
+use crate::datadir::DataDir;
+use crate::egress::SecretBinding;
+use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
+use crate::policy::PolicyStore;
+use crate::secrets::SecretStore;
+use crate::ui::api::types::UiMcpServerInput;
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
-use crate::ui::api::types::{UiExtension, UiExtensionProposal, UiInbox, UiSurface, UiToolView};
+use crate::ui::api::types::{
+    UiExtension, UiExtensionProposal, UiInbox, UiMcpServer, UiSurface, UiToolView,
+};
 use crate::ui::ConvFeed;
 use crate::policy::NoticeKind;
 use crate::waker::{
     plan, Platform, WakePlan, AWAKE_CAP_MS, FAILED_RESUME_RETRY_MS, HEARTBEAT_MS,
     MAX_FAILED_RESUMES, WAKELOCK_CAP_MS,
 };
+use zeroize::Zeroizing;
 
 /// The task id prefix of a surface link's approval ([`App::open_link`]): `ui-open:<16 hex>`.
 pub const UI_OPEN_PREFIX: &str = "ui-open:";
@@ -237,6 +248,9 @@ pub enum AppError {
     BadTreeName(String),
     #[error(transparent)]
     Surface(#[from] SurfaceError),
+    /// An MCP server save the rules refuse (the user's text), or `mcp.json` unreadable.
+    #[error(transparent)]
+    Mcp(#[from] McpError),
     /// An argument from the UI was refused.
     #[error("invalid: {0}")]
     Invalid(String),
@@ -343,6 +357,11 @@ pub struct App {
     /// The skills the built-in found but does not list ([`App::watch_skill_problems`]),
     /// forwarded as [`App::skills`] is.
     pub(crate) skill_problems: watch::Sender<Arc<Vec<String>>>,
+    /// The MCP servers for Settings ([`App::watch_mcp_servers`]): published by every
+    /// [`App::mcp_servers`] read and every save or removal.
+    pub(crate) mcp_servers: watch::Sender<Arc<Vec<UiMcpServer>>>,
+    /// What Rust knows of the MCP servers while the process runs.
+    pub(crate) mcp_state: Arc<McpState>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
@@ -444,6 +463,8 @@ impl App {
             installed: watch::Sender::new(Arc::new(Vec::new())),
             skills: watch::Sender::new(Arc::new(Vec::new())),
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),
+            mcp_servers: watch::Sender::new(Arc::new(Vec::new())),
+            mcp_state: Arc::new(McpState::default()),
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
@@ -1549,4 +1570,259 @@ async fn wake_changed(rx: &mut Option<watch::Receiver<WakeState>>) {
         }
     }
     std::future::pending().await
+}
+
+/// Settings → MCP servers (plan 2e decisions 1, 10–12). The store is `config/mcp.json`
+/// ([`McpStore`]); each token is the secret [`mcp::secret_name`], bound to the server's origin
+/// and header ([`mcp::binding`]). With the agent running its own secret store and grants are
+/// changed (egress uses a new token from its next hop); otherwise the data directory's, opened
+/// under `boot_lock` so no boot takes it meanwhile.
+impl App {
+    /// The configured MCP servers for Settings, also published to [`App::watch_mcp_servers`].
+    /// Tokens are never in it, only whether one is stored.
+    pub async fn mcp_servers(&self) -> Result<Vec<UiMcpServer>, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        self.publish_mcp(&McpStore::open(&self.config_dir())?, &keys)
+    }
+
+    /// The MCP servers ([`App::mcp_servers`]), then each change made through this app.
+    pub fn watch_mcp_servers(&self) -> watch::Receiver<Arc<Vec<UiMcpServer>>> {
+        self.mcp_servers.subscribe()
+    }
+
+    /// Adds or edits an MCP server (trusted UI only; no host function reaches this). In
+    /// order: the input is checked and the store written ([`McpStore::save`]); the token is
+    /// stored, kept or removed; on a URL change (or for a newly added name) the server's
+    /// `mcp:<name>/*` grants are revoked and its read-only set forgotten, so nothing is
+    /// inherited (decision 12); a running agent is told. A token the input carries is held
+    /// zeroized and never leaves Rust.
+    ///
+    /// A token is removed when `clear_token` is set, or, unless the input carries a new one,
+    /// when the URL or the token header changes: it was bound to the old ones, and the server
+    /// then shows `token-needed`.
+    pub async fn save_mcp_server(&self, input: UiMcpServerInput) -> Result<(), AppError> {
+        let UiMcpServerInput {
+            original_name,
+            name,
+            url,
+            description,
+            on,
+            local_network,
+            ask_always,
+            auth_header,
+            token,
+            clear_token,
+        } = input;
+        let token = token.map(Zeroizing::new);
+        if let Some(t) = &token {
+            if clear_token {
+                return Err(McpError::Invalid(
+                    "Enter a new token or remove the saved one, not both".into(),
+                )
+                .into());
+            }
+            mcp::check_token(t)?;
+        }
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let mut store = McpStore::open(&self.config_dir())?;
+        let old = original_name.as_deref().and_then(|o| store.get(o)).cloned();
+        let takes_token =
+            !clear_token && (token.is_some() || old.as_ref().is_some_and(|o| o.auth.is_some()));
+        let server = McpServer {
+            name: name.clone(),
+            url,
+            description,
+            on,
+            local_network,
+            ask_always,
+            auth: takes_token.then(|| McpAuth::for_header(auth_header.as_deref())),
+        };
+        let effect = store.save(server, original_name.as_deref())?;
+        let saved = store
+            .get(&name)
+            .cloned()
+            .expect("a saved server is in the store");
+        let secret = mcp::secret_name(&saved.name);
+        let header_changed = old
+            .as_ref()
+            .and_then(|o| o.auth.as_ref())
+            .is_some_and(|a| saved.auth.as_ref().is_some_and(|b| a != b));
+        let fresh = old.is_none() || effect.url_changed;
+        match (&token, mcp::binding(&saved)) {
+            (Some(t), Some(b)) => keys.set_token(b, t, saved.local_network)?,
+            _ if fresh || effect.removed_auth || header_changed => keys.remove_token(&secret)?,
+            _ => {}
+        }
+        if fresh {
+            keys.revoke_grants(&saved.name)?;
+            self.mcp_state.forget(&saved.name);
+        }
+        self.mcp_changed(slot.as_ref());
+        self.publish_mcp(&store, &keys)?;
+        Ok(())
+    }
+
+    /// Deletes MCP server `name` (trusted UI only): the store first, then its token, its
+    /// `mcp:<name>/*` grants and its read-only set (decision 12); a running agent is told.
+    pub async fn remove_mcp_server(&self, name: &str) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let mut store = McpStore::open(&self.config_dir())?;
+        let gone = store.remove(name)?;
+        keys.remove_token(&mcp::secret_name(&gone.name))?;
+        keys.revoke_grants(&gone.name)?;
+        self.mcp_state.forget(&gone.name);
+        self.mcp_changed(slot.as_ref());
+        self.publish_mcp(&store, &keys)?;
+        Ok(())
+    }
+
+    /// Settings' **Reconnect** on server `name`: a running agent connects to it again. A
+    /// server that is not configured is [`McpError::Invalid`].
+    pub async fn reconnect_mcp_server(&self, name: &str) -> Result<(), AppError> {
+        let store = McpStore::open(&self.config_dir())?;
+        if store.get(name).is_none() {
+            let shown = mcp::config::shown(name);
+            return Err(McpError::Invalid(format!("No server is named {shown}")).into());
+        }
+        let slot = self.agent.read().await;
+        self.mcp_reconnect(slot.as_ref(), name);
+        Ok(())
+    }
+
+    /// Tells a running agent that the configured servers changed, so its runtime connects,
+    /// disconnects and re-registers tools. The runtime has no MCP client yet (plan 2e Task 6),
+    /// so there is nothing to tell.
+    fn mcp_changed(&self, agent: Option<&Agent>) {
+        let _ = agent;
+    }
+
+    /// Asks a running agent to connect to server `name` again. The runtime has no MCP client
+    /// yet (plan 2e Task 6), so there is nothing to ask.
+    fn mcp_reconnect(&self, agent: Option<&Agent>, name: &str) {
+        let _ = (agent, name);
+    }
+
+    fn config_dir(&self) -> std::path::PathBuf {
+        self.cfg.agent.data_dir.join(crate::datadir::CONFIG)
+    }
+
+    /// The servers in `store` as Settings shows them, published to
+    /// [`App::watch_mcp_servers`] and returned.
+    fn publish_mcp(
+        &self,
+        store: &McpStore,
+        keys: &McpKeys<'_>,
+    ) -> Result<Vec<UiMcpServer>, AppError> {
+        let tokens = keys.token_names()?;
+        let list: Vec<UiMcpServer> = store
+            .servers()
+            .iter()
+            .map(|s| ui_mcp_server(s, tokens.contains(&mcp::secret_name(&s.name))))
+            .collect();
+        self.mcp_servers.send_replace(Arc::new(list.clone()));
+        Ok(list)
+    }
+}
+
+/// Server `s` for Settings: `off`, `token-needed` (it takes a token and none is stored) or
+/// `stopped` (the runtime does not connect to MCP servers yet).
+fn ui_mcp_server(s: &McpServer, has_token: bool) -> UiMcpServer {
+    let state = if !s.on {
+        "off"
+    } else if s.auth.is_some() && !has_token {
+        "token-needed"
+    } else {
+        "stopped"
+    };
+    UiMcpServer {
+        name: s.name.clone(),
+        url: s.url.clone(),
+        description: s.description.clone(),
+        on: s.on,
+        local_network: s.local_network,
+        ask_always: s.ask_always,
+        auth_header: s.auth.as_ref().map(|a| a.header.clone()),
+        has_token,
+        state: state.into(),
+        error: None,
+        tools: Vec::new(),
+        skipped: 0,
+    }
+}
+
+/// Where an MCP save changes tokens and grants: the running agent's stores, or, with no agent
+/// in the slot, the data directory's own (the caller holds `boot_lock`, so no boot opens the
+/// directory meanwhile; it is unlocked again when this is dropped).
+enum McpKeys<'a> {
+    Agent(&'a Agent),
+    Offline {
+        secrets: SecretStore,
+        grants: GrantAdmin,
+    },
+}
+
+impl<'a> McpKeys<'a> {
+    fn of(agent: Option<&'a Agent>, cfg: &AgentConfig) -> Result<Self, AppError> {
+        if let Some(agent) = agent {
+            return Ok(Self::Agent(agent));
+        }
+        let dir = Arc::new(DataDir::open(cfg.data_dir.clone()).map_err(AgentError::from)?);
+        let policy = PolicyStore::in_data_dir(dir.clone())?;
+        let secrets = SecretStore::open(dir.secrets_file(), cfg.cipher.clone(), policy.clone());
+        let grants = Broker::new(policy, Defaults::default(), Arc::new(SystemClock)).admin();
+        Ok(Self::Offline { secrets, grants })
+    }
+
+    /// The names of the stored secrets.
+    fn token_names(&self) -> Result<std::collections::HashSet<String>, AppError> {
+        let list = match self {
+            Self::Agent(a) => a.secrets().list(),
+            Self::Offline { secrets, .. } => secrets.list(),
+        };
+        Ok(list
+            .map_err(AgentError::from)?
+            .into_iter()
+            .map(|b| b.name)
+            .collect())
+    }
+
+    fn set_token(&self, binding: SecretBinding, token: &str, local: bool) -> Result<(), AppError> {
+        let set = match (self, local) {
+            (Self::Agent(a), false) => a.secrets().set(binding, token),
+            (Self::Agent(a), true) => a.secrets().set_on_local_network(binding, token),
+            (Self::Offline { secrets, .. }, false) => secrets.set(binding, token),
+            (Self::Offline { secrets, .. }, true) => secrets.set_on_local_network(binding, token),
+        };
+        Ok(set.map_err(AgentError::from)?)
+    }
+
+    fn remove_token(&self, name: &str) -> Result<(), AppError> {
+        let removed = match self {
+            Self::Agent(a) => a.secrets().remove(name),
+            Self::Offline { secrets, .. } => secrets.remove(name),
+        };
+        Ok(removed.map_err(AgentError::from)?)
+    }
+
+    /// Revokes every `mcp:<server>/*` grant.
+    fn revoke_grants(&self, server: &str) -> Result<(), AppError> {
+        let revoke = |admin: &GrantAdmin| -> Result<(), AppError> {
+            for g in admin.list()? {
+                if matches!(&g.capability, Capability::Mcp { server: s, .. } if s == server) {
+                    admin.revoke(g.id)?;
+                }
+            }
+            Ok(())
+        };
+        match self {
+            Self::Agent(a) => revoke(&a.grants()),
+            Self::Offline { grants, .. } => revoke(grants),
+        }
+    }
 }

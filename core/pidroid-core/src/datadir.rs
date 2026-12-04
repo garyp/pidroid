@@ -13,6 +13,9 @@
 //!                                 by the trusted Settings page (F1), exported and restored
 //! <root>/config/skills.json      the skills' review record (crate::skills); outside the VFS,
 //!                                 written only by trusted UI, exported and restored
+//! <root>/config/mcp.json         the MCP servers (crate::mcp); outside the VFS, written only
+//!                                 by trusted UI, exported and restored; their tokens are in
+//!                                 keys/secrets.sealed, which export excludes
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -169,7 +172,7 @@ impl DataDir {
         self.keys_dir().join(crate::secrets::SECRETS_FILE)
     }
 
-    /// The user's configuration, outside the VFS (`instructions.md`, `skills.json`).
+    /// The user's configuration, outside the VFS (`instructions.md`, `skills.json`, `mcp.json`).
     pub fn config_dir(&self) -> PathBuf {
         self.root.join(CONFIG)
     }
@@ -198,6 +201,8 @@ pub(crate) const CONFIG: &str = "config";
 pub(crate) const INSTRUCTIONS: &str = "config/instructions.md";
 /// The skills' review record ([`crate::skills::SkillRecord`]), relative to the root.
 pub(crate) const SKILLS_RECORD: &str = "config/skills.json";
+/// The MCP servers ([`crate::mcp::McpStore`]), relative to the root.
+pub(crate) const MCP_CONFIG: &str = "config/mcp.json";
 /// The most UTF-8 bytes of user instructions [`write_instructions`] accepts (32 KiB).
 pub const MAX_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 

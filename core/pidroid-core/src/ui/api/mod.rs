@@ -23,12 +23,14 @@ use crate::agent::{AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
 use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
+use crate::mcp::McpError;
 use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
-    UiInbox, UiLive, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope,
-    UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiToolView,
+    UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink,
+    UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
+    UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -132,6 +134,7 @@ impl From<AppError> for UiError {
             }
             AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
             AppError::Invalid(_)
+            | AppError::Mcp(McpError::Invalid(_))
             | AppError::Broker(BrokerError::InvalidGrant(_))
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
             AppError::Agent(AgentError::Skills(
@@ -684,6 +687,44 @@ pub async fn delete_skill(key: String) -> Result<(), UiError> {
 /// <reason>`, or not a staged file.
 pub async fn import_skill(path: String) -> Result<UiSkillReview, UiError> {
     run(|app| async move { app.import_skill(&path).await }).await
+}
+
+/// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
+/// user's; a token is never here, only `has_token`.
+pub async fn mcp_servers() -> Result<Vec<UiMcpServer>, UiError> {
+    run(|app| async move { app.mcp_servers().await }).await
+}
+
+/// The MCP servers ([`mcp_servers`]), then each change.
+pub fn watch_mcp_servers(sink: StreamSink<Vec<UiMcpServer>>) -> Result<(), UiError> {
+    let core = attached()?;
+    let rx = core.app.watch_mcp_servers();
+    // A first read publishes the stored list (with whether each token is stored).
+    let app = core.app.clone();
+    core.rt.spawn(async move {
+        if let Err(e) = app.mcp_servers().await {
+            log::warn!(target: "pidroid::ui", "reading the MCP servers: {e}");
+        }
+    });
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
+}
+
+/// Adds (`original_name` unset) or edits an MCP server. `invalid` with the text to show (the
+/// Copy table's save errors; the name cannot change). The token is moved into `Zeroizing` as
+/// [`crate::app::App::save_mcp_server`]'s first step, as [`set_provider_key`] does, and never
+/// returned.
+pub async fn save_mcp_server(input: UiMcpServerInput) -> Result<(), UiError> {
+    run(|app| async move { app.save_mcp_server(input).await }).await
+}
+
+/// Deletes an MCP server with its token and its permissions. `invalid`: no such server.
+pub async fn remove_mcp_server(name: String) -> Result<(), UiError> {
+    run(|app| async move { app.remove_mcp_server(&name).await }).await
+}
+
+/// Connects to an MCP server again. `invalid`: no such server.
+pub async fn reconnect_mcp_server(name: String) -> Result<(), UiError> {
+    run(|app| async move { app.reconnect_mcp_server(&name).await }).await
 }
 
 #[cfg(test)]

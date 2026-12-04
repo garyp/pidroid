@@ -189,6 +189,10 @@ name = "export"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "mcp_config"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "app"
 required-features = ["test-hooks"]
 
