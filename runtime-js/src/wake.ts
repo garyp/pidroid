@@ -1,7 +1,7 @@
 // Whether the whole Harness waits only on the user, and the wake PiDroid reports for it (plan 2c Task 7, owner answer
 // 2: "No, fully pause"). While it does, PiDroid counts as idle: with no UI attached, Rust closes the agent cleanly at
 // once (after a fresh `wakeReport`), then stops the foreground service and releases the wakelock (plan 2c Task 11 fix
-// round 1). Durable does not count that close as a restart (pi-durable 1.7.0 `dist/harness/scheduler.js` L389, against L262–264 for a kill).
+// round 1). Durable does not count that close as a restart (pi-durable 1.8.0 `dist/harness/scheduler.js` L389, against L262–264 for a kill).
 //
 // Upstream has no such signal: `Harness.wake()` stays `active` while any task runs (`dist/harness/types.d.ts`
 // `Wake`), and a script awaiting a parked nested call keeps running (README "Parallel children"). So the rule is

@@ -10,7 +10,7 @@ import '../safe_markdown.dart';
 /// The header is PiDroid's chrome: a `psychology_outlined` icon, `Thinking` (`Thinking…`
 /// while [streaming]) and the expand button. Expanded, [text] (runtime-reported Markdown)
 /// shows in an [AgentContentFrame], italic and in `onSurfaceVariant` as upstream draws
-/// thinking (pi-coding-agent 1.7.0 `assistant-message.js` L141–149: the `thinkingText`
+/// thinking (pi-coding-agent 1.8.0 `assistant-message.js` L141–149: the `thinkingText`
 /// color, italic), then, when [redacted], PiDroid's note that the provider redacted some.
 class ThinkingRow extends StatefulWidget {
   const ThinkingRow({

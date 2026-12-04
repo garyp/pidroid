@@ -140,7 +140,7 @@ export function leaseOf(taskId: string): string | undefined {
 }
 
 /**
- * Binds `context` to tool call `taskId` (of `tool`) when nothing bound it: a rerun after a restart (pi-durable 1.7.0
+ * Binds `context` to tool call `taskId` (of `tool`) when nothing bound it: a rerun after a restart (pi-durable 1.8.0
  * `dist/harness/tool.js`, the `execute` recovery phase) and a wake from a tool park run `execute()` without
  * `beforeTool`, so the call gets its token here, from the same gate pass with nothing declared: it opens the call's
  * leases, among them one an answer given while PiDroid was stopped minted, so the rerun's identical request proceeds

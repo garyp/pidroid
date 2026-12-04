@@ -1,6 +1,6 @@
 //! The codemode built-in (plan 2c Task 3): pi-durable's `createCodemodeExtension` over the
 //! native remote (`runtime-js/src/codemode-remote.ts`), installed by default with upstream's
-//! chaining guideline (pi-coding-agent 1.7.0 `dist/extensions/codemode/tool.js` L44) as its own
+//! chaining guideline (pi-coding-agent 1.8.0 `dist/extensions/codemode/tool.js` L44) as its own
 //! prompt section, and Stop killing a script's child at once, also mid-native-call.
 //!
 //! Each fixture `fixtures/codemode_<name>.sse` is one model answer calling `codemode` with a
@@ -44,7 +44,7 @@ const SPIN: &str = include_str!("fixtures/codemode_spin.sse");
 /// `return "after the stops"`.
 const AFTER: &str = include_str!("fixtures/codemode_after.sse");
 
-/// Upstream's guideline, verbatim (pi-coding-agent 1.7.0 `tool.js` L44; plan 2c "Copy").
+/// Upstream's guideline, verbatim (pi-coding-agent 1.8.0 `tool.js` L44; plan 2c "Copy").
 const GUIDELINE: &str = "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 
 /// One test at a time within a process. nextest runs each test in its own process, so this no longer
@@ -188,7 +188,7 @@ async fn prompt_has_codemode_section_and_guideline() {
         .and_then(|s| s.split("</codemode>").next())
         .unwrap_or_else(|| panic!("no codemode section in {system}"));
     assert!(section.contains("debug_count"), "{section}");
-    // `models.*` runs on internal tools (`callers: ["tools"]`, pi-durable 1.7.0
+    // `models.*` runs on internal tools (`callers: ["tools"]`, pi-durable 1.8.0
     // `dist/codemode/models.js` L204, L220): never offered to the model.
     assert!(
         !tools.iter().any(|t| t.starts_with("pi.codemode.")),
@@ -360,9 +360,9 @@ async fn stop_kills_script_mid_native_call() {
     within("close", agent.close()).await.unwrap();
 }
 
-// Task 5m: `models.*` (pi-durable 1.7.0 `dist/codemode/models.js`). The catalog is the Harness's
+// Task 5m: `models.*` (pi-durable 1.8.0 `dist/codemode/models.js`). The catalog is the Harness's
 // pi-ai `Models`; `classify()` and `generateImages()` run as nested calls of the internal tools
-// `pi.codemode.models.*` (`codemode.js` L630–650), through the gate and the provider's auth.
+// `pi.codemode.models.*` (`codemode.js` L648–668), through the gate and the provider's auth.
 
 /// The test model provider's routes (`runtime-js/src/harness-adapter.ts`, `debugModelProvider`),
 /// on the configured provider's origin.
@@ -686,7 +686,7 @@ text("classified");"#
 //
 // A script's `tools.web_fetch(...)` is a nested call: it goes through the same `beforeTool` gate,
 // which parks it (`sleeping`) on its declared request's card, while the `codemode` call keeps
-// running, awaiting it (pi-durable 1.7.0 README "Parallel children": "Awaiting `executeTool()`
+// running, awaiting it (pi-durable 1.8.0 README "Parallel children": "Awaiting `executeTool()`
 // normally keeps the caller's process even while the nested call is parked"). A redirect hop is
 // asked inside the nested call's host call instead (Task 4), which keeps it `running`. Either
 // way the turn waits only on the user, so `submit` returns `Parked` (`isParked`).
@@ -1045,7 +1045,7 @@ async fn nested_call_adds_no_notice() {
 // While a script only awaits a nested call parked on its card, the runtime reports its wake
 // inactive (`runtime-js/src/wake.ts`), so the plan stops the service and the awake cap never
 // runs. With no UI attached, `App` closes the agent cleanly at once, which
-// Durable counts as no restart (pi-durable 1.7.0 `dist/harness/scheduler.js` L389), so the
+// Durable counts as no restart (pi-durable 1.8.0 `dist/harness/scheduler.js` L389), so the
 // codemode call survives any number of kills (`restartLimit`, L262–264) and reruns once the user
 // answers.
 
@@ -1550,10 +1550,10 @@ async fn waiting_survives_more_kills_than_restart_limit() {
 //
 // A script replays correctly after a kill, and the agent stays responsive while a script runs.
 // A kill is a drop of the agent with no close: Durable finds the `codemode` call `running` at the
-// next open, counts a restart and reruns it (`replay: "safe"`, pi-durable 1.7.0
-// `dist/codemode/codemode.js` L71). The rerun runs the script from the start in a fresh child
+// next open, counts a restart and reruns it (`replay: "safe"`, pi-durable 1.8.0
+// `dist/codemode/codemode.js` L73). The rerun runs the script from the start in a fresh child
 // and replays the journal: a journaled call's result is delivered again, not run again
-// (`onCall`/`deliverReplayed`, L440–495). The determinism layer makes the replayed script take
+// (`onCall`/`deliverReplayed`, L458–513). The determinism layer makes the replayed script take
 // the same path, so its calls match the journal's (`diverge`, L325).
 
 /// An agent config on `dir` with the debug tools, `PAGE` going to `pages` when given, and
@@ -1940,7 +1940,7 @@ async fn app_killed_while_child_runs_replays() {
 
 /// A script killed under one sandbox cannot resume under another: restarted with another
 /// interrupt budget (part of the VM's fingerprint), the call ends with upstream's text
-/// (pi-durable 1.7.0 `dist/codemode/codemode.js` L413; `codemode.test.ts` L822).
+/// (pi-durable 1.8.0 `dist/codemode/codemode.js` L431; `codemode.test.ts` L822).
 #[tokio::test(flavor = "multi_thread")]
 async fn fingerprint_change_refuses_resume() {
     let _serial = SERIAL.lock().await;

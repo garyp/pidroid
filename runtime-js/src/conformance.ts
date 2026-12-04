@@ -100,7 +100,7 @@ export async function runStorageConformance(): Promise<{ passed: number; failed:
   return { passed, failed };
 }
 
-/** Durable's exec cases (pi-durable 1.7.0): `exec` is unsupported in v1, so they fail (owner answer 1). */
+/** Durable's exec cases (pi-durable 1.8.0): `exec` is unsupported in v1, so they fail (owner answer 1). */
 export const EXEC_CASES: readonly string[] = [
   "argv exec passes arguments to the program without shell parsing",
   "exec reports the stream of every chunk in both forms",
@@ -212,7 +212,10 @@ export async function probeWriteFile(path: string, size: number, call?: string |
 //
 // Upstream's tests are not in the npm package; these are ported from the pi repository at cf8c2dc (pi-codemode 1.7.0):
 // `packages/codemode/test/deterministic.test.ts` L108–366 (every case, on the remote backend) and
-// `packages/codemode/test/portable.test.ts` L60–130 (`RemoteCodemodeSandbox`). They run upstream's unmodified host
+// `packages/codemode/test/portable.test.ts` L60–130 (`RemoteCodemodeSandbox`). Both files are unchanged between the
+// repository's tags v1.7.0 and v1.8.0 (867444a), so the cited lines hold for 1.8.0. 1.8.0 adds one case elsewhere,
+// `packages/codemode/test/sandbox.test.ts` L97–122 (its fix to the VM wrapper, which PiDroid's VM follows), ported last
+// as `sandbox:` on the remote backend. They run upstream's unmodified host
 // class (`CodemodeSandboxBase`: `deliver()`'s checks, unique script names, `run.finished`, `result.calls`, abort) over
 // `pidroidRemote`, the VM in a Rust-driven child process. Where PiDroid's remote differs, the case says so:
 // - the fingerprint names PiDroid's native VM, and the budget is Rust's (`CODEMODE_INTERRUPT_BUDGET`);
@@ -659,10 +662,43 @@ const CODEMODE_CASES: { name: string; run(): Promise<void> }[] = [
       await Promise.all(served);
     },
   },
+  // sandbox.test.ts L97–122 (1.8.0): `tools` and `console` are globals, not wrapper parameters, so a script may
+  // declare its own; one `it.each` row per case.
+  ...(
+    [
+      ["const", "tools"],
+      ["let", "tools"],
+      ["const", "console"],
+      ["let", "console"],
+    ] as const
+  ).map(([declaration, name]) => ({
+    name: `sandbox: allows a local ${declaration} ${name} declaration`,
+    async run() {
+      const sandbox = remoteSandbox({ tools: [{ name: "echo", execute: args => args }], timeoutMs: 10_000 });
+      const result = await sandbox.execute(`
+        ${declaration} ${name} = await globalThis.tools.echo("local");
+        text(${name});
+        globalThis.console.log("global");
+        return await globalThis.tools.echo("global");
+      `);
+      expect(result).toMatchObject({
+        ok: true,
+        value: "global",
+        output: [
+          { type: "text", text: "local" },
+          { type: "text", text: "global", console: true },
+        ],
+        calls: [
+          { name: "echo", status: "ok" },
+          { name: "echo", status: "ok" },
+        ],
+      });
+    },
+  })),
 ];
 
 /**
- * pi-codemode's remote and deterministic cases (above) on PiDroid's remote, in order, each raced against a 30 s timer:
+ * pi-codemode's deterministic, remote and sandbox cases (above) on PiDroid's remote, in order, each raced against a 30 s timer:
  * `{generated, passed, failed: [{name, error}]}`.
  */
 export async function codemodeConformance(): Promise<{

@@ -217,7 +217,7 @@ const renderUi = defineTool({
   }),
   replay: "safe",
   // The canvas is the conversation's earlier renders, in order, so a call must see the results of the calls before it
-  // in its answer: one sequential call makes its whole round sequential (pi-durable 1.7.0/1.8.0 `types.d.ts` L353,
+  // in its answer: one sequential call makes its whole round sequential (pi-durable 1.8.0 `harness/types.d.ts` L353,
   // `generation.js` L931–932), and each result is appended as its call settles (`tool.js` L929). Calls nested in a
   // codemode script still run as made (`types.d.ts` L311).
   executionMode: "sequential",

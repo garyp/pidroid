@@ -1,6 +1,7 @@
 //! pi-codemode's own cases for `RemoteCodemodeSandbox`, run inside the Agent's runtime against
 //! PiDroid's remote (plan 2c Task 2): upstream's `deterministic.test.ts` L108–366 on the remote
-//! backend and `portable.test.ts` L60–130, ported in `runtime-js/src/conformance.ts`
+//! backend, `portable.test.ts` L60–130 and (1.8.0) `sandbox.test.ts` L97–122, ported in
+//! `runtime-js/src/conformance.ts`
 //! (`codemodeConformance`). Upstream's host class (`CodemodeSandboxBase`) runs unmodified in the
 //! bundle; the VM runs in a `pidroid-codemode` child driven by `CodemodeHost`.
 
@@ -20,8 +21,9 @@ const BUNDLE: &str = concat!(
 /// No request reaches it; this agent never makes a model call.
 const NO_SERVER: &str = "http://127.0.0.1:9";
 
-/// Upstream's 14 deterministic cases and 4 remote cases.
-const CASES: usize = 18;
+/// Upstream's 14 deterministic cases, 4 remote cases and 4 sandbox cases (pi-codemode 1.8.0's
+/// local `tools`/`console` declarations).
+const CASES: usize = 22;
 
 #[tokio::test]
 async fn codemode_remote_conformance() {

@@ -1,4 +1,4 @@
-// PiDroid's `CodemodeRemote` (plan 2c Task 2): upstream's `RemoteCodemodeSandbox` (pi-codemode 1.7.0
+// PiDroid's `CodemodeRemote` (plan 2c Task 2): upstream's `RemoteCodemodeSandbox` (pi-codemode 1.8.0
 // `dist/runtime/remote.js` L99–174) runs unchanged here, as the host side of every codemode execution, while each
 // script's VM runs in a killable child process the Rust core starts and watches (`core/pidroid-core/src/codemode.rs`,
 // `CodemodeHost`). Upstream's other end, `serveCodemodeRemote` (remote.js L12–98), is ported to Rust; this adapter
@@ -110,7 +110,7 @@ type CodemodeRun = ReturnType<RemoteCodemodeSandbox["start"]>;
 /**
  * The sandbox the codemode built-in hands Durable: a {@link RemoteCodemodeSandbox} whose `start()` runs each script on
  * its own `RemoteCodemodeSandbox`, whose remote holds that start's `options.signal`. Durable aborts that signal when
- * the tool call is stopped (pi-durable 1.7.0 `dist/codemode/codemode.js` L259–270), and the remote then kills the
+ * the tool call is stopped (pi-durable 1.8.0 `dist/codemode/codemode.js` L264–275), and the remote then kills the
  * child at once; `close()` kills every running child too. Upstream's `remote` option is documented as "called once
  * per `execute()`" (`remote.d.ts` L71–75) but given no signal, so a remote of its own per start is how a run's remote
  * learns its signal without relying on when upstream calls it.

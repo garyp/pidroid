@@ -1,4 +1,4 @@
-//! The codemode VM (plan 2c Task 1, the spike): upstream pi-codemode 1.7.0's prelude on a native
+//! The codemode VM (plan 2c Task 1, the spike): upstream pi-codemode 1.8.0's prelude on a native
 //! rquickjs VM with upstream's deterministic semantics.
 //!
 //! The ported cases follow upstream's `packages/codemode/test/deterministic.test.ts` (pi repo

@@ -26,6 +26,8 @@ pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Resu
 }
 
 /// [`open_nofollow`] plus `extra` open(2) flags (`custom_flags` replaces, so they are combined here).
+/// With `O_DIRECTORY` in `extra`, Linux fails a symlink on the final component with `ENOTDIR`, not
+/// `ELOOP`, so it comes back `not_directory` rather than `permission_denied`.
 fn open_nofollow_with(opts: &mut OpenOptions, extra: i32, p: &Path, vfs: &str) -> Result<File, FsError> {
     opts.custom_flags(libc::O_NOFOLLOW | extra).open(p).map_err(|e| {
         if e.raw_os_error() == Some(libc::ELOOP) {
@@ -160,7 +162,10 @@ pub(super) fn flush(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
 }
 
 /// `vfs_flush_dir`: fsync a directory so entries created, renamed or removed in it are durable.
-/// Opened with `O_NOFOLLOW | O_DIRECTORY`: a symlink is refused, a file is `not_directory`.
+/// [`Vfs::resolve`] refuses a symlink anywhere on the path (`permission_denied`). The directory is
+/// then opened with `O_NOFOLLOW | O_DIRECTORY`: a file is `not_directory`, and `O_NOFOLLOW` only
+/// guards a symlink planted after `resolve` checked the path, which also fails `not_directory`
+/// (`ENOTDIR`).
 pub(super) fn flush_dir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     let a: PathArgs = parse_args(args)?;
     let r = vfs.resolve(&a.path, FsOp::Write, a.call.as_deref())?;

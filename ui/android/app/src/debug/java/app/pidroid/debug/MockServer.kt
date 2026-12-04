@@ -203,7 +203,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         }
 
         /**
-         * The index of [messages]' last message before any trailing `system` ones (pi-ai 1.7.0
+         * The index of [messages]' last message before any trailing `system` ones (pi-ai 1.8.0
          * ends a request to a mid-conversation-effort model, Claude Sonnet 5.5 at a thinking
          * level, with an effort marker `{"role":"system","content":[],"output_config":{...}}`:
          * `insertThinkingLevelMessages` in `dist/api/anthropic-messages.js`), or -1.

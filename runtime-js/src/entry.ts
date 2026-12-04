@@ -60,7 +60,7 @@ export { testModules, pidroidMock, runTests } from "./ext-test.ts";
 
 /**
  * The bundle's own module namespaces that installed extensions import by package name (plan 2a Task 7), as
- * pi-coding-agent 1.7.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
+ * pi-coding-agent 1.8.0 gives its extensions the host's bundled modules (`VIRTUAL_MODULES`,
  * `dist/core/extensions/virtual-modules.js`): Rust serves `import … from "<spec>"` as a module re-exporting
  * `virtualModules["<spec>"]`, so an extension's `ToolTask` or `defineTool` is the Harness's own. build.mjs writes each
  * spec's export names to `dist/import-map.json`, which Rust embeds.

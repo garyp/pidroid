@@ -24,7 +24,7 @@
 //
 // The built-in's own discovery (names, descriptions, diagnostics, scripts counts) serves Settings, which also shows
 // skills that are not on, and says which directories to ask Rust about. It is cached, and the cache is dropped by
-// Durable's own `ExecutionEnv.watch` on `/files/skills` (pi-durable 1.7.0 `dist/env/index.d.ts` L61–96, L211; the
+// Durable's own `ExecutionEnv.watch` on `/files/skills` (pi-durable 1.8.0 `dist/env/index.d.ts` L61–96, L222; the
 // pattern of upstream's own `testing/env-conformance.js` L259–265, which watches a skills tree), watched before each
 // scan so no change is missed; a `failed` or `overflow` change drops it too. The watch is only a hint for when to look
 // again: a directory added since the last scan is not asked about (not listed) until the next one. The record

@@ -137,8 +137,8 @@ writeIfChanged("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n"
 
 // The codemode prelude stays out of the agent bundle: it runs only in the codemode child, and scripts/test.sh checks
 // that libpidroid_core.so has none of it. The codemode built-in imports only `RemoteCodemodeSandbox` (pi-codemode
-// 1.7.0 `/portable`), but `remote.js` imports `vm.js` for `serveCodemodeRemote` (unused: Rust serves), and `vm.js`
-// hashes `PRELUDE_SOURCE` at module load (L54), which keeps the prelude (and `quickjs-wasi`'s constants) alive.
+// 1.8.0 `/portable`), but `remote.js` imports `vm.js` (through `inline.js`: remote.js L2, inline.js L2) for
+// `serveCodemodeRemote` (unused: Rust serves), and `vm.js` hashes `PRELUDE_SOURCE` at module load (L54), which keeps the prelude (and `quickjs-wasi`'s constants) alive.
 // pi-codemode's package.json sets no `sideEffects`; this plugin says, for those two files only, what that field would
 // (esbuild's plugin `sideEffects: false`), so esbuild drops them when none of their exports is used. Upstream text is
 // not touched. If upstream ever makes one of their exports live, the check after the build fails.

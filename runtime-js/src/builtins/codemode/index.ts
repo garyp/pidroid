@@ -1,5 +1,5 @@
-// The `codemode` built-in (plan 2c Task 3): upstream's code mode, unchanged. pi-durable 1.7.0's
-// `createCodemodeExtension` (`dist/codemode/codemode.js` L76–87, README "Code Mode") brings the `codemode` tool, its
+// The `codemode` built-in (plan 2c Task 3): upstream's code mode, unchanged. pi-durable 1.8.0's
+// `createCodemodeExtension` (`dist/codemode/codemode.js` L78–89, README "Code Mode") brings the `codemode` tool, its
 // journal and replay, and the `codemode` prompt section; scripts run on PiDroid's native remote (`createSandbox`,
 // `../../codemode-remote.ts`), each in its own killable process.
 //
@@ -8,12 +8,12 @@
 // access (`catalogCall`, models.js L68–84), so it lists exactly the providers `harness-adapter.ts` registers with
 // `setProvider` and nothing here names one: a provider added there shows up in scripts with no change here.
 // `models.classify()` and `models.generateImages()` run as nested calls of upstream's internal tools
-// `pi.codemode.models.*` (models.js L198–231, `codemode.js` L630–650), stamped and gated like every tool of this extension
+// `pi.codemode.models.*` (models.js L198–231, `codemode.js` L648–668), stamped and gated like every tool of this extension
 // (`installBuiltin`): the `approvals` gate, the provider's auth (a placeholder that Rust egress swaps for the key) and the
 // call's own signal, as any model request. Upstream hides them from the model and from scripts' `tools`
-// (`callers: ["tools"]`; `hidden`, codemode.js L192–195).
+// (`callers: ["tools"]`; `hidden`, codemode.js L197–200).
 //
-// Durable's extension has no guideline, so the one pi-coding-agent 1.7.0 gives the model for this tool
+// Durable's extension has no guideline, so the one pi-coding-agent 1.8.0 gives the model for this tool
 // (`dist/extensions/codemode/tool.js` L41–46, `codemodeToolSystemPromptContribution.guidelines`) is added verbatim as
 // the section `codemode_guideline`. PiDroid installs the tool by default, as every PiDroid model is a cloud model (plan
 // 2c "Scope decisions"); pi-coding-agent registers it inactive until `defaultTools` names it (`docs/settings.md` L49).
@@ -26,7 +26,7 @@ import type { Extension } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { createSandbox } from "../../codemode-remote.ts";
 
-/** pi-coding-agent 1.7.0 `tool.js` L44, verbatim. */
+/** pi-coding-agent 1.8.0 `tool.js` L44, verbatim. */
 export const CODEMODE_GUIDELINE =
   "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 

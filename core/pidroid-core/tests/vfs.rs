@@ -400,6 +400,7 @@ async fn file_operations() {
     let ext_flush_dir = f
         .call("vfs_flush_dir", json!({"path": "/extensions"}))
         .await;
+    assert!(ext_flush.is_err(), "{ext_flush:?}");
     assert_eq!(
         ext_flush.as_ref().err().map(|e| e.0.clone()),
         ext_flush_dir.as_ref().err().map(|e| e.0.clone()),

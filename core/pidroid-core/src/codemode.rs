@@ -849,7 +849,7 @@ pub fn budget_timeout_message(budget: u64) -> String {
     format!("Execution exceeded its interrupt budget of {budget}")
 }
 
-/// The remote side of upstream's `RemoteCodemodeSandbox` (pi-codemode 1.7.0
+/// The remote side of upstream's `RemoteCodemodeSandbox` (pi-codemode 1.8.0
 /// `dist/runtime/remote.js`): a port of `serveCodemodeRemote` (L12–98) over
 /// [`CodemodeProcess`], reached by the agent bundle's `CodemodeRemote` adapter
 /// (`runtime-js/src/codemode-remote.ts`) through four host functions:

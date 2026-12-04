@@ -35,7 +35,7 @@ export const MAX_SLOTS = 64;
 export const MAX_NESTED_TASKS = 128;
 /** Most calls a codemode slot's synthesized `details.calls` lists, so the details stay under `MAX_UI_JSON`. */
 export const MAX_SLOT_CALLS = 64;
-/** The codemode tool's name (pi-durable 1.7.0 `CODEMODE_TOOL_NAME`). */
+/** The codemode tool's name (pi-durable 1.8.0 `CODEMODE_TOOL_NAME`, `dist/codemode/codemode.js` L19). */
 const CODEMODE = "codemode";
 /** Upstream's cut of a nested call's arguments in its details row (`codemode.js` L49 `ARGS_PREVIEW_CHARS`). */
 const ARGS_PREVIEW_CHARS = 200;
@@ -249,8 +249,8 @@ function joinText(content: string | readonly Block[], images: boolean): string {
 }
 
 /**
- * The reasoning of `content` as pi-coding-agent 1.7.0 shows it (`dist/modes/interactive/components/assistant-message.js`
- * L119–141): each thinking block trimmed, empty ones skipped, joined with a blank line. A redacted block (pi-ai 1.7.0
+ * The reasoning of `content` as pi-coding-agent 1.8.0 shows it (`dist/modes/interactive/components/assistant-message.js`
+ * L119–141): each thinking block trimmed, empty ones skipped, joined with a blank line. A redacted block (pi-ai 1.8.0
  * `dist/api/anthropic-messages.js` L633–641: `redacted: true`, placeholder text) is left out and sets `redacted`.
  */
 function joinThinking(content: readonly Block[]): { thinking: string; redacted: boolean } {
@@ -292,9 +292,9 @@ function wellFormed(s: unknown): unknown {
 }
 
 /**
- * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.7.0
+ * A codemode result's details with `callSummary` added, counting `details.calls` (pi-durable 1.8.0
  * `CodemodeToolDetails`, written with the result); details without a `calls` list are returned as they are. Upstream's
- * `cut` (`codemode.js` L51–54) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
+ * `cut` (`codemode.js` L53–56) can end a row's `args` or `error` on half a surrogate pair, which would make `Cut.json`
  * drop the whole details, so lone surrogates in them become U+FFFD.
  */
 function withCallSummary(details: unknown): unknown {
@@ -492,7 +492,7 @@ export function shapeAgent(
 
 /**
  * The nested calls below tool task `taskId`, transitively, in list order: `pi.live.nestedTools` holds parents before
- * their children, in ascending task ID order (pi-durable 1.7.0 `dist/harness/live.js` `removeNestedSlots`, `nestedSlot`).
+ * their children, in ascending task ID order (pi-durable 1.8.0 `dist/harness/live.js` `removeNestedSlots`, `nestedSlot`).
  */
 function descendants(nested: readonly NestedToolSlot[], taskId: TaskId): NestedToolSlot[] {
   const below = new Set<TaskId>([taskId]);
@@ -548,7 +548,7 @@ export type LiveTask = { readonly taskId: string; readonly status: string };
 /**
  * Whether tool task `task` waits only on the user (plan 2c Task 6, preflight F6; Task 7 reuses it for
  * `isWaitingOnUser`), recursively over its live (not `done`) children, every one of which must wait too:
- * - `sleeping` or `waiting` (parked, pi-durable 1.7.0 `dist/harness/live.d.ts` `SlotProgress.status`): it waits once
+ * - `sleeping` or `waiting` (parked, pi-durable 1.8.0 `dist/harness/live.d.ts` `SlotProgress.status`): it waits once
  *   its live children do. A tool may start nested calls with `wait: false` and then park on them (README "Parallel
  *   children"; `dist/harness/tool.js` sets the slot `waiting`, and its nested slots stay until it settles), so a
  *   parked call whose nested fetch still runs is working (review I1).

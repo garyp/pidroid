@@ -52,7 +52,7 @@
 //! The pause also parks in-process work ([`Agent::set_scheduling_paused`]): the runtime arms
 //! no wake timer and refuses to enable scheduling, so sleeping tasks (retry backoffs, short
 //! polls) send nothing until the pause clears; Durable then resumes them. A task already
-//! running is not aborted: pi-durable (1.6.1, also 1.7.0) cannot pause scheduling once
+//! running is not aborted: pi-durable (1.6.1 through 1.8.0) cannot pause scheduling once
 //! enabled, so it goes on until it sleeps, parks or ends, and with the plan OFF the OS may
 //! freeze the process first. An approval answered while paused (a user action, from its
 //! notification) lets its task run on the same way. `apply_lock` is held across the
@@ -76,7 +76,7 @@
 //! window). Every plan pass while the close is under way (an alarm, a kick, the fresh report's
 //! wake change) keeps the last plan, and the pass after the close returns applies the new one
 //! (fix round 2). With a UI attached the plan applies at once and the close waits for the UI to go.
-//! Durable counts no restart for that close (pi-durable 1.7.0
+//! Durable counts no restart for that close (pi-durable 1.8.0
 //! `dist/harness/scheduler.js` L389): the waiting tasks become `pending` again, so Android may
 //! then stop the process as often as it likes without ending them `restart_limit`
 //! (`scheduler.js` L262–264 counts each kill of a `running` task). Approvals stay pending (the

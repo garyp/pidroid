@@ -424,7 +424,7 @@ void main() {
   });
 
   // App-test fix-ups Task 3: the model's thinking shows collapsed, as PiDroid chrome around
-  // agent text (upstream's thinking color and italics, pi-coding-agent 1.7.0
+  // agent text (upstream's thinking color and italics, pi-coding-agent 1.8.0
   // `assistant-message.js` L141–149).
   testWidgets('thinking_row_collapsed_by_default', (tester) async {
     await pumpChat(

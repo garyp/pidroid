@@ -1,5 +1,5 @@
 // The codemode VM's determinism layer (plan 2c Task 1), evaluated before upstream's prelude in
-// deterministic mode. quickjs-wasi gets these semantics from WASI hooks (pi-codemode 1.7.0
+// deterministic mode. quickjs-wasi gets these semantics from WASI hooks (pi-codemode 1.8.0
 // `dist/runtime/vm.js` L66-92, L132-141); native quickjs-ng reads the process's clock, random
 // seed and timezone instead (rquickjs-sys 0.14.0 `quickjs/quickjs.c` L2884, L49093-49141,
 // L57628, L62959-62970), so they are rebuilt here before the prelude freezes the built-ins:

@@ -28,7 +28,7 @@ const MAX_AGENT_SAYS: usize = 500;
 /// (`^[a-zA-Z0-9_-]{1,64}$`, the Anthropic Messages API's `tools[].name`; the extension
 /// manifest keeps exactly that, `ext::manifest::is_tool_name`) plus `.`: upstream's internal
 /// codemode tools are gated under dotted names, `pi.codemode.models.classify` and
-/// `pi.codemode.models.generateImages` (pi-durable 1.7.0 `dist/codemode/models.js` L4–6).
+/// `pi.codemode.models.generateImages` (pi-durable 1.8.0 `dist/codemode/models.js` L4–6).
 pub(crate) fn is_gated_tool_name(tool: &str) -> bool {
     (1..=64).contains(&tool.len())
         && tool
@@ -1122,7 +1122,7 @@ mod tests {
         assert!(b.pending().unwrap().is_empty());
     }
 
-    /// Upstream's internal codemode tools (pi-durable 1.7.0 `codemode/models.js` L4–6) are
+    /// Upstream's internal codemode tools (pi-durable 1.8.0 `codemode/models.js` L4–6) are
     /// gated under dotted names: they still pass, and a card can carry one.
     #[test]
     fn codemode_internal_tool_names_pass_gate() {

@@ -98,7 +98,7 @@ async fn configure_reaches_next_request() {
 }
 
 /// App-test fix-ups Task 3: the configured level reaches the provider request. HAIKU is
-/// `forceAdaptiveThinking` and `supportsMidConvoEffort` (pi-ai 1.7.0
+/// `forceAdaptiveThinking` and `supportsMidConvoEffort` (pi-ai 1.8.0
 /// `dist/providers/data/anthropic.json`), so a level is adaptive thinking with a per-request
 /// effort marker (`dist/api/anthropic-messages.js` L1076–1089, L1349–1359), and `off` (no
 /// `off: null` in its `thinkingLevelMap`) is `{"type":"disabled"}` (L1007, L1072–1075).

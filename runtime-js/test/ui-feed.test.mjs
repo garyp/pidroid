@@ -150,7 +150,7 @@ test("aborted_and_error_assistant", () => {
 });
 
 /**
- * Thinking as pi-coding-agent 1.7.0 shows it (`assistant-message.js` L119–141): the trimmed, non-empty thinking blocks
+ * Thinking as pi-coding-agent 1.8.0 shows it (`assistant-message.js` L119–141): the trimmed, non-empty thinking blocks
  * joined with a blank line; a redacted block (pi-ai `anthropic-messages.js` L633–641, `redacted: true`) only sets
  * `thinkingRedacted`. The text is cut like any text field and made well-formed.
  */
@@ -429,9 +429,9 @@ test("nested_task_ids_list_unfinished_descendants", () => {
   assert.equal(shapeLive({ run, tools: [top("running")], nestedTools: many }).slots[0].nestedTaskIds.length, MAX_NESTED_TASKS);
 });
 
-// Plan 2c Task 8: upstream's codemode writes its `details.calls` only with its result (pi-durable 1.7.0
+// Plan 2c Task 8: upstream's codemode writes its `details.calls` only with its result (pi-durable 1.8.0
 // `codemode.d.ts` `CodemodeToolDetails`), so a running codemode slot gets them from its nested calls, shaped as
-// upstream's rows (`args` compact JSON cut to 200 characters, `codemode.js` L49–55), and a `callSummary`.
+// upstream's rows (`args` compact JSON cut to 200 characters, `codemode.js` L49–50, L53–56), and a `callSummary`.
 test("codemode_slot_details_synthesized_from_nested", () => {
   const long = "x".repeat(300);
   const nestedTools = [

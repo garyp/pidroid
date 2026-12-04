@@ -39,7 +39,7 @@ test("codemode_doc_matches_pidroid", () => {
   const page = fs.readFileSync("agent-docs/docs/codemode.md", "utf8");
   assert.equal(
     page.split("\n")[0],
-    "> Adapted from the pi-coding-agent 1.7.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
   );
   assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
   assert.ok(!page.includes("codemode.mode"), "no codemode.mode paragraph");

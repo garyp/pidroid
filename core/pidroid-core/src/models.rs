@@ -1,7 +1,8 @@
 //! The models a conversation can run on and its thinking level (UX batch Task 5).
 //!
 //! The list, the levels and the clamping are pi-ai's (`Models.getModels(provider)`,
-//! `getSupportedThinkingLevels`, `clampThinkingLevel`, pi-ai 1.7.0 `dist/models.d.ts`), asked
+//! `getSupportedThinkingLevels`, `clampThinkingLevel`, pi-ai 1.8.0 `dist/models.d.ts` L151,
+//! L278–279), asked
 //! through the runtime ([`crate::agent::Agent::models`]); the per-conversation choice is Pi
 //! Durable's `pi.agent` (`Conversation.configure`). Rust checks what the UI sends before any
 //! runtime call and caps what the runtime reports.

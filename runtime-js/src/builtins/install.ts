@@ -3,7 +3,7 @@
 // last, so a tool cannot set another extension's. Installed extensions (src/extensions.ts) are stamped the same way and
 // share `toolOwners`.
 //
-// Each run of a stamped tool gets its own child of the call's `Context` (chord 1.7.0 `withCancel`,
+// Each run of a stamped tool gets its own child of the call's `Context` (chord 1.8.0 `withCancel`,
 // `dist/context/index.d.ts` L31–35: "an independently cancellable child context"), bound to the call's lease token, so
 // a request made with the child's signal (`fetch(url, { signal: context.abortSignal })`) or with the child itself (the
 // `pidroid:*` modules) names the call; it is cancelled when the run settles. chord has no ambient context and quickjs-ng

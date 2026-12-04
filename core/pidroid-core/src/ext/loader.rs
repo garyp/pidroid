@@ -22,7 +22,7 @@
 //!
 //! The agent runtime ([`ExtModules::new`]) refuses the test specs like any unmapped package.
 //!
-//! Like pi-coding-agent's `VIRTUAL_MODULES` (1.7.0 `dist/core/extensions/virtual-modules.js`),
+//! Like pi-coding-agent's `VIRTUAL_MODULES` (1.8.0 `dist/core/extensions/virtual-modules.js`),
 //! an extension's package imports resolve to the host's bundled module instances, never to
 //! copies: its `ToolTask` is the Harness's own. Its `pidroid:*` instances are bound to the name
 //! of the verified manifest, which Rust writes into the generated module. Everything else is

@@ -27,7 +27,8 @@
 // `WAKE_RECHECK_MS` as a backstop: upstream has no task-state event.
 // Rust's awake cap (plan 2a Task 3) pauses the work with `setPaused` (and `BootConfig.paused` for a restarted
 // runtime): no wake timer is armed and `resume` enables no scheduling, so sleeping tasks stay asleep until Keep going
-// or an app open. pi-durable (1.6.1; also 1.7.0) has no way to pause scheduling once `resume()` enabled it, so a task
+// or an app open. pi-durable (1.6.1 through 1.8.0: `Harness` has `resume()` but no pause, 1.8.0
+// `dist/harness/types.d.ts` L918–925) has no way to pause scheduling once `resume()` enabled it, so a task
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
 import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
@@ -439,7 +440,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   bootRestarts = await liveRestarts(h);
   try {
     // No migration (CLAUDE.md): storage of a build that used root (created it, or listed it) is refused. This assumes
-    // pi-durable never creates root by itself (true for 1.6.1 and 1.7.0: only `Harness.root()` does); re-check it on
+    // pi-durable never creates root by itself (true for 1.6.1 through 1.8.0: only `Harness.root()` does, 1.8.0
+    // `dist/harness/harness.js` L252–253, L288–289, the one caller of `createRootConversation`); re-check it on
     // every Pi Durable upgrade, or this refuses every data dir.
     const before = await h.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
     if (
@@ -562,7 +564,7 @@ function provider(): string {
 }
 
 /**
- * pi-ai's chat models of the configured provider (`Models.getModels(provider)`, pi-ai 1.7.0 `dist/models.d.ts`), each
+ * pi-ai's chat models of the configured provider (`Models.getModels(provider)`, pi-ai 1.8.0 `dist/models.d.ts` L151), each
  * with `getSupportedThinkingLevels`. Rust caps and cleans the list.
  */
 export function models(): ModelInfo[] {
@@ -686,7 +688,7 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
 
 /**
  * The boot model (the stored default when the runtime booted), for image limits. A conversation configured to another
- * model still gets these limits (preflight Q11): v1 has one provider, whose models in pi-ai 1.7.0 share the image resize
+ * model still gets these limits (preflight Q11): v1 has one provider, whose models in pi-ai 1.8.0 share the image resize
  * limits (2000 px, 4.5 MiB) and differ only in images per request (100 or 600).
  */
 function configuredModel() {
@@ -1317,7 +1319,7 @@ async function debugProviderPost(model: { baseUrl: string }, path: string, body:
 }
 
 /**
- * Test-only (`BootConfig.debugTools`): a pi-ai provider built with `createProvider` (pi-ai 1.7.0 `dist/models.d.ts`
+ * Test-only (`BootConfig.debugTools`): a pi-ai provider built with `createProvider` (pi-ai 1.8.0 `dist/models.d.ts`
  * L222–263, as `typesafeProvider()` builds its classifier, `dist/providers/typesafe.js`) and registered with
  * `Models.setProvider`, as `anthropicProvider()` is: one classifier model and one image model. Its auth is api-key auth on
  * the configured provider's `apiKeyEnv` (as pi-ai's `envApiKeyAuth`, `dist/auth/helpers.js` L7–30), so it gets the

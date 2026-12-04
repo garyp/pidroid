@@ -5,7 +5,7 @@
 //! engine is stopped before [`SandboxRuntime::run`] returns.
 //!
 //! Plan 2c runs codemode here. Upstream pi-codemode's `RemoteCodemodeSandbox`
-//! (`dist/runtime/remote.d.ts`, 1.6.1 and 1.7.0) makes "one RPC call per execution":
+//! (`dist/runtime/remote.d.ts` L16, 1.6.1 through 1.8.0) makes "one RPC call per execution":
 //! `remote.execute(request, exchange)` runs the VM and calls back `exchange(messages)` once per
 //! tool call and once with the terminal message. That maps onto one [`SandboxJob`] per
 //! execution, `execute` as its `export`, and `exchange` as a job host function. Upstream's
