@@ -26,6 +26,8 @@
   code. On a breaking change to any stored format (databases, sealed files, data-dir layout),
   bump the version, refuse to open older data with a clear "delete the data dir" error, and
   start from scratch. Keep one current schema, not a chain of migrations.
+- This applies to PiDroid's own code only. Use an upstream library's own migrations (e.g. Pi Durable's
+  `SqliteStorage` schema upgrades) rather than refusing its older data (owner, 2026-12-04).
 
 ## Dependencies (owner, 2026-11-26)
 
