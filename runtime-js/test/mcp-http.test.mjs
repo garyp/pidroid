@@ -1,0 +1,468 @@
+// The `mcp-http` built-in (plan 2e Task 5): connections, tool names, tools and results, ported from pi-coding-agent
+// 1.8.0 (`dist/extensions/mcp/{runtime,tools,index}.js`). Bundled as `build.mjs` bundles the runtime (the Node shims and
+// the `Buffer` inject), over a fake MCP `fetch` with `McpTestServer`'s behaviour (`core/test-support/src/mcp.rs`) and a
+// fake `ExecutionEnv`. Rust's checks of the same requests are tested in core/pidroid-core/tests/mcp_egress.rs.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
+
+/** The same alias map `build.mjs` builds from `src/node-shims`. */
+function shimAliases() {
+  return Object.fromEntries(
+    fs.readdirSync("src/node-shims").filter(f => f.endsWith(".ts") && !f.startsWith("_")).flatMap(f => {
+      const n = f.slice(0, -3).replace(/__/g, "/");
+      const p = path.resolve("src/node-shims", f);
+      return [[`node:${n}`, p], [n, p]];
+    }),
+  );
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pidroid-mcp-http-"));
+const out = path.join(tmp, "mcp-http.mjs");
+await build({
+  stdin: {
+    contents: [
+      'export * from "./src/builtins/mcp-http/servers.ts";',
+      'export * from "./src/builtins/mcp-http/tools.ts";',
+      'export * from "./src/builtins/mcp-http/fetch.ts";',
+    ].join("\n"),
+    resolveDir: ".",
+    sourcefile: "mcp-http-entry.ts",
+    loader: "ts",
+  },
+  outfile: out,
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  mainFields: ["module", "main"],
+  conditions: ["import", "default"],
+  alias: shimAliases(),
+  inject: ["src/node-shims/buffer-inject.ts"],
+  logLevel: "silent",
+});
+const m = await import(pathToFileURL(out).href);
+fs.rmSync(tmp, { recursive: true, force: true });
+
+// --- A fake MCP server: `McpTestServer` in JS, as a `fetch` ----------------------------------------------------------
+
+const tool = (name, extra = {}) => ({ name, inputSchema: { type: "object" }, ...extra });
+
+const json = (msg, headers = {}) =>
+  new Response(JSON.stringify(msg), { status: 200, headers: { "content-type": "application/json", ...headers } });
+const result = (id, r) => ({ jsonrpc: "2.0", id, result: r });
+
+/**
+ * `tools` are listed; `echo`, `big`, `fail` and `slow` are callable. `session` issues `Mcp-Session-Id` on `initialize`
+ * and answers 404 to any other id. `failures` answer the next requests in turn: a status, or `"network"` (fetch throws
+ * a `TypeError`, as a network failure does). `status` answers every request until cleared.
+ */
+function mcpServer({ tools = [tool("echo")], session = true, instructions } = {}) {
+  const s = { requests: [], calls: [], live: undefined, issued: 0, status: undefined, failures: [], expireEveryCall: false };
+  s.methods = () => s.requests.map(r => r.rpc?.method ?? r.method);
+  s.fetch = async (input, init = {}) => {
+    const headers = new Headers(init.headers);
+    const body = typeof init.body === "string" ? init.body : "";
+    let rpc;
+    try {
+      rpc = JSON.parse(body);
+    } catch {}
+    s.requests.push({ method: init.method ?? "GET", headers, rpc, init, signal: init.signal });
+    const failure = s.failures.shift() ?? s.status;
+    if (failure === "network") throw new TypeError("fetch failed");
+    if (failure !== undefined) return new Response(null, { status: failure });
+    const sessionOk = !session || (s.live !== undefined && headers.get("mcp-session-id") === s.live);
+    if (init.method === "DELETE") return new Response(null, { status: sessionOk ? 200 : 404 });
+    if (init.method !== "POST") return new Response(null, { status: 405 });
+    if (rpc.id === undefined) return new Response(null, { status: sessionOk || rpc.method === "notifications/initialized" ? 202 : 404 });
+    if (rpc.method === "initialize") {
+      const r = {
+        protocolVersion: "2025-11-25",
+        capabilities: tools === null ? {} : { tools: { listChanged: false } },
+        serverInfo: { name: "fake-mcp", version: "1.0.0" },
+        ...(instructions ? { instructions } : {}),
+      };
+      if (!session) return json(result(rpc.id, r));
+      s.live = `test-session-${++s.issued}`;
+      return json(result(rpc.id, r), { "mcp-session-id": s.live });
+    }
+    if (!sessionOk) return new Response(null, { status: 404 });
+    if (rpc.method === "ping") return json(result(rpc.id, {}));
+    if (rpc.method === "tools/list") return json(result(rpc.id, { tools }));
+    if (rpc.method === "tools/call") {
+      const { name, arguments: args, _meta } = rpc.params;
+      if (s.expireEveryCall) {
+        s.live = undefined;
+        return new Response(null, { status: 404 });
+      }
+      s.calls.push([name, args]);
+      if (name === "echo") return json(result(rpc.id, { content: [{ type: "text", text: args.text }] }));
+      if (name === "big") return json(result(rpc.id, { content: [{ type: "text", text: "x".repeat(args.bytes) }] }));
+      if (name === "fail") return json(result(rpc.id, { content: [{ type: "text", text: "the tool failed" }], isError: true }));
+      if (name === "slow") {
+        // One progress notification, then the result, as one SSE response.
+        const events = [
+          { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: _meta?.progressToken, progress: 1, total: 2 } },
+          result(rpc.id, { content: [{ type: "text", text: "done" }] }),
+        ];
+        const text = events.map(e => `event: message\ndata: ${JSON.stringify(e)}\n\n`).join("");
+        return new Response(text, { status: 200, headers: { "content-type": "text/event-stream" } });
+      }
+      return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32602, message: `unknown tool: ${name}` } });
+    }
+    return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: `method not found: ${rpc.method}` } });
+  };
+  return s;
+}
+
+/** A fake `ExecutionEnv` holding the files written. */
+function fakeEnv() {
+  const files = new Map();
+  const dirs = new Set();
+  return {
+    files,
+    dirs,
+    async createDir(p, options) {
+      assert.equal(options?.recursive, true);
+      dirs.add(p);
+      return { ok: true, value: undefined };
+    },
+    async writeFile(p, content) {
+      files.set(p, content);
+      return { ok: true, value: undefined };
+    },
+  };
+}
+
+const entry = (over = {}) => ({ name: "docs", url: "https://mcp.example/mcp", description: "", headers: {}, ...over });
+
+/** A connection to `server`, with every state it passed through. */
+function connection(server, over = {}, fetch = server.fetch) {
+  const states = [];
+  const c = new m.McpConnection(entry(over), fetch, c => states.push(c.state));
+  return { c, states };
+}
+
+const never = () => new AbortController().signal;
+
+// --- Names (pi-coding-agent 1.8.0 `index.js` L292–305) ------------------------------------------------------------
+
+test("names_match_upstream", () => {
+  // pi-coding-agent 1.8.0 `registerTools` on the same lists (its L292–307 run over pi-mcp 1.8.0's createMcpToolName).
+  const t80 = "t".repeat(80);
+  const names = m.assignToolNames("docs", [tool("search"), tool("a-b"), tool("a_b"), tool(t80), tool("get.page")], new Map());
+  assert.deepEqual([...names], [
+    ["search", "mcp__docs__search"],
+    ["a-b", "mcp__docs__a_b_4f33a9a2"],
+    ["a_b", "mcp__docs__a_b_63617bb9"],
+    [t80, "mcp__docs__tttttttttttttttttttttttttttttttttttttttttttt_83b8614f"],
+    ["get.page", "mcp__docs__get_page"],
+  ]);
+  assert.equal(names.get(t80).length, 64);
+  // A name another server's tool holds gets the hash suffix; a server's own names stay stable.
+  const taken = new Map();
+  assert.deepEqual([...m.assignToolNames("my-srv", [tool("x")], taken)], [["x", "mcp__my_srv__x"]]);
+  assert.deepEqual([...m.assignToolNames("a", [tool("b__c")], taken)], [["b__c", "mcp__a__b__c"]]);
+  assert.deepEqual([...m.assignToolNames("a__b", [tool("c")], taken)], [["c", "mcp__a__b__c_a92700ce"]]);
+  assert.deepEqual([...m.assignToolNames("a", [tool("b__c")], taken)], [["b__c", "mcp__a__b__c"]]);
+});
+
+test("bad_tool_names_skipped_and_collisions_hashed", () => {
+  const tools = [tool("has space"), tool("x/y"), tool(""), tool("l".repeat(129)), tool("ok"), tool("a-b"), tool("a_b"), tool("ok")];
+  const names = m.assignToolNames("docs", tools, new Map());
+  assert.deepEqual([...names], [
+    ["ok", "mcp__docs__ok"],
+    ["a-b", "mcp__docs__a_b_4f33a9a2"],
+    ["a_b", "mcp__docs__a_b_63617bb9"],
+  ]);
+  assert.equal(tools.filter(t => !m.isSupportedToolName(t.name)).length, 4, "skipped and counted");
+  assert.equal(m.MAX_MCP_TOOLS, 256);
+  const many = Array.from({ length: 300 }, (_, i) => tool(`t${i}`));
+  const capped = m.assignToolNames("docs", many, new Map());
+  assert.equal(capped.size, 256);
+  assert.equal(capped.get("t255"), "mcp__docs__t255");
+  assert.equal(capped.has("t256"), false);
+});
+
+// --- Results (pi-coding-agent 1.8.0 `tools.js` L41–58) ------------------------------------------------------------
+
+test("result_conversion_matches_upstream", async () => {
+  const env = fakeEnv();
+  const save = m.vfsOutputSaver(env, "docs");
+  const convert = r => m.convertMcpResult("docs", "search", r, save);
+
+  assert.deepEqual(await convert({ content: [{ type: "text", text: "hi" }] }), {
+    output: [{ type: "text", text: "hi" }],
+    structuredOutput: { content: [{ type: "text", text: "hi" }] },
+    details: { server: "docs", tool: "search" },
+  });
+  const image = { type: "image", data: "iVBORw0K", mimeType: "image/png" };
+  assert.deepEqual((await convert({ content: [image] })).output, [image]);
+  const embedded = { type: "resource", resource: { uri: "file:///a.txt", mimeType: "text/plain", text: "inside" } };
+  assert.deepEqual((await convert({ content: [embedded] })).output, [{ type: "text", text: "inside" }]);
+
+  // A binary resource is saved under /workspace/.tmp/mcp/ and named in upstream's text.
+  const blob = Buffer.from([1, 2, 3]).toString("base64");
+  const binary = { type: "resource", resource: { uri: "file:///r/data.zip", mimeType: "application/zip", blob } };
+  const saved = await convert({ content: [binary] });
+  const [savedPath] = [...env.files.keys()];
+  assert.match(savedPath, /^\/workspace\/\.tmp\/mcp\/docs-[0-9a-f-]{36}\.zip$/);
+  assert.deepEqual([...env.files.get(savedPath)], [1, 2, 3]);
+  assert.deepEqual([...env.dirs], ["/workspace/.tmp/mcp"]);
+  assert.deepEqual(saved.output, [{ type: "text", text: `[Binary resource file:///r/data.zip (application/zip, 3B) saved to ${savedPath}]` }]);
+  assert.deepEqual(saved.details, { server: "docs", tool: "search" }, "only truncated text sets fullOutputPath");
+
+  // A resource link names no reader (decision 9: no resource tools).
+  const link = { type: "resource_link", uri: "https://x.example/y", name: "y", mimeType: "text/plain", size: 2048, description: "a file" };
+  assert.deepEqual((await convert({ content: [link] })).output, [{ type: "text", text: '[Resource https://x.example/y "y" (text/plain, 2.0KB): a file]' }]);
+
+  // An error with no text gets upstream's text; `isError` is kept.
+  assert.deepEqual(await convert({ content: [], isError: true }), {
+    output: [{ type: "text", text: "MCP tool docs/search returned an error" }],
+    structuredOutput: { content: [], isError: true },
+    details: { server: "docs", tool: "search" },
+    isError: true,
+  });
+  // `structuredContent` is kept for programs, `_meta` dropped; with no content blocks the model gets its JSON.
+  const structured = await convert({ content: [], structuredContent: { a: 1 }, _meta: { trace: "t" } });
+  assert.deepEqual(structured.structuredOutput, { content: [], structuredContent: { a: 1 } });
+  assert.deepEqual(structured.output, [{ type: "text", text: '{\n  "a": 1\n}' }]);
+});
+
+test("large_text_cut_and_saved", async () => {
+  const env = fakeEnv();
+  const text = "line\n".repeat(200 * 1024) + "end"; // 1 MiB + 3 bytes
+  const r = await m.convertMcpResult("docs", "big", { content: [{ type: "text", text }] }, m.vfsOutputSaver(env, "docs"));
+  assert.equal(r.output.length, 1);
+  const shown = r.output[0].text;
+  assert.ok(shown.startsWith(`Warning: truncated output (original token count: ${Math.ceil(text.length / 4)})\nTotal output lines: ${200 * 1024 + 1}\n\n`), shown.slice(0, 120));
+  const [savedPath] = [...env.files.keys()];
+  assert.match(savedPath, /^\/workspace\/\.tmp\/mcp\/docs-[0-9a-f-]{36}\.txt$/);
+  const where = `\n\n[Full output: ${savedPath} (read it with offset/limit)]`;
+  assert.ok(shown.endsWith(where));
+  assert.ok(Buffer.byteLength(shown) - Buffer.byteLength(where) <= 20 * 1024 + 200, `${Buffer.byteLength(shown)} bytes`);
+  assert.match(shown, /…\d+ chars truncated…/);
+  assert.equal(env.files.get(savedPath), text, "the saved file holds all of it");
+  assert.deepEqual(r.details, { server: "docs", tool: "big", fullOutputPath: savedPath });
+  assert.deepEqual(r.structuredOutput, { content: [{ type: "text", text }] }, "programs get the whole result");
+});
+
+// --- The call-naming fetch ----------------------------------------------------------------------------------------
+
+test("call_naming_fetch_names_only_its_call", async () => {
+  const server = mcpServer();
+  const incoming = [];
+  const namer = m.createCallNamingFetch(server.fetch);
+  const { c } = connection(server, {}, (input, init) => {
+    incoming.push(init);
+    return namer.fetch(input, init);
+  });
+  await c.connect();
+  const a = new AbortController();
+  const b = new AbortController();
+  const call = (ctl, text) => namer.during("echo", { text }, ctl.signal, () => c.callTool("echo", { text }, { signal: ctl.signal }));
+  const [ra, rb] = await Promise.all([call(a, "a"), call(b, "b")]);
+  assert.deepEqual([ra.content, rb.content], [[{ type: "text", text: "a" }], [{ type: "text", text: "b" }]]);
+  // A tools/call no `during` names (other arguments) passes through.
+  await c.callTool("echo", { text: "c" }, { signal: never() });
+
+  const sent = server.requests;
+  const callOf = text => sent.find(r => r.rpc?.method === "tools/call" && r.rpc.params.arguments.text === text);
+  const [ca, cb, cc] = ["a", "b", "c"].map(callOf);
+  assert.notEqual(ca.signal, incoming[sent.indexOf(ca)].signal, "the named call's signal is wrapped");
+  assert.equal(cc.init, incoming[sent.indexOf(cc)], "an unnamed tools/call passes through unchanged");
+  for (const r of sent.filter(r => r.rpc?.method !== "tools/call")) {
+    assert.equal(r.init, incoming[sent.indexOf(r)], `${r.rpc?.method ?? r.method} passes through unchanged`);
+  }
+  assert.deepEqual(server.methods(), ["initialize", "notifications/initialized", "tools/list", "tools/call", "tools/call", "tools/call"]);
+
+  // Each named fetch's signal follows its own call's signal, and only that one.
+  a.abort();
+  assert.equal(ca.signal.aborted, true);
+  assert.equal(cb.signal.aborted, false);
+  assert.equal(cc.signal.aborted, false);
+  b.abort();
+  assert.equal(cb.signal.aborted, true);
+  assert.equal(cc.signal.aborted, false);
+
+  // Once `run` settles, the call is no longer registered.
+  await c.callTool("echo", { text: "a" }, { signal: never() });
+  const late = server.requests.at(-1);
+  assert.equal(late.init, incoming.at(-1));
+  await c.close();
+});
+
+// --- Connections (pi-coding-agent 1.8.0 `runtime.js`) ----------------------------------------------------------
+
+test("connects_lists_tools_and_closes", async () => {
+  const server = mcpServer({ tools: [tool("echo"), tool("big")], instructions: "  Use docs.  " });
+  const { c, states } = connection(server, { headers: { authorization: "pidroid-secret:mcp-docs" } });
+  assert.equal(c.state, "connecting");
+  await c.connect();
+  assert.equal(c.state, "connected");
+  assert.deepEqual(c.tools.map(t => t.name), ["echo", "big"]);
+  assert.equal(c.instructions, "Use docs.");
+  const init = server.requests[0];
+  assert.equal(init.headers.get("authorization"), "pidroid-secret:mcp-docs");
+  assert.equal(init.rpc.params.clientInfo.name, "pidroid");
+  assert.equal(init.rpc.params.clientInfo.version, "1.0.0");
+  assert.equal(init.rpc.params.capabilities.roots, undefined, "no roots advertised");
+  await c.close();
+  assert.equal(c.state, "closed");
+  assert.deepEqual(states, ["connecting", "connected", "closed"]);
+  assert.equal(server.requests.at(-1).method, "DELETE", "the session is ended");
+  await assert.rejects(c.callTool("echo", { text: "x" }, { signal: never() }), /not connected/);
+
+  // A server without the tools capability is not asked for tools.
+  const bare = mcpServer({ tools: null });
+  const { c: c2 } = connection(bare);
+  await c2.connect();
+  assert.deepEqual(c2.tools, []);
+  assert.deepEqual(bare.methods(), ["initialize", "notifications/initialized"]);
+  await c2.close();
+});
+
+test("session_expired_retried_once", async () => {
+  const server = mcpServer();
+  const { c } = connection(server);
+  await c.connect();
+  server.live = undefined; // the server forgets the session (restart, deploy)
+  const r = await c.callTool("echo", { text: "again" }, { signal: never() });
+  assert.deepEqual(r.content, [{ type: "text", text: "again" }]);
+  assert.deepEqual(server.calls, [["echo", { text: "again" }]], "the tool ran once");
+  assert.deepEqual(server.methods(), [
+    "initialize", "notifications/initialized", "tools/list",
+    "tools/call", // 404: the session expired
+    "initialize", "notifications/initialized", "tools/list",
+    "tools/call",
+  ]);
+  assert.equal(c.state, "connected");
+
+  // Only once: a second 404 is the call's error.
+  server.expireEveryCall = true;
+  await assert.rejects(c.callTool("echo", { text: "x" }, { signal: never() }), err => err.status === 404);
+  assert.equal(server.methods().filter(x => x === "tools/call").length, 4);
+  await c.close();
+});
+
+test("transient_connect_retried_on_upstream_delays", async () => {
+  assert.deepEqual(m.CONNECT_RETRY_DELAYS_MS, [250, 1000]);
+  // A 503 and a network failure are transient: retried after 250 ms, then 1000 ms.
+  const server = mcpServer();
+  server.failures = [503, "network"];
+  const { c, states } = connection(server);
+  const started = Date.now();
+  await c.connect();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 1250 - 20, `${elapsed} ms`);
+  assert.equal(c.state, "connected");
+  assert.deepEqual(server.methods().slice(0, 3), ["initialize", "initialize", "initialize"]);
+  assert.deepEqual(states, ["connecting", "connected"]);
+  await c.close();
+
+  // Past the delays, the connection fails with the last error.
+  const down = mcpServer();
+  down.status = 503;
+  const { c: c2, states: s2 } = connection(down);
+  await assert.rejects(c2.connect(), /MCP server "docs" failed to connect: /);
+  assert.equal(c2.state, "failed");
+  assert.match(c2.error, /503/);
+  assert.deepEqual(down.methods(), ["initialize", "initialize", "initialize"]);
+  assert.deepEqual(s2, ["connecting", "failed"]);
+
+  // Not transient (401, 404, 501): no retry.
+  for (const status of [401, 404, 501]) {
+    const s = mcpServer();
+    s.status = status;
+    const { c: c3 } = connection(s);
+    await assert.rejects(c3.connect());
+    assert.equal(s.requests.length, 1, `${status}`);
+  }
+});
+
+test("call_not_retried_on_503", async () => {
+  const server = mcpServer();
+  const { c } = connection(server);
+  await c.connect();
+  server.failures = [503];
+  await assert.rejects(c.callTool("echo", { text: "x" }, { signal: never() }), err => err.status === 503);
+  assert.equal(server.methods().filter(x => x === "tools/call").length, 1, "a tool call may have run: not retried");
+  assert.equal(c.state, "connected");
+  // The next call goes through on the same connection.
+  assert.deepEqual((await c.callTool("echo", { text: "y" }, { signal: never() })).content, [{ type: "text", text: "y" }]);
+  assert.equal(server.methods().filter(x => x === "initialize").length, 1);
+  await c.close();
+});
+
+// --- The tool (pi-coding-agent 1.8.0 `tools.js` L70–101) -----------------------------------------------------------
+
+/** Runs `reg.execute` as Durable would, with the details it reported. */
+async function run(reg, args, signal = never()) {
+  const details = [];
+  const api = { details: async v => details.push(v) };
+  const r = await reg.execute(args, api, { abortSignal: signal });
+  return { r, details };
+}
+
+test("mcp_tool_registration_and_execute", async () => {
+  const server = mcpServer({ tools: [tool("echo"), tool("slow"), tool("big")] });
+  const conn = connection(server).c;
+  await conn.connect();
+  const namer = m.createCallNamingFetch(server.fetch);
+  const env = fakeEnv();
+  const reg = (t, name) => m.mcpTool({ server: "docs", tool: t, name, connection: conn, namer, saveOutput: m.vfsOutputSaver(env, "docs") });
+
+  const ro = reg(tool("echo", { description: "  Echo text  ", annotations: { readOnlyHint: true } }), "mcp__docs__echo");
+  assert.equal(ro.name, "mcp__docs__echo");
+  assert.equal(ro.description, "Echo text");
+  assert.equal(ro.deferred, true);
+  assert.equal(ro.replay, "safe");
+  assert.deepEqual(ro.parameters, { type: "object", properties: {} });
+  assert.equal(typeof ro.structuredOutputSchema, "object");
+  assert.equal(reg(tool("x", { title: "The X" }), "n").description, "The X");
+  assert.equal(reg(tool("x", { annotations: { title: "Annotated X" } }), "n").description, "Annotated X");
+  assert.equal(reg(tool("x"), "n").description, "MCP tool x from server docs");
+  assert.equal(reg(tool("x", { annotations: { readOnlyHint: "yes" } }), "n").replay, "unsafe");
+  assert.equal(reg(tool("x", { annotations: { readOnlyHint: false } }), "n").replay, "unsafe");
+
+  const { r } = await run(ro, { text: "hi" });
+  assert.deepEqual(r.output, [{ type: "text", text: "hi" }]);
+  assert.deepEqual(r.details, { server: "docs", tool: "echo" });
+
+  // Progress goes to the call's details, in upstream's words.
+  const slow = await run(reg(tool("slow"), "mcp__docs__slow"), {});
+  assert.deepEqual(slow.details, [{ server: "docs", tool: "slow", progress: "Progress 1/2" }]);
+  assert.deepEqual(slow.r.output, [{ type: "text", text: "done" }]);
+
+  // Arguments absent are sent as {}.
+  await run(reg(tool("echo"), "mcp__docs__echo"), undefined);
+  assert.deepEqual(server.requests.at(-1).rpc.params.arguments, {});
+  await conn.close();
+});
+
+test("not_connected_is_an_error_result", async () => {
+  const server = mcpServer();
+  server.status = "network";
+  server.failures = [];
+  const { c } = connection(server);
+  await assert.rejects(c.connect());
+  const reg = m.mcpTool({
+    server: "docs",
+    tool: tool("echo"),
+    name: "mcp__docs__echo",
+    connection: c,
+    namer: m.createCallNamingFetch(server.fetch),
+    saveOutput: m.vfsOutputSaver(fakeEnv(), "docs"),
+  });
+  const before = server.requests.length;
+  const { r } = await run(reg, { text: "x" });
+  assert.equal(server.requests.length - before, 3, "one more connect, with its retries");
+  assert.deepEqual(r, {
+    output: [{ type: "text", text: 'MCP server "docs" is not connected: fetch failed' }],
+    details: { server: "docs", tool: "echo" },
+    isError: true,
+  });
+});

@@ -1,0 +1,246 @@
+// Connections to the configured HTTP MCP servers (plan 2e Task 5, decisions 5, 9 and 15), ported from pi-coding-agent
+// 1.8.0 `dist/extensions/mcp/runtime.js` (`McpServerConnection`) for Streamable HTTP only: no stdio, no OAuth, no roots,
+// no `subscriptions/listen` and no server-to-client GET stream (`openGetStream: false`), so the tools are listed on each
+// (re)connect. The transport's `fetch` is PiDroid's call-naming fetch over the global one, which is Rust's egress: Rust
+// checks every request body and puts the server's token in its header (Task 4). Nothing here is a security check.
+import {
+  McpClient,
+  McpHttpError,
+  McpSessionExpiredError,
+  StreamableHttpTransport,
+  type CallToolResult,
+  type McpFetch,
+  type Tool,
+} from "@earendil-works/pi-mcp";
+import pkg from "./package.json";
+
+/** A configured server, as Rust hands it to the runtime; `headers` carry the token's placeholder, never the token. */
+export type McpServerEntry = { name: string; url: string; description: string; headers: Record<string, string> };
+
+/** Timeout of each request (upstream `DEFAULT_TIMEOUT_SECONDS`, `runtime.js` L19). */
+export const REQUEST_TIMEOUT_MS = 60_000;
+/** Timeout of `initialize` (or `server/discover`): a server that does not answer it is down. */
+export const CONNECT_TIMEOUT_MS = 15_000;
+/** Delays between attempts to connect after a transient error (upstream `CONNECT_RETRY_DELAYS_MS`, `runtime.js` L22). */
+export const CONNECT_RETRY_DELAYS_MS = [250, 1000];
+/** Largest JSON-RPC message read from a server (pi-mcp's default is 16 MiB, `transports/transport.js` L2). */
+export const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+
+export type McpConnectionState = "connecting" | "connected" | "failed" | "closed";
+
+/** The server is not connected, and connecting failed or the connection is closed; `reason` says why. */
+export class McpNotConnectedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: string,
+  ) {
+    super(message);
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Network failures and overloaded or restarting servers, which are worth another attempt. Upstream `isTransientError`,
+ * pi-coding-agent 1.8.0 `runtime.js` L38–43.
+ */
+function isTransientError(error: unknown): boolean {
+  if (error instanceof McpHttpError) {
+    return error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501);
+  }
+  return error instanceof TypeError;
+}
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** One configured server. Reconnects lazily when a call finds the connection gone (upstream `McpServerConnection`). */
+export class McpConnection {
+  state: McpConnectionState = "connecting";
+  /** Why the last connect failed, while `state` is `failed`. */
+  error?: string;
+  /** The tools of the last `tools/list`. */
+  tools: Tool[] = [];
+  /** Server instructions from `initialize`, trimmed; unset when empty. */
+  instructions?: string;
+  private client?: McpClient;
+  private opening?: Promise<McpClient>;
+  /** Aborted by `close()`; cancels a connect in progress, including the wait between retries. */
+  private readonly shutdown = new AbortController();
+
+  constructor(
+    readonly entry: McpServerEntry,
+    private readonly fetch: McpFetch,
+    private readonly onChange: (c: McpConnection) => void,
+  ) {}
+
+  private get closed(): boolean {
+    return this.shutdown.signal.aborted;
+  }
+
+  /** Connects, or waits for the connect in progress; rejects with the reason when it fails. */
+  async connect(): Promise<void> {
+    await this.getClient();
+  }
+
+  /**
+   * Calls tool `name`, reconnecting first when the connection is gone. Upstream `callTool` and `withClient`,
+   * pi-coding-agent 1.8.0 `runtime.js` L189–191 and L207–237: a 404 for an expired session is retried once on a new
+   * session (the server did not run it); other errors, transient ones included, are not retried, since the tool may
+   * have run. A failed reconnect is an `McpNotConnectedError`.
+   */
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    opts: { signal: AbortSignal; onProgress?: (text: string) => void },
+  ): Promise<CallToolResult> {
+    for (let attempt = 1; ; attempt++) {
+      const client = await this.getClient();
+      try {
+        return await client.callTool(name, args, {
+          signal: opts.signal,
+          timeoutMs: REQUEST_TIMEOUT_MS,
+          // pi-coding-agent 1.8.0 `tools.js` L92–95: the progress text shown.
+          onProgress: progress => {
+            const total = progress.total === undefined ? "" : `/${progress.total}`;
+            opts.onProgress?.(progress.message ?? `Progress ${progress.progress}${total}`);
+          },
+        });
+      } catch (error) {
+        if (error instanceof McpSessionExpiredError && attempt === 1) {
+          // The old client is detached but not closed: closing would fail its other in-flight calls, which instead
+          // get the same 404 and retry the same way (upstream L223–228).
+          if (this.client === client) this.client = undefined;
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  /** Closes the connection for good; resolves once no transport is open, one still connecting included. */
+  async close(): Promise<void> {
+    // Upstream `close`, `runtime.js` L435–445.
+    this.shutdown.abort();
+    this.state = "closed";
+    this.changed();
+    const client = this.client;
+    this.client = undefined;
+    await Promise.all([client?.close().catch(() => undefined), this.opening?.catch(() => undefined)]);
+  }
+
+  /** Upstream `getClient`, `runtime.js` L179–188. */
+  private getClient(): Promise<McpClient> {
+    if (this.closed) {
+      return Promise.reject(new McpNotConnectedError(`MCP server "${this.entry.name}" is not connected: closed`, "closed"));
+    }
+    if (this.client?.connectionState === "connected") return Promise.resolve(this.client);
+    this.opening ??= this.open().finally(() => {
+      this.opening = undefined;
+    });
+    return this.opening;
+  }
+
+  private changed(): void {
+    this.onChange(this);
+  }
+
+  /**
+   * Connects, retrying transient errors on `CONNECT_RETRY_DELAYS_MS`. Upstream `open`, pi-coding-agent 1.8.0
+   * `runtime.js` L271–308, without its restart of stdio servers on the stateless revision.
+   */
+  private async open(): Promise<McpClient> {
+    this.state = "connecting";
+    this.changed();
+    for (let attempt = 0; ; ) {
+      try {
+        return await this.connectOnce();
+      } catch (error) {
+        const delay = CONNECT_RETRY_DELAYS_MS[attempt++];
+        if (this.closed || delay === undefined || !isTransientError(error)) throw this.connectFailed(error);
+        await sleep(delay, this.shutdown.signal);
+        if (this.closed) throw this.connectFailed(error);
+      }
+    }
+  }
+
+  /**
+   * One attempt: `initialize`, then `tools/list` when the server offers tools. Upstream `connectOnce`, pi-coding-agent
+   * 1.8.0 `runtime.js` L309–369 (client options L311–320; tools only with the capability L340–341), with PiDroid's
+   * client identity (decision 15) and no roots, log level or `list_changed` handling (decision 9).
+   */
+  private async connectOnce(): Promise<McpClient> {
+    const client = new McpClient({
+      name: "pidroid",
+      version: pkg.version,
+      requestTimeoutMs: REQUEST_TIMEOUT_MS,
+      connectTimeoutMs: CONNECT_TIMEOUT_MS,
+    });
+    // Closing the client fails its pending requests and closes the transport. Memoized, as upstream.
+    let closing: Promise<void> | undefined;
+    const closeClient = () => {
+      closing ??= client.close().catch(() => undefined);
+      return closing;
+    };
+    this.shutdown.signal.addEventListener("abort", closeClient, { once: true });
+    try {
+      const transport = new StreamableHttpTransport({
+        url: this.entry.url,
+        headers: this.entry.headers,
+        fetch: this.fetch,
+        openGetStream: false,
+        maxMessageBytes: MAX_MESSAGE_BYTES,
+      });
+      await client.connect(transport);
+      client.onClose(() => this.handleClientClose(client));
+      const tools = client.serverCapabilities?.tools ? await client.listTools() : [];
+      if (this.closed) throw new Error("shut down while connecting");
+      if (client.connectionState !== "connected") throw new Error("connection closed during setup");
+      this.client = client;
+      this.tools = tools;
+      this.instructions = client.instructions?.trim() || undefined;
+      this.state = "connected";
+      this.error = undefined;
+      this.changed();
+      return client;
+    } catch (error) {
+      await closeClient();
+      throw error;
+    } finally {
+      this.shutdown.signal.removeEventListener("abort", closeClient);
+    }
+  }
+
+  /** Upstream `connectFailed`, `runtime.js` L370–379, without sign-in. */
+  private connectFailed(error: unknown): McpNotConnectedError {
+    this.state = this.closed ? "closed" : "failed";
+    this.error = errorMessage(error);
+    this.changed();
+    return new McpNotConnectedError(`MCP server "${this.entry.name}" failed to connect: ${this.error}`, this.error);
+  }
+
+  /**
+   * The transport closed. The next call reconnects; until then the status shows why. Upstream `handleClientClose`,
+   * `runtime.js` L381–389, whose `disconnected` state is `failed` here.
+   */
+  private handleClientClose(client: McpClient): void {
+    if (this.client !== client || this.closed) return;
+    this.client = undefined;
+    this.state = "failed";
+    this.error = "Connection closed";
+    this.changed();
+  }
+}
