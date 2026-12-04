@@ -7,12 +7,40 @@
 # are shorter. A hung test is killed after five periods.
 slow-timeout = { period = "60s", terminate-after = 5 }
 
-# Tests that assert a short wall-clock bound (under 200 ms on the agent or on a killed child; a
-# converted page in under half the converter's deadline) take every CPU slot, so they run alone and
-# contention from other tests cannot fail them. Everything else runs in parallel.
+# Tests that assert a wall-clock bound run apart from the rest. Under `cargo test` the binaries ran
+# one after another; nextest overlaps every test, so a bound that holds on an idle machine can fail
+# under the load of the other tests. Two levels:
+#  - test group "timing": the binaries in the first filter run one test at a time. (This is also
+#    what the in-process SERIAL mutex in codemode.rs gave; it no longer works across nextest's
+#    per-test processes.)
+#  - threads-required = "num-cpus": tests with a tight bound (about 1.5 s or less: a killed child,
+#    the agent staying responsive, a converter, a query, an in-process call) take every CPU slot, so
+#    nothing runs beside them.
+# To add a test with a wall-clock assert (`elapsed()`, `Instant`, a `< Duration` check): if its
+# binary is not in the first filter, add `binary(=name)` there; if its bound is about 1.5 s or less,
+# add `(binary(=name) & test(=test_name))` to the second. Find candidates with:
+#   grep -n "elapsed()\|< Duration" core/pidroid-core/tests/*.rs
+[test-groups]
+timing = { max-threads = 1 }
+
 [[profile.default.overrides]]
 filter = '''
-  (binary(codemode) & (test(stop_kills_script_mid_native_call) | test(agent_stays_responsive_while_script_spins)))
-  | (binary(html_text) & test(big_page_converts_and_output_is_capped))
+  binary(=codemode) | binary(=codemode_process) | binary(=sandbox) | binary(=runtime_basic)
+  | binary(=html_text) | binary(=images) | binary(=adversarial_sql) | binary(=ext_tests)
+  | binary(=web_fetch) | binary(=attachments)
+'''
+test-group = "timing"
+
+[[profile.default.overrides]]
+filter = '''
+  (binary(=codemode) & (test(=stop_kills_script_mid_native_call) | test(=stop_ends_a_model_call_in_flight)
+      | test(=agent_stays_responsive_while_script_spins)))
+  | (binary(=codemode_process) & (test(=stop_kills_child_mid_native_call) | test(=native_loops_end_at_compute_limit)))
+  | (binary(=sandbox) & test(=agent_stays_responsive_while_sandbox_spins))
+  | (binary(=runtime_basic) & test(=concurrent_calls))
+  | (binary(=html_text) & (test(=short_deadline_times_out) | test(=big_page_converts_and_output_is_capped)))
+  | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
+  | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
+  | (binary(=attachments) & test(=hostile_images_bounded))
 '''
 threads-required = "num-cpus"

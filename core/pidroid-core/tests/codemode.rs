@@ -47,8 +47,9 @@ const AFTER: &str = include_str!("fixtures/codemode_after.sse");
 /// Upstream's guideline, verbatim (pi-coding-agent 1.7.0 `tool.js` L44; plan 2c "Copy").
 const GUIDELINE: &str = "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 
-/// One test at a time: the Stop test tells its script's child from the others by being the only
-/// test running scripts.
+/// One test at a time within a process. nextest runs each test in its own process, so this no longer
+/// serialises anything; the "timing" test group in .config/nextest.toml does (the Stop test tells
+/// its script's child from the others by being the only test running scripts).
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Requests get `answers` in order, then the hello fixture.
