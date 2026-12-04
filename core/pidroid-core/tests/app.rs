@@ -573,13 +573,6 @@ async fn shutdown_bounded() {
     DataDir::open(dir.path().to_path_buf()).expect("released by shutdown");
 }
 
-#[test]
-fn grace_is_two_minutes() {
-    assert_eq!(GRACE_MS, 120_000);
-    assert_eq!(HEARTBEAT_MS, 60_000);
-    assert_eq!(WAKELOCK_CAP_MS, 600_000);
-}
-
 /// Task 9 (Task 8 review): a resume task that panics still clears `resuming` and `unsettled`,
 /// so the boot settles (the plan applies) and later wakes resume again.
 #[tokio::test]

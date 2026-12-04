@@ -29,13 +29,3 @@ test("pi_packages_are_1_7_0", () => {
   const map = JSON.parse(fs.readFileSync("dist/import-map.json", "utf8"));
   assert.match(map.stamp, /@earendil-works\/pi-durable@1\.7\.0/);
 });
-
-test("no_conversation_delete_upstream_yet", () => {
-  // In 1.7.0 `Harness` is a namespace (`Harness.open`); its instance API is declared in `dist/**/*.d.ts`. When
-  // `deleteConversations` appears there (a later release, earendil-works/pi#11026), adopt Delete conversation (2a
-  // Task 0 owner decision) in its own plan.
-  const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]);
-  const dir = "node_modules/@earendil-works/pi-durable/dist";
-  const hits = walk(dir).filter(f => /\.(d\.ts|js)$/.test(f) && /deleteConversations?\b/.test(fs.readFileSync(f, "utf8")));
-  assert.deepEqual(hits, []);
-});

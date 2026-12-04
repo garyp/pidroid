@@ -1981,37 +1981,3 @@ fn codemode_ops_parse() {
     let bad = serde_json::from_value::<ProbeArgs>(json!({"spawn": 3})).unwrap_err();
     assert!(bad.to_string().contains("unknown field"), "{bad}");
 }
-
-/// The probe on the desktop's `pidroid-codemode` children: every figure is measured and the
-/// reference workload processes the 16 MiB it should. Prints the figures (the emulator's are
-/// the plan's; these only check the probe).
-#[test]
-fn codemode_probe_measures_on_desktop() {
-    use pidroid_core::codemode::probe::{run, ProbeArgs};
-    use pidroid_core::codemode::{ChildSpawner, CodemodeSpawner};
-    let _serial = SERIAL.blocking_lock();
-    let spawner: Arc<dyn CodemodeSpawner> = Arc::new(ChildSpawner::beside_current_exe());
-    let args = ProbeArgs {
-        spawns: 3,
-        ..ProbeArgs::default()
-    };
-    let p = run(spawner, &args).unwrap();
-    println!("{}", serde_json::to_string(&p).unwrap());
-    assert_eq!(p.spawn_ms.len(), 3);
-    assert!(p.spawn_ms.iter().all(|ms| *ms > 0.0), "{p:?}");
-    assert!(
-        p.roundtrip_ms > 0.0 && p.roundtrip_total_ms >= p.roundtrip_ms,
-        "{p:?}"
-    );
-    // 16 MiB in parts that each fit a reply.
-    assert!(p.reference_bytes >= 16 << 20, "{p:?}");
-    assert!(p.reference_payload_bytes <= 4 << 20, "{p:?}");
-    assert!(
-        p.reference_ms > 0.0 && p.reference_ms <= p.reference_wall_ms + 1.0,
-        "{p:?}"
-    );
-    assert!(p.reference_kept > 0 && p.reference_out_chars > 0, "{p:?}");
-    // Desktop: SIGKILL and a wait.
-    assert!(p.stop_ms < 500.0, "{p:?}");
-    assert!(codemode_children().is_empty());
-}

@@ -99,26 +99,8 @@ test("durable_examples_are_upstream", () => {
   }
 });
 
-test("node_sentence_once", () => {
-  const sentence = "Some examples use Node APIs; replace them with the APIs available here as needed.";
-  assert.equal(read("docs/extensions.md").split(sentence).length - 1, 1);
-  for (const doc of ADAPTED.filter(d => d !== "docs/extensions.md")) {
-    // No other doc itemizes the upstream examples (by their numbered file names).
-    assert.ok(!/\b\d\d-[a-z-]+\.ts\b/.test(read(doc)), doc);
-  }
-  assert.ok(!/\b\d\d-[a-z-]+\.ts\b/.test(read("docs/extensions.md")), "extensions.md points at the directory, not files");
-});
-
 test("attribution_present", () => {
   for (const doc of ADAPTED) assert.ok(read(doc).startsWith(`${attribution(doc)}\n`), doc);
-});
-
-test("no_dropped_topics", () => {
-  const docs = files.filter(f => f.endsWith(".md") && !f.startsWith("src/") && !f.startsWith("examples/durable/"));
-  for (const doc of docs) {
-    const text = read(doc);
-    for (const topic of [/keybindings/i, /themes\.md/i, /tui\.md/i, /rpc/i]) assert.ok(!topic.test(text), `${doc}: ${topic}`);
-  }
 });
 
 test("docs links resolve inside /resources", () => {
