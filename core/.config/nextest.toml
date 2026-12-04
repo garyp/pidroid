@@ -16,6 +16,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 #  - threads-required = "num-cpus": tests with a tight bound (about 1.5 s or less: a killed child,
 #    the agent staying responsive, a converter, a query, an in-process call) take every CPU slot, so
 #    nothing runs beside them.
+# (A count of ticks within a window, as in app::tick_reapplies_while_active, is a wall-clock assert.)
 # To add a test with a wall-clock assert (`elapsed()`, `Instant`, a `< Duration` check): if its
 # binary is not in the first filter, add `binary(=name)` there; if its bound is about 1.5 s or less,
 # add `(binary(=name) & test(=test_name))` to the second. Find candidates with:
@@ -27,7 +28,7 @@ timing = { max-threads = 1 }
 filter = '''
   binary(=codemode) | binary(=codemode_process) | binary(=sandbox) | binary(=runtime_basic)
   | binary(=html_text) | binary(=images) | binary(=adversarial_sql) | binary(=ext_tests)
-  | binary(=web_fetch) | binary(=attachments)
+  | binary(=web_fetch) | binary(=attachments) | binary(=ext_loader)
 '''
 test-group = "timing"
 
@@ -42,5 +43,6 @@ filter = '''
   | (binary(=images) & (test(=hostile_images_bounded) | test(=deadline_kills_the_converter)))
   | (binary(=adversarial_sql) & test(=runaway_query_interrupted))
   | (binary(=attachments) & test(=hostile_images_bounded))
+  | (binary(=app) & test(=tick_reapplies_while_active))
 '''
 threads-required = "num-cpus"
