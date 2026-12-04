@@ -115,9 +115,9 @@ pub struct CardSkill {
     /// (a binary file's one line counts as shown; a file unchanged from the previous version
     /// has nothing to show). Install records only these as reviewed.
     pub shown_in_full: bool,
-    /// The diff's base (the active version) has no skill here, so all its files are shown as
-    /// new: install then reviews it when it is shown in full, whatever came before (plan 2d
-    /// F17).
+    /// The diff's base (the active version) has no files at all under this skill's root, so
+    /// all its files are shown as new: install then reviews it when it is shown in full,
+    /// whatever came before (plan 2d F17).
     pub new: bool,
 }
 
@@ -188,7 +188,9 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
                     crate::skills::MAX_DESCRIPTION_CHARS,
                 ),
                 shown_in_full: !shown.cut.iter().any(|p| p.starts_with(&prefix)),
-                new: !old_files.contains_key(&format!("{prefix}SKILL.md")),
+                // New only when the previous version had nothing under the root: otherwise its
+                // unchanged files are not on the card, so the update rule applies.
+                new: !old_files.keys().any(|p| p.starts_with(&prefix)),
             }
         })
         .collect();

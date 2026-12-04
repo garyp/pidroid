@@ -624,6 +624,39 @@ async fn update_of_unreviewed_skill_stays_needs_review() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Final review FR2: a skill whose folder already had files in the previous version (but no
+/// `SKILL.md`) is not new. Its unchanged files are not on the update card, so it installs
+/// `NeedsReview`.
+#[tokio::test]
+async fn update_adding_skill_md_to_existing_folder_needs_review() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    let notes: &[u8] = b"Notes the skill will point at.\n";
+    let v1 = ext("pre", "1.0.0", None, &[("skills/n/notes.md", notes)]);
+    let c1 = install(&agent, &v1).await;
+    assert!(c1.skills.is_empty(), "{:?}", c1.skills);
+    // 1.1.0 adds SKILL.md; notes.md is unchanged, so the card does not show it.
+    let v2 = ext(
+        "pre",
+        "1.1.0",
+        None,
+        &[
+            ("skills/n/SKILL.md", &skill_md("n", "N.")),
+            ("skills/n/notes.md", notes),
+        ],
+    );
+    let c2 = install(&agent, &v2).await;
+    assert_eq!(c2.skills.len(), 1);
+    assert!(c2.skills[0].shown_in_full, "{:?}", c2.skills[0]);
+    assert!(!c2.skills[0].new, "the folder existed: {:?}", c2.skills[0]);
+    assert!(!c2.diff.contains("notes.md"), "{}", c2.diff);
+    let k = key("pre", "skills/n");
+    assert_eq!(agent.skills().state(&k), SkillState::NeedsReview);
+    assert!(listed(&agent, &server, "r1").await.is_empty());
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn update_changing_skill() {
     let server = provider(&[]).await;
