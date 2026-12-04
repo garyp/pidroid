@@ -47,18 +47,46 @@ cargo nextest run --workspace --features pidroid-core/test-hooks
 cargo test --workspace --doc --features pidroid-core/test-hooks
 
 # Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
-# source leaves the old-hash copy behind: delete the test executables this run did not use. Ones
-# younger than an hour stay, so a checkout sharing this target dir keeps what it just built.
-deps="${CARGO_TARGET_DIR:-$ROOT/core/target}/debug/deps"
-used="$(cargo nextest list --workspace --features pidroid-core/test-hooks --message-format json |
-  python3 -c 'import json,sys; print("\n".join(s["binary-path"] for s in json.load(sys.stdin)["rust-suites"].values()))')"
-freed=0
-while IFS= read -r -d '' f; do
-  grep -qxF "$f" <<<"$used" && continue
-  freed=$((freed + $(stat -c %s "$f")))
-  rm -f -- "$f" "$f.d"
-done < <(find "$deps" -maxdepth 1 -type f -perm -u+x -name '*-????????????????' -mmin +60 -print0)
-echo "== stale test binaries removed: $((freed / 1048576)) MB freed =="
+# source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
+# files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
+# in debug/deps, and only when untouched for an hour, so a checkout sharing this target dir keeps what
+# it just built or reused. Any failure here skips the cleanup; it never fails the run.
+(cd "$ROOT/core" && python3 - <<'PY'
+import json, os, subprocess, time
+
+def run(*cmd):
+    return json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+
+try:
+    meta = run("cargo", "metadata", "--format-version", "1", "--no-deps")
+    deps = os.path.realpath(os.path.join(meta["target_directory"], "debug", "deps"))
+    bins = {t["name"].replace("-", "_") for p in meta["packages"] for t in p["targets"] if "bin" in t["kind"]}
+    used = set()
+    for extra in (["--workspace", "--features", "pidroid-core/test-hooks"], ["-p", "pidroid-core", "--lib"]):
+        listing = run("cargo", "nextest", "list", *extra, "--message-format", "json")
+        used |= {os.path.basename(os.path.realpath(s["binary-path"])) for s in listing["rust-suites"].values()}
+    names = {u.rsplit("-", 1)[0] for u in used} - bins
+    freed = 0
+    for f in os.listdir(deps):
+        path = os.path.join(deps, f)
+        name, _, hash_ = f.rpartition("-")
+        if f in used or name not in names or len(hash_) != 16:
+            continue
+        try:
+            st = os.stat(path)
+            if not os.path.isfile(path) or not st.st_mode & 0o100 or time.time() - max(st.st_mtime, st.st_atime) < 3600:
+                continue
+            os.remove(path)
+            freed += st.st_size
+            if os.path.exists(path + ".d"):
+                os.remove(path + ".d")
+        except OSError:
+            pass
+    print(f"== stale test binaries removed: {freed // 2**20} MB freed ==")
+except Exception as e:
+    print(f"== stale test binary cleanup skipped: {e} ==")
+PY
+) || echo "== stale test binary cleanup skipped =="
 
 if command -v flutter >/dev/null; then
   for tool in flutter_rust_bridge_codegen cargo-expand; do
