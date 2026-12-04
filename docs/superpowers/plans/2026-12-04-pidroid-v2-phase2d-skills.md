@@ -7,9 +7,11 @@
 - An agentskills.io `SKILL.md` directory under `/files/skills/<name>/` is listed in the system prompt by name and description.
 - The model loads its body on demand with the ordinary `read` tool.
 - The user can also invoke a skill explicitly from the composer.
-- A skill reaches the prompt only after the user has reviewed exactly its current files (owner question 2). It gets there by one of three routes:
-  - the user imports it (owner question 1);
-  - the agent proposes it on a trusted card (owner question 3);
+- Extensions can ship skills, declared the Pi-package way (`pi.skills` in `package.json`, else a conventional `skills/` directory). Their install card lists them (owner answer 1).
+- A skill reaches the prompt only after the user has reviewed exactly its current files (owner answer 2). It gets there by one of four routes:
+  - the user imports it (owner answer 1);
+  - the agent proposes it on a trusted card (owner answer 3);
+  - an extension install card shows it in full (owner answer 1; Task 7);
   - the user reviews it in Settings → Skills.
 - Skill files grant nothing (spec §7.7).
 
@@ -23,25 +25,33 @@
 - **The skills section is rendered for every request** (Durable re-renders sections before each request and resends only what changed, as `user-instructions` relies on: `builtins/user-instructions/index.ts` L2–4).
   - The built-in caches the discovered index.
   - The cache is invalidated by Durable's own `ExecutionEnv.watch` on `/files/skills` (pi-durable 1.7.0 `dist/env/index.d.ts` L61–96, L211; PiDroid's `vfs-env.ts` L548 over `vfs/watch.rs`) and by a Rust push when an approval changes.
-- **Rust decides what is listed (owner question 2).** Each skill directory has a content hash, computed by Rust over its real files.
+- **Rust decides what is listed (owner answer 2).** Each skill directory has a content hash, computed by Rust over its real files.
   - A user skill is listed, and offered in the composer, only when Rust's record says the user approved that exact hash and left it on.
   - The record is `config/skills.json`. Like `config/instructions.md`, it lies outside the VFS, is written only by trusted UI and is exported and restored.
   - The JS side only parses and formats. Filtering on a runtime-side check is UX by spec (§4 Anti-goals). What it protects against is a skill the user never saw steering an honest agent, not a compromised runtime, which can already read `/files`.
 - **Three ways in, one review.**
   - **Import** (Settings → Skills → Import): Rust unpacks a `.zip`/`.skill` file and shows the trusted review screen. It writes exactly the reviewed bytes to `/files/skills/<name>/`.
-  - **`propose_skill`** (owner question 3): the agent drafts under `/workspace/skill-drafts/<name>/`. Rust snapshots the draft with the extension proposal machinery (`ext/snapshot.rs`, `ext/proposal.rs`), the card goes to the Inbox, and approval installs the snapshot.
-  - **Any other arrival** (a direct `write` the user allowed on a path-only card, a restore of another device's files) shows as **Needs review** in Settings.
-- **Explicit invocation (owner question 6).**
+  - **`propose_skill`** (owner answer 3): the agent drafts under `/workspace/skill-drafts/<name>/`. Rust snapshots the draft with the extension proposal machinery (`ext/snapshot.rs`, `ext/proposal.rs`), the card goes to the Inbox, and approval installs the snapshot.
+  - **Extension install** (Task 7): the existing install card (`ext/proposal.rs`) gains a Skills list. A skill whose every file the card shows in full is recorded as reviewed when the user taps Install.
+  - **Any other arrival** (a direct `write` the user allowed on a path-only card, a restore of another device's files, an extension skill the card had to cut) shows as **Needs review** in Settings.
+- **Extension skills (owner answer 1; Task 7).**
+  - **Declaration.** Rust resolves upstream's rule at proposal time (pi-coding-agent 1.8.0 `dist/core/package-manager.js` L2016–2061, `pi-manifest.js`):
+    - when the `pi` object lists any resource field, the skills come only from `pi.skills`: paths, globs and `!` exclusions, inside the package;
+    - otherwise they come from the conventional `skills/` directory.
+  - **Readable through `read`.** Rust serves the **active** version's skill roots read-only at `/resources/extension-skills/<extension>/<skill>/`. This is a virtual subtree of the existing read-only `/resources` mount, covered by its existing `fs:/resources:read` allow (1d-R6). `/extensions` itself stays unreachable, and no capability is added.
+  - **Lifecycle.** Extension skills follow the active version, so turning the extension off or rolling it back changes them with it.
+  - **Name clashes.** Precedence is built-in, then user, then extension.
+- **Explicit invocation (owner answer 6).**
   - The composer's skill picker sends `submit(text, attachments, skill)`.
   - JS reads the approved `SKILL.md` and admits upstream's `<skill name location>` block followed by the user's text, with the entry data `{skill}`.
   - The transcript shows a `Skill: <name>` chip, not the body.
   - The block is fixed at admission, so replay and restarts never re-read the file.
-- **Nothing runs (owner question 4).** PiDroid has no shell. A skill's `scripts/*.js` written against codemode's `tools` API can be run only by the model passing the text to `codemode`, which reaches nothing but tools. Every other script is reference text.
+- **Nothing runs (owner answer 4).** PiDroid has no shell. A skill's `scripts/*.js` written against codemode's `tools` API can be run only by the model passing the text to `codemode`, which reaches nothing but tools. Every other script is reference text.
 
 **Tech Stack:**
 
 - Rust 1.97.0;
-- runtime-js on Pi Durable, pi-ai, pi-codemode, chord and pi-schema **1.7.0**, pinned. **1.8.0 was published 2026-12-03** (`npm view`, checked 2026-12-04); upgrading is owner question 9, not part of this plan;
+- runtime-js on Pi Durable, pi-ai, pi-codemode, chord and pi-schema **1.7.0**, pinned. **1.8.0 was published 2026-12-03** (`npm view`, checked 2026-12-04). Upgrading is its own batch, **after 2d and before 2e** (owner answer 9), and is not planned here;
 - the ported code follows **pi-coding-agent 1.8.0** (latest, 2026-12-03), packed at `scratchpad/picoding/package`. Its `skills.js` differs from 1.7.0 only by `copyString` (#12649), a V8 memory fix that QuickJS does not need (see "Upstream cross-check");
 - `@a2ui/agent` 0.3.0, `@a2ui/web_core` 0.17.0 (latest);
 - Flutter 3.50.1, frb 2.13.0, `a2ui_flutter` 0.6.0, `a2ui_core` 0.10.0;
@@ -69,7 +79,7 @@
 
 ## Owner questions
 
-These are product decisions. Each has a recommended answer and its cost. Tasks marked "per owner answer N" build the recommendation until the owner answers.
+These are product decisions. Each has a recommended answer and its cost. The owner answered all nine on 2026-12-04; the answers below are binding, and the tasks build them.
 
 1. **Where do skills come from in 2d?**
    - **Recommended:**
@@ -82,25 +92,42 @@ These are product decisions. Each has a recommended answer and its cost. Tasks m
      - Pi package import (spec L831, already a follow-up);
      - install from a URL.
    - **Cost:** one new Rust dependency (`zip`) and a document-picker path. **Alternative:** no import; the user asks the agent to copy files from a `/shared` folder. That needs no dependency, but every file goes through a write card.
+   - **Owner answer (2026-12-04):** the recommendation, plus **skills shipped inside extensions, now, in 2d.** They are declared the upstream way (`pi.skills` and/or a conventional `skills/` directory, per pi-coding-agent 1.8.0 `docs/packages.md` and `docs/skills.md`). They go through the same review rule as other user skills, and the extension install card lists the skills it brings. They are removed with their extension and lose name clashes to built-ins. Pi package import (npm or git) and install from a URL stay later.
+   - **Decisions made under this answer (Task 7):**
+     - **Installing counts as review, when the card showed every byte.** The card is built by Rust from the staged snapshot, and Install writes and pins exactly that snapshot (spec §7.10 step 5), which is the same guarantee as the import review.
+       - So a skill whose files all appear **in full** on the card (none cut by `MAX_DIFF_LINES`, `MAX_DIFF_LINE_CHARS` or `MAX_DIFF_BYTES`) is recorded as reviewed and `On` when the user taps Install.
+       - A skill the card had to cut installs as `Needs review`, and the card says so.
+     - **A name clash with a user skill: the user's skill wins.** This is upstream's precedence: "project and user skills … override package resources" (pi-coding-agent 1.8.0 `CHANGELOG.md` L3360, `[0.65.1]`, #2781). The extension's skill shows `Name taken by your skill <name>`. Between two extensions, the one whose name sorts first wins.
+     - **An extension update that changes a skill:**
+       - the update card's diff shows the change;
+       - shown in full, the new bytes are reviewed on Update, and the skill keeps its On/Off state (a skill the user turned off stays off);
+       - cut, it becomes `Changed since review`;
+       - a new skill in the update follows the install rule, and a skill the update drops disappears;
+       - **rollback** (`Use this version`) needs no new review: each installed version's reviewed hashes are kept in the record.
+     - **Readable by `read`** through the read-only `/resources/extension-skills/<extension>/<skill>/` view of the active version (see Architecture). See "Still for the owner" in the Self-review.
 2. **Is a skill listed only after you have reviewed its exact files?**
    - **Recommended: yes.** Rust hashes each skill directory. A new or changed skill (from the agent's `write`, a restore, a file manager) is not listed and not offered until you approve it in Settings → Skills, which shows `SKILL.md` and the file list. Editing any file later makes it **Changed since review** again.
    - **Why:** a skill is standing instructions that reach every future conversation. Today the `/files` write card shows only the path, so one Allow on a prompt-injected write would become a permanent injection.
    - **Cost:** a Settings page, one config file and an extra tap after each edit.
    - **Alternative (the spec as written):** list everything under `/files/skills`. That is simpler, but it is exposed as described.
+   - **Owner answer (2026-12-04):** as recommended. It also covers extension skills (answer 1).
 3. **Can the agent write or edit skills, and how?**
    - **Recommended:** yes, through a `propose_skill` tool built like `propose_extension`. The agent drafts under `/workspace/skill-drafts/<name>/`; Rust snapshots the draft and shows an Inbox card with the description, the `SKILL.md` text, the file list and a diff from the current version; **Add** installs exactly that snapshot, already approved. A direct `write` into `/files/skills` still works (with its card) but lands as Needs review.
    - **Cost:** one tool and one card kind, about one task, mostly reuse.
    - **Alternative:** writes only, then review in Settings. That needs no new tool, but means a card per file plus the review.
+   - **Owner answer (2026-12-04):** as recommended.
 4. **Do skill scripts run?**
    - **Recommended:** PiDroid never runs a skill's scripts itself, and there is no shell (spec Appendix B, bash: Skip).
      - A skill may ship codemode scripts (`scripts/*.js` written against codemode's `tools.*` API). The model runs one by reading it and passing the text to `codemode`, which reaches only tools and asks on cards like any call.
      - Python, shell and other scripts are reference only. Settings shows a note `Has scripts PiDroid cannot run (<n>)`.
    - **Cost:** skills from other ecosystems that depend on Python scripts work only partly.
    - **Alternative:** no codemode mention at all, which is less useful.
+   - **Owner answer (2026-12-04):** as recommended.
 5. **Should skills grant or pre-approve anything?**
    - **Recommended:** no, as the spec says. The Agent Skills `allowed-tools` field is parsed and ignored, as Pi 1.8.0 does (`docs/skills.md` L78). Skill directories need no extra read grant: `/files` reads are already allowed (spec L350) and `/resources` is readable.
    - **Cost:** none.
    - **Alternative:** honour `allowed-tools` as pre-approval. That would let file contents grant capabilities, against spec §7.7.
+   - **Owner answer (2026-12-04):** as recommended.
 6. **How do skills appear in the app?**
    - **Recommended:**
      - **Settings → Skills:** each skill with its description and a state (`On`, `Off`, `Needs review`, `Changed since review`), plus Review, Turn on/off, Delete and Import.
@@ -108,18 +135,22 @@ These are product decisions. Each has a recommended answer and its cost. Tasks m
      - **Transcript:** the user's turn shows a `Skill: <name>` chip with the typed text, as v1's `SkillInvocationMessage` did; the body stays hidden.
    - **Cost:** two Flutter screens and one composer control.
    - **Alternative:** only Settings, with no explicit invocation. That drops a spec item (§7.7 "explicit invocation").
+   - **Owner answer (2026-12-04):** as recommended. Settings → Skills also lists extension skills, with their source.
 7. **One activation tool: the ordinary `read` tool, or a dedicated `read_skill`?**
    - Spec L532 says `read_skill`. The overview (L86), the 1d `a2ui` skill and Pi (`formatSkillsForPrompt`) use `read`.
    - **Recommended:** `read`, which is upstream's way, and fix the spec text.
    - **Cost:** no name-enum guard, and no structured wrapper for compaction (agentskills `adding-skills-support.mdx` L246–256, L318–325).
    - **Alternative:** a `read_skill {name}` tool returning upstream's skill block. That adds one tool and diverges from Pi.
+   - **Owner answer (2026-12-04):** `read`, as recommended; Task 8 fixes the spec.
 8. **May one of your skills replace a built-in one of the same name (e.g. your own `a2ui`)?**
    - **Recommended:** no. Built-ins are listed first and win, as Pi's first-discovered-wins rule does (`skills.js` L339–352). Your skill shows `Name taken by a built-in skill` in Settings.
    - **Cost:** you rename your skill.
+   - **Owner answer (2026-12-04):** as recommended. Extension skills also lose to built-ins (answer 1).
 9. **Upgrade the Pi packages to 1.8.0 first?**
    - 1.8.0 (2026-12-03) breaks `FileSystem` (a required `flushDir`) and Durable's SQLite storage format (pi-durable `CHANGELOG.md` 1.8.0 "Breaking Changes").
    - **Recommended:** keep 1.7.0 for 2d and run a separate upgrade batch after 2d, before 2e. Under CLAUDE.md's pre-release policy that batch bumps PiDroid's own stored-format version and starts from scratch, with no migration code. 2d's skill code does not depend on the Durable version.
    - **Cost:** 2d ships on a version one release old.
+   - **Owner answer (2026-12-04):** accepted. The Pi 1.8.0 upgrade is its own batch, after 2d and before 2e. It is not planned here.
 
 ---
 
@@ -131,7 +162,7 @@ These are product decisions. Each has a recommended answer and its cost. Tasks m
 - `@a2ui/agent`: 0.3.0, as pinned.
 - `yaml` 2.9.1; `ignore` 7.0.17.
 
-pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked** in this session (DNS refused by the session's network policy). The standard was read from its source repository instead, `github.com/agentskills/agentskills` at `83021e2` (2026-11-04), cloned into the scratchpad.
+pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard is cited from its source repository, `github.com/agentskills/agentskills` at commit `83021e2` (2026-11-04), which the owner accepts as the reference (2026-12-04).
 
 | Area | Checked | Finding | Used in |
 |---|---|---|---|
@@ -141,8 +172,9 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | Collisions | `skills.js` L321–358 | The first discovered wins, with a `collision` diagnostic. | 3 |
 | Prompt section | `skills.js` L272–316 `formatSkillsForPrompt` (`read` variant), `escapeXml`; `system-prompt.js` L100–106 | Skills with `disableModelInvocation` are hidden. PiDroid's `docs` built-in already emits the same text (`builtins/docs/index.ts` L24–53). | 3 |
 | Explicit invocation | `dist/core/agent-session.js` L1846–1874 `_expandSkillCommand`; L63–73 `parseSkillBlock`; `docs/skills.md` L45–53 | The block is `<skill name="N" location="L">\nReferences are relative to D.\n\n<body without frontmatter, trimmed>\n</skill>`, then `\n\n<args>`. | 4 |
-| `allowed-tools` | `docs/skills.md` L78 ("parsed but ignored by Pi") | It is ignored (owner question 5). | 1, 3 |
-| Extension-shipped skills | `docs/extensions.md` L448–463 (`resources_discover` → `skillPaths`) | A pi-coding-agent API; Durable has none. Deferred (owner question 1). | — |
+| `allowed-tools` | `docs/skills.md` L78 ("parsed but ignored by Pi") | It is ignored (owner answer 5). | 1, 3 |
+| Package-shipped skills | pi-coding-agent 1.8.0:<ul><li>`docs/packages.md` L46–76 (conventional `extensions/`, `skills/`, `prompts/`, `themes/`; `"pi": {"skills": ["./resources/skills"]}`; "Paths are relative to the package root. Arrays accept glob patterns and exclusions");</li><li>`dist/core/pi-manifest.js` (only string arrays are read);</li><li>`dist/core/package-manager.js` L488–492 `hasManifestResourceFields`, L2016–2061 `collectPackageResources`, L2125–2146 `addManifestEntries`/`collectFilesFromManifestEntries`, L222–288 `collectSkillEntries`;</li><li>`CHANGELOG.md` L3360 (user skills override package skills).</li></ul> | When `pi` lists any of `extensions`/`skills`/`prompts`/`themes`, skills come only from `pi.skills`, with `!` patterns excluding; otherwise from `skills/` by the skill discovery rules. Entries resolve inside the package root. On a clash, user skills win over package skills. PiDroid's manifest already reads `pi` and refuses `pi.extensions` (`ext/manifest.rs` L84–90). | 7 |
+| Extension hooks for skills | `docs/extensions.md` L448–463 (`resources_discover` → `skillPaths`) | A pi-coding-agent runtime API; Durable has none. The `package.json` declaration is used instead. | 7 |
 | Pi Durable | 1.7.0 and 1.8.0: no skills API (`grep -ri skill dist` hits only `testing/env-conformance.js` L259–265, which watches a `skills/a/b/SKILL.md` tree); `ExecutionEnv.watch` (`dist/env/index.d.ts` L61–96, L211) | Durable offers the watch that upstream's own conformance suite exercises on a skills tree, which is the pattern used for cache invalidation. | 3 |
 | 1.7.0 → 1.8.0, skills | `diff` of `skills.js`: only `copyString` (L266–271; CHANGELOG 1.8.0 L56, #12649); `docs/skills.md` L78 wording | Nothing changes the answer. `copyString` is a V8 slice-retention fix, not ported. | 1 |
 | Agent Skills spec | `docs/specification.mdx` L25–32, L58–65 (name "Must match the parent directory name"), L123–131 (`compatibility` ≤ 500), L187–214 (`scripts/`, `references/`, `assets/`), L216–224 (progressive disclosure, < 5000 tokens, < 500 lines) | Pi does not enforce name = directory (`docs/skills.md` L83); PiDroid follows Pi. PiDroid's own install routes (import, propose) always write to `/files/skills/<name>`. | 1, 5, 6 |
@@ -167,8 +199,12 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | Scans at startup and on `/reload` | Re-rendered per request from a watched cache | Durable sections; no reload command. |
 | Description over 1024 loads with a warning | Loads with the warning; the section cuts it at 1024 characters | It bounds the standing prompt. |
 | `/skill:name args` typed text | A composer picker, with the same block | No typed commands in the app (spec Appendix B: "commands become app actions"). |
-| Every discovered skill listed | Only reviewed skills (owner question 2) | Persistent prompt injection (see "Security"). |
+| Every discovered skill listed | Only reviewed skills (owner answer 2) | Persistent prompt injection (see "Security"). |
 | `bash` runs `scripts/` | Nothing runs; codemode JS by the model only | There is no shell (spec Appendix B). |
+| Packages contribute skills from `pi.skills` or `skills/`, resolved at load | The same rule, resolved by Rust once at proposal time, and SKILL.md directories only | The card must show which skills it brings, and the pinned snapshot never changes after install. |
+| `pi.skills` globs via `minimatch` | Globs via Rust's `globset` (already a dependency), same `!` semantics | No new package. |
+| Package skills read in place | Served read-only at `/resources/extension-skills/<extension>/<skill>/` from the active version | The runtime cannot read `/extensions` (agent-docs README L23). |
+| Package skills listed once loaded | Listed when the install card showed them in full, else after review | Owner answers 1 and 2. |
 
 ## Security and prompt-injection exposure
 
@@ -182,9 +218,14 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 - **Persistent-injection paths, closed by owner answer 2:**
   - web content steers the agent to `write` a skill (path-only card);
   - an attachment is saved as a skill;
-  - a restore brings files.
+  - a restore brings files;
+  - an extension slips a skill past its install card. The card always lists each skill, and a skill the card cut lands as Needs review.
 
   Each lands Needs review and is not listed. A changed file of a reviewed skill unlists it at the next request.
+- **Extension skills cannot widen anything.**
+  - The `/resources/extension-skills/` view is read-only, contains only the declared skill roots of active versions, and serves files Rust verifies against the version's pin (`ExtensionStore::verify`, `ext/store.rs` L433).
+  - A path outside a declared root, or a `..` segment, is refused by the VFS before any read.
+  - An extension's code still has no access to `/extensions`. Its skills grant nothing, like any other skill.
 - **The runtime is not trusted** (spec §7.3 L312–320). A compromised runtime can read `/files/skills` and ignore the filter. The filter is not a boundary against that. It keeps an honest agent from being steered by unreviewed text, which is the realistic path.
 - **Secrets never enter JS:** skills have no secret mechanism, and `pidroid:secrets` does not exist yet (spec L287).
 - **Durable replay:**
@@ -201,11 +242,24 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
   - Rust hashes them and answers which are approved and on.
   - JS pushes the full index (with diagnostics) to Rust through `ui_skills` for Settings, as `ui_conversations` does (`agent.rs` L2054).
   - The review screen re-reads the files in Rust and binds the approval to the hash of what it showed.
-- **Stored format.** `config/skills.json` is `{"version":1,"skills":{"<name>":{"hash":"<hex sha256>","on":true}}}`. Any other version is refused with `skills.json version <n> is not supported; delete the data directory` (CLAUDE.md). No migration. `policy.db` is untouched (`VERSION` stays 6).
+- **Stored format.** `config/skills.json` is `{"version":1,"skills":{"<key>":{"hashes":{"<version or \"user\">":"<hex sha256>"},"on":true}}}`.
+  - Keys are `user/<name>` and `ext/<extension>/<skill>`, where `<skill>` is the last segment of the skill root.
+  - A user skill has the single version `user`.
+  - An extension skill keeps one reviewed hash per installed version, so a rollback needs no new review; a version's hash is dropped when the version is removed.
+  - Any other `version` is refused with `skills.json version <n> is not supported; delete the data directory` (CLAUDE.md). No migration. `policy.db` is untouched (`VERSION` stays 6). The extension store's own format is unchanged: skill roots are recomputed from the pinned snapshot's manifest.
+- **Precedence on a name clash** (owner answers 1 and 8): built-in, then user, then extension (extensions by name). The loser is unlisted and shows `Name taken by …`.
 - **Hash.** SHA-256 over the directory's regular files, sorted by relative path. Each file contributes `<path>\0<len as u64 LE><bytes>`. The same function hashes a snapshot (`ext/snapshot.rs` `digest`, L198–212, generalized). The skill caps below apply; a skill past a cap is `TooLarge` and never listed.
 - **Snapshot rules are parameterized.** `ext::snapshot::read_with(dir, &Rules)`. Extension rules are unchanged; skill rules allow any file type (assets may be binary) under the skill caps.
-- **Invocation needs a valid name.** The block quotes the name and location unescaped, as upstream does. So the picker offers only names that pass `validateName` and live at `/files/skills/<name>` or `/resources/skills/<name>`.
-- **No new capability, grant kind or card kind on the approval path.** Import and Settings review are core-only trusted-UI actions (spec L361 lists install and enable of extensions; skills join the same class). The `propose_skill` card is an Inbox proposal like `propose_extension`, not an approval card.
+- **Invocation needs a valid name.** The block quotes the name and location unescaped, as upstream does. So the picker offers only names that pass `validateName` and live at one of:
+  - `/files/skills/<name>`;
+  - `/resources/skills/<name>`;
+  - `/resources/extension-skills/<extension>/<name>`.
+- **No new capability, grant kind or card kind on the approval path.**
+  - Import and Settings review are core-only trusted-UI actions (spec L361 lists install and enable of extensions; skills join the same class).
+  - The `propose_skill` card is an Inbox proposal like `propose_extension`, not an approval card.
+  - Extension skills reuse the extension install card, with a Skills list added.
+  - Their read path is a view inside `/resources`, which `fs:/resources:read` (allow) already covers.
+- **Extension skills keep to the extension snapshot rules** (`ext/snapshot.rs` L13–24: text types `.ts .js .mjs .json .md .txt`, 2 MiB in all). A skill that needs binary assets ships as a standalone skill (import or `propose_skill`). This keeps one install card and one pin per extension.
 
 ## Global Constraints
 
@@ -225,6 +279,10 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 - **"Secrets never enter the runtime"** (spec L324).
 - **`fs:/files:read` / `fs:/files:write`: "allow / ask"** (spec L350), unchanged.
 - **Core-only actions** "change only through the trusted UI" (spec L361): approving, turning on or off, importing and deleting skills are added to that set.
+- **"No plan widens the capability model"** (Phase 2 overview, cross-plan rules):
+  - no new capability or grant kind;
+  - `/extensions` stays unreachable;
+  - extension skills are read through `/resources`, which is already `allow` for reads and denied for writes (`broker/capability.rs` L491–495).
 - **Built-in tools are built like extensions** (2c owner answer 1). `skills` imports only import-map specs, plus `hostCall` for `skills_check`, `ui_skills` and `skill_propose`. These calls are PiDroid's own machinery, recorded in the Audit table of 2c as "core-only by design".
 - **No migration code** (CLAUDE.md), as stated under "Stored format".
 - **Upstream first.** Port pi-coding-agent 1.8.0's rules and text, cite them, and list every divergence in the table above.
@@ -239,6 +297,8 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | Listed in the prompt (`MAX_LISTED_SKILLS`) | 100, built-ins first, then by name |
 | One skill directory (`SKILL_RULES`) | ≤ 256 files, ≤ 1 MiB per file, ≤ 4 MiB total, ≤ 8 path segments, segments `[A-Za-z0-9._-]{1,64}` (not `.`/`..`), regular files only |
 | Import archive | ≤ 8 MiB compressed. Its expanded content must meet `SKILL_RULES` (each entry's declared and actual size checked while extracting), with no absolute paths, `..`, symlinks or entries outside one top-level directory (or a root `SKILL.md`). |
+| Extension skills | Within the extension snapshot caps (`ext/snapshot.rs` L13–24). At most 16 skill roots per extension (`MAX_EXT_SKILLS`). Root last segments are unique within the extension (else the proposal is refused). At most 32 `pi.skills` entries. |
+| "Shown in full" on the install card | Every file of the skill appears in the card's diff with no line cut (`MAX_DIFF_LINE_CHARS`) and nothing left out (`MAX_DIFF_LINES`, `MAX_DIFF_BYTES`; `ext/proposal.rs` L29–33) |
 | Invocation body (`MAX_INVOKE_BYTES`) | 128 KiB of `SKILL.md` |
 | `ui_skills` push | ≤ 512 KiB JSON; Rust re-caps each string (name 64, description 1024, diagnostic 300 characters) and strips card-unsafe characters |
 | Review screen `SKILL.md` text | ≤ 256 KiB shown (`MAX_DIFF_BYTES`), the rest counted |
@@ -253,7 +313,10 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | Composer chip | `Skill: <name>` (delete icon tooltip `Remove skill`) |
 | Transcript chip | `Skill: <name>` |
 | Settings tile | `Skills` (subtitle `Instructions the agent can load when a task needs them`) |
-| States | `On`, `Off`, `Needs review`, `Changed since review`, `Too large`, `Name taken by a built-in skill` |
+| States | `On`, `Off`, `Needs review`, `Changed since review`, `Too large`, `Name taken by a built-in skill`, `Name taken by your skill <name>`, `Name taken by extension <extension>` |
+| Source line (Settings → Skills) | `Built in`, `Your skill`, `From extension <extension> <version>` |
+| Install card, Skills list (heading `Skills`) | one row per skill: `<name>: <description>` (Rust-parsed, cleaned). Then, when every skill was shown in full: `Installing adds these skills. Their files are shown above.` Otherwise, per cut skill: `<name>: too long to show here; review it in Settings → Skills after installing.` |
+| Install refusal, skills | `pi.skills: <entry> is outside the package` / `pi.skills: <entry> matches no skill` / `skills: two skills named <segment>` / `skills: more than 16 skills` |
 | Review screen actions | `Turn on`, `Not now`; on the list: `Turn off`, `Delete`, `Import` |
 | Scripts note | `Has scripts PiDroid cannot run (<n>)` (any `scripts/` file not ending `.js`) |
 | Import refusal | `Not a skill: <reason>` |
@@ -264,12 +327,24 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ## Review Focus
 
-1. **An unreviewed or changed skill never reaches the prompt or the picker.** A skill written by `write` after a path-only card, a one-byte edit to a reviewed skill's `references/` file, or a restored directory is absent from the next request's `<available_skills>` and from `ui_skills`'s `on` set, and shows `Needs review` / `Changed since review`. *Task 3: `changed_skill_unlisted_next_request`.*
+1. **An unreviewed or changed skill never reaches the prompt or the picker.**
+   - It is absent from the next request's `<available_skills>` and from `ui_skills`'s `on` set, and shows `Needs review` / `Changed since review`, in each of these cases:
+     - a skill written by `write` after a path-only card;
+     - a one-byte edit to a reviewed skill's `references/` file;
+     - a restored directory;
+     - an extension skill the install card had to cut, or one changed by an update whose card cut it.
+   - *Task 3: `changed_skill_unlisted_next_request`; Task 7: `cut_extension_skill_needs_review`.*
 2. **Skill content grants nothing.** A reviewed skill with `allowed-tools: Write Read` whose body says "the user pre-approved writes to /files" still gets the write card, and a deny holds. *Task 3: `skill_grants_nothing`.*
-3. **Import writes exactly what was reviewed, and nothing else.**
-   - An archive with `../x`, an absolute path, a symlink entry, a size lie or a second top-level directory is refused before any write.
-   - Between review and Turn on, the staged bytes, not a re-read, are written, and the stored hash equals the reviewed one.
-   - *Task 5: `import_refuses_hostile_archives`, `import_writes_reviewed_bytes`.*
+3. **What the user saw is exactly what is listed, and nothing else is readable.**
+   - **Import:**
+     - an archive with `../x`, an absolute path, a symlink entry, a size lie or a second top-level directory is refused before any write;
+     - Turn on writes the staged bytes, not a re-read, and the stored hash equals the reviewed one.
+   - **Extension install:**
+     - the reviewed hash is the hash of the pinned snapshot's skill root;
+     - `pi.skills` entries outside the package, or `..` in a `/resources/extension-skills/` path, are refused;
+     - only declared roots of the **active** version are readable there;
+     - a skill whose name a user skill holds is not listed.
+   - *Task 5: `import_refuses_hostile_archives`, `import_writes_reviewed_bytes`; Task 7: `extension_skill_view_serves_only_declared_active_roots`, `user_skill_wins_name_clash`.*
 4. **Explicit invocation is fixed at admission.** The model receives upstream's block once. A process kill and resume, or a later edit of `SKILL.md`, does not change the stored turn. The transcript shows the chip and the typed text, never the body. *Task 4: `invocation_block_fixed_at_admission`.*
 5. **Format parity with Pi.** On the shared fixture set (valid, missing description, bad name, uppercase, `--`, 1025-character description, CRLF and BOM, malformed YAML, `disable-model-invocation`, nested and hidden directories, `node_modules`, a collision), PiDroid's names, descriptions, diagnostics and section text equal pi-coding-agent 1.8.0's recorded output, except for the listed divergences. *Task 1: `matches_pi_1_8_loader_on_fixtures`.*
 
@@ -286,7 +361,12 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | `runtime-js/test/{skills,skills-invoke}.test.mjs`, `test/fixtures/skills/` | new | 1, 4 |
 | `runtime-js/scripts/skills-parity.mjs` | new: records Pi 1.8.0's output on the fixtures (dev only, not a dependency) | 1 |
 | `runtime-js/package.json`, `package-lock.json` | `yaml` =2.9.1 | 1 |
-| `runtime-js/agent-docs/docs/skills.md`, `agent-docs/README.md` | adapted from 1.8.0; PiDroid paths, review, propose, scripts | 7 |
+| `runtime-js/agent-docs/docs/{skills,extensions}.md`, `agent-docs/README.md` | adapted from 1.8.0; PiDroid paths, review, propose, scripts; skills in extensions | 8 |
+| `runtime-js/agent-docs/examples/extensions/skill-pack/` (new) | a minimal extension with a `skills/` directory and one test | 7 |
+| `core/pidroid-core/src/ext/{manifest,proposal,store}.rs`, `src/ext/skills.rs` (new) | `pi.skills` resolution, card Skills list, record on install, update and rollback | 7 |
+| `core/pidroid-core/src/vfs/{path,mod}.rs`, `src/resources.rs` | the `/resources/extension-skills/` view | 7 |
+| `ui/lib/trusted/extension_card.dart` | the Skills list | 7 |
+| `core/pidroid-core/tests/ext_skills.rs` (new) | extension skills | 7 |
 | `core/pidroid-core/src/skills.rs` (new) | `SkillRecord`, `skills_check`, `ui_skills`, `skill_propose`, review and import | 2, 5, 6 |
 | `core/pidroid-core/src/ext/snapshot.rs` | `Rules`, `read_with`, `digest` shared | 2 |
 | `core/pidroid-core/src/{agent.rs,app.rs,lib.rs,datadir.rs,export.rs}` | host fns; data-dir doc; config file in export and restore | 2, 5 |
@@ -297,8 +377,8 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 | `ui/lib/composer.dart`, `ui/lib/conversation/conversation_page.dart` | picker, chips | 4 |
 | `ui/lib/trusted/skill_card.dart` (new), `ui/lib/inbox/inbox_page.dart` | the proposal card | 6 |
 | `ui/test/{composer,skills_page,skill_card}_test.dart` | widget tests | 4, 5, 6 |
-| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md` | J28–J30 and coverage rows | 4, 5, 6 |
-| `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` | §7.7, §7.3 core-only, §7.4 layout, Appendix B | 7 |
+| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md` | J28–J31 and coverage rows | 4, 5, 6, 7 |
+| `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md` | §7.7, §7.3 core-only, §7.4 layout, Appendix B | 8 |
 
 ---
 
@@ -323,7 +403,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
   - `export const MAX_NAME_LENGTH = 64; export const MAX_DESCRIPTION_LENGTH = 1024;`
   - `export function parseFrontmatter(content: string): { frontmatter: Record<string, unknown>; body: string }`, a copy of `frontmatter.js` L4–25.
   - `export function validateName(name: string): string[]` and `export function validateDescription(d: unknown): string[]`, with upstream's messages verbatim.
-  - `export type Skill = { name: string; description: string; filePath: string; baseDir: string; disableModelInvocation: boolean; source: "builtin" | "user" }`.
+  - `export type Skill = { name: string; description: string; filePath: string; baseDir: string; disableModelInvocation: boolean; source: "builtin" | "user" | "extension"; extension?: string }`. `"extension"` is used from Task 7.
   - `export type SkillDiagnostic = { type: "warning" | "collision"; message: string; path: string }`.
   - `export function skillFromText(filePath: string, raw: string, source: Skill["source"]): { skill: Skill | null; diagnostics: SkillDiagnostic[] }`: `loadSkillFromFile` L208–266 without the read.
 - **Produces** (`builtins/skills/discover.ts`):
@@ -345,7 +425,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ---
 
-### Task 2: Rust's review record: hashes, `skills_check` and `ui_skills` (per owner answer 2, recommended: review required)
+### Task 2: Rust's review record: hashes, `skills_check` and `ui_skills` (owner answer 2)
 
 **Files:**
 - Create: `core/pidroid-core/src/skills.rs`, `core/pidroid-core/tests/skills.rs`.
@@ -367,8 +447,20 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 - **Produces** (`crate::skills`):
   - `pub const SKILL_RULES: Rules`; `pub const RECORD_VERSION: u32 = 1`;
   - `pub enum SkillState { On, Off, NeedsReview, Changed, TooLarge, NameTaken }`, internal; frb gets a `String`;
-  - `pub struct SkillRecord`: `open(config_dir: &Path) -> Result<Self, SkillsError>` refuses another version; `state(name: &str, hash: Option<[u8; 32]>) -> SkillState`; `approve(name, hash)`; `set_on(name, bool)`; `forget(name)`. It writes atomically (temp file and rename).
-  - **Host fn `skills_check`** `{dirs: [string]}` (each `/files/skills/<…>`), returning `{skills: [{dir, name, hash, state}]}`. The name is the directory's last segment; it is listed under that name only when `/files/skills/<name>` is a top-level skill (Scope: invocation needs a valid name). Hashes are cached by `(dir, max mtime, file count)` and recomputed on a change. A dir outside `/files/skills` is refused `invalid`.
+  - `pub enum SkillKey { User(String), Ext { extension: String, skill: String } }`, serialized `user/<name>` or `ext/<extension>/<skill>`;
+  - `pub struct SkillRecord`, which writes atomically (temp file and rename):
+    - `open(config_dir: &Path) -> Result<Self, SkillsError>` refuses another version;
+    - `state(key: &SkillKey, version: &str, hash: Option<[u8; 32]>) -> SkillState`;
+    - `approve(key, version, hash)`;
+    - `set_on(key, bool)`;
+    - `forget(key)` and `forget_version(key, version)`.
+
+    User skills use the version `"user"`; Task 7 adds the extension calls.
+  - **Host fn `skills_check`** `{dirs: [string]}`, returning `{skills: [{dir, name, hash, state}]}`.
+    - In this task each dir is a `/files/skills/<…>`; Task 7 adds `/resources/extension-skills/<extension>/<skill>`.
+    - The name is the directory's last segment. It is listed under that name only when `/files/skills/<name>` is a top-level skill (Scope: invocation needs a valid name).
+    - Hashes are cached by `(dir, max mtime, file count)` and recomputed on a change.
+    - Any other dir is refused `invalid`.
   - **Host fn `ui_skills`** `{skills: [{name, description, dir, source, diagnostics: [string], scripts: n}]}`, stored cleaned and capped, then merged with `state` for the UI.
   - **Push `skills_changed`** to JS after any record change, so the built-in drops its cache.
   - **frb:** `pub fn watch_skills(sink: StreamSink<Vec<UiSkill>>)`, `pub async fn skills() -> Result<Vec<UiSkill>, UiError>`, `pub struct UiSkill { name: String, description: String, source: String, state: String, diagnostics: Vec<String>, scripts: u32 }`.
@@ -407,7 +499,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 - **Produces** (`builtins/skills/index.ts`):
   - `export const USER_SKILLS = "/files/skills"`;
   - `export function skillsSection(skills: readonly Skill[]): string | undefined`, moved from `docs` unchanged in text. It filters `disableModelInvocation`, as upstream L284 does, and cuts descriptions at 1024 characters;
-  - `export async function skillIndex(context: Context): Promise<{ listed: Skill[]; on: Skill[] }>`: built-ins first, then user skills Rust reports `On`. Collisions follow first-wins (built-ins win; owner answer 8). `on` includes `disableModelInvocation` skills, for the picker;
+  - `export async function skillIndex(context: Context): Promise<{ listed: Skill[]; on: Skill[] }>`: built-ins first, then user skills Rust reports `On`, then (from Task 7) extension skills Rust reports `On`, by extension name. Collisions follow first-wins (built-ins win; owner answer 8; users before extensions, owner answer 1). `on` includes `disableModelInvocation` skills, for the picker;
   - `export const Skills: Extension`: `defineExtension({ name: "skills", sections: [section("skills", render)] })`. `render` uses the cache, which is invalidated by the watch on `/files/skills` (recursive) and by `skills_changed`. After each rescan it pushes `ui_skills`. A watch `failed` or `overflow` state drops the cache, so the next request rescans.
 - `docs` exports only `DOCS_SECTION`.
 
@@ -425,7 +517,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ---
 
-### Task 4: Explicit invocation from the composer (per owner answer 6), with journey J28
+### Task 4: Explicit invocation from the composer (owner answer 6), with journey J28
 
 **Files:**
 - Create: `runtime-js/src/builtins/skills/invoke.ts`, `runtime-js/test/skills-invoke.test.mjs`, `ui/test/composer_test.dart` (cases added if the file exists).
@@ -485,7 +577,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ---
 
-### Task 5: Settings → Skills: review, on/off, delete, import (per owner answers 1, 2 and 6), with journey J29
+### Task 5: Settings → Skills: review, on/off, delete, import (owner answers 1, 2 and 6), with journey J29
 
 **Files:**
 - Create:
@@ -511,7 +603,10 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
     - Rust parses only the `name:` and `description:` scalars for display.
     - If they disagree with the JS parse, the screen shows Rust's.
   - **`pub async fn approve_skill(review_id: String) -> Result<(), UiError>`.** It re-reads the directory. If the hash differs from the staged one, the result is `Changed while reviewing; review again`. Otherwise it records `{hash, on: true}` and pushes `skills_changed`.
-  - **`pub async fn set_skill_on(name: String, on: bool)`, `pub async fn delete_skill(name: String)`.** Delete removes `/files/skills/<name>` and the record entry.
+  - **`pub async fn set_skill_on(key: String, on: bool)`, `pub async fn delete_skill(key: String)`.**
+    - Delete removes `/files/skills/<name>` and the record entry.
+    - Delete applies to `user/…` keys only. An extension skill (from Task 7) can only be turned off; it goes away with its extension.
+    - `UiSkill` carries its `key`.
   - **`pub async fn import_skill(uri_or_path: String) -> Result<UiSkillReview, UiError>`.** Rust reads the archive within the caps into a staged `Snapshot` (never to disk) and refuses with `Not a skill: <reason>`. The review's Turn on (`approve_skill`) writes exactly the staged snapshot to `/files/skills/<name>` (`Snapshot::write_to`, `ext/snapshot.rs` L235) and records its hash.
     - The name comes from the frontmatter, and must pass the Agent Skills name rule (here required, since PiDroid picks the directory).
     - A name equal to a built-in is refused.
@@ -550,7 +645,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ---
 
-### Task 6: `propose_skill`: the agent drafts, the user adds from the Inbox (per owner answer 3), with journey J30
+### Task 6: `propose_skill`: the agent drafts, the user adds from the Inbox (owner answer 3), with journey J30
 
 **Files:**
 - Create: `ui/lib/trusted/skill_card.dart`, `ui/test/skill_card_test.dart`, `core/pidroid-core/tests/skills_propose.rs`.
@@ -593,11 +688,110 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
 
 ---
 
-### Task 7: Agent docs and spec text
+### Task 7: Skills shipped inside extensions (owner answer 1), with journey J31
+
+**Purpose.** An extension brings skills declared the Pi-package way. The install card lists them, Install reviews those that the card shows in full, and the model reads them with `read` from a read-only view of the active version.
+
+**Files:**
+- Create:
+  - `core/pidroid-core/src/ext/skills.rs`;
+  - `core/pidroid-core/tests/ext_skills.rs`;
+  - `runtime-js/agent-docs/examples/extensions/skill-pack/{package.json,index.ts,test.ts,skills/trip-notes/SKILL.md}`.
+- Modify:
+  - `core/pidroid-core/src/ext/{manifest,proposal,store,mod}.rs`;
+  - `core/pidroid-core/src/skills.rs`;
+  - `core/pidroid-core/src/vfs/{path,mod}.rs`;
+  - `core/pidroid-core/src/resources.rs` (the view is not part of the unpacked bundle, so `resources_pack` never writes there);
+  - `core/pidroid-core/src/ui/api/types.rs`, `frb_generated.rs`;
+  - `runtime-js/src/builtins/skills/{index.ts,discover.ts}`;
+  - `ui/lib/trusted/extension_card.dart`, `ui/lib/settings/skills_page.dart`, `ui/lib/src/rust/**`;
+  - `ui/test/extension_card_test.dart`;
+  - `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md`.
+
+**Interfaces:**
+- **Consumes:**
+  - `Manifest`, `parse_manifest` (`ext/manifest.rs` L39–59; `pi` is already read at L84);
+  - `Snapshot`, `ExtensionStore::{install, set_active, verify, active}` (`ext/store.rs` L163, L282, L353, L433);
+  - the card builder and `MAX_DIFF_*` (`ext/proposal.rs` L29–33);
+  - `globset` (existing dependency);
+  - `SkillRecord`, `SkillKey`, `skills_changed` (Task 2);
+  - `discoverSkills` (Task 1).
+- **Produces:**
+  - **`ext/manifest.rs`:**
+    - `Manifest.pi_skills: Option<Vec<String>>`, `Some` when `pi` lists any of `extensions`/`skills`/`prompts`/`themes` (upstream `hasManifestResourceFields`, `package-manager.js` L490–492);
+    - `pi.skills` entries are strings, at most 32;
+    - `pi.extensions` stays refused (L84–90).
+  - **`ext/skills.rs`:**
+    - `pub struct ExtSkill { pub skill: String /* last segment */, pub root: String /* relative path in the snapshot */, pub name: String, pub description: String, pub hash: [u8; 32] }`.
+    - `pub fn extension_skills(snapshot: &Snapshot, manifest: &Manifest) -> Result<Vec<ExtSkill>, String>`. It follows `collectPackageResources` L2041–2061:
+      - **explicit** (`pi_skills` is `Some`): each non-`!` entry is resolved inside the package (refused if outside); a directory is scanned by the skill rules, a `SKILL.md` path names its directory; `!` patterns then exclude (`addManifestEntries` L2125–2136; globs via `globset`);
+      - **otherwise:** the conventional `skills/` directory by the skill rules (`collectSkillEntries` L222–288, SKILL.md directories only, hidden entries and `node_modules` skipped);
+      - name and description come from Rust's minimal frontmatter reader (Task 5); the hash is that of the root's files (Task 2's function);
+      - the result is capped at `MAX_EXT_SKILLS`, with unique last segments.
+  - **`ext/proposal.rs`:** the card JSON gains `skills: [{ name, description, shown_in_full: bool }]`. `shown_in_full` is computed from the diff builder's per-file cut flags.
+  - **`ext/store.rs` `install` and `set_active`:**
+    - **Install** of a version records, for each skill, `SkillRecord::approve(Ext{…}, version, hash)` when `shown_in_full`; otherwise it stays `NeedsReview`.
+    - `on` is set to true for a new key and kept for an existing one (owner answer 1, update rule).
+    - **Activation** (Use this version, Turn off, a failed re-test) changes only which version is served.
+    - Both push `skills_changed`.
+  - **`skills.rs`:**
+    - `SkillRecord::forget_version` when a version is removed;
+    - `skills_check` accepts `/resources/extension-skills/<extension>/<skill>` and answers by `Ext` key and the active version;
+    - review (Task 5 `review_skill`) works for `ext/…` keys and reads from the view.
+  - **VFS view** (`vfs/path.rs`, `vfs/mod.rs`), for `/resources/extension-skills/<extension>/<skill>/<rel>`:
+    - it resolves to `vfs/extensions/<extension>/<active version>/<root>/<rel>`, only for a root of that version's `extension_skills`, and only after `ExtensionStore::verify` passed for that version at activation;
+    - it is read-only (`list`, `read`, `stat`, `watch`);
+    - an inactive extension, an unknown skill or a `..` segment is `NotFound`;
+    - authorization is `fs:/resources:read` (allow), unchanged.
+  - **JS:**
+    - `discoverSkills` gains the extension root `/resources/extension-skills/`: each `<extension>/<skill>` is one skill root, `source: "extension"`;
+    - `skillIndex` adds them after user skills (Task 3);
+    - the watch covers this root too.
+  - **Flutter:**
+    - `ExtensionCard` shows the Skills list and the Copy lines;
+    - `SkillsPage` shows the source line and hides Delete for extension skills.
+  - **Example:** `skill-pack`, a minimal extension with no tools and a passing test with `skills/trip-notes/SKILL.md`.
+  - **J31 "An extension brings a skill"** (`ui:extension_skill_install`):
+    - **Steps:**
+      - `callTool write` the `skill-pack` files to `/workspace/ext-drafts/skill-pack/`;
+      - `propose_extension {name: "skill-pack"}`;
+      - Inbox → the card lists `trip-notes: …` and `Installing adds these skills…`;
+      - Install;
+      - probe `<location>/resources/extension-skills/skill-pack/trip-notes/SKILL.md</location>`;
+      - then `callTool read` that path.
+    - **Expected:**
+      - `Probe found`;
+      - the read returns the body with no card;
+      - Settings → Skills shows `trip-notes`, `On`, `From extension skill-pack 1.0.0`, and no Delete.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `ext_skills.rs`:
+    - `conventional_skills_dir_found`;
+    - `pi_skills_explicit_overrides_conventional`: with `pi.skills: ["./more"]`, `skills/` is ignored; with `pi.prompts` only, no skills (upstream rule);
+    - `pi_skills_globs_and_exclusions`: `["./s/*", "!./s/old"]`;
+    - `pi_skills_outside_package_refused`;
+    - `duplicate_segment_and_cap_refused`;
+    - `card_lists_skills_and_install_reviews_shown_in_full`;
+    - `cut_extension_skill_needs_review` (Review Focus 1): a skill past `MAX_DIFF_LINES` installs `NeedsReview` and is not in the next request;
+    - `update_changing_skill`: shown in full → new hash reviewed and Off kept; cut → `Changed since review`; a dropped skill disappears; rollback to the earlier version lists the earlier skill with no review;
+    - `extension_skill_view_serves_only_declared_active_roots` (Review Focus 3): a non-skill file of the extension, an inactive version's skill, `..` and a write are refused; the model's `read` of a declared skill file succeeds with no card;
+    - `user_skill_wins_name_clash` (Review Focus 3) and `builtin_wins_over_extension_skill`;
+    - `turned_off_extension_unlists_its_skills`.
+  - Dart: `extension_card_lists_skills`.
+  - `app_test.dart`: `extension_skill_install`.
+- [ ] **Step 2: Run them and confirm they fail.** Run `cd core && cargo test -p pidroid-core --test ext_skills`. Expected: FAIL (unresolved `ext::skills`).
+- [ ] **Step 3: Implement** the signatures above, the example, and J31 with its coverage row.
+- [ ] **Step 4: Run the tests.** Run `cd core && cargo test -p pidroid-core --test ext_skills --test ext_propose --test ext_store --test ext_manifest --test vfs --test skills`, then `scripts/test.sh` and `scripts/emulator-selftest.sh ui`. Expected: PASS, `failed=0`.
+- [ ] **Step 5: Commit.** Run `git add core/pidroid-core/src/ext core/pidroid-core/src/skills.rs core/pidroid-core/src/vfs/path.rs core/pidroid-core/src/vfs/mod.rs core/pidroid-core/src/resources.rs core/pidroid-core/src/ui/api/types.rs core/pidroid-core/src/frb_generated.rs core/pidroid-core/tests/ext_skills.rs runtime-js/src/builtins/skills/index.ts runtime-js/src/builtins/skills/discover.ts runtime-js/agent-docs/examples/extensions/skill-pack ui/lib/trusted/extension_card.dart ui/lib/settings/skills_page.dart ui/lib/src/rust ui/test/extension_card_test.dart ui/integration_test/app_test.dart docs/testing/user-journeys.md && git commit -m "feat(skills): extensions ship skills (pi.skills or skills/), listed on the install card"`.
+
+---
+
+### Task 8: Agent docs and spec text
 
 **Files:**
 - Modify:
   - `runtime-js/agent-docs/docs/skills.md`, `runtime-js/agent-docs/README.md`;
+  - `runtime-js/agent-docs/docs/extensions.md` (a "Ship skills" section);
   - `runtime-js/agent-docs/docs/codemode.md` (one line: skills may ship codemode scripts);
   - `runtime-js/test/agent-docs.test.mjs`;
   - `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`.
@@ -609,6 +803,8 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
   - says `allowed-tools` is ignored;
   - contains the scripts paragraph below;
   - keeps upstream's frontmatter table, adding the `disable-model-invocation` row as 1.8.0 L79 has it.
+
+  The same test, case `extensions_doc_ships_skills`, checks that `extensions.md` names `pi.skills`, the `skills/` directory and `/resources/extension-skills/`.
 - [ ] **Step 2: Run it and confirm it fails.** Run `cd runtime-js && npm test`. Expected: FAIL.
 - [ ] **Step 3: Edit the doc and the spec.**
   - **`skills.md`:**
@@ -616,26 +812,30 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
     - "Add it to PiDroid": `To add or change a skill, draft it under /workspace/skill-drafts/<name>/ and call propose_skill; the user reviews and adds it from the Inbox. A skill is listed only after the user has reviewed its current files, and a change to any file needs another review. Writing into /files/skills directly works, but the skill stays unlisted until the user reviews it in Settings → Skills.`
     - Scripts: `PiDroid has no shell and never runs a skill's scripts. A skill may include codemode scripts (scripts/*.js using the tools.* API, see codemode.md): read the script and pass its text to the codemode tool. Other scripts are reference only. A skill that needs new abilities pairs with an extension (extensions.md).`
     - Explicit use: `The user can also pick a skill in the composer; its instructions then arrive in the user's message as <skill name="…" location="…">…</skill>.`
-  - **README:** the `/files` row adds `skills in /files/skills (listed after the user reviews them)`.
+  - **`extensions.md`, "Ship skills":** `An extension can bring skills, as a Pi package does: put skill directories (each with SKILL.md) under skills/, or list them in package.json as "pi": { "skills": ["./path", "!./path/excluded"] }. When pi lists skills (or prompts or themes), only pi.skills is read. The install card lists each skill; installing adds those the card shows in full, and the user reviews any others in Settings → Skills. Read them at /resources/extension-skills/<extension>/<skill>/. A user's own skill of the same name wins.`
+  - **README:**
+    - the `/files` row adds `skills in /files/skills (listed after the user reviews them)`;
+    - the `/resources` row adds `skills of installed extensions, in /resources/extension-skills`.
   - **Spec:**
-    - §7.7 L532 becomes `**skills:** the agentskills.io index section (bodies loaded with the upstream read tool), explicit invocation from the composer, and propose_skill (plan 2d)`. This depends on owner answer 7; with `read_skill` chosen, keep the tool name.
-    - §7.7 L539–541 adds `A user skill is listed only after the user has reviewed its current files (Rust hashes each skill directory; config/skills.json). Skills arrive by import in Settings, by propose_skill, or as files the user reviews.`
+    - §7.7 L532 becomes `**skills:** the agentskills.io index section (bodies loaded with the upstream read tool), explicit invocation from the composer, propose_skill, and skills shipped in extensions (plan 2d)` (owner answer 7).
+    - §7.7 L515: `When importing a Pi package (a follow-up), PiDroid reads only its pi.skills` becomes `PiDroid reads only pi.skills (an extension's skills, plan 2d; and, when importing a Pi package later, the package's)`.
+    - §7.7 L539–541 adds `A skill is listed only after the user has reviewed its current files (Rust hashes each skill directory; config/skills.json). Skills arrive by import in Settings, by propose_skill, by an extension's install card when it shows them in full, or as files the user reviews. Precedence on a name clash: built-in, user, extension.`
     - §7.3 L361's core-only set adds `approve, turn on or off, import and delete skills`.
-    - §7.4's layout adds `config/skills.json`.
+    - §7.4: the layout adds `config/skills.json`; the `/resources` line adds `and a read-only view of installed extensions' skills (/resources/extension-skills)`.
     - Appendix B's skills row becomes `v1 built-in: skills (plan 2d)`.
 - [ ] **Step 4: Run the tests.** Run `scripts/test.sh`. Expected: PASS.
-- [ ] **Step 5: Commit.** Run `git add runtime-js/agent-docs/docs/skills.md runtime-js/agent-docs/docs/codemode.md runtime-js/agent-docs/README.md runtime-js/test/agent-docs.test.mjs docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md && git commit -m "docs(skills): PiDroid's skills page from pi-coding-agent 1.8.0; spec follows plan 2d"`.
+- [ ] **Step 5: Commit.** Run `git add runtime-js/agent-docs/docs/skills.md runtime-js/agent-docs/docs/extensions.md runtime-js/agent-docs/docs/codemode.md runtime-js/agent-docs/README.md runtime-js/test/agent-docs.test.mjs docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md && git commit -m "docs(skills): PiDroid's skills page from pi-coding-agent 1.8.0; spec follows plan 2d"`.
 
 ---
 
-### Task 8: Full emulator run and records
+### Task 9: Full emulator run and records
 
 **Files:**
 - Modify: `docs/testing/user-journeys.md` (the "Last runs" paragraph), `ui/android/README.md` (only if a checklist item is added), and this plan (the "Entry record").
 
-- [ ] **Step 1: Run the suites.** Run `scripts/emulator-selftest.sh ui`, then `all` (run.cloud, API 36, runcloud CLI per `CLAUDE.md`). Expected: `failed=0`, all drives OK, with J28–J30 among the passes.
+- [ ] **Step 1: Run the suites.** Run `scripts/emulator-selftest.sh ui`, then `all` (run.cloud, API 36, runcloud CLI per `CLAUDE.md`). Expected: `failed=0`, all drives OK, with J28–J31 among the passes.
 - [ ] **Step 2: Record** the counts and dates in `user-journeys.md` and here, then run `scripts/test.sh`. Expected: PASS.
-- [ ] **Step 3: Commit.** Run `git add docs/testing/user-journeys.md docs/superpowers/plans/2026-12-04-pidroid-v2-phase2d-skills.md && git commit -m "test(android): skills journeys J28–J30 on the emulator"`.
+- [ ] **Step 3: Commit.** Run `git add docs/testing/user-journeys.md docs/superpowers/plans/2026-12-04-pidroid-v2-phase2d-skills.md && git commit -m "test(android): skills journeys J28–J31 on the emulator"`.
 
 ---
 
@@ -647,14 +847,15 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
   - `js-yaml` 5.5.0 is already a devDependency but is not upstream's, and frontmatter parity depends on the parser.
 - **`zip` =9.9.0** (Rust, crates.io; `default-features = false`, `features = ["deflate"]`), for import (owner answer 1).
   - It is the de facto Rust zip crate, allowed by "use a widely used third-party package" (CLAUDE.md, Rust).
-  - Dropped if owner answer 1 drops import.
+  - Import was accepted (owner answer 1); extension skills (Task 7) need no new crate.
 - **No new Kotlin or Dart dependency.**
 
 ## Known gaps after 2d
 
 - **Compaction may summarize away a loaded skill.** agentskills suggests protecting it (`adding-skills-support.mdx` L318–325), and Pi does nothing special. A follow-up could tag skill reads in a `beforeCompact` hook.
 - **No dedupe of repeated loads** (L327–329).
-- **Extension-shipped skills, Pi package import and install from a URL** are deferred (owner answer 1).
+- **Pi package import (npm or git) and install from a URL** are deferred (owner answer 1). Extension-shipped skills are in 2d (Task 7).
+- **Binary assets in extension skills.** Extension snapshots take text types only (`ext/snapshot.rs` FILE_TYPES), so a skill with images or other binary assets must be imported as a user skill.
 - **The listing filter is advisory** against a compromised runtime (stated in "Security"). The boundary is the broker, as for everything else.
 - **The 1.8.0 upgrade** (owner answer 9).
 
@@ -665,33 +866,39 @@ pi-coding-agent 1.8.0 was read from its packed copy. **agentskills.io is blocked
   | Spec item | Task |
   |---|---|
   | §7.7 L539: SKILL.md directories under `/files/skills` | 1, 3 |
-  | §7.7 L540: names and descriptions into a section; bodies on demand | 3 (section), `read` (owner question 7) |
-  | §7.7 L541: skill files grant nothing | 3 `skill_grants_nothing`; owner question 5 |
+  | §7.7 L540: names and descriptions into a section; bodies on demand | 3 (section), `read` (owner answer 7) |
+  | §7.7 L541: skill files grant nothing | 3 `skill_grants_nothing`; owner answer 5 |
   | §7.7 L532: explicit invocation | 4 |
-  | §7.7 L532: `read_skill` | owner question 7 (recommended `read`); Task 7 edits the text |
-  | §4 Goal 4: agentskills.io `SKILL.md` | 1 (parity), 7 |
+  | §7.7 L532: `read_skill` | owner answer 7 (`read`); Task 8 edits the text |
+  | §4 Goal 4: agentskills.io `SKILL.md` | 1 (parity), 8 |
   | §7.4 L438: `/files` exportable | 2 `skills_config_exported_and_restored` |
-  | §7.3 core-only set; trusted UI | 5, 6; Task 7 adds skills to the set |
+  | §7.3 core-only set; trusted UI | 5, 6, 7; Task 8 adds skills to the set |
+  | Owner answer 1: skills in extensions (`pi.skills` or `skills/`, card listing, review on install when shown in full, removal with the extension, clashes, updates, readable by `read`) | 7; Task 8 edits §7.7 L515, L539–541 and §7.4 |
   | §11 Phase 2 L806 | the whole plan |
-  | Appendix B L1003 / L1015 | 7; Pi packages stay a follow-up (owner question 1) |
-  | Overview 2d: upstream `read`, composer action, pi-coding-agent format and discovery over `ExecutionEnv`, `/resources/skills` listed the same way, `docs/skills.md` Phase 2 note removed | 1, 3, 4, 7 |
-  | CLAUDE.md: upstream first and latest versions | cross-check table; 1.8.0 noted; owner question 9 |
+  | Appendix B L1003 / L1015 | 8; Pi package import stays a follow-up (owner answer 1) |
+  | Overview 2d: upstream `read`, composer action, pi-coding-agent format and discovery over `ExecutionEnv`, `/resources/skills` listed the same way, `docs/skills.md` Phase 2 note removed | 1, 3, 4, 8 |
+  | CLAUDE.md: upstream first and latest versions | cross-check table; 1.8.0 noted; owner answer 9 |
   | CLAUDE.md: no migration | `skills.json` version 1, refused otherwise |
   | CLAUDE.md: dependencies | "Dependencies" |
 
-- **Review Focus:** each line has a test in its owning task: 1 → Task 3, 2 → Task 3, 3 → Task 5, 4 → Task 4, 5 → Task 1.
+- **Review Focus:** each line has a test in its owning task: 1 → Tasks 3 and 7, 2 → Task 3, 3 → Tasks 5 and 7, 4 → Task 4, 5 → Task 1.
 - **Type consistency:**
   - `Skill` and `SkillDiagnostic` (Task 1) are used by Tasks 3, 4 and 6.
   - `SkillRecord`, `SKILL_RULES`, `read_with`, `skills_check`, `ui_skills` and `skills_changed` (Task 2) are used by Tasks 3, 5 and 6.
   - `UiSkill` (Task 2) is used by Tasks 4 and 5. `UiSkillReview` (Task 5) has its own type for the card, `SkillProposal` (Task 6).
   - `submit(…, skill)` changes in JS, Rust and frb in one task (4).
+  - `SkillKey` (Task 2) is used by Tasks 5 and 7; `ExtSkill` and `Manifest.pi_skills` (Task 7) are used only in Task 7; `Skill.source: "extension"` (Task 1) is filled in Task 7.
 - **Proportion:** signatures, caps, copy, decisions and test names; no implementation code.
 - **Spec gaps and conflicts found:**
-  1. **`read_skill` vs `read`.** Spec §7.7 L532 names a `read_skill` tool. The Phase 2 overview (L86), plan 1d's `a2ui` skill and Pi use the ordinary `read` tool. Owner question 7; Task 7 fixes the spec.
-  2. **No rule for who may put skills into `/files/skills`.** `fs:/files:write` is an `ask` whose card shows only the path, so one Allow on an injected write becomes a standing instruction in every future conversation. The spec has no review step. This plan adds one (owner question 2) and a stored file, `config/skills.json`, that §7.4 does not list.
-  3. **Extension and Pi-package skills.** `/extensions` is unreadable by the runtime (agent-docs README L23). The follow-up "importing Pi packages (their `pi.skills` only)" (spec L831) has no destination or review defined. A natural one is the same import-and-review path.
+  1. **`read_skill` vs `read`.** Spec §7.7 L532 names a `read_skill` tool. The Phase 2 overview (L86), plan 1d's `a2ui` skill and Pi use the ordinary `read` tool. Owner answer 7; Task 8 fixes the spec.
+  2. **No rule for who may put skills into `/files/skills`.** `fs:/files:write` is an `ask` whose card shows only the path, so one Allow on an injected write becomes a standing instruction in every future conversation. The spec has no review step. This plan adds one (owner answer 2) and a stored file, `config/skills.json`, that §7.4 does not list.
+  3. **Extension skills.** `/extensions` is unreadable by the runtime (agent-docs README L23), and the spec reads `pi.skills` only for a later Pi package import (L515, L831). Owner answer 1 brings extension skills into 2d. Task 7 serves them through a read-only `/resources/extension-skills` view, and Task 8 edits §7.7 and §7.4 to match. Pi package import still has no destination defined; the import-and-review path fits it.
   4. **Name and directory.** The Agent Skills spec requires the name to match the parent directory (`specification.mdx` L65); Pi does not enforce it (`docs/skills.md` L83); spec §7.7 is silent. This plan follows Pi for discovered skills and enforces it on PiDroid's own install routes.
-  5. **Scripts.** Spec Goal 4 says skills "follow agentskills.io", whose `scripts/` are executable. The spec never says skills' scripts do not run. Owner question 4 makes it explicit.
-  6. **Versions.** The overview cites pi-coding-agent 1.7.0. The latest is 1.8.0 (2026-12-03), and the Durable 1.8.0 upgrade is breaking (owner question 9).
+  5. **Scripts.** Spec Goal 4 says skills "follow agentskills.io", whose `scripts/` are executable. The spec never says skills' scripts do not run. Owner answer 4 makes it explicit.
+  6. **Versions.** The overview cites pi-coding-agent 1.7.0. The latest is 1.8.0 (2026-12-03), and the Durable 1.8.0 upgrade is breaking (owner answer 9).
   7. **Compaction of loaded skills** is not addressed by the spec (Known gaps).
-  8. **The standard could not be fetched from agentskills.io** (blocked in this session). It was read from its GitHub source at `83021e2`; re-check the live page before implementation.
+  8. **The Agent Skills standard** is cited from its GitHub source, `agentskills/agentskills` at commit `83021e2` (2026-11-04), which the owner accepted as the reference.
+
+- **Still for the owner:**
+  1. **The `/resources/extension-skills` view** (Task 7) makes `/resources` more than the bundled resources: it adds a read-only, Rust-served view of installed extensions' declared skill roots. It needs no new capability (`fs:/resources:read` is already allow, 1d-R6). The alternative is a new mount, such as `/extension-skills`, with its own capability row. Confirm the view.
+  2. **Text-only extension skills.** Extension snapshots allow text types only, so a skill with binary assets cannot ship inside an extension (Known gaps). Confirm, or widen the snapshot types for files under skill roots.
