@@ -94,13 +94,23 @@ class _SkillReviewPageState extends State<SkillReviewPage> {
                 if (more > 0) Text('$more more bytes not shown'),
                 const SizedBox(height: 16),
                 Text('Files', style: theme.textTheme.titleSmall),
-                for (final f in r.files)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(f.path),
-                    trailing: Text('${f.bytes} bytes'),
+                const SizedBox(height: 4),
+                AgentContentFrame(
+                  key: const ValueKey('skill-review-files'),
+                  capped: false,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final f in r.files)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(f.path),
+                          trailing: Text('${f.bytes} bytes'),
+                        ),
+                    ],
                   ),
+                ),
               ],
             ),
           ),

@@ -281,6 +281,16 @@ void main() {
     expect(find.text('SKILL.md'), findsWidgets);
     expect(find.text('scripts/pack.py'), findsOneWidget);
     expect(find.text('9 bytes'), findsOneWidget);
+    // The paths are the skill's (agent-chosen), so they sit in a frame, as on the Inbox card.
+    final files = find.byKey(const ValueKey('skill-review-files'));
+    expect(tester.widget(files), isA<AgentContentFrame>());
+    for (final t in ['scripts/pack.py', '9 bytes', '64 bytes']) {
+      expect(
+        find.descendant(of: files, matching: find.text(t)),
+        findsOneWidget,
+        reason: t,
+      );
+    }
     expect(find.text('Has scripts PiDroid cannot run (1)'), findsOneWidget);
     expect(
       find.text(
