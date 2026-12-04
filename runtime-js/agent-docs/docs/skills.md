@@ -78,7 +78,7 @@ The Agent Skills specification defines these fields:
 
 Names use lowercase letters, numbers, and hyphens, with no leading, trailing, or consecutive hyphens. They can contain at most 64 characters; descriptions can contain at most 1024.
 
-Matching the declared name to the parent directory is the portable choice, since other Agent Skills implementations may require it.
+Matching the declared name to the parent directory is the portable choice, since other Agent Skills implementations may require it. `propose_skill` requires it: it refuses a draft whose `name` differs from its folder under /workspace/skill-drafts/.
 
 ## Validate and share a skill
 

@@ -580,13 +580,13 @@ Each Kotlin adapter is a provider behind `device_call`. Its schema lives in the 
 #### On-device extension loop (Phase 2)
 
 1. The agent drafts an extension under `/workspace/ext-drafts/<name>`.
+   To change an installed extension, the agent calls edit_extension, which copies the active version into /workspace/ext-drafts/<name>, then proposes it with a new version (plan 2d).
 2. It is transpiled, and its tests run in a sandbox runtime with mocks.
 3. The user sees an Inbox item rendered by trusted UI, showing:
    - the description;
    - declared capabilities, with a diff from the previous version;
    - the source diff;
    - test results.
-   To change an installed extension, the agent calls edit_extension, which copies the active version into /workspace/ext-drafts/<name>, then proposes it with a new version (plan 2d).
 4. On approval, Rust copies the extension to `/extensions/<name>/<version>`, pins its hash, and hot-loads it.
 5. Rust snapshots and hashes the draft before showing the card, then installs exactly that snapshot. Every version is kept, and rollback is one tap. A task that faults repeatedly shows in the Inbox, where the user can disable its extension.
 

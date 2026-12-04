@@ -154,6 +154,7 @@ test("skills_doc_matches_pidroid", () => {
   }
   assert.ok(page.includes("/files/skills/<name>/SKILL.md"));
   assert.ok(page.includes("propose_skill"));
+  assert.ok(page.includes("`propose_skill` requires it"), "name must match the folder");
   assert.ok(page.includes("Settings → Skills"));
   assert.ok(page.includes("| `allowed-tools` | Experimental pre-approved tool list (parsed but ignored by PiDroid) |"));
   assert.ok(page.includes("| `disable-model-invocation` | Hide the skill from automatic model selection |"));
