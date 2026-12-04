@@ -239,8 +239,9 @@ fn describe(t: &Value) -> String {
 
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
 /// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters and
-/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out.
-fn source_diff(
+/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out. Shared with
+/// the skill proposal card ([`crate::skills::Skills::propose`], plan 2d Task 6).
+pub(crate) fn source_diff(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
 ) -> (String, u64) {

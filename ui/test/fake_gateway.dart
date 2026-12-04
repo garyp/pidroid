@@ -282,6 +282,10 @@ class FakeGateway implements Gateway {
       _call('answerExtensionProposal($id, $install)', null);
 
   @override
+  Future<void> answerSkillProposal(String id, bool add) =>
+      _call('answerSkillProposal($id, $add)', null);
+
+  @override
   Future<void> setExtensionActive(String name, String? version) =>
       _call('setExtensionActive($name, $version)', null);
 

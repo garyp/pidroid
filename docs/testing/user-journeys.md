@@ -488,14 +488,37 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   watch excludes the hidden folder the import renames into place; `skills_check`) → mock (the prompt's `<available_skills>`); the agent's `edit` → broker
   card → VFS write → JS watch → `ui_skills` → core state `Changed` → UI.
 
+### J30. The agent proposes a skill; added from the Inbox
+
+- **Preconditions:** the J29 data dir.
+- **Steps:** `pidroid-call:write` `/workspace/skill-drafts/j30-trip/SKILL.md` (`name: j30-trip`,
+  `description: Journey 30 trip planner.`, body `Pack light.`; no card: the workspace);
+  `pidroid-call:propose_skill {"name": "j30-trip"}`; Inbox → `Add skill j30-trip?` → **Add**. In
+  a new conversation `pidroid-probe:<name>j30-trip`; then Settings → Skills.
+- **Expected:** the tool answers `Proposed skill j30-trip; the user reviews it in the Inbox.`;
+  the card shows the `SKILL.md` text (in an agent frame inside the trusted card); after Add the
+  card is gone and the probe answers `Probe found`; Settings shows the row `On`. The needle has
+  no `</name>` (the mock's org.json writes `</` as `<\/`, as in J29).
+- **Crosses:** JS (`propose_skill`: upstream's `validateName`, `fs:/workspace:read` declared on
+  the draft) → core `skill_propose` (the draft read through the VFS under the call's lease,
+  `SKILL_RULES`, Rust's frontmatter reader, the shared diff builder; staged in memory) → frb
+  Inbox watch (`UiInbox.skills`) → UI (`SkillCard`) → frb `answer_skill_proposal` (`replace_at`,
+  read back, record on) → JS (`skillsChanged`) → mock (the prompt's `<available_skills>`) →
+  Settings → Skills.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-04, run.cloud API 36, plan 2d Task 5): `ui` 39 of 39 in one run, all 18 drives
-OK; J28 and J29 pass. Earlier runs of Task 5 failed only in J29's own test (fixed there: Back to
+Last runs (2026-12-04, run.cloud API 36, plan 2d Task 6): `ui` 40 of 40 in one run, all 18 drives
+OK; J30 passes. Earlier runs of Task 6 failed only in J30, because the APK carried another
+worktree's agent bundle without `propose_skill` ("Tool propose_skill is not available"). Worktrees
+sharing `core/target` get the same build-script output dir, and its `rerun-if-changed` named the
+other tree's `agent.mjs`. Touching `core/pidroid-core/build.rs` reran the script. One run did not
+start: run.cloud's create answered 524. Before (2026-12-04, plan 2d Task 5): `ui` 39 of 39 in one
+run, all 18 drives OK; J28 and J29 pass. Earlier runs of Task 5 failed only in J29's own test (fixed there: Back to
 Settings before the drawer, the review route gone before Back, a probe needle without `</`, which
 the mock's org.json writes as `<\/`) and once in a flaky `plan.txt` pick (DRIVE 16, passed on the
 rerun). Chasing J29 found on the desktop that the watch missed an import, so `skillsChanged`
@@ -559,6 +582,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J27 Expanded tool row | not (new in the app-test fix-ups; widget tests) | `ui:tool_row_and_thinking` (the tool row; thinking: desktop `thinking_shows_in_feed`) |
 | J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
 | J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` |
+| J30 Agent proposes a skill, Add | not (new in plan 2d; desktop `skills_propose.rs`, widget tests in `skill_card_test.dart`) | `ui:skill_propose_add` |
 
 ### Run notes
 

@@ -104,6 +104,7 @@ void main() {
         ],
         notices: const [],
         extensions: const [],
+        skills: const [],
       ),
     );
     await tester.pumpAndSettle();
@@ -128,7 +129,7 @@ void main() {
     );
     // Answered: it leaves the pending list, and the dialog closes.
     gateway.inboxController.add(
-      const UiInbox(approvals: [], notices: [], extensions: []),
+      const UiInbox(approvals: [], notices: [], extensions: [], skills: []),
     );
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsNothing);
@@ -148,6 +149,7 @@ void main() {
         approvals: [_approval('apr_2', fields)],
         notices: const [],
         extensions: const [],
+        skills: const [],
       ),
     );
     await tester.pumpAndSettle();

@@ -948,6 +948,7 @@ impl App {
                     agent.notice_changes(),
                     agent.surfaces().changes(),
                     agent.extension_changes(),
+                    agent.skills().proposal_changes(),
                 ));
                 // A new agent is never paused: a notice an earlier process left is stale.
                 match agent.notices() {
@@ -977,8 +978,8 @@ impl App {
             // The status did not change; the waker task picks up the new wake state.
             self.kick.send_replace(());
         }
-        if let Some((approvals, notices, surfaces, extensions)) = inbox_changes {
-            self.spawn_inbox(approvals, notices, surfaces, extensions);
+        if let Some((approvals, notices, surfaces, extensions, skills)) = inbox_changes {
+            self.spawn_inbox(approvals, notices, surfaces, extensions, skills);
         }
         self.reapply().await;
         status

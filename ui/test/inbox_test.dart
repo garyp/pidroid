@@ -102,6 +102,7 @@ void main() {
         approvals: [older, newer],
         notices: [_cap, _required],
         extensions: const [],
+        skills: const [],
       ),
     );
     expect(find.byType(ApprovalCard), findsNWidgets(2));
@@ -137,6 +138,7 @@ void main() {
         approvals: [netApproval()],
         notices: const [],
         extensions: const [],
+        skills: const [],
       ),
     );
     await tester.ensureVisible(find.text('Allow site and subdomains'));
@@ -153,7 +155,12 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_required, _cap], extensions: []),
+      const UiInbox(
+        approvals: [],
+        notices: [_required, _cap],
+        extensions: [],
+        skills: [],
+      ),
     );
     final required = find.widgetWithText(NoticeCard, _required.title);
     final cap = find.widgetWithText(NoticeCard, _cap.title);
@@ -192,7 +199,12 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_runFailed, _cap], extensions: []),
+      const UiInbox(
+        approvals: [],
+        notices: [_runFailed, _cap],
+        extensions: [],
+        skills: [],
+      ),
     );
     final failed = find.widgetWithText(NoticeCard, _runFailed.title);
     final cap = find.widgetWithText(NoticeCard, _cap.title);
@@ -268,6 +280,7 @@ void main() {
           ),
         ],
         extensions: const [],
+        skills: const [],
       ),
     );
     await tester.tap(find.text('Retry'));
@@ -291,7 +304,12 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_required], extensions: []),
+      const UiInbox(
+        approvals: [],
+        notices: [_required],
+        extensions: [],
+        skills: [],
+      ),
     );
     await tester.tap(find.text('Always allow'));
     await tester.tap(find.text('Always allow'));
@@ -318,6 +336,7 @@ void main() {
         approvals: [fsApproval()],
         notices: const [_required],
         extensions: const [],
+        skills: const [],
       ),
     );
     for (final f in [find.byType(ApprovalCard), find.byType(NoticeCard)]) {
@@ -337,6 +356,7 @@ void main() {
         approvals: const [],
         notices: const [_cap],
         extensions: [updateProposal()],
+        skills: const [],
       ),
     );
     final card = find.byType(ExtensionCard);
@@ -360,7 +380,12 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_faulted, _cap], extensions: []),
+      const UiInbox(
+        approvals: [],
+        notices: [_faulted, _cap],
+        extensions: [],
+        skills: [],
+      ),
     );
     final faulted = find.widgetWithText(NoticeCard, _faulted.title);
     expect(
@@ -390,7 +415,12 @@ void main() {
     await pumpInbox(
       tester,
       gateway,
-      const UiInbox(approvals: [], notices: [_turnedOff, _cap], extensions: []),
+      const UiInbox(
+        approvals: [],
+        notices: [_turnedOff, _cap],
+        extensions: [],
+        skills: [],
+      ),
     );
     final off = find.widgetWithText(NoticeCard, _turnedOff.title);
     // Navigation only: no trusted frame, nothing to turn off.
@@ -409,7 +439,7 @@ void main() {
     await pumpInbox(
       tester,
       FakeGateway(),
-      const UiInbox(approvals: [], notices: [], extensions: []),
+      const UiInbox(approvals: [], notices: [], extensions: [], skills: []),
     );
     expect(find.text('Nothing needs you.'), findsOneWidget);
   });

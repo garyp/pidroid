@@ -554,6 +554,14 @@ pub async fn answer_extension_proposal(id: String, install: bool) -> Result<(), 
     run(move |app| async move { app.answer_extension_proposal(id, install).await }).await
 }
 
+/// Answers skill proposal `id` (the Inbox's skill card): `add` writes exactly the files on the
+/// card to `/files/skills/<name>`, replacing the folder there, and turns the skill on; otherwise
+/// it is dismissed. Throws `invalid` for a proposal no longer waiting, or when the files written
+/// do not read back as the card's (`Changed while reviewing; review again`).
+pub async fn answer_skill_proposal(id: String, add: bool) -> Result<(), UiError> {
+    run(move |app| async move { app.answer_skill_proposal(id, add).await }).await
+}
+
 /// Makes `version` the active version of extension `name` (a rollback or an enable), or with
 /// `None` turns it off. Throws `failed` with the reason when the version does not load.
 pub async fn set_extension_active(name: String, version: Option<String>) -> Result<(), UiError> {

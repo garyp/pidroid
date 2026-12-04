@@ -2112,6 +2112,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     // `skills_check` and `ui_skills`: the `skills` built-in's only ([`crate::skills`]).
     host.extend(settings.skills.host_fns());
+    // `skill_propose`: the `skills` built-in's `propose_skill` (plan 2d Task 6).
+    host.insert(
+        "skill_propose".into(),
+        settings.skills.propose_host_fn(vfs.clone()),
+    );
     host.insert(
         "run_failed".into(),
         run_failed_fn(settings.policy.clone(), settings.conversations.clone()),

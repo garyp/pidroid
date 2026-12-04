@@ -36,17 +36,30 @@
 // request (Task 2 review M9). A record change made in Settings (`skillsChanged`, called by Rust) pushes again at once,
 // so a clash's new winner shows without a request. Skills found but not listed reach Settings as `problems`.
 //
-// Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json` and
-// the host calls `skills_check` / `ui_skills`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
+// `propose_skill` (plan 2d Task 6, owner answer 3): the agent drafts a skill under `/workspace/skill-drafts/<name>/`
+// and proposes it; Rust (`skill_propose`, core/pidroid-core/src/skills.rs) snapshots the draft and stages it with the
+// Inbox card, and only the user's Add there writes it. Built as `propose_extension` is (extension-install/index.ts): a
+// pi-durable `defineTool` with `replay: "unsafe"` (a call cut off by a restart ends `interrupted` instead of proposing
+// twice), declaring `fs:/workspace:read` on the draft so Rust reads it under the call's lease. The draft is the Agent
+// Skills layout pi-coding-agent 1.8.0 documents (`docs/skills.md` "Create a skill": `SKILL.md` with `name` and
+// `description` frontmatter, plus `scripts/`, `references/`, `assets/`); the name is checked with upstream's
+// `validateName` (`dist/core/skills.js` L61–75, ported in format.ts) before Rust checks it again. One difference: the
+// frontmatter `name` must equal the folder name, which upstream only recommends (`docs/skills.md` L83).
+//
+// Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json`,
+// `declareCapabilities`/`fsRequest`, and the host calls `skills_check` / `ui_skills` / `skill_propose`, which Rust
+// answers only for `ext: "skills"`. The listing filter is UX,
 // not a boundary (plan 2d "Security"): Rust's broker decides every read and write, and skill files grant nothing.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import { defineExtension, section } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
 import type { ExecutionEnv, FileChange, FileWatcher } from "@earendil-works/pi-durable/env";
+import { obj, str } from "@earendil-works/pi-schema";
 import skillsJson from "../../../dist/skills.json";
+import { callOf, declareCapabilities, fsRequest } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
 import { MAX_DISCOVERED_SKILLS, discoverSkills } from "./discover.ts";
-import { MAX_DESCRIPTION_LENGTH, type Skill, type SkillDiagnostic, skillFromText } from "./format.ts";
+import { MAX_DESCRIPTION_LENGTH, type Skill, type SkillDiagnostic, skillFromText, validateName } from "./format.ts";
 
 /** Where the user's skills live: `/files/skills/<dir>/SKILL.md`. */
 export const USER_SKILLS = "/files/skills";
@@ -537,4 +550,40 @@ export async function debugSkillsDeps(partial?: Partial<SkillsDeps>): Promise<vo
   stopped = false;
 }
 
-export const Skills = defineExtension({ name: "skills", sections: [section("skills", render)] });
+/** Where the agent drafts skill `<name>` for `propose_skill` (Rust's `SKILL_DRAFTS`). */
+export const SKILL_DRAFTS = "/workspace/skill-drafts";
+
+// Rust reads the draft under the call's lease: `fs:/workspace:read` on its directory. A name that is not a skill name
+// declares nothing; the call then fails on the name before any host call.
+declareCapabilities("propose_skill", args =>
+  typeof args.name === "string" && validateName(args.name).length === 0 ? fsRequest("read", `${SKILL_DRAFTS}/${args.name}`) : [],
+);
+
+function failure(text: string) {
+  return { output: [{ type: "text" as const, text }], isError: true };
+}
+
+const proposeTool = defineTool({
+  name: "propose_skill",
+  description:
+    "Propose adding or updating a skill the user can review. Draft the skill under /workspace/skill-drafts/<name>/ " +
+    "(SKILL.md with name and description frontmatter, plus any references/ and assets/), then call this. The user " +
+    "reviews it in the Inbox; it is listed once added.",
+  parameters: obj({
+    name: str({ description: `The skill's name: its folder under ${SKILL_DRAFTS} and the name in its SKILL.md.` }),
+  }),
+  replay: "unsafe",
+  execute: async (args, _api, context: Context) => {
+    const problems = validateName(args.name);
+    if (problems.length > 0) return failure(`invalid: ${problems.join("; ")}`);
+    const call = callOf(context);
+    try {
+      await hostCall("skill_propose", { ext: SKILLS_EXT, ...(call === undefined ? {} : { call }), name: args.name });
+    } catch (e) {
+      return failure(e instanceof Error ? e.message : String(e));
+    }
+    return { output: [{ type: "text", text: `Proposed skill ${args.name}; the user reviews it in the Inbox.` }] };
+  },
+});
+
+export const Skills = defineExtension({ name: "skills", tools: [proposeTool], sections: [section("skills", render)] });

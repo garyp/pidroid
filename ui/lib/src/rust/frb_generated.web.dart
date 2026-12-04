@@ -157,6 +157,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSkillFile> dco_decode_list_ui_skill_file(dynamic raw);
 
   @protected
+  List<UiSkillProposal> dco_decode_list_ui_skill_proposal(dynamic raw);
+
+  @protected
   List<UiSlot> dco_decode_list_ui_slot(dynamic raw);
 
   @protected
@@ -275,6 +278,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiSkillFile dco_decode_ui_skill_file(dynamic raw);
+
+  @protected
+  UiSkillProposal dco_decode_ui_skill_proposal(dynamic raw);
 
   @protected
   UiSkillReview dco_decode_ui_skill_review(dynamic raw);
@@ -462,6 +468,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiSkillFile> sse_decode_list_ui_skill_file(SseDeserializer deserializer);
 
   @protected
+  List<UiSkillProposal> sse_decode_list_ui_skill_proposal(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiSlot> sse_decode_list_ui_slot(SseDeserializer deserializer);
 
   @protected
@@ -594,6 +605,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiSkillFile sse_decode_ui_skill_file(SseDeserializer deserializer);
+
+  @protected
+  UiSkillProposal sse_decode_ui_skill_proposal(SseDeserializer deserializer);
 
   @protected
   UiSkillReview sse_decode_ui_skill_review(SseDeserializer deserializer);
@@ -818,6 +832,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_skill_proposal(
+    List<UiSkillProposal> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_slot(List<UiSlot> self, SseSerializer serializer);
 
   @protected
@@ -972,6 +992,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_skill_file(UiSkillFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_skill_proposal(
+    UiSkillProposal self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ui_skill_review(UiSkillReview self, SseSerializer serializer);

@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -609,16 +609,19 @@ class UiGrant {
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first) and extension proposals (oldest first).
+/// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
+/// skill proposals (oldest first; plan 2d Task 6).
 class UiInbox {
   final List<UiApproval> approvals;
   final List<UiNotice> notices;
   final List<UiExtensionProposal> extensions;
+  final List<UiSkillProposal> skills;
 
   const UiInbox({
     required this.approvals,
     required this.notices,
     required this.extensions,
+    required this.skills,
   });
 
   static Future<UiInbox> default_() =>
@@ -626,7 +629,10 @@ class UiInbox {
 
   @override
   int get hashCode =>
-      approvals.hashCode ^ notices.hashCode ^ extensions.hashCode;
+      approvals.hashCode ^
+      notices.hashCode ^
+      extensions.hashCode ^
+      skills.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -635,7 +641,8 @@ class UiInbox {
           runtimeType == other.runtimeType &&
           approvals == other.approvals &&
           notices == other.notices &&
-          extensions == other.extensions;
+          extensions == other.extensions &&
+          skills == other.skills;
 }
 
 /// One row of the conversation, oldest first.
@@ -1118,6 +1125,83 @@ class UiSkillFile {
           runtimeType == other.runtimeType &&
           path == other.path &&
           bytes == other.bytes;
+}
+
+/// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
+/// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
+/// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
+/// the UI shows them as untrusted plain text.
+class UiSkillProposal {
+  /// For `answer_skill_proposal` (used once).
+  final String id;
+
+  /// The skill's name, which is also its folder: `/files/skills/<name>`.
+  final String name;
+  final String description;
+
+  /// `SKILL.md` as plain text, at most 256 KiB of it.
+  final String skillMd;
+
+  /// How many bytes of `SKILL.md` were left out of `skill_md`.
+  final PlatformInt64 skillMdMoreBytes;
+
+  /// Every file, in path order.
+  final List<UiSkillFile> files;
+
+  /// A unified diff from the skill now at `/files/skills/<name>` (or of the new files,
+  /// whole), capped as an extension's install card is.
+  final String diffFromCurrent;
+
+  /// How many diff lines were left out.
+  final PlatformInt64 diffTruncated;
+
+  /// Files under `scripts/` that PiDroid cannot run (not `.js`).
+  final PlatformInt64 scripts;
+
+  /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
+  final bool replaces;
+
+  const UiSkillProposal({
+    required this.id,
+    required this.name,
+    required this.description,
+    required this.skillMd,
+    required this.skillMdMoreBytes,
+    required this.files,
+    required this.diffFromCurrent,
+    required this.diffTruncated,
+    required this.scripts,
+    required this.replaces,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      description.hashCode ^
+      skillMd.hashCode ^
+      skillMdMoreBytes.hashCode ^
+      files.hashCode ^
+      diffFromCurrent.hashCode ^
+      diffTruncated.hashCode ^
+      scripts.hashCode ^
+      replaces.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSkillProposal &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          description == other.description &&
+          skillMd == other.skillMd &&
+          skillMdMoreBytes == other.skillMdMoreBytes &&
+          files == other.files &&
+          diffFromCurrent == other.diffFromCurrent &&
+          diffTruncated == other.diffTruncated &&
+          scripts == other.scripts &&
+          replaces == other.replaces;
 }
 
 /// A skill staged for review in Settings → Skills (plan 2d Task 5): a skill of yours as its

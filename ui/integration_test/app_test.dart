@@ -53,13 +53,14 @@ import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
 
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 39;
+const _expected = 40;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1283,6 +1284,69 @@ void journeys() {
     await tap(tester, find.widgetWithText(FilledButton, 'Turn on'));
     await reviewClosedOn();
     await probe('Probe found');
+  });
+
+  pidroidTest('skill_propose_add', (tester) async {
+    // J30 (plan 2d Task 6, owner answer 3): the agent drafts a skill in
+    // /workspace/skill-drafts (no card: the workspace) and proposes it; the Inbox card shows
+    // its SKILL.md, and Add writes exactly that snapshot to /files/skills, reviewed and on, so
+    // the next request lists it and Settings → Skills shows On.
+    const name = 'j30-trip';
+    const skillMd =
+        '---\nname: $name\ndescription: Journey 30 trip planner.\n---\nPack light.\n';
+    await startApp(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'write', {
+      'path': '/workspace/skill-drafts/$name/SKILL.md',
+      'content': skillMd,
+    });
+    await answerWithoutCard(tester, before, 'Tool result:');
+    before = await callTool(tester, 'propose_skill', {'name': name});
+    try {
+      await answerWithoutCard(tester, before, 'Proposed skill $name;');
+    } on TimeoutException catch (e) {
+      final last = _answers().length > before ? _answers().last : '(none)';
+      throw TimeoutException('${e.message} (last answer: $last)');
+    }
+    await goTo(tester, 'Inbox');
+    final card = find.ancestor(
+      of: find.text('Add skill $name?'),
+      matching: find.byType(SkillCard),
+    );
+    await waitFor(tester, card, timeout: const Duration(seconds: 10));
+    await waitFor(
+      tester,
+      find.descendant(of: card, matching: find.text(skillMd)),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(
+      tester,
+      find.descendant(
+        of: card,
+        matching: find.widgetWithText(FilledButton, 'Add'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => card.evaluate().isEmpty,
+      'the skill card answered',
+      timeout: const Duration(seconds: 30),
+    );
+    // A new conversation: a conversation's later requests carry the section its first sent.
+    // Not `</name>`: the mock re-serializes the request with org.json (`<\/`; see J29).
+    await openNewConversation(tester);
+    before = _answers().length;
+    await send(tester, 'pidroid-probe:<name>$name');
+    await waitAnswer(tester, before, 'Probe found');
+    await openSettings(tester, 'Skills');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byKey(const ValueKey('skill:user/$name')),
+        matching: find.widgetWithText(Chip, 'On'),
+      ),
+      timeout: const Duration(seconds: 30),
+    );
   });
 
   pidroidTest('web_fetch_html', (tester) async {

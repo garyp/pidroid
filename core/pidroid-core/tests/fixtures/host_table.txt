@@ -15,6 +15,7 @@ fetch_read
 html_text
 image_prepare
 run_failed
+skill_propose
 skills_check
 sql_all
 sql_begin

@@ -180,6 +180,10 @@ class RustGateway implements Gateway {
       api.answerExtensionProposal(id: id, install: install);
 
   @override
+  Future<void> answerSkillProposal(String id, bool add) =>
+      api.answerSkillProposal(id: id, add: add);
+
+  @override
   Future<void> setExtensionActive(String name, String? version) =>
       api.setExtensionActive(name: name, version: version);
 

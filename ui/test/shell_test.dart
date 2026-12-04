@@ -49,6 +49,7 @@ UiInbox twoApprovals() => UiInbox(
   ],
   notices: const [],
   extensions: const [],
+  skills: const [],
 );
 
 void main() {

@@ -185,6 +185,12 @@ abstract interface class Gateway {
   /// so it is installed but off and the previous version stays).
   Future<void> answerExtensionProposal(String id, bool install);
 
+  /// Answers skill proposal [id] from its Inbox card (trusted UI only): [add] writes exactly
+  /// the files on the card to `/files/skills/<name>`, replacing the folder there, and turns
+  /// the skill on; otherwise it is dismissed. Throws [UiError] (`invalid`: no longer waiting,
+  /// or the files written did not read back as the card's).
+  Future<void> answerSkillProposal(String id, bool add);
+
   /// Makes [version] the active version of extension [name] (a rollback or an enable), or with
   /// null turns it off. Throws [UiError] (`failed`: that version did not load).
   Future<void> setExtensionActive(String name, String? version);

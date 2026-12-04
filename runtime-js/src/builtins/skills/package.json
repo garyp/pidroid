@@ -1,5 +1,14 @@
 {
   "name": "skills",
   "version": "1.0.0",
-  "private": true
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "propose_skill": {
+        "displayName": "Propose skill",
+        "icon": "tool",
+        "summary": "{args.name}"
+      }
+    }
+  }
 }

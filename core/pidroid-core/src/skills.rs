@@ -39,6 +39,14 @@
 //!   directory and its record entry. Rust parses the name and description the review shows
 //!   itself ([`frontmatter`]), never the runtime's parse.
 //!
+//! - **Proposals** (plan 2d Task 6, owner answer 3): host function `skill_propose` (the
+//!   `skills` built-in's `propose_skill` only, [`SKILLS_EXT`]) snapshots the agent's draft
+//!   `/workspace/skill-drafts/<name>`, read through the VFS under the call's lease, and stages it
+//!   in memory with its Inbox card ([`UiSkillProposal`]): at most [`MAX_PENDING_PROPOSALS`],
+//!   dropped on restart (plan 2d F20). Only the user's answer in the Inbox
+//!   ([`Skills::answer_proposal`]) writes it, through the same write, read-back and record path
+//!   as an imported skill's Turn on.
+//!
 //! JS only discovers and formats; the filter on [`Skills::check`] is UX, not a boundary against
 //! a compromised runtime, which can already read `/files` (plan 2d, Security).
 
@@ -61,8 +69,10 @@ use crate::ext::manifest::{is_name, is_version};
 use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
 use crate::ext::snapshot::EXTENSION_RULES;
 use crate::ext::Snapshot;
+use crate::broker::capability::FsOp;
 use crate::runtime::{json_host_fn, HostFn, HostTable};
-use crate::ui::api::types::{UiSkill, UiSkillFile, UiSkillReview};
+use crate::ui::api::types::{UiSkill, UiSkillFile, UiSkillProposal, UiSkillReview};
+use crate::vfs::Vfs;
 
 /// One skill directory: at most 256 regular files of at most 1 MiB each and 4 MiB in all, at
 /// most 8 path segments, any file type (assets may be binary).
@@ -122,6 +132,11 @@ pub const MAX_REVIEW_TEXT_BYTES: usize = crate::ext::proposal::MAX_DIFF_BYTES;
 pub const MAX_STAGED_REVIEWS: usize = 8;
 /// Most problems (skills that are not listed, and why) Settings shows.
 pub const MAX_PROBLEMS: usize = 32;
+/// Where the agent drafts skill `<name>` for `propose_skill`.
+pub const SKILL_DRAFTS: &str = "/workspace/skill-drafts";
+/// Most skill proposals waiting for an answer at once (as extensions', `ext::store`
+/// `MAX_PENDING`); they live in memory only (plan 2d F20).
+pub const MAX_PENDING_PROPOSALS: usize = 8;
 
 const LOG: &str = "pidroid::skills";
 
@@ -925,6 +940,15 @@ pub struct Skills {
     /// Held across each [`Skills::approve_review`] and [`Skills::delete`], so two never write
     /// the same directory at once.
     writing: Mutex<()>,
+    /// Skills the agent proposed and the user has not answered, oldest first
+    /// ([`Skills::propose`]); in memory only, so a restart drops them (plan 2d F20).
+    proposals: Mutex<Vec<(UiSkillProposal, Staged)>>,
+    /// Moves on every change of `proposals` ([`Skills::proposal_changes`]).
+    proposal_changes: watch::Sender<u64>,
+    /// Test-only ([`Skills::debug_hold_propose`]): `skill_propose` signals the first and
+    /// waits for the second before it reads the draft.
+    #[cfg(feature = "test-hooks")]
+    hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 /// A review shown in Settings: what Turn on records.
@@ -959,6 +983,10 @@ impl Skills {
             problems: watch::Sender::new(Arc::new(Vec::new())),
             staged: Mutex::new(Vec::new()),
             writing: Mutex::new(()),
+            proposals: Mutex::new(Vec::new()),
+            proposal_changes: watch::Sender::new(0),
+            #[cfg(feature = "test-hooks")]
+            hold: Mutex::new(None),
         }))
     }
 
@@ -1099,6 +1127,15 @@ impl Skills {
             })?;
             list.remove(at).1
         };
+        self.write_and_record(staged)
+    }
+
+    /// Writes `staged`'s snapshot, if it has one, to `/files/skills/<dir>`
+    /// ([`Snapshot::replace_at`]: one swap, replacing any folder there), reads the directory
+    /// back, and records its hash, on, only when it is the staged one
+    /// ([`SkillsError::ChangedWhileReviewing`] otherwise, also when the target appeared or went
+    /// away since it was staged). Turn on and Add share it.
+    fn write_and_record(&self, staged: Staged) -> Result<(), SkillsError> {
         let _one = lock(&self.writing);
         let path = self.user_root().join(&staged.dir);
         if let Some(snapshot) = &staged.snapshot {
@@ -1138,6 +1175,169 @@ impl Skills {
         lock(&self.cache).remove(&path);
         lock(&self.listing).retain(|l| l.source != Source::User || l.dir != *dir);
         self.forget(key)
+    }
+
+    /// Snapshots the agent's draft `/workspace/skill-drafts/<name>` (read with the VFS's own
+    /// [`Vfs::resolve`], which authorizes `fs:/workspace:read` for tool call `call`, its lease
+    /// counting) and stages it with its Inbox card, replacing a proposal of the same name still
+    /// waiting. The snapshot is the one hashed and later written: editing the draft afterwards
+    /// changes nothing. Refused, with the reason for the agent, when `name` fails the Agent
+    /// Skills name rule ([`validate_name`]) or is a built-in skill's; when the draft is not a
+    /// directory, breaks a [`SKILL_RULES`] cap or has no `SKILL.md`; when its `SKILL.md` is not
+    /// UTF-8, names another skill or has no description (pi-coding-agent 1.8.0
+    /// `validateDescription`, `dist/core/skills.js` L80–89: required, at most 1024 characters);
+    /// or when [`MAX_PENDING_PROPOSALS`] other names wait.
+    pub fn propose(
+        &self,
+        vfs: &Vfs,
+        name: &str,
+        call: Option<&str>,
+    ) -> Result<UiSkillProposal, String> {
+        let errors = validate_name(name);
+        if !errors.is_empty() {
+            return Err(format!("invalid: {}", errors.join("; ")));
+        }
+        if self.builtin_exists(name) {
+            return Err(format!("invalid: {name} is the name of a built-in skill"));
+        }
+        let path = format!("{SKILL_DRAFTS}/{name}");
+        let resolved = vfs
+            .resolve(&path, FsOp::Read, call)
+            .map_err(|e| e.message)?;
+        let disk = resolved.disk().map_err(|e| e.message)?;
+        match std::fs::symlink_metadata(disk) {
+            Ok(m) if m.is_dir() => {}
+            _ => return Err(format!("{path}: no such directory")),
+        }
+        let snapshot = read_with(disk, &SKILL_RULES).map_err(|e| {
+            let m = self.vfs_text(&e.to_string());
+            if m.starts_with('/') {
+                m
+            } else {
+                format!("{path}: {m}")
+            }
+        })?;
+        let md = snapshot
+            .files
+            .get("SKILL.md")
+            .ok_or_else(|| format!("{path}: the draft has no SKILL.md"))?;
+        let md = std::str::from_utf8(md)
+            .map_err(|_| format!("{path}/SKILL.md: not UTF-8 text"))?;
+        let fm = frontmatter(md);
+        match fm.name.as_deref().map(str::trim) {
+            Some(n) if n == name => {}
+            Some(n) if !n.is_empty() => {
+                return Err(format!(
+                    "{path}/SKILL.md names the skill \"{}\"; it must be {name}, the draft folder's name",
+                    clean(n, MAX_NAME_CHARS)
+                ))
+            }
+            _ => return Err(format!("{path}/SKILL.md: name is required (name: {name})")),
+        }
+        let description = fm.description.unwrap_or_default();
+        let description = description.trim();
+        if description.is_empty() {
+            return Err(format!("{path}/SKILL.md: description is required"));
+        }
+        let len = description.encode_utf16().count();
+        if len > MAX_DESCRIPTION_CHARS {
+            return Err(format!(
+                "{path}/SKILL.md: description exceeds {MAX_DESCRIPTION_CHARS} characters ({len})"
+            ));
+        }
+        let hash = snapshot.digest();
+        let target = self.user_root().join(name);
+        let replaces = std::fs::symlink_metadata(&target).is_ok();
+        // The skill there now, as the diff's base; one that cannot be read shows as gone.
+        let (current, note) = if replaces {
+            match read_with(&target, &SKILL_RULES) {
+                Ok(s) => (s.files, None),
+                Err(e) => {
+                    log::warn!(target: LOG, "proposal of {name}: {}", self.vfs_text(&e.to_string()));
+                    (BTreeMap::new(), Some(format!(
+                        "(Your skill {name} could not be read, so every file shows as new.)"
+                    )))
+                }
+            }
+        } else {
+            (BTreeMap::new(), None)
+        };
+        let (mut diff, diff_truncated) =
+            crate::ext::proposal::source_diff(&current, &snapshot.files);
+        if let Some(note) = note {
+            diff = format!("{note}\n{diff}");
+        }
+        let review = review_view(name, &snapshot, hash, replaces);
+        let mut id = [0u8; 12];
+        getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
+        let view = UiSkillProposal {
+            id: hex(&id),
+            name: name.to_owned(),
+            description: review.description,
+            skill_md: review.skill_md,
+            skill_md_more_bytes: review.skill_md_more_bytes,
+            files: review.files,
+            diff_from_current: diff,
+            diff_truncated: diff_truncated as i64,
+            scripts: review.scripts,
+            replaces,
+        };
+        let staged = Staged {
+            dir: name.to_owned(),
+            snapshot: Some(snapshot),
+            hash,
+            replaces,
+        };
+        {
+            let mut list = lock(&self.proposals);
+            list.retain(|(p, _)| p.name != name);
+            if list.len() >= MAX_PENDING_PROPOSALS {
+                return Err(format!(
+                    "LimitExceeded: at most {MAX_PENDING_PROPOSALS} skill proposals may wait for \
+                     an answer; ask the user to answer one first"
+                ));
+            }
+            list.push((view.clone(), staged));
+        }
+        self.proposal_changes.send_modify(|n| *n += 1);
+        Ok(view)
+    }
+
+    /// The skill proposals waiting for an answer, oldest first.
+    pub fn proposals(&self) -> Vec<UiSkillProposal> {
+        lock(&self.proposals).iter().map(|(p, _)| p.clone()).collect()
+    }
+
+    /// Moves on every proposal staged or answered.
+    pub fn proposal_changes(&self) -> watch::Receiver<u64> {
+        self.proposal_changes.subscribe()
+    }
+
+    /// The user's answer to proposal `id` in the Inbox (trusted UI only; used once): `add`
+    /// writes its snapshot, reads it back and records it reviewed and on ([`Skills::write_and_record`],
+    /// as Turn on does for an import); otherwise it is dropped and nothing is written.
+    /// [`SkillsError::NotFound`] when it is no longer waiting (answered, replaced, or dropped by
+    /// a restart).
+    pub fn answer_proposal(&self, id: &str, add: bool) -> Result<(), SkillsError> {
+        let staged = {
+            let mut list = lock(&self.proposals);
+            let at = list.iter().position(|(p, _)| p.id == id).ok_or_else(|| {
+                SkillsError::NotFound("This proposal is no longer waiting".into())
+            })?;
+            list.remove(at).1
+        };
+        self.proposal_changes.send_modify(|n| *n += 1);
+        if add {
+            self.write_and_record(staged)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Host function `skill_propose`, for this data directory's VFS `vfs`
+    /// ([`propose_fn`]).
+    pub fn propose_host_fn(self: &Arc<Self>, vfs: Arc<Vfs>) -> HostFn {
+        propose_fn(self.clone(), vfs)
     }
 
     /// `<vfs>/files/skills`.
@@ -1191,6 +1391,18 @@ impl Skills {
         };
         self.approve(key, USER_VERSION, h)?;
         Ok(h)
+    }
+
+    /// Test-only: from now on, each `skill_propose` call notifies `reached` (the first
+    /// returned) and waits for `release` before it reads the draft, so a test can cut it off.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_hold_propose(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let pair = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *lock(&self.hold) = Some(pair.clone());
+        pair
     }
 
     /// Test-only: the racy window ([`RACY_WINDOW`]); zero caches files written just now.
@@ -1514,6 +1726,45 @@ fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
             }
             let out = blocking("skills_check", move || skills.check(&list)).await?;
             Ok(out.to_string())
+        }
+    })
+}
+
+/// Arguments of `skill_propose`; a wrong-typed `call` counts as absent.
+#[derive(Deserialize)]
+struct ProposeArgs {
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+    name: String,
+}
+
+/// Host function `skill_propose` `{ext: "skills", call?, name}` -> `{proposalId}`: stages the
+/// draft `/workspace/skill-drafts/<name>` as a proposal ([`Skills::propose`]). Only the
+/// `skills` built-in may call it ([`SKILLS_EXT`], plan 2d F16; advisory, as for the other skill
+/// host functions); anything else, or malformed arguments, is `BadHandle`. It never writes a
+/// skill: only the user's answer does.
+fn propose_fn(skills: Arc<Skills>, vfs: Arc<Vfs>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (skills, vfs) = (skills.clone(), vfs.clone());
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad skill_propose arguments: {e}"))?;
+            caller(&v, "skill_propose")?;
+            let args: ProposeArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad skill_propose arguments: {e}"))?;
+            #[cfg(feature = "test-hooks")]
+            {
+                let hold = lock(&skills.hold).clone();
+                if let Some((reached, release)) = hold {
+                    reached.notify_one();
+                    release.notified().await;
+                }
+            }
+            let view = blocking("skill_propose", move || {
+                skills.propose(&vfs, &args.name, args.call.as_deref())
+            })
+            .await??;
+            Ok(json!({ "proposalId": view.id }).to_string())
         }
     })
 }

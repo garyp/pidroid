@@ -1456,6 +1456,15 @@ impl App {
         self.on_skills(true, move |s| s.approve_review(&id)).await
     }
 
+    /// Answers skill proposal `id` from the Inbox (plan 2d Task 6; trusted UI only, no host
+    /// function reaches this): `add` writes exactly the snapshot on its card to
+    /// `/files/skills/<name>`, replacing the folder there, and records it reviewed and on
+    /// ([`crate::skills::Skills::answer_proposal`]); otherwise it is dropped. A proposal no
+    /// longer waiting is refused.
+    pub async fn answer_skill_proposal(&self, id: String, add: bool) -> Result<(), AppError> {
+        self.on_skills(add, move |s| s.answer_proposal(&id, add)).await
+    }
+
     /// Turns skill `key` on or off (it must have been reviewed). Trusted UI only.
     pub async fn set_skill_on(&self, key: &str, on: bool) -> Result<(), AppError> {
         let key: SkillKey = key.parse().map_err(AppError::Invalid)?;
@@ -1510,6 +1519,7 @@ impl App {
         mut notices: watch::Receiver<u64>,
         mut surfaces: watch::Receiver<u64>,
         mut extensions: watch::Receiver<u64>,
+        mut skills: watch::Receiver<u64>,
     ) {
         let app: Weak<App> = self.me.clone();
         tokio::spawn(async move {
@@ -1521,6 +1531,7 @@ impl App {
                     approvals.borrow_and_update();
                     notices.borrow_and_update();
                     extensions.borrow_and_update();
+                    skills.borrow_and_update();
                     a.refresh_inbox().await;
                 }
                 if home {
@@ -1536,6 +1547,8 @@ impl App {
                     r = surfaces.changed() => if r.is_err() { return } else { home = true },
                     // A proposal staged or answered, or a version's state changed.
                     r = extensions.changed() => if r.is_err() { return } else { inbox = true },
+                    // A skill proposal staged or answered (plan 2d Task 6).
+                    r = skills.changed() => if r.is_err() { return } else { inbox = true },
                 }
             }
         });
@@ -1567,6 +1580,7 @@ impl App {
             approvals: pending.iter().map(approval_view).collect(),
             notices: notices.iter().map(notice_view).collect(),
             extensions: proposals,
+            skills: agent.skills().proposals(),
         };
         self.inbox.send_replace(Arc::new(inbox));
         let ids: Vec<String> = pending.iter().map(|p| p.id.0.clone()).collect();
@@ -1615,8 +1629,10 @@ impl App {
         *self.tool_views.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut last = self.inbox_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.inbox.send_if_modified(|cur| {
-            let empty =
-                cur.approvals.is_empty() && cur.notices.is_empty() && cur.extensions.is_empty();
+            let empty = cur.approvals.is_empty()
+                && cur.notices.is_empty()
+                && cur.extensions.is_empty()
+                && cur.skills.is_empty();
             if !empty {
                 *cur = Arc::new(UiInbox::default());
             }

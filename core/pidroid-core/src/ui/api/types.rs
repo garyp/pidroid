@@ -331,12 +331,42 @@ pub struct UiNotice {
 }
 
 /// The Inbox: pending approvals (oldest first), notices (every kind but
-/// `CapabilityRequired` first, then newest first) and extension proposals (oldest first).
+/// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
+/// skill proposals (oldest first; plan 2d Task 6).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UiInbox {
     pub approvals: Vec<UiApproval>,
     pub notices: Vec<UiNotice>,
     pub extensions: Vec<UiExtensionProposal>,
+    pub skills: Vec<UiSkillProposal>,
+}
+
+/// A skill the agent proposed (`propose_skill`, plan 2d Task 6), built in Rust from the
+/// snapshot of its draft. Every string but `id` comes from the skill's files (the agent wrote
+/// them): Rust parsed the name and description itself and replaced card-unsafe characters, and
+/// the UI shows them as untrusted plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkillProposal {
+    /// For `answer_skill_proposal` (used once).
+    pub id: String,
+    /// The skill's name, which is also its folder: `/files/skills/<name>`.
+    pub name: String,
+    pub description: String,
+    /// `SKILL.md` as plain text, at most 256 KiB of it.
+    pub skill_md: String,
+    /// How many bytes of `SKILL.md` were left out of `skill_md`.
+    pub skill_md_more_bytes: i64,
+    /// Every file, in path order.
+    pub files: Vec<UiSkillFile>,
+    /// A unified diff from the skill now at `/files/skills/<name>` (or of the new files,
+    /// whole), capped as an extension's install card is.
+    pub diff_from_current: String,
+    /// How many diff lines were left out.
+    pub diff_truncated: i64,
+    /// Files under `scripts/` that PiDroid cannot run (not `.js`).
+    pub scripts: i64,
+    /// Add replaces the skill now at `/files/skills/<name>` (the card says Update).
+    pub replaces: bool,
 }
 
 /// An extension's install card (plan 2a Task 8), built in Rust from the staged snapshot. Every

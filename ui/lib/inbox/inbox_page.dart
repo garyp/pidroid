@@ -10,9 +10,11 @@ import '../src/rust/ui/api/types.dart';
 import '../trusted/approval_card.dart';
 import '../trusted/extension_card.dart';
 import '../trusted/notice_card.dart';
+import '../trusted/skill_card.dart';
 
 /// The Inbox: every pending approval as its trusted card, newest first, then each extension
-/// proposal's install card (oldest first), then the notices.
+/// proposal's install card (oldest first), then each skill proposal's card (oldest first), then
+/// the notices.
 class InboxPage extends StatefulWidget {
   const InboxPage({super.key, required this.gateway});
 
@@ -53,6 +55,7 @@ class _InboxPageState extends State<InboxPage> {
     if (inbox == null) return const SizedBox.shrink();
     if (inbox.approvals.isEmpty &&
         inbox.extensions.isEmpty &&
+        inbox.skills.isEmpty &&
         inbox.notices.isEmpty) {
       return const _Centered('Nothing needs you.');
     }
@@ -85,6 +88,16 @@ class _InboxPageState extends State<InboxPage> {
             child: ExtensionCard(
               key: ValueKey(p.id),
               proposal: p,
+              gateway: gateway,
+            ),
+          ),
+        for (final s in inbox.skills)
+          Padding(
+            key: ValueKey('skill:${s.id}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: SkillCard(
+              key: ValueKey(s.id),
+              proposal: s,
               gateway: gateway,
             ),
           ),
