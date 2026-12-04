@@ -35,7 +35,7 @@ fs.mkdirSync("dist", { recursive: true });
 }
 
 // The step order is fixed (plan 1d, P8): first the A2UI artifacts and the skills (dist/skills.json), then
-// dist/resources/ (which holds the skills' files), then the bundle, whose `docs` built-in imports dist/skills.json.
+// dist/resources/ (which holds the skills' files), then the bundle, whose `skills` built-in imports dist/skills.json.
 
 // The A2UI catalog for the Flutter catalog test and the `a2ui` skill: `pidroidCatalog()` and `skillFiles()` themselves,
 // bundled for Node, so the document, the skill and the runtime's catalog cannot drift.

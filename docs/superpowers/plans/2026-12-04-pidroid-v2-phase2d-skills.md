@@ -302,7 +302,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 - **"No plan widens the capability model"** (Phase 2 overview, cross-plan rules):
   - no new capability or grant kind;
   - the one default that changes, `fs:/extensions:read` from deny to allow, is the owner's (answer 10); `fs:/extensions:write` stays deny (`broker/capability.rs` L489–498).
-- **Built-in tools are built like extensions** (2c owner answer 1). `skills` imports only import-map specs, plus `hostCall` for `skills_check`, `ui_skills` and `skill_propose`. These calls are PiDroid's own machinery, recorded in the Audit table of 2c as "core-only by design".
+- **Built-in tools are built like extensions** (2c owner answer 1), but `skills` is **core-only by design** (preflight F15): it is PiDroid's own machinery, and it uses `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json`, `declareCapabilities`/`fsRequest` (Task 6) and the host calls `skills_check`, `ui_skills`, `skill_propose` and `skills_extension_dirs`. Each is a row of the 2c Audit table (added in Task 3).
 - **No migration code** (CLAUDE.md), as stated under "Stored format".
 - **Upstream first.** Port pi-coding-agent 1.8.0's rules and text, cite them, and list every divergence in the table above.
 

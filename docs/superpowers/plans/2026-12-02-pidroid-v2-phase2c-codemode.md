@@ -141,6 +141,10 @@ Every import or host call below is one an installed extension cannot reach. Exte
 | `a2ui` (`render_ui`) | `ui-feed.ts` constants (`a2ui/index.ts` L21, `compile.ts` L12–13) | the UI pipeline | **Core-only by design** |
 | `attachments`, `fs-tools` (`read`) | `image-processor.ts`, `image-budget.ts` (`attachments/index.ts` L25–26, `fs-tools/index.ts` L13) | image fitting | **Core-only for now** |
 | `codemode` (new) | `hostCall("codemode_*")` (Task 2) | the VM | **Core-only by design** |
+| `skills` (plan 2d Task 3) | `hostCall("skills_check")`, `hostCall("ui_skills")` (`builtins/skills/index.ts`; Rust answers only `ext: "skills"`, advisory) | which user skills the review record reports on; the index for Settings | **Core-only by design** (plan 2d F15) |
+| `skills` (plan 2d Task 3) | `VfsExecutionEnv`, `DEFAULT_CWD` (`vfs-env.ts`), `dist/skills.json` | discovery and the watch on `/files/skills`; the built-in skills' list | **Core-only by design** (plan 2d F15) |
+| `skills` (plan 2d Tasks 1, 3) | `yaml` 2.9.1, bundled (not an import-map spec) | upstream's frontmatter parser (`frontmatter.js`) | **Core-only by design** (plan 2d F15) |
+| `skills` (plan 2d Tasks 6, 7) | `declareCapabilities`/`fsRequest`, `hostCall("skill_propose")`; `hostCall("skills_extension_dirs")` | `propose_skill`; extension skill roots | **Core-only by design** (plan 2d F15; added by those tasks) |
 
 "Core-only by design" is PiDroid's own machinery: the gate, install, UI and sandbox. Whether that exemption is acceptable is Owner question 5.
 

@@ -162,6 +162,10 @@ export async function checkBuiltins(root) {
       bundle: true,
       format: "esm",
       platform: "node",
+      // A package's `node` export may be CommonJS that requires Node built-ins (`yaml` 2.9.1, which the `skills`
+      // built-in imports, `dist/index.js` requires `process`); an ESM bundle needs a `require` for that. The agent
+      // bundle is unaffected: it is built for `neutral` and takes `yaml`'s ESM `default` export (`browser/index.js`).
+      banner: { js: 'import { createRequire as __pidroidCreateRequire } from "node:module"; const require = __pidroidCreateRequire(import.meta.url);' },
       logLevel: "silent",
       plugins: [pidroidModules({ roots: [absRoot] })],
     });

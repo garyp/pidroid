@@ -1,6 +1,6 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
 // configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
-// `approvals`, `fs-tools`, `request-grant`, `docs`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
+// `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
 // `device`, `conversation-meta`, `attachments` and `extension-install` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
@@ -56,7 +56,7 @@ import { FsTools } from "./builtins/fs-tools/index.ts";
 import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
-import { Skills } from "./builtins/skills/index.ts";
+import { Skills, primeSkills, stopSkills } from "./builtins/skills/index.ts";
 import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
 import { UserInstructions } from "./builtins/user-instructions/index.ts";
@@ -385,7 +385,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "fs-tools", fsToolsPkg, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg, RequestGrant);
   installBuiltin(registry, "docs", docsPkg, Docs);
-  // Empty until plan 2d Task 3 gives it the `skills` section; every built-in under src/builtins is installed (tool_views.rs `registry_names_are_reserved`).
+  // Right after `docs`, so the system prompt keeps its section order (`docs`, then `skills`, as in plan 1d).
   installBuiltin(registry, "skills", skillsPkg, Skills);
   installBuiltin(registry, "a2ui", a2uiPkg, A2ui);
   setRenderHistory(readRenderHistory);
@@ -483,12 +483,15 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // The list document exists once a conversation is created; without one, made empty so the list can be watched.
     if (!selected) await h.commit(async tx => void (await tx.doc(ConversationsDoc)), BACKGROUND_CONTEXT);
     await watchConversations(h);
+    // Settings lists the skills from the start, not only after the first request (plan 2d Task 3); in the background.
+    primeSkills();
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
   } catch (e) {
     await stopUiFeed().catch(() => {});
     await unwatchConversations().catch(() => {});
+    await stopSkills().catch(() => {});
     harness = undefined;
     bindHarness(undefined);
     onGatePark(undefined);
@@ -1196,6 +1199,7 @@ export async function close(): Promise<void> {
   }
   await stopUiFeed().catch(() => {});
   await unwatchConversations().catch(() => {});
+  await stopSkills().catch(() => {});
   const h = harness;
   harness = undefined;
   agentOptions = undefined;

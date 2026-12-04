@@ -41,6 +41,16 @@ impl Fixture {
         let mut cfg = test_config(dir.path(), NO_SERVER);
         edit(&mut cfg);
         let agent = Agent::start(cfg).await.unwrap();
+        // The `skills` built-in watches `/files/skills` from boot (plan 2d Task 3), which holds one VFS handle; it
+        // pushes Settings' list once its watch is up, so after this the handle counts below are settled.
+        let mut rx = agent.skills().watch();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            rx.wait_for(|l| !l.is_empty()),
+        )
+        .await
+        .expect("the skills built-in's first scan")
+        .unwrap();
         Self { dir, agent }
     }
 
@@ -506,7 +516,8 @@ async fn vfs_handles_capped() {
         )
     };
     let mut ids = Vec::new();
-    for _ in 0..256 {
+    // 256 handles, less the `skills` built-in's standing watch.
+    for _ in 0..255 {
         ids.push(open().await.unwrap()["id"].clone());
     }
     assert_err(open().await, "invalid", "LimitExceeded");
@@ -805,7 +816,8 @@ fn tree(f: &Fixture, dir: &str, files: usize) {
 async fn watch_handles_capped() {
     let f = Fixture::new().await;
     f.write("/workspace/a", b"abc").await.unwrap();
-    for _ in 0..250 {
+    // 250 of the 256 handles in all, the `skills` built-in's standing watch among them.
+    for _ in 0..249 {
         f.call(
             "vfs_open_reader",
             json!({"path": "/workspace/a", "noFollow": false}),

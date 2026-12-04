@@ -1,4 +1,5 @@
-// The `/resources` mount's contents (scripts/resources.mjs) and the `docs` built-in's sections (plan 1d Task 4).
+// The `/resources` mount's contents (scripts/resources.mjs), the `docs` built-in's section (plan 1d Task 4) and the
+// `skills` section's text (moved to the `skills` built-in, plan 2d Task 3).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -133,7 +134,11 @@ test("docs links resolve inside /resources", () => {
 
 const bundled = path.join(tmp, "docs.mjs");
 await build({
-  entryPoints: ["src/builtins/docs/index.ts"],
+  stdin: {
+    contents: `export { DOCS_SECTION, Docs } from "./src/builtins/docs/index.ts"; export { skillsSection, Skills } from "./src/builtins/skills/index.ts";`,
+    resolveDir: process.cwd(),
+    loader: "ts",
+  },
   outfile: bundled,
   format: "esm",
   bundle: true,
@@ -141,8 +146,21 @@ await build({
   mainFields: ["module", "main"],
   logLevel: "silent",
 });
-const { skillsSection, DOCS_SECTION, Docs } = await import(pathToFileURL(bundled).href);
+const { skillsSection, DOCS_SECTION, Docs, Skills } = await import(pathToFileURL(bundled).href);
 
+/** A skill as discovery gives it (`builtins/skills/format.ts` `Skill`). */
+const skill = (name, description, filePath, extra = {}) => ({
+  name,
+  description,
+  filePath,
+  baseDir: filePath.slice(0, filePath.lastIndexOf("/")),
+  disableModelInvocation: false,
+  source: "builtin",
+  dir: name,
+  ...extra,
+});
+
+// The section moved from `docs` to the `skills` built-in (plan 2d Task 3) with its text unchanged.
 test("skills_section_format", () => {
   const expected = [
     "The following skills provide specialized instructions for specific tasks.",
@@ -157,19 +175,25 @@ test("skills_section_format", () => {
     "  </skill>",
     "</available_skills>",
   ].join("\n");
-  assert.equal(skillsSection([{ name: "a", description: "x < y", location: "/resources/skills/a'b/SKILL.md" }]), expected);
-  assert.equal(skillsSection([{ name: `&"`, description: ">", location: "/" }]).includes("<name>&amp;&quot;</name>"), true);
+  assert.equal(skillsSection([skill("a", "x < y", "/resources/skills/a'b/SKILL.md")]), expected);
+  assert.equal(skillsSection([skill(`&"`, ">", "/x/SKILL.md")]).includes("<name>&amp;&quot;</name>"), true);
   assert.equal(skillsSection([]), undefined);
+  // Hidden from the model (upstream `formatSkillsForPrompt` L284); none visible is no section.
+  assert.equal(skillsSection([skill("m", "d", "/m/SKILL.md", { disableModelInvocation: true })]), undefined);
+  // Descriptions are cut at 1024 characters, never inside a surrogate pair.
+  const long = skillsSection([skill("l", "😀".repeat(1100), "/l/SKILL.md")]);
+  assert.ok(long.includes(`<description>${"😀".repeat(1024)}</description>`));
 });
 
-test("docs extension: the docs and skills sections, tagged", async () => {
+test("docs extension: the docs section, tagged; skills is its own built-in", async () => {
   assert.equal(Docs.name, "docs");
-  assert.deepEqual(Docs.sections.map(s => [s.key, s.tag]), [["docs", undefined], ["skills", undefined]]);
+  assert.deepEqual(Docs.sections.map(s => [s.key, s.tag]), [["docs", undefined]]);
   assert.equal(await Docs.sections[0].render({}, undefined), DOCS_SECTION);
   assert.ok(DOCS_SECTION.startsWith("PiDroid documentation (read only when the user asks about the harness itself"));
+  assert.equal(Skills.name, "skills");
+  assert.deepEqual(Skills.sections.map(s => [s.key, s.tag]), [["skills", undefined]]);
   // dist/skills.json lists the generated skills; each location is a SKILL.md under /resources/skills.
   const skills = JSON.parse(fs.readFileSync("dist/skills.json", "utf8"));
   assert.ok(Array.isArray(skills));
   for (const s of skills) assert.equal(s.location, `/resources/skills/${s.name}/SKILL.md`);
-  assert.equal(await Docs.sections[1].render({}, undefined), skillsSection(skills));
 });

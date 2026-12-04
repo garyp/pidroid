@@ -15,7 +15,12 @@
 //!   which discovered directories are approved and on, and the record's generation, which
 //!   moves on every record change (the built-in drops its cache when it does: plan 2d F8);
 //!   `ui_skills` carries the discovered index for Settings, cleaned and capped, merged with the
-//!   record into [`Skills::watch`].
+//!   record into [`Skills::watch`]. A built-in row is shown only while
+//!   `/resources/skills/<dir>/SKILL.md` is a file in the read-only resources tree.
+//!
+//!   The `ext: "skills"` caller check is advisory, not a boundary: `ext` is the name JS
+//!   reports, so a compromised runtime can name `skills` (as `surface_apply`'s doc says of
+//!   its own check, `agent.rs`). Neither function grants anything or writes the record.
 //! - **Hash cache.** Hashes are cached per directory, keyed on every regular file's relative
 //!   path, size, mtime, ctime and inode (plan 2d F4), and reused only while all of them match.
 //!   As git's index does with "racily clean" entries, a directory with a file changed within
@@ -646,6 +651,12 @@ impl Skills {
         json!({ "skills": out, "generation": generation })
     }
 
+    /// Whether `/resources/skills/<dir>/SKILL.md` is a regular file on disk.
+    fn builtin_exists(&self, dir: &str) -> bool {
+        std::fs::symlink_metadata(self.vfs_root.join("resources/skills").join(dir).join("SKILL.md"))
+            .is_ok_and(|m| m.is_file())
+    }
+
     /// Hashes `/files/skills/<name>`, through the cache.
     fn hash_user(&self, name: &str) -> Hashed {
         let root = self.vfs_root.join("files/skills");
@@ -925,7 +936,8 @@ fn listed(a: ListedArg) -> Result<Listed, String> {
 /// [`MAX_UI_SKILLS`] skills is `LimitExceeded`; a malformed item (unknown fields, a `source`
 /// other than `builtin` or `user`, a `dir` outside that source's directory) is `BadHandle`.
 /// Strings are cleaned and cut ([`MAX_NAME_CHARS`], [`MAX_DESCRIPTION_CHARS`],
-/// [`MAX_DIAGNOSTIC_CHARS`]); then the index is merged with the record ([`Skills::watch`]).
+/// [`MAX_DIAGNOSTIC_CHARS`]); a `builtin` row whose `/resources/skills/<dir>/SKILL.md` is not
+/// a file is dropped; then the index is merged with the record ([`Skills::watch`]).
 /// A refused push changes nothing.
 fn ui_skills_fn(skills: Arc<Skills>) -> HostFn {
     json_host_fn(move |json: String| {
@@ -957,6 +969,10 @@ fn ui_skills_fn(skills: Arc<Skills>) -> HostFn {
                 list.push(listed(a)?);
             }
             blocking("ui_skills", move || {
+                // A built-in row only for a built-in skill that is there (Task 2 review M4):
+                // JS cannot write `/resources`, so a pushed row cannot invent one.
+                let mut list = list;
+                list.retain(|l| l.source != Source::Builtin || skills.builtin_exists(&l.dir));
                 *lock(&skills.listing) = list;
                 skills.publish();
             })

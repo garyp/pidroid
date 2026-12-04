@@ -1,13 +1,8 @@
-// The `docs` extension: the `docs` and `skills` system-prompt sections, pointing the model at the read-only
-// `/resources` mount (plan 1d Task 4). Both follow pi-coding-agent 1.6.1: `docs` is its `promptSections.docs`
-// (`dist/core/system-prompt.js`) adapted to PiDroid's paths, and `skills` is its `formatSkillsForPrompt`
-// (`dist/core/skills.js` L278–303) for a `read` tool, with the same XML escaping. The model reads the files with the
-// ordinary `read` tool (`fs:/resources:read` is allowed by default). The skills are generated at build time;
-// `dist/skills.json` lists them.
+// The `docs` extension: the `docs` system-prompt section, pointing the model at the read-only `/resources` mount
+// (plan 1d Task 4). It follows pi-coding-agent 1.6.1's `promptSections.docs` (`dist/core/system-prompt.js`), adapted
+// to PiDroid's paths. The model reads the files with the ordinary `read` tool (`fs:/resources:read` is allowed by
+// default). The `skills` section moved to the `skills` built-in (plan 2d Task 3).
 import { defineExtension, section } from "@earendil-works/pi-durable";
-import skillsJson from "../../../dist/skills.json";
-
-export type SkillEntry = { name: string; description: string; location: string };
 
 /** The `docs` section's text (tagged: rendered as `<docs>…</docs>`). */
 export const DOCS_SECTION = [
@@ -21,41 +16,7 @@ export const DOCS_SECTION = [
   "- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.",
 ].join("\n");
 
-/** pi-coding-agent's `escapeXml` (`dist/core/skills.js`): `& < > " '`. */
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-/** The `skills` section's text for `skills`, or `undefined` (no section) when there are none. */
-export function skillsSection(skills: readonly SkillEntry[]): string | undefined {
-  if (skills.length === 0) return undefined;
-  const lines = [
-    "The following skills provide specialized instructions for specific tasks.",
-    "Use the read tool to load a skill's file when the task matches its description.",
-    "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
-    "",
-    "<available_skills>",
-  ];
-  for (const skill of skills) {
-    lines.push("  <skill>");
-    lines.push(`    <name>${escapeXml(skill.name)}</name>`);
-    lines.push(`    <description>${escapeXml(skill.description)}</description>`);
-    lines.push(`    <location>${escapeXml(skill.location)}</location>`);
-    lines.push("  </skill>");
-  }
-  lines.push("</available_skills>");
-  return lines.join("\n");
-}
-
-const SKILLS: readonly SkillEntry[] = skillsJson as SkillEntry[];
-const SKILLS_TEXT = skillsSection(SKILLS);
-
 export const Docs = defineExtension({
   name: "docs",
-  sections: [section("docs", () => DOCS_SECTION), section("skills", () => SKILLS_TEXT)],
+  sections: [section("docs", () => DOCS_SECTION)],
 });

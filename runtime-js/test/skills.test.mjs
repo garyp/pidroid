@@ -1,7 +1,8 @@
 // The skill format and discovery (plan 2d Task 1): `builtins/skills/format.ts` and `discover.ts`, a port of
 // pi-coding-agent 1.8.0's `skills.js` and `frontmatter.js` over Durable's `ExecutionEnv`. The parity test compares
 // them with `test/fixtures/skills/pi-1.8.0.json`, recorded from the real package by `scripts/skills-parity.mjs`
-// (see its header for how to obtain upstream). The prompt-section half of parity belongs to Task 3.
+// (see its header for how to obtain upstream). The prompt-section half of parity (plan 2d F12) and the index's
+// first-wins pass are the `skills` built-in's (`builtins/skills/index.ts`, Task 3), tested at the end.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -16,7 +17,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
 await build({
   stdin: {
-    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts";`,
+    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -27,8 +28,21 @@ await build({
   mainFields: ["module", "main"],
   logLevel: "silent",
 });
-const { MAX_NAME_LENGTH, MAX_DESCRIPTION_LENGTH, MAX_SKILL_DEPTH, MAX_DISCOVERED_SKILLS, parseFrontmatter, validateName, validateDescription, skillFromText, discoverSkills } =
-  await import(pathToFileURL(bundled).href);
+const {
+  MAX_NAME_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_SKILL_DEPTH,
+  MAX_DISCOVERED_SKILLS,
+  MAX_LISTED_SKILLS,
+  USER_SKILLS,
+  parseFrontmatter,
+  validateName,
+  validateDescription,
+  skillFromText,
+  discoverSkills,
+  skillsSection,
+  resolveIndex,
+} = await import(pathToFileURL(bundled).href);
 
 const ctx = BACKGROUND_CONTEXT;
 const fixtures = path.resolve("test/fixtures/skills");
@@ -245,4 +259,78 @@ test("unreadable SKILL.md is a warning with the read error", async () => {
 test("a SKILL.md directory, not a file, is not read", async () => {
   const dir = tree({ "a/SKILL.md/inner.txt": "x", "b/SKILL.md": skillMd("b") });
   assert.deepEqual((await discover(dir)).skills.map(s => s.name), ["b"]);
+});
+
+// --- The `skills` built-in's section and index (plan 2d Task 3) ---
+
+// Plan 2d F12, the section half of Review Focus 5: PiDroid's section over the fixtures equals upstream's recorded
+// `formatSkillsForPrompt` text, except for these intended differences (plan 2d "Where PiDroid differs from Pi"):
+//  - upstream's leading "\n\n" (`skills.js` L290): Durable tags the section, so PiDroid's text starts at its first line;
+//  - the 1025-character description is cut at 1024 characters (upstream only warns, L84);
+//  - the root `root-note.md` is a skill upstream only (no root `.md` files here; Task 1).
+// The collision pass is upstream's too: of the two skills named `shared`, the first discovered (`collide-a`) is listed.
+test("section_matches_pi_1_8_on_fixtures", async () => {
+  const { skills } = await discoverSkills(envAt(fixtures), fixtures, ctx, "user");
+  const { on, takenBy } = resolveIndex(skills, () => true);
+  // In discovery order, as upstream lists them; locations relative to the fixtures, as recorded.
+  const ours = skillsSection(on.map(s => ({ ...s, filePath: rel(fixtures, s.filePath) })));
+
+  assert.ok(pi.section.startsWith("\n\nThe following skills"));
+  let expected = pi.section.slice(2);
+  const rootNote = "  <skill>\n    <name>skills</name>\n    <description>A root markdown file, a skill upstream only.</description>\n    <location>root-note.md</location>\n  </skill>\n";
+  assert.ok(expected.includes(rootNote));
+  expected = expected.replace(rootNote, "");
+  const long = "d".repeat(1025);
+  assert.ok(expected.includes(`<description>${long}</description>`));
+  expected = expected.replace(`<description>${long}</description>`, `<description>${long.slice(0, 1024)}</description>`);
+  assert.equal(ours, expected);
+
+  const loser = pi.diagnostics.find(d => d.type === "collision");
+  assert.deepEqual(
+    [...takenBy].map(([l, w]) => [rel(fixtures, l.filePath), rel(fixtures, w.filePath)]),
+    [[loser.loserPath, loser.winnerPath]],
+  );
+});
+
+const at = (name, source, dir, extra = {}) => ({
+  name,
+  description: `The ${name} skill.`,
+  filePath: `${source === "builtin" ? "/resources/skills" : USER_SKILLS}/${dir}/SKILL.md`,
+  baseDir: `${source === "builtin" ? "/resources/skills" : USER_SKILLS}/${dir}`,
+  disableModelInvocation: false,
+  source,
+  dir,
+  ...extra,
+});
+
+test("index: built-ins win, then the first user skill; off and unreviewed skills are not listed", () => {
+  const a2ui = at("a2ui", "builtin", "a2ui");
+  const mineA2ui = at("a2ui", "user", "a2ui");
+  const zeta = at("zeta", "user", "a-zeta");
+  const zeta2 = at("zeta", "user", "b-zeta");
+  const beta = at("beta", "user", "beta");
+  const off = at("off", "user", "off");
+  const manual = at("manual", "user", "manual", { disableModelInvocation: true });
+  const all = [a2ui, mineA2ui, zeta, zeta2, beta, off, manual];
+  const { listed, on, takenBy } = resolveIndex(all, s => s !== off);
+  assert.deepEqual(listed.map(s => s.baseDir), ["/resources/skills/a2ui", `${USER_SKILLS}/beta`, `${USER_SKILLS}/a-zeta`]);
+  assert.deepEqual(on.map(s => s.name), ["a2ui", "zeta", "beta", "manual"]);
+  assert.equal(takenBy.get(mineA2ui), a2ui);
+  assert.equal(takenBy.get(zeta2), zeta);
+  assert.equal(takenBy.size, 2);
+  // A clash's winner depends on the files only: an unreviewed first skill still holds its name.
+  const r = resolveIndex([zeta, zeta2], s => s === zeta2);
+  assert.deepEqual(r.on, []);
+  assert.equal(r.takenBy.get(zeta2), zeta);
+});
+
+test("index: at most MAX_LISTED_SKILLS listed, built-ins first, then by name", () => {
+  assert.equal(MAX_LISTED_SKILLS, 100);
+  const users = Array.from({ length: 150 }, (_, i) => at(`s${String(149 - i).padStart(3, "0")}`, "user", `d${i}`));
+  const { listed, on } = resolveIndex([at("a2ui", "builtin", "a2ui"), ...users], () => true);
+  assert.equal(on.length, 151);
+  assert.equal(listed.length, 100);
+  assert.equal(listed[0].name, "a2ui");
+  assert.deepEqual(listed.slice(1, 3).map(s => s.name), ["s000", "s001"]);
+  assert.equal(listed[99].name, "s098");
 });
