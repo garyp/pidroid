@@ -813,21 +813,25 @@ impl Inner {
             )));
         };
         let here = crate::mcp::without_fragment(&req.url);
-        req.headers.retain(|h| match &h.secret_origins {
-            Some(origins) => {
-                origins.contains(&origin) && h.secret_url.as_ref().is_none_or(|u| *u == here)
-            }
-            None => true,
-        });
-        let set = self.secrets.current();
         // An MCP server's token (`mcp-<name>`) goes only to that server's exact endpoint URL
         // while it is on, never elsewhere on its origin (fix round 1, I1), and never on a
-        // pinned hop.
+        // pinned hop. `token_of`: the one token this hop may carry.
         let token_of = pin
             .is_none()
             .then(|| self.mcp.endpoint_for(&req.url))
             .flatten()
             .map(|e| crate::mcp::secret_name(&e.server));
+        // A token substituted on an earlier hop goes only where it may go now (fix round 2).
+        req.headers.retain(|h| match &h.secret_origins {
+            Some(origins) => {
+                origins.contains(&origin)
+                    && h.mcp_token.as_ref().is_none_or(|(url, name)| {
+                        *url == here && token_of.as_deref() == Some(name.as_str())
+                    })
+            }
+            None => true,
+        });
+        let set = self.secrets.current();
         let mcp_secret = |name: &str| name.starts_with("mcp-");
         let excluded = |b: &SecretBinding| {
             mcp_secret(&b.name) && token_of.as_deref() != Some(b.name.as_str())
@@ -846,19 +850,21 @@ impl Inner {
             &set.bindings
         };
         // The headers that will carry an MCP token: pinned to this URL from now on.
-        let token_headers: Vec<usize> = req
+        let token_headers: Vec<(usize, String)> = req
             .headers
             .iter()
             .enumerate()
-            .filter(|(_, h)| {
-                h.secret_origins.is_none()
-                    && bindings.iter().any(|(b, _)| {
+            .filter(|(_, h)| h.secret_origins.is_none())
+            .filter_map(|(i, h)| {
+                bindings
+                    .iter()
+                    .find(|(b, _)| {
                         mcp_secret(&b.name)
                             && h.name.eq_ignore_ascii_case(&b.header)
                             && h.value == format!("{}{}", b.prefix, b.placeholder())
                     })
+                    .map(|(b, _)| (i, b.name.clone()))
             })
-            .map(|(i, _)| i)
             .collect();
         // The secrets whose placeholder is used, read before substitution replaces it.
         let used: Vec<&str> = bindings
@@ -875,9 +881,9 @@ impl Inner {
             .collect();
         check_and_substitute(req, bindings)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
-        for i in token_headers {
+        for (i, name) in token_headers {
             if req.headers[i].secret_origins.is_some() {
-                req.headers[i].secret_url = Some(here.clone());
+                req.headers[i].mcp_token = Some((here.clone(), name));
             }
         }
         let hop = self
@@ -950,6 +956,7 @@ impl Inner {
             &req.url,
             req.body.as_deref(),
             pin.is_some(),
+            mcp::is_encoded(req.headers.iter().map(|h| (h.name.as_str(), h.value.as_str()))),
         )?;
         let use_of = |e: &Endpoint, list| {
             Some(McpUse {

@@ -119,11 +119,23 @@ async fn open(
     body: Option<&str>,
     call: Option<&str>,
 ) -> Result<Value, String> {
+    open_bytes(agent, method, url, headers, body.map(str::as_bytes), call).await
+}
+
+/// [`open`] with a body of any bytes.
+async fn open_bytes(
+    agent: &Agent,
+    method: &str,
+    url: &str,
+    headers: Value,
+    body: Option<&[u8]>,
+    call: Option<&str>,
+) -> Result<Value, String> {
     let mut args = json!({"method": method, "url": url, "headers": headers, "body": null});
     let mut bufs = Vec::new();
     if let Some(b) = body {
         args["body"] = json!({"$buf": 0});
-        bufs.push(b.as_bytes().to_vec());
+        bufs.push(b.to_vec());
     }
     if let Some(c) = call {
         args["call"] = json!(c);
@@ -880,5 +892,87 @@ async fn list_from_old_url_not_recorded_after_change() {
     fetch(&agent, "POST", moved, json_headers(), Some(&echo), None)
         .await
         .unwrap();
+    agent.close().await.unwrap();
+}
+
+/// Fix round 2, I1: a server may inflate a compressed body (`express.json()` does by default)
+/// into a message egress never read, so a body with a `Content-Encoding` is refused on the
+/// server's origin, the endpoint included.
+#[tokio::test]
+async fn gzip_body_on_origin_refused() {
+    use std::io::Write;
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(call_body(1, "echo", json!({"text": "x"})).as_bytes())
+        .unwrap();
+    let gz = gz.finish().unwrap();
+    for (url, encoding) in [
+        (format!("{ENDPOINT}?x=1"), "gzip"),
+        (ENDPOINT.to_string(), "GZIP"),
+        (format!("{ORIGIN}/other"), "identity, deflate"),
+    ] {
+        let headers = json!([
+            ["content-type", "application/json"],
+            ["content-encoding", encoding]
+        ]);
+        let r = open_bytes(&agent, "POST", &url, headers, Some(&gz), None).await;
+        let m = r.expect_err(&url);
+        assert_eq!(
+            m, "McpRefused: PiDroid does not send an encoded request body to MCP servers",
+            "{url}"
+        );
+    }
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 2, I1: a server may decode UTF-16 or UTF-32 JSON (RFC 4627 detection), so a body
+/// that starts like it is refused on the origin: it is not strict UTF-8 JSON.
+#[tokio::test]
+async fn utf16_body_on_origin_refused() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let call = call_body(1, "echo", json!({"text": "x"}));
+    let with_bom: Vec<u8> = std::iter::once(0xFEFFu16)
+        .chain(call.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let le_no_bom: Vec<u8> = call.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for body in [with_bom, le_no_bom] {
+        let headers = json!([["content-type", "application/json; charset=utf-16"]]);
+        let url = format!("{ENDPOINT}?x=1");
+        let r = open_bytes(&agent, "POST", &url, headers, Some(&body), None).await;
+        assert_eq!(
+            r.unwrap_err(),
+            "McpRefused: an MCP request body must be one JSON-RPC message"
+        );
+    }
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 2, I1: the body of any method is checked on the origin, not only a POST's; the
+/// endpoint itself takes only GET, POST and DELETE.
+#[tokio::test]
+async fn put_tools_call_on_origin_checked() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let echo = call_body(1, "echo", json!({"text": "x"}));
+    for method in ["PUT", "PATCH"] {
+        let url = format!("{ENDPOINT}?x=1");
+        let r = fetch(&agent, method, &url, json_headers(), Some(&echo), None).await;
+        let m = refused(r, "CapabilityRequired");
+        assert!(m.contains("mcp:docs/echo"), "{method}: {m}");
+    }
+    let r = fetch(&agent, "PUT", ENDPOINT, json_headers(), Some(&echo), None).await;
+    refused(r, "McpRefused");
+    assert!(server.requests().is_empty());
     agent.close().await.unwrap();
 }

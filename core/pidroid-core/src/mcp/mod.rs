@@ -205,6 +205,16 @@ impl McpState {
             .cloned()
     }
 
+    /// [`Self::endpoint_for`] and that server's generation, read under one lock, so an
+    /// observation captured with them can never pair an old URL with a newer generation (fix
+    /// round 2, I2).
+    pub fn endpoint_and_generation(&self, url: &Url) -> Option<(Endpoint, u64)> {
+        let url = without_fragment(url);
+        let inner = self.lock();
+        let e = inner.endpoints.iter().find(|e| e.on && e.url == url)?;
+        Some((e.clone(), inner.generation(&e.server)))
+    }
+
     /// The endpoints of every configured server, on or off, whose URL has `url`'s origin.
     pub fn on_origin(&self, url: &Url) -> Vec<Endpoint> {
         let origin = url.origin();

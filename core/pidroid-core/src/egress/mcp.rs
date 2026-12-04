@@ -3,8 +3,11 @@
 //!
 //! A hop whose URL is exactly an endpoint's ([`McpState::endpoint_for`]) needs no `net:` card:
 //! configuring the server is the grant. Instead its body is checked ([`classify`]):
-//! - `GET` and `DELETE` (Streamable HTTP's stream and session end) pass; other HTTP methods
-//!   but `POST` are refused.
+//! - `GET` and `DELETE` (Streamable HTTP's stream and session end) pass when they carry no
+//!   body; other HTTP methods but `POST` are refused.
+//! - On a configured server's origin (the endpoint included), a body sent with a
+//!   `Content-Encoding` other than `identity` is refused: the server may decode it into a
+//!   message egress never read.
 //! - A `POST` body must be one JSON-RPC 2.0 object, with no key repeated anywhere in it (so the
 //!   server cannot read a different message from the one checked here).
 //! - A response (no `method`) and the allowlisted methods pass: `initialize`, `ping`,
@@ -47,6 +50,7 @@ const ALLOWED: &[&str] = &[
     "notifications/progress",
 ];
 const NOT_ONE_MESSAGE: &str = "an MCP request body must be one JSON-RPC message";
+const ENCODED: &str = "PiDroid does not send an encoded request body to MCP servers";
 /// Longest method or tool name repeated in a refusal, in characters.
 const MAX_SHOWN: usize = 128;
 
@@ -73,40 +77,71 @@ pub enum McpHop {
     OnOrigin(Option<(Endpoint, CapabilityRequest)>),
 }
 
-/// Classifies the hop `method url` with request body `body` as an unpinned hop
-/// ([`classify_hop`]).
+/// Classifies the unpinned hop `method url` with request body `body` and no
+/// `Content-Encoding` ([`classify_hop`]).
 pub fn classify(
     state: &McpState,
     method: &Method,
     url: &Url,
     body: Option<&[u8]>,
 ) -> Result<McpHop, EgressError> {
-    classify_hop(state, method, url, body, false)
+    classify_hop(state, method, url, body, false, false)
 }
 
 /// Classifies the hop `method url` with request body `body` (see the module docs). `pinned`: a
-/// redirect hop pinned to an address, which never gets the endpoint rule.
+/// redirect hop pinned to an address, which never gets the endpoint rule. `encoded`: the
+/// request has a `Content-Encoding` other than `identity` ([`is_encoded`]); on a configured
+/// server's origin a body so encoded is refused, since the server may decode it into a message
+/// egress never read (fix round 2, I1).
 pub fn classify_hop(
     state: &McpState,
     method: &Method,
     url: &Url,
     body: Option<&[u8]>,
     pinned: bool,
+    encoded: bool,
 ) -> Result<McpHop, EgressError> {
-    match state.endpoint_for(url).filter(|_| !pinned) {
-        Some(endpoint) => at_endpoint(state, endpoint, method, body),
-        None => on_origin(state, method, url, body),
+    let found = state.endpoint_and_generation(url).filter(|_| !pinned);
+    #[cfg(test)]
+    tests::after_lookup();
+    if found.is_none() && state.on_origin(url).is_empty() {
+        return Ok(McpHop::NotMcp);
+    }
+    let body = body.filter(|b| !b.is_empty());
+    if encoded && body.is_some() {
+        return Err(EgressError::McpRefused(ENCODED.into()));
+    }
+    match found {
+        Some((endpoint, generation)) => at_endpoint(endpoint, generation, method, body),
+        None => on_origin(state, url, body),
     }
 }
 
-/// A hop to `endpoint`'s exact URL, of a server that is on.
+/// Whether request headers `headers` (`(name, value)`) carry a `Content-Encoding` other than
+/// `identity`, in any letter case or list form.
+pub fn is_encoded<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+    headers.into_iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-encoding")
+            && value
+                .split(',')
+                .map(str::trim)
+                .any(|t| !t.is_empty() && !t.eq_ignore_ascii_case("identity"))
+    })
+}
+
+/// A hop to `endpoint`'s exact URL, of a server that is on; `generation` is the server's, read
+/// with the endpoint.
 fn at_endpoint(
-    state: &McpState,
     endpoint: Endpoint,
+    generation: u64,
     method: &Method,
     body: Option<&[u8]>,
 ) -> Result<McpHop, EgressError> {
     if *method == Method::GET || *method == Method::DELETE {
+        // Streamable HTTP's stream and session end carry no body.
+        if body.is_some() {
+            return Err(EgressError::McpRefused(NOT_ONE_MESSAGE.into()));
+        }
         return Ok(McpHop::Plain(endpoint));
     }
     if *method != Method::POST {
@@ -128,7 +163,7 @@ fn at_endpoint(
         None => Ok(McpHop::Plain(endpoint)),
         Some(m) if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint)),
         Some("tools/list") => Ok(McpHop::ListTools {
-            generation: state.generation(&endpoint.server),
+            generation,
             id: msg.get("id").cloned().unwrap_or(Value::Null),
             first_page: msg.get("params").and_then(|p| p.get("cursor")).is_none(),
             endpoint,
@@ -141,22 +176,18 @@ fn at_endpoint(
     }
 }
 
-/// A hop elsewhere on a configured server's origin (fix round 1, I1): a `POST` whose body
+/// A hop elsewhere on a configured server's origin (fix round 1, I1; any HTTP method, fix
+/// round 2): a body
 /// looks like JSON (its first byte past whitespace is `{` or `[`) must parse, with no key
 /// repeated; every message in it that has a `method` is held to the endpoint's allowlist
 /// (`jsonrpc` or not: a lenient server may not need it), and its one `tools/call`, if any, is
 /// returned to be asked as `mcp:<server>/<tool>`. A body that does not look like JSON passes.
-fn on_origin(
-    state: &McpState,
-    method: &Method,
-    url: &Url,
-    body: Option<&[u8]>,
-) -> Result<McpHop, EgressError> {
+fn on_origin(state: &McpState, url: &Url, body: Option<&[u8]>) -> Result<McpHop, EgressError> {
     let servers = state.on_origin(url);
     if servers.is_empty() {
         return Ok(McpHop::NotMcp);
     }
-    let Some(body) = body.filter(|b| *method == Method::POST && looks_like_json(b)) else {
+    let Some(body) = body.filter(|b| looks_like_json(b)) else {
         return Ok(McpHop::OnOrigin(None));
     };
     let refused = || EgressError::McpRefused(NOT_ONE_MESSAGE.into());
@@ -199,8 +230,15 @@ fn on_origin(
     Ok(McpHop::OnOrigin(call))
 }
 
-/// Whether `body`'s first byte past whitespace (and a byte order mark) is `{` or `[`.
+/// Whether a server might read `body` as JSON: its first byte past whitespace (and a UTF-8
+/// byte order mark) is `{` or `[`, or it starts like UTF-16 or UTF-32 text (a byte order mark,
+/// or a NUL in its first 4 bytes: RFC 4627 §3 detection). Such a body must then parse as
+/// strict UTF-8 JSON, so a UTF-16 or UTF-32 one is refused.
 fn looks_like_json(body: &[u8]) -> bool {
+    const WIDE_BOMS: &[&[u8]] = &[b"\xFE\xFF", b"\xFF\xFE", b"\x00\x00\xFE\xFF"];
+    if WIDE_BOMS.iter().any(|bom| body.starts_with(bom)) || body.iter().take(4).any(|b| *b == 0) {
+        return true;
+    }
     let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
     matches!(
         body.iter().find(|b| !b.is_ascii_whitespace()),
@@ -468,7 +506,7 @@ mod tests {
         // The endpoint itself, pinned: the ordinary rules plus the call.
         let url = Url::parse("https://mcp.test/v1?x=1").unwrap();
         assert!(matches!(
-            classify_hop(&s, &Method::POST, &url, Some(call), true),
+            classify_hop(&s, &Method::POST, &url, Some(call), true, false),
             Ok(McpHop::OnOrigin(Some(_)))
         ));
         let elsewhere = Url::parse("https://other.test/v1").unwrap();
@@ -529,6 +567,136 @@ mod tests {
         ));
         let url = Url::parse("https://mcp.test/v1?x=1").unwrap();
         refused(classify(&s, &Method::PUT, &url, None));
+    }
+
+    /// Fix round 2, I1: bodies a server may decode into a message egress never read.
+    #[test]
+    fn encoded_wide_and_any_method() {
+        let s = state();
+        let refused = |r: Result<McpHop, EgressError>| match r {
+            Err(EgressError::McpRefused(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        let endpoint = Url::parse("https://mcp.test/v1?x=1").unwrap();
+        let other = Url::parse("https://mcp.test/v1?x=2").unwrap();
+        let call = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#;
+        // A Content-Encoding with a body: refused at the endpoint and elsewhere on the origin.
+        for url in [&endpoint, &other] {
+            assert_eq!(
+                refused(classify_hop(
+                    &s,
+                    &Method::POST,
+                    url,
+                    Some(&[0x1f, 0x8b, 8]),
+                    false,
+                    true
+                )),
+                ENCODED
+            );
+        }
+        // With no body it is nothing to check.
+        assert!(classify_hop(&s, &Method::GET, &endpoint, None, false, true).is_ok());
+        // Elsewhere: never NotMcp's business.
+        let far = Url::parse("https://far.test/").unwrap();
+        assert_eq!(
+            classify_hop(&s, &Method::POST, &far, Some(b"x"), false, true).unwrap(),
+            McpHop::NotMcp
+        );
+        assert!(is_encoded([("Content-Encoding", "GZip")]));
+        assert!(is_encoded([("content-encoding", "identity, br")]));
+        assert!(!is_encoded([("content-encoding", " Identity ")]));
+        assert!(!is_encoded([("content-type", "gzip")]));
+        // UTF-16 and UTF-32 text (by byte order mark or NUL pattern) is refused on the origin.
+        let utf16: Vec<u8> = std::iter::once(0xFEFFu16)
+            .chain(std::str::from_utf8(call).unwrap().encode_utf16())
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let utf16_le_no_bom: Vec<u8> = std::str::from_utf8(call)
+            .unwrap()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let utf32: Vec<u8> = b"{}".iter().flat_map(|b| [0, 0, 0, *b]).collect();
+        for body in [
+            &utf16[..],
+            &utf16_le_no_bom[..],
+            &utf32[..],
+            &[0xFF, 0xFE, 0, 0][..],
+        ] {
+            assert_eq!(
+                refused(classify(&s, &Method::POST, &other, Some(body))),
+                NOT_ONE_MESSAGE
+            );
+        }
+        // Any method's body is checked on the origin; the endpoint refuses a GET with one.
+        for m in [Method::PUT, Method::PATCH, Method::GET] {
+            assert!(matches!(
+                classify(&s, &m, &other, Some(call)),
+                Ok(McpHop::OnOrigin(Some(_)))
+            ));
+        }
+        refused(classify(&s, &Method::GET, &endpoint, Some(call)));
+        refused(classify(&s, &Method::PUT, &endpoint, Some(call)));
+    }
+
+    thread_local! {
+        static AFTER_LOOKUP: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Test hook: runs right after [`classify_hop`] looked the endpoint up.
+    pub(super) fn after_lookup() {
+        AFTER_LOOKUP.with(|h| {
+            if let Some(f) = h.borrow_mut().take() {
+                f();
+            }
+        });
+    }
+
+    /// Fix round 2, I2: the endpoint and its generation come from one lookup, so a URL change
+    /// right after it leaves the `tools/list` with the old generation, and its answer is not
+    /// recorded under the new URL.
+    #[test]
+    fn endpoint_and_generation_read_together() {
+        let s = Arc::new(state());
+        let a = Url::parse("https://mcp.test/v1?x=1").unwrap();
+        let before = s.generation("docs");
+        let moved = s.clone();
+        AFTER_LOOKUP.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                moved.replace_endpoints(vec![Endpoint {
+                    server: "docs".into(),
+                    url: Url::parse("https://mcp.test/v2").unwrap(),
+                    on: true,
+                    local_network: false,
+                    ask_always: false,
+                }])
+            }))
+        });
+        let list = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let Ok(McpHop::ListTools {
+            endpoint,
+            generation,
+            ..
+        }) = classify(&s, &Method::POST, &a, Some(list))
+        else {
+            panic!("expected ListTools")
+        };
+        assert_eq!(generation, before);
+        assert_ne!(s.generation("docs"), before, "the hook moved the server");
+        let mut o = Observer::new(
+            s.clone(),
+            endpoint,
+            json!(1),
+            true,
+            generation,
+            "application/json".into(),
+        );
+        let answer = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+            {"name": "echo", "annotations": {"readOnlyHint": true}}]}});
+        o.push(answer.to_string().as_bytes());
+        o.finish();
+        assert!(s.observed("docs").0.is_empty());
     }
 
     #[test]
