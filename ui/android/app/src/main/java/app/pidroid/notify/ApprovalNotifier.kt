@@ -228,25 +228,21 @@ object ApprovalNotifier {
             // A re-post neither sounds nor peeks, whatever the channel's importance.
             .setSilent(silent)
         val once = a.optBoolean("onceAllowed")
-        if (once) b.addAction(answerAction(ctx, id, allow = true))
-        if (once && a.optBoolean("siteAllowed")) b.addAction(answerAction(ctx, id, allow = true, site = true))
-        b.addAction(answerAction(ctx, id, allow = false))
+        if (once) b.addAction(answerAction(ctx, id, ApprovalAction.ALLOW_ONCE))
+        if (once && a.optBoolean("siteAllowed")) b.addAction(answerAction(ctx, id, ApprovalAction.ALLOW_SITE))
+        b.addAction(answerAction(ctx, id, ApprovalAction.DENY))
         return b.build()
     }
 
-    private fun answerAction(ctx: Context, id: String, allow: Boolean, site: Boolean = false): NotificationCompat.Action {
+    private fun answerAction(ctx: Context, id: String, action: ApprovalAction): NotificationCompat.Action {
+        val (allow, site) = action.allow to action.site
         val pi = PendingIntent.getBroadcast(
             ctx,
             requestCode(id, allow, site),
             answerIntent(ctx, id, allow, site),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = when {
-            site -> "Allow site for 1 hour"
-            allow -> "Allow once"
-            else -> "Deny"
-        }
-        return NotificationCompat.Action.Builder(null, title, pi)
+        return NotificationCompat.Action.Builder(null, ApprovalAction.of(allow, site).title, pi)
             .setAuthenticationRequired(true)
             .build()
     }

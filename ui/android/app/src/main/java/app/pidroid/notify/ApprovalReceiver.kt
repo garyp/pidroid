@@ -59,7 +59,7 @@ class ApprovalReceiver : BroadcastReceiver() {
         private const val START_WAIT_MS = 8_000L
 
         /** The JNI scope string for a notification answer: `site-1h` for "Allow site for 1 hour". */
-        fun scope(allow: Boolean, site: Boolean): String = if (allow && site) "site-1h" else "once"
+        fun scope(allow: Boolean, site: Boolean): String = ApprovalAction.of(allow, site).scope
 
         /**
          * Answers approval [id] once ([allow] or deny; with [site], its whole site), unless the
