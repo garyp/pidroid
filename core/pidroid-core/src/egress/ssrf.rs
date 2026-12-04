@@ -102,6 +102,8 @@ pub struct SsrfBlockedError {
 pub(crate) struct SsrfResolver {
     /// Test-only: host (lower-case) -> addresses, used instead of a real lookup.
     overrides: Arc<RwLock<HashMap<String, Vec<IpAddr>>>>,
+    /// `false` only for [`Self::unfiltered`]: blocked addresses are kept.
+    filter: bool,
 }
 
 impl SsrfResolver {
@@ -117,6 +119,17 @@ impl SsrfResolver {
         }
         Self {
             overrides: Arc::new(RwLock::new(map)),
+            filter: true,
+        }
+    }
+
+    /// This resolver (sharing its overrides) without the filter: every address is kept. Only
+    /// for the connect of an MCP endpoint the user marked "On my local network" (plan 2e
+    /// decision 11).
+    pub(crate) fn unfiltered(&self) -> Self {
+        Self {
+            overrides: self.overrides.clone(),
+            filter: false,
         }
     }
 
@@ -169,7 +182,11 @@ impl Resolve for SsrfResolver {
         let resolver = self.clone();
         Box::pin(async move {
             let addrs = resolver.lookup(&host).await?;
-            let ok = filter(&host, addrs)?;
+            let ok = if resolver.filter {
+                filter(&host, addrs)?
+            } else {
+                addrs
+            };
             // Port 0 is replaced by the URL's port.
             let it: Addrs = Box::new(ok.into_iter().map(|ip| SocketAddr::new(ip, 0)));
             Ok(it)

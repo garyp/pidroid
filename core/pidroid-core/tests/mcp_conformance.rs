@@ -3,10 +3,11 @@
 
 mod common;
 
-use common::{net, test_config};
+use common::test_config;
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::Mode;
+use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::mcp::{McpServer, McpStore};
 use serde_json::{json, Value};
 use test_support::{McpTestConfig, McpTestServer};
 
@@ -26,16 +27,39 @@ fn tool(name: &str) -> Value {
     json!({"name": name, "description": name, "inputSchema": {"type": "object"}})
 }
 
-/// An agent with the conformance bundle loaded and `net:<origin>` granted (Task 4 replaces the grant with the endpoint rule).
+/// Server `s`'s endpoint, rewritten to the test server: no `net:` grant is needed (the endpoint rule, Task 4).
+const ENDPOINT: &str = "https://mcp.test/mcp";
+
+/// An agent with the conformance bundle loaded, `s` configured at [`ENDPOINT`] (the test server at `origin`) and its
+/// `echo` allowed (the probe's fetches name no tool call, so a call that asks would be refused).
 async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
     let dir = tempfile::tempdir().unwrap();
-    let agent = Agent::start(test_config(dir.path(), NO_SERVER))
-        .await
+    McpStore::open(&dir.path().join("config"))
+        .unwrap()
+        .save(
+            McpServer {
+                name: "s".into(),
+                url: ENDPOINT.into(),
+                description: String::new(),
+                on: true,
+                local_network: false,
+                ask_always: false,
+                auth: None,
+            },
+            None,
+        )
         .unwrap();
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.origin_rewrites
+        .push(("https://mcp.test".into(), origin.to_string()));
+    let agent = Agent::start(cfg).await.unwrap();
     agent
         .grants()
         .set(GrantSpec {
-            capability: net(origin),
+            capability: Capability::Mcp {
+                server: "s".into(),
+                tool: "echo".into(),
+            },
             target: Target::Any,
             mode: Mode::Allow,
             scope: GrantScope::Always,
@@ -44,7 +68,10 @@ async fn agent_for(origin: &str) -> (tempfile::TempDir, Agent) {
     let source = std::fs::read_to_string(BUNDLE).unwrap_or_else(|e| {
         panic!("{BUNDLE}: {e}. Run `npm run build:conformance` in runtime-js first")
     });
-    agent.debug_load_module("conformance", &source).await.unwrap();
+    agent
+        .debug_load_module("conformance", &source)
+        .await
+        .unwrap();
     (dir, agent)
 }
 
@@ -69,7 +96,7 @@ async fn pi_mcp_json_and_sse_over_egress() {
         })
         .await;
         let (_dir, agent) = agent_for(&server.origin()).await;
-        let got = probe(&agent, &server.url()).await;
+        let got = probe(&agent, ENDPOINT).await;
         assert_eq!(got["error"], Value::Null, "{got}");
         assert_eq!(got["tools"], json!(["echo", "big"]), "{got}");
         assert_eq!(got["echo"], "hi", "{got}");
@@ -97,6 +124,6 @@ async fn pi_mcp_long_name_hash_on_quickjs() {
     })
     .await;
     let (_dir, agent) = agent_for(&server.origin()).await;
-    let got = probe(&agent, &server.url()).await;
+    let got = probe(&agent, ENDPOINT).await;
     assert_eq!(got["longName"], NODE_LONG_NAME, "{got}");
 }

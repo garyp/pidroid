@@ -87,6 +87,16 @@
 //! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
 //! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
 //!
+//! **MCP endpoints** ([`mcp`], plan 2e decisions 2, 3 and 11). A hop whose URL is exactly a
+//! configured MCP server's ([`EgressConfig::mcp`]) skips the origin rule: only allowlisted
+//! JSON-RPC methods are sent, and each `tools/call` is authorized as `mcp:<server>/<tool>` with
+//! its real arguments, for the fetch's tool call as any check is. The placeholder and
+//! `secret:<name>:inject` rules apply as for any hop. A server marked "On my local network"
+//! lifts the SSRF filter for that URL's connect only. A redirect hop off the endpoint is an
+//! ordinary hop, and so is a pinned redirect hop onto it. A `tools/list` answer is also read
+//! as JS reads it ([`mcp::Observer`]), so the tools the server itself marks read-only become
+//! the broker's read-only defaults.
+//!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
 //! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
 //! origins trusted not to reflect them (owner decision 2026-11-26).
@@ -94,6 +104,7 @@
 //! All network I/O runs on the egress's own tokio runtime thread, so connections and the
 //! pool do not depend on (or stall) the JS actor's runtime.
 
+pub mod mcp;
 mod secrets;
 mod ssrf;
 
@@ -122,8 +133,10 @@ use crate::broker::capability::{Capability, CapabilityRequest, Params};
 use crate::broker::{Authorized, Broker, CapabilityError, HopPin};
 use crate::gateway::ModelBudget;
 use crate::host_args::{self, lenient};
+use crate::mcp::{Endpoint, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
+use mcp::{McpHop, Observer};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
@@ -183,6 +196,9 @@ pub enum EgressError {
     /// The model budget refused a request to a provider origin.
     #[error("BudgetExceeded: {0}")]
     BudgetExceeded(String),
+    /// A request to an MCP endpoint that PiDroid does not send ([`mcp::classify`]).
+    #[error("McpRefused: {0}")]
+    McpRefused(String),
 }
 
 impl From<CapabilityError> for EgressError {
@@ -215,6 +231,8 @@ pub struct EgressConfig {
     pub audit: Arc<dyn AuditSink>,
     /// Counts and caps requests to provider origins. `None`: nothing is counted.
     pub budget: Option<Arc<ModelBudget>>,
+    /// The configured MCP endpoints, and where observed `tools/list` answers are recorded.
+    pub mcp: Arc<McpState>,
 }
 
 impl EgressConfig {
@@ -230,6 +248,7 @@ impl EgressConfig {
             header_timeout: Duration::from_secs(60),
             audit,
             budget: None,
+            mcp: Arc::default(),
         }
     }
 }
@@ -300,7 +319,16 @@ impl EgressSecrets {
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
 /// `send` is reached for authorized origins only. `.1`: a provider's origin, metered by the
 /// model budget. `.2`: the private address a pinned hop connects to (see the module docs).
-struct HopOrigin(String, bool, Option<IpAddr>);
+/// `.3`: the hop goes to an MCP endpoint.
+struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>);
+
+/// A hop to an MCP endpoint, as [`mcp::classify`] read it.
+struct McpUse {
+    /// The endpoint is "On my local network": its connect skips the SSRF filter.
+    local_network: bool,
+    /// A `tools/list`: `(endpoint, JSON-RPC id, first page)`, observed on the way to JS.
+    list: Option<(Endpoint, Value, bool)>,
+}
 
 /// The checked, immutable policy plus the client and open bodies.
 struct Inner {
@@ -310,6 +338,10 @@ struct Inner {
     model_origin: Option<String>,
     rewrites: HashMap<String, Url>,
     client: reqwest::Client,
+    /// [`Self::client`] without the SSRF filter: only for an MCP endpoint marked "On my local
+    /// network" (decision 11).
+    lan_client: reqwest::Client,
+    mcp: Arc<McpState>,
     /// The client's TLS configuration and resolver, for a client of a pinned hop.
     tls: rustls::ClientConfig,
     resolver: ssrf::SsrfResolver,
@@ -337,8 +369,14 @@ impl Bodies {
         }
     }
 
-    /// Adds `resp`'s body and returns its id.
-    fn insert(&self, resp: reqwest::Response, budget: Option<Arc<ModelBudget>>) -> u64 {
+    /// Adds `resp`'s body and returns its id. `observer` reads it as it is read (an MCP
+    /// `tools/list` answer).
+    fn insert(
+        &self,
+        resp: reqwest::Response,
+        budget: Option<Arc<ModelBudget>>,
+        observer: Option<Observer>,
+    ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (cancel, _) = watch::channel(false);
         self.map.lock().unwrap().insert(
@@ -347,6 +385,7 @@ impl Bodies {
                 resp: tokio::sync::Mutex::new(Some(resp)),
                 cancel,
                 budget,
+                observer: Mutex::new(observer),
             }),
         );
         id
@@ -379,11 +418,17 @@ impl Bodies {
                 if let Some(budget) = &body.budget {
                     budget.add_bytes(chunk.len() as u64);
                 }
+                if let Some(o) = body.observer.lock().unwrap().as_mut() {
+                    o.push(&chunk);
+                }
                 Ok(Some(chunk))
             }
             Got::Chunk(Ok(None)) => {
                 *resp = None;
                 self.map.lock().unwrap().remove(&id);
+                if let Some(o) = body.observer.lock().unwrap().take() {
+                    o.finish();
+                }
                 Ok(None)
             }
             Got::Chunk(Err(e)) => {
@@ -434,6 +479,8 @@ struct OpenBody {
     cancel: watch::Sender<bool>,
     /// Counts the bytes read, for a response from a provider origin.
     budget: Option<Arc<ModelBudget>>,
+    /// Reads an MCP `tools/list` answer as JS reads it; taken at the end of the body.
+    observer: Mutex<Option<Observer>>,
 }
 
 pub struct Egress {
@@ -469,6 +516,8 @@ impl Egress {
 
         let resolver = ssrf::SsrfResolver::new(cfg.dns_overrides);
         let client = client(&tls, &resolver, None).expect("egress HTTP client");
+        let lan_client =
+            self::client(&tls, &resolver.unfiltered(), None).expect("egress HTTP client");
 
         let model_origin = cfg
             .model_origin
@@ -500,6 +549,8 @@ impl Egress {
                 model_origin,
                 rewrites,
                 client,
+                lan_client,
+                mcp: cfg.mcp,
                 tls,
                 resolver,
                 header_timeout: cfg.header_timeout,
@@ -841,6 +892,35 @@ impl Inner {
         };
         // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
+        // An MCP endpoint's URL: configuring the server is the grant; its body is checked
+        // instead (decisions 3 and 11). A pinned redirect hop is an ordinary hop.
+        if pin.is_none() {
+            let method = Method::from_bytes(req.method.as_bytes())
+                .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
+            let hop = mcp::classify(&self.mcp, &method, &req.url, req.body.as_deref())?;
+            let use_of = |e: &Endpoint, list| {
+                Some(McpUse {
+                    local_network: e.local_network,
+                    list,
+                })
+            };
+            match hop {
+                McpHop::NotMcp => {}
+                McpHop::Plain(e) => return Ok(HopOrigin(origin, metered, None, use_of(&e, None))),
+                McpHop::Call(e, call) => {
+                    self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
+                    return Ok(HopOrigin(origin, metered, None, use_of(&e, None)));
+                }
+                McpHop::ListTools {
+                    endpoint,
+                    id,
+                    first_page,
+                } => {
+                    let u = use_of(&endpoint, Some((endpoint.clone(), id, first_page)));
+                    return Ok(HopOrigin(origin, metered, None, u));
+                }
+            }
+        }
         if let (Some(p @ HopPin { ip, local: true }), Some(_)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
@@ -856,7 +936,7 @@ impl Inner {
                 .ask(&net, who, Some(p), cancelled.as_deref_mut())
                 .await?;
             auths.push(auth);
-            return Ok(HopOrigin(origin, metered, Some(ip)));
+            return Ok(HopOrigin(origin, metered, Some(ip), None));
         }
         let provider = (pin.is_none() && self.model_origin.as_deref() == Some(origin.as_str()))
             .then(|| set.provider_of(&origin))
@@ -871,7 +951,7 @@ impl Inner {
             .map_err(invalid)?;
             self.ask(&model, who, None, cancelled.as_deref_mut())
                 .await?;
-            return Ok(HopOrigin(origin, metered, None));
+            return Ok(HopOrigin(origin, metered, None, None));
         }
         let net = CapabilityRequest::new(
             Capability::Net {
@@ -889,7 +969,7 @@ impl Inner {
         {
             auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
-        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip)))
+        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip), None))
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -938,20 +1018,29 @@ impl Inner {
             call: call.as_deref(),
             ext: None,
         };
-        let (mut head, resp, budget) = self.fetch(a, bufs, who).await?;
-        head["id"] = json!(self.bodies.insert(resp, budget));
+        let (mut head, resp, budget, observer) = self.fetch(a, bufs, who).await?;
+        head["id"] = json!(self.bodies.insert(resp, budget, observer));
         Ok((head, Vec::new()))
     }
 
     /// Sends the request `a` describes and follows its redirects (see the module docs).
-    /// Returns the final response's head (without an `id`), the response, and the model
-    /// budget its body counts against (for a provider's origin).
+    /// Returns the final response's head (without an `id`), the response, the model budget
+    /// its body counts against (for a provider's origin), and the observer of its body (a
+    /// successful answer to an MCP `tools/list`).
     async fn fetch(
         self: &Arc<Self>,
         a: OpenArgs,
         mut bufs: Bufs,
         who: Who<'_>,
-    ) -> Result<(Value, reqwest::Response, Option<Arc<ModelBudget>>), EgressError> {
+    ) -> Result<
+        (
+            Value,
+            reqwest::Response,
+            Option<Arc<ModelBudget>>,
+            Option<Observer>,
+        ),
+        EgressError,
+    > {
         let manual = match a.redirect.as_deref() {
             None | Some("follow") => false,
             Some("manual") => true,
@@ -1054,7 +1143,24 @@ impl Inner {
             "url": req.url.as_str(),
             "headers": headers,
         });
-        Ok((head, resp, self.budget.clone().filter(|_| origin.1)))
+        let observer = match origin.3.and_then(|m| m.list) {
+            Some((endpoint, id, first_page)) if status.is_success() => {
+                let content_type = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .map(|v| latin1(v.as_bytes()))
+                    .unwrap_or_default();
+                Some(Observer::new(
+                    self.mcp.clone(),
+                    endpoint,
+                    id,
+                    first_page,
+                    content_type,
+                ))
+            }
+            _ => None,
+        };
+        Ok((head, resp, self.budget.clone().filter(|_| origin.1), observer))
     }
 
     /// `manual` mode: the 3xx `Location` `raw` of the hop to `base` (origin `origin`), checked
@@ -1243,8 +1349,14 @@ impl Inner {
             }
             None => {
                 let connect = self.connect_url(&req.url, origin);
-                self.check_literal(&connect, origin)?;
-                self.client.request(method, connect)
+                // An MCP endpoint "On my local network" may be on a private address
+                // (decision 11); every other connect goes through the SSRF filter.
+                if origin.3.as_ref().is_some_and(|m| m.local_network) {
+                    self.lan_client.request(method, connect)
+                } else {
+                    self.check_literal(&connect, origin)?;
+                    self.client.request(method, connect)
+                }
             }
         };
         for h in &req.headers {
@@ -1354,14 +1466,14 @@ impl PrivateFetch {
                 call: None,
                 ext: Some(PRIVATE_EXT),
             };
-            let (head, resp, budget) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
+            let (head, resp, budget, _) = inner.fetch(a, Bufs::new(Vec::new()), who).await?;
             let headers = resp
                 .headers()
                 .iter()
                 .map(|(k, v)| (k.as_str().to_owned(), latin1(v.as_bytes())))
                 .collect();
             Ok(FetchHead {
-                id: bodies.insert(resp, budget),
+                id: bodies.insert(resp, budget, None),
                 status: head["status"].as_u64().unwrap_or(0) as u16,
                 headers,
             })

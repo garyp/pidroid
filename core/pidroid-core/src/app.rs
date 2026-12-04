@@ -452,6 +452,8 @@ struct AwakeCap {
 
 impl App {
     pub fn new(cfg: AppConfig) -> Arc<Self> {
+        // Shared with every agent this app starts (and so with its egress).
+        let mcp_state = cfg.agent.mcp.clone();
         Arc::new_cyclic(|me| Self {
             cfg,
             agent: RwLock::new(None),
@@ -464,7 +466,7 @@ impl App {
             skills: watch::Sender::new(Arc::new(Vec::new())),
             skill_problems: watch::Sender::new(Arc::new(Vec::new())),
             mcp_servers: watch::Sender::new(Arc::new(Vec::new())),
-            mcp_state: Arc::new(McpState::default()),
+            mcp_state,
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
@@ -1668,6 +1670,8 @@ impl App {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
         }
+        self.mcp_state
+            .replace_endpoints(mcp::endpoints(&store.servers()));
         self.mcp_changed(slot.as_ref());
         self.publish_mcp(&store, &keys)?;
         Ok(())
@@ -1684,6 +1688,8 @@ impl App {
         keys.remove_token(&mcp::secret_name(&gone.name))?;
         keys.revoke_grants(&gone.name)?;
         self.mcp_state.forget(&gone.name);
+        self.mcp_state
+            .replace_endpoints(mcp::endpoints(&store.servers()));
         self.mcp_changed(slot.as_ref());
         self.publish_mcp(&store, &keys)?;
         Ok(())

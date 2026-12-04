@@ -56,6 +56,7 @@ use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
     api_stamp, ExtError, ExtModules, ExtTests, ExtensionStore, ExtensionVersion, KnownExtensions,
@@ -247,6 +248,11 @@ impl AgentSecrets<'_> {
 pub struct AgentConfig {
     /// The agent's data directory (see [`DataDir`]); locked while the agent runs.
     pub data_dir: PathBuf,
+    /// What Rust knows of the configured MCP servers (plan 2e): an [`crate::app::App`] shares
+    /// its own with every agent it starts. Each start sets its endpoints from
+    /// `config/mcp.json` and points its read-only defaults at the agent's broker; egress
+    /// checks every request to an endpoint against it.
+    pub mcp: Arc<McpState>,
     /// The model provider; its key is the stored secret named `provider.provider`.
     pub provider: ProviderConfig,
     /// Opens the sealed secrets in `keys/secrets.sealed`.
@@ -371,6 +377,7 @@ impl AgentConfig {
     pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
         Self {
             data_dir,
+            mcp: Arc::default(),
             provider: ProviderConfig::anthropic(),
             cipher,
             origin_rewrites: Vec::new(),
@@ -540,6 +547,9 @@ pub enum AgentError {
     /// say: delete the data directory).
     #[error(transparent)]
     Skills(#[from] crate::skills::SkillsError),
+    /// `config/mcp.json` could not be read (another version, say).
+    #[error(transparent)]
+    Mcp(#[from] crate::mcp::McpError),
 }
 
 impl From<DataDirError> for AgentError {
@@ -561,6 +571,8 @@ struct Settings {
     diag: Arc<Diag>,
     /// The capability broker over `policy`; shared by every runtime's host functions.
     broker: Arc<Broker>,
+    /// The MCP endpoints and observed tools, shared with every egress this agent builds.
+    mcp: Arc<McpState>,
     /// The model budget over `policy`; shared by every runtime's egress.
     budget: Arc<ModelBudget>,
     /// The sealed secrets in `policy`.
@@ -811,8 +823,15 @@ impl Agent {
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
+        // The MCP endpoints egress matches (plan 2e Task 4); an unreadable store fails the
+        // start rather than leave a server's URL unchecked.
+        let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
+        cfg.mcp
+            .replace_endpoints(crate::mcp::endpoints(&mcp_store.servers()));
+        cfg.mcp.attach_broker(&broker);
         let budget = ModelBudget::new(policy.clone(), cfg.clock.clone());
         let settings = Settings {
+            mcp: cfg.mcp,
             diag: Diag::new(policy.clone(), HARNESS_DB),
             policy,
             broker,
@@ -1116,6 +1135,12 @@ impl Agent {
     /// Grant management for the trusted UI (spec §7.3: changing grants is core-only).
     pub fn grants(&self) -> GrantAdmin {
         self.settings.broker.admin()
+    }
+
+    /// What Rust knows of the configured MCP servers: their endpoints and the tools observed
+    /// in their `tools/list` answers.
+    pub fn mcp(&self) -> &Arc<McpState> {
+        &self.settings.mcp
     }
 
     /// The trusted approval channel: each answer is recorded, then delivered to its parked
@@ -2170,6 +2195,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         #[cfg(feature = "test-hooks")]
         dns_overrides: settings.dns_overrides.clone(),
         budget: Some(settings.budget.clone()),
+        mcp: settings.mcp.clone(),
         ..EgressConfig::new(settings.policy.clone(), settings.broker.clone())
     }));
     let sqlite = Arc::new(
