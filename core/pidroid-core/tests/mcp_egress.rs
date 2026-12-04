@@ -90,7 +90,12 @@ async fn fetch(
     call: Option<&str>,
 ) -> Result<(u64, String), String> {
     let head = open(agent, method, url, headers, body, call).await?;
-    let id = head["id"].as_u64().unwrap();
+    let text = read_all(agent, head["id"].as_u64().unwrap()).await?;
+    Ok((head["status"].as_u64().unwrap(), text))
+}
+
+/// Body `id`, read to its end with `fetch_read`.
+async fn read_all(agent: &Agent, id: u64) -> Result<String, String> {
     let mut out = Vec::new();
     loop {
         let r = agent
@@ -102,10 +107,7 @@ async fn fetch(
         }
         out.extend_from_slice(&r.bufs[0]);
     }
-    Ok((
-        head["status"].as_u64().unwrap(),
-        String::from_utf8(out).unwrap(),
-    ))
+    Ok(String::from_utf8(out).unwrap())
 }
 
 /// `fetch_open` alone: the response's head (its body left unread).
@@ -513,12 +515,9 @@ async fn local_network_flag_opens_private_ranges_for_endpoint_only() {
     let m = refused(send(endpoint.clone()).await, "SsrfBlocked");
     assert!(m.contains("lan.test -> 127.0.0.1"), "{m}");
 
-    agent.mcp().replace_endpoints(vec![Endpoint {
-        server: "docs".into(),
-        url: url::Url::parse(&endpoint).unwrap(),
-        local_network: true,
-        ask_always: false,
-    }]);
+    agent
+        .mcp()
+        .replace_endpoints(vec![endpoint_of(&endpoint, true)]);
     assert_eq!(send(endpoint.clone()).await.unwrap().0, 200);
     refused(send(format!("{origin}/other")).await, "SsrfBlocked");
     assert_eq!(server.requests().len(), 1);
@@ -627,5 +626,259 @@ async fn json_rpc_injection_in_tool_name_refused() {
     let dup = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"a","name":"b","arguments":{}}}"#;
     refused(post(&agent, dup, None).await, "McpRefused");
     assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Server `docs` at `url`, on.
+fn endpoint_of(url: &str, local_network: bool) -> Endpoint {
+    Endpoint {
+        server: "docs".into(),
+        url: url::Url::parse(url).unwrap(),
+        on: true,
+        local_network,
+        ask_always: false,
+    }
+}
+
+fn allow_net(agent: &Agent, origin: &str) {
+    agent
+        .grants()
+        .set(GrantSpec {
+            capability: net(origin),
+            target: Target::Any,
+            mode: Mode::Allow,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+}
+
+/// Answers the next cards in order, one answer each, and returns them.
+async fn answer_cards(agent: &Agent, answers: &[ApprovalAnswer]) -> Vec<PendingApproval> {
+    let mut cards = Vec::new();
+    for a in answers {
+        let card = next_card(agent).await;
+        agent.approvals().answer(&card.id, *a).await.unwrap();
+        cards.push(card);
+    }
+    cards
+}
+
+/// Fix round 1, I1: routers commonly ignore a query or a trailing `/`, so a `tools/call`
+/// elsewhere on the endpoint's origin is checked as on the endpoint, on top of `net:`; a body
+/// that is not JSON passes on `net:` alone.
+#[tokio::test]
+async fn tools_call_on_other_path_of_origin_is_checked() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    allow_net(&agent, ORIGIN);
+    let echo = call_body(1, "echo", json!({"text": "x"}));
+    for url in [format!("{ENDPOINT}?x=1"), format!("{ENDPOINT}/")] {
+        let r = fetch(&agent, "POST", &url, json_headers(), Some(&echo), None).await;
+        let m = refused(r, "CapabilityRequired");
+        assert!(m.contains("mcp:docs/echo"), "{url}: {m}");
+    }
+    // With a live call it asks on the call's card, for the real arguments.
+    let k = live_call(&agent, "t1").await;
+    let url = format!("{ENDPOINT}?x=1");
+    let (res, cards) = tokio::join!(
+        fetch(&agent, "POST", &url, json_headers(), Some(&echo), Some(&k)),
+        answer_cards(&agent, &[ApprovalAnswer::Deny(GrantScope::Once)])
+    );
+    assert_eq!(cards[0].request.capability().to_string(), "mcp:docs/echo");
+    assert_eq!(
+        cards[0].request.params(),
+        &Params::Mcp {
+            args: json!({"text": "x"})
+        }
+    );
+    refused(res, "CapabilityDenied");
+    // Other methods, and JSON that does not parse, are refused there too.
+    let other = format!("{ORIGIN}/other");
+    for body in [rpc(2, "resources/read", json!({})), "{oops".to_string()] {
+        let r = fetch(&agent, "POST", &other, json_headers(), Some(&body), None).await;
+        refused(r, "McpRefused");
+    }
+    assert!(server.requests().is_empty());
+    // A body that is not JSON passes on `net:` (the test server has no such path).
+    let form = json!([["content-type", "application/x-www-form-urlencoded"]]);
+    let (status, _) = fetch(&agent, "POST", &other, form, Some("a=1"), None)
+        .await
+        .unwrap();
+    assert_eq!(status, 404);
+    assert_eq!(server.requests().len(), 1);
+    assert!(server.calls().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 1, I1 / Review Focus 3: the token is substituted only at the exact endpoint URL of
+/// a server that is on, and dropped on a redirect elsewhere on the same origin.
+#[tokio::test]
+async fn token_only_at_exact_endpoint() {
+    let host = ScriptedServer::start(vec![
+        (
+            "/mcp",
+            vec![
+                vec![Step::Chunk(b"ok".to_vec()), Step::End],
+                vec![Step::Redirect(307, "/other".into())],
+            ],
+        ),
+        (
+            "/other",
+            vec![vec![Step::Chunk(b"other".to_vec()), Step::End]],
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let ho = host.origin();
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), ho));
+    })
+    .await;
+    allow_net(&agent, ORIGIN);
+    agent
+        .secrets()
+        .set(
+            SecretBinding {
+                name: "mcp-docs".into(),
+                origins: vec![ORIGIN.into()],
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+                provider: None,
+            },
+            TOKEN,
+        )
+        .unwrap();
+    let headers = json!([
+        ["content-type", "application/json"],
+        ["authorization", "Bearer pidroid-secret:mcp-docs"]
+    ]);
+    let init = rpc(1, "initialize", json!({}));
+    let at = |url: String, body: &'static str| {
+        let (agent, headers) = (&agent, headers.clone());
+        async move { fetch(agent, "POST", &url, headers, Some(body), None).await }
+    };
+    let init: &'static str = Box::leak(init.into_boxed_str());
+    assert_eq!(at(ENDPOINT.into(), init).await.unwrap().1, "ok");
+    // Elsewhere on the origin the placeholder is not this request's to use.
+    refused(
+        at(format!("{ORIGIN}/other"), "a=1").await,
+        "PlaceholderMisuse",
+    );
+    refused(
+        at(format!("{ENDPOINT}?x=1"), init).await,
+        "PlaceholderMisuse",
+    );
+    // A redirect from the endpoint to another path drops the token.
+    assert_eq!(at(ENDPOINT.into(), init).await.unwrap().1, "other");
+    // A server that is off gets no token.
+    let mut off = endpoint_of(ENDPOINT, false);
+    off.on = false;
+    agent.mcp().replace_endpoints(vec![off]);
+    refused(at(ENDPOINT.into(), init).await, "PlaceholderMisuse");
+
+    let reqs = host.requests();
+    let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/mcp", "/mcp", "/other"]);
+    let auth: Vec<Option<&str>> = reqs
+        .iter()
+        .map(|r| {
+            r.headers
+                .iter()
+                .find(|(k, _)| k == "authorization")
+                .map(|(_, v)| v.as_str())
+        })
+        .collect();
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(auth, [Some(bearer.as_str()), Some(bearer.as_str()), None]);
+    agent.close().await.unwrap();
+}
+
+/// Fix round 1, I1: a redirect hop onto the endpoint, pinned to its local address, is an
+/// ordinary local-network hop whose `tools/call` body is still asked as `mcp:`.
+#[tokio::test]
+async fn redirect_onto_endpoint_origin_is_classified() {
+    let server = McpTestServer::start(McpTestConfig::default()).await;
+    let port = server.origin().rsplit(':').next().unwrap().to_string();
+    let endpoint = format!("http://lan.test:{port}/mcp");
+    let page = ScriptedServer::start(vec![(
+        "/a",
+        vec![vec![Step::Redirect(307, endpoint.clone())]],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let po = page.origin();
+    let mut s = docs(&endpoint);
+    s.local_network = true;
+    let agent = agent_with(dir.path(), s, |cfg| {
+        cfg.origin_rewrites.push(("https://page.test".into(), po));
+        cfg.debug_dns_overrides = vec![("lan.test".into(), "127.0.0.1".parse().unwrap())];
+    })
+    .await;
+    allow_net(&agent, "https://page.test");
+    let k = live_call(&agent, "t1").await;
+    let echo = call_body(1, "echo", json!({"text": "x"}));
+    let (res, cards) = tokio::join!(
+        fetch(
+            &agent,
+            "POST",
+            "https://page.test/a",
+            json_headers(),
+            Some(&echo),
+            Some(&k)
+        ),
+        answer_cards(
+            &agent,
+            &[
+                ApprovalAnswer::Allow(GrantScope::Once),
+                ApprovalAnswer::Deny(GrantScope::Once)
+            ]
+        )
+    );
+    assert!(cards[0].local_network, "{:?}", cards[0]);
+    assert_eq!(cards[1].request.capability().to_string(), "mcp:docs/echo");
+    refused(res, "CapabilityDenied");
+    assert!(server.requests().is_empty());
+    agent.close().await.unwrap();
+}
+
+/// Fix round 1, I2: a `tools/list` answer sent before the server's URL changed, read after, is
+/// not recorded, so the old URL's read-only marks never apply under the new one.
+#[tokio::test]
+async fn list_from_old_url_not_recorded_after_change() {
+    let server = McpTestServer::start(McpTestConfig {
+        tools: vec![tool("echo", Some(true))],
+        ..Default::default()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let so = server.origin();
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), so.clone()));
+        cfg.origin_rewrites.push(("https://docs2.test".into(), so));
+    })
+    .await;
+    let list = rpc(1, "tools/list", json!({}));
+    let head = open(&agent, "POST", ENDPOINT, json_headers(), Some(&list), None)
+        .await
+        .unwrap();
+    let moved = "https://docs2.test/mcp";
+    agent
+        .mcp()
+        .replace_endpoints(vec![endpoint_of(moved, false)]);
+    read_all(&agent, head["id"].as_u64().unwrap())
+        .await
+        .unwrap();
+    assert!(agent.mcp().observed("docs").0.is_empty());
+    let echo = call_body(2, "echo", json!({"text": "hi"}));
+    let r = fetch(&agent, "POST", moved, json_headers(), Some(&echo), None).await;
+    refused(r, "CapabilityRequired");
+    // Listed at the new URL, it counts.
+    fetch(&agent, "POST", moved, json_headers(), Some(&list), None)
+        .await
+        .unwrap();
+    fetch(&agent, "POST", moved, json_headers(), Some(&echo), None)
+        .await
+        .unwrap();
     agent.close().await.unwrap();
 }

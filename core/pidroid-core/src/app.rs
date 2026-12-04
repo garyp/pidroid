@@ -1666,12 +1666,14 @@ impl App {
             _ if fresh || effect.removed_auth || header_changed => keys.remove_token(&secret)?,
             _ => {}
         }
+        // The new endpoints first, then forget: an answer observed in between belongs to the
+        // old generation either way, and is not recorded (fix round 1, I2).
+        self.mcp_state
+            .replace_endpoints(mcp::endpoints(&store.servers()));
         if fresh {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
         }
-        self.mcp_state
-            .replace_endpoints(mcp::endpoints(&store.servers()));
         self.mcp_changed(slot.as_ref());
         self.publish_mcp(&store, &keys)?;
         Ok(())
@@ -1686,10 +1688,10 @@ impl App {
         let mut store = McpStore::open(&self.config_dir())?;
         let gone = store.remove(name)?;
         keys.remove_token(&mcp::secret_name(&gone.name))?;
-        keys.revoke_grants(&gone.name)?;
-        self.mcp_state.forget(&gone.name);
         self.mcp_state
             .replace_endpoints(mcp::endpoints(&store.servers()));
+        keys.revoke_grants(&gone.name)?;
+        self.mcp_state.forget(&gone.name);
         self.mcp_changed(slot.as_ref());
         self.publish_mcp(&store, &keys)?;
         Ok(())

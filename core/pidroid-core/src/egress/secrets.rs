@@ -51,6 +51,9 @@ pub struct PreparedHeader {
     /// `Some(origins)` once the value holds a substituted secret: the normalised origins of
     /// its binding, the only ones it may be sent to.
     pub secret_origins: Option<Vec<String>>,
+    /// `Some(url)` once the value holds an MCP server's token: the exact endpoint URL (no
+    /// fragment) it may be sent to; egress drops the header on a hop to any other URL.
+    pub secret_url: Option<Url>,
 }
 
 impl PreparedHeader {
@@ -59,6 +62,7 @@ impl PreparedHeader {
             name: name.into(),
             value: value.into(),
             secret_origins: None,
+            secret_url: None,
         }
     }
 }

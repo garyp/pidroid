@@ -16,6 +16,13 @@
 //!   read-only mark allows it; otherwise it asks on the call's card, or is refused when the
 //!   fetch names no call.
 //! - Every other method is refused `McpRefused`.
+//!
+//! **Elsewhere on a configured server's origin** (fix round 1: another path or query, a server
+//! that is off, or a redirect hop pinned to an address, even onto the endpoint URL) the
+//! ordinary rules apply, and a `POST` body that looks like JSON is checked too
+//! ([`McpHop::OnOrigin`]): routers commonly ignore a query or a trailing `/`, so such a URL can
+//! reach the server's MCP handler. The server's token is sent only to its exact endpoint URL
+//! while it is on (see the egress module docs).
 
 use std::sync::Arc;
 
@@ -27,7 +34,7 @@ use url::Url;
 
 use super::EgressError;
 use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
-use crate::mcp::{parse_tools_list, Endpoint, McpState, MAX_OBSERVED_BYTES};
+use crate::mcp::{parse_tools_list, without_fragment, Endpoint, McpState, MAX_OBSERVED_BYTES};
 
 /// The JSON-RPC methods sent as they are (decision 3); `tools/list` is observed, `tools/call`
 /// checked.
@@ -46,30 +53,59 @@ const MAX_SHOWN: usize = 128;
 /// What a hop is to the MCP rules.
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpHop {
-    /// Not an endpoint's URL: the ordinary rules.
+    /// Not on any configured server's origin: the ordinary rules.
     NotMcp,
     /// To the endpoint, carrying nothing to check.
     Plain(Endpoint),
     /// A `tools/call`, sent once the broker allows the request.
     Call(Endpoint, CapabilityRequest),
-    /// A `tools/list` with JSON-RPC id `id`; `first_page`: no `params.cursor`.
+    /// A `tools/list` with JSON-RPC id `id`; `first_page`: no `params.cursor`. `generation`:
+    /// the server's when the request was classified ([`McpState::record_page_at`]).
     ListTools {
         endpoint: Endpoint,
         id: Value,
         first_page: bool,
+        generation: u64,
     },
+    /// Elsewhere on a configured server's origin (another URL, a server that is off, or a
+    /// pinned redirect hop): the ordinary rules, and also, for a `tools/call` in a JSON body,
+    /// the call's request ([`classify_hop`]).
+    OnOrigin(Option<(Endpoint, CapabilityRequest)>),
 }
 
-/// Classifies the hop `method url` with request body `body` (see the module docs).
+/// Classifies the hop `method url` with request body `body` as an unpinned hop
+/// ([`classify_hop`]).
 pub fn classify(
     state: &McpState,
     method: &Method,
     url: &Url,
     body: Option<&[u8]>,
 ) -> Result<McpHop, EgressError> {
-    let Some(endpoint) = state.endpoint_for(url) else {
-        return Ok(McpHop::NotMcp);
-    };
+    classify_hop(state, method, url, body, false)
+}
+
+/// Classifies the hop `method url` with request body `body` (see the module docs). `pinned`: a
+/// redirect hop pinned to an address, which never gets the endpoint rule.
+pub fn classify_hop(
+    state: &McpState,
+    method: &Method,
+    url: &Url,
+    body: Option<&[u8]>,
+    pinned: bool,
+) -> Result<McpHop, EgressError> {
+    match state.endpoint_for(url).filter(|_| !pinned) {
+        Some(endpoint) => at_endpoint(state, endpoint, method, body),
+        None => on_origin(state, method, url, body),
+    }
+}
+
+/// A hop to `endpoint`'s exact URL, of a server that is on.
+fn at_endpoint(
+    state: &McpState,
+    endpoint: Endpoint,
+    method: &Method,
+    body: Option<&[u8]>,
+) -> Result<McpHop, EgressError> {
     if *method == Method::GET || *method == Method::DELETE {
         return Ok(McpHop::Plain(endpoint));
     }
@@ -87,55 +123,139 @@ pub fn classify(
     if msg.get("jsonrpc") != Some(&Value::String("2.0".into())) {
         return Err(refused());
     }
-    let method = match msg.get("method") {
+    match rpc_method(&msg)? {
         // A response to a server's request.
-        None => return Ok(McpHop::Plain(endpoint)),
-        Some(Value::String(m)) => m.as_str(),
-        Some(_) => return Err(refused()),
-    };
-    let params = msg.get("params");
-    match method {
-        m if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint)),
-        "tools/list" => Ok(McpHop::ListTools {
-            endpoint,
+        None => Ok(McpHop::Plain(endpoint)),
+        Some(m) if ALLOWED.contains(&m) => Ok(McpHop::Plain(endpoint)),
+        Some("tools/list") => Ok(McpHop::ListTools {
+            generation: state.generation(&endpoint.server),
             id: msg.get("id").cloned().unwrap_or(Value::Null),
-            first_page: params.and_then(|p| p.get("cursor")).is_none(),
+            first_page: msg.get("params").and_then(|p| p.get("cursor")).is_none(),
+            endpoint,
         }),
-        "tools/call" => {
-            let name = params
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .filter(|n| is_identifier(n))
-                .ok_or_else(|| {
-                    EgressError::McpRefused(
-                        "a tools/call must name a tool of 1-128 characters of [A-Za-z0-9._-]"
-                            .into(),
-                    )
-                })?;
-            let args = match params.and_then(|p| p.get("arguments")) {
-                None => Value::Object(Map::new()),
-                Some(a @ Value::Object(_)) => a.clone(),
-                Some(_) => {
-                    return Err(EgressError::McpRefused(
-                        "tools/call arguments must be an object".into(),
-                    ))
-                }
-            };
-            let req = CapabilityRequest::new(
-                Capability::Mcp {
-                    server: endpoint.server.clone(),
-                    tool: name.to_owned(),
-                },
-                Params::Mcp { args },
-            )
-            .map_err(|e| EgressError::McpRefused(e.0))?;
+        Some("tools/call") => {
+            let req = call_request(&endpoint, &msg)?;
             Ok(McpHop::Call(endpoint, req))
         }
-        other => Err(EgressError::McpRefused(format!(
-            "PiDroid does not send {} to MCP servers",
-            shown(other)
-        ))),
+        Some(other) => Err(not_sent(other)),
     }
+}
+
+/// A hop elsewhere on a configured server's origin (fix round 1, I1): a `POST` whose body
+/// looks like JSON (its first byte past whitespace is `{` or `[`) must parse, with no key
+/// repeated; every message in it that has a `method` is held to the endpoint's allowlist
+/// (`jsonrpc` or not: a lenient server may not need it), and its one `tools/call`, if any, is
+/// returned to be asked as `mcp:<server>/<tool>`. A body that does not look like JSON passes.
+fn on_origin(
+    state: &McpState,
+    method: &Method,
+    url: &Url,
+    body: Option<&[u8]>,
+) -> Result<McpHop, EgressError> {
+    let servers = state.on_origin(url);
+    if servers.is_empty() {
+        return Ok(McpHop::NotMcp);
+    }
+    let Some(body) = body.filter(|b| *method == Method::POST && looks_like_json(b)) else {
+        return Ok(McpHop::OnOrigin(None));
+    };
+    let refused = || EgressError::McpRefused(NOT_ONE_MESSAGE.into());
+    let msgs = match parse_unique(body).ok_or_else(refused)? {
+        Value::Array(items) => items,
+        v => vec![v],
+    };
+    let mut call = None;
+    for msg in &msgs {
+        let Value::Object(msg) = msg else {
+            continue;
+        };
+        match rpc_method(msg)? {
+            None => {}
+            Some(m) if ALLOWED.contains(&m) || m == "tools/list" => {}
+            Some("tools/call") => {
+                if call.is_some() {
+                    return Err(refused());
+                }
+                // The server whose URL this is (a pinned hop, or one that is off), else the
+                // only server on the origin: a call that could reach either of two is refused.
+                let here = without_fragment(url);
+                let endpoint = match servers.iter().find(|e| e.url == here) {
+                    Some(e) => e.clone(),
+                    None if servers.len() == 1 => servers[0].clone(),
+                    None => {
+                        return Err(EgressError::McpRefused(
+                            "several MCP servers share this origin; send a tools/call to a \
+                             server's own URL"
+                                .into(),
+                        ))
+                    }
+                };
+                let req = call_request(&endpoint, msg)?;
+                call = Some((endpoint, req));
+            }
+            Some(other) => return Err(not_sent(other)),
+        }
+    }
+    Ok(McpHop::OnOrigin(call))
+}
+
+/// Whether `body`'s first byte past whitespace (and a byte order mark) is `{` or `[`.
+fn looks_like_json(body: &[u8]) -> bool {
+    let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    matches!(
+        body.iter().find(|b| !b.is_ascii_whitespace()),
+        Some(b'{' | b'[')
+    )
+}
+
+/// The message's `method`: `None` for a response, refused when it is not a string.
+fn rpc_method(msg: &Map<String, Value>) -> Result<Option<&str>, EgressError> {
+    match msg.get("method") {
+        None => Ok(None),
+        Some(Value::String(m)) => Ok(Some(m.as_str())),
+        Some(_) => Err(EgressError::McpRefused(NOT_ONE_MESSAGE.into())),
+    }
+}
+
+fn not_sent(method: &str) -> EgressError {
+    EgressError::McpRefused(format!(
+        "PiDroid does not send {} to MCP servers",
+        shown(method)
+    ))
+}
+
+/// The capability request of the `tools/call` `msg` to `endpoint`'s server.
+fn call_request(
+    endpoint: &Endpoint,
+    msg: &Map<String, Value>,
+) -> Result<CapabilityRequest, EgressError> {
+    let params = msg.get("params");
+    let name = params
+        .and_then(|p| p.get("name"))
+        .and_then(Value::as_str)
+        .filter(|n| is_identifier(n))
+        .ok_or_else(|| {
+            EgressError::McpRefused(
+                "a tools/call must name a tool of 1-128 characters of [A-Za-z0-9._-]".into(),
+            )
+        })?;
+    let args = match params.and_then(|p| p.get("arguments")) {
+        None => Value::Object(Map::new()),
+        Some(a @ Value::Object(_)) => a.clone(),
+        Some(_) => {
+            return Err(EgressError::McpRefused(
+                "tools/call arguments must be an object".into(),
+            ))
+        }
+    };
+    CapabilityRequest::new(
+        Capability::Mcp {
+            server: endpoint.server.clone(),
+            tool: name.to_owned(),
+        },
+        Params::Mcp { args },
+    )
+    .map_err(|e| EgressError::McpRefused(e.0))
 }
 
 /// `s` cut to [`MAX_SHOWN`] characters.
@@ -214,13 +334,15 @@ impl<'de> Visitor<'de> for UniqueVisitor {
 }
 
 /// Collects the body of a `tools/list` answer as JS reads it, and records its tools when JS
-/// reaches the end ([`McpState::record_page`]). A body over [`MAX_OBSERVED_BYTES`] is dropped
+/// reaches the end ([`McpState::record_page_at`], under the server's generation when the
+/// request was classified). A body over [`MAX_OBSERVED_BYTES`] is dropped
 /// unread; a body JS never finishes is never observed.
 pub(crate) struct Observer {
     state: Arc<McpState>,
     endpoint: Endpoint,
     id: Value,
     first_page: bool,
+    generation: u64,
     content_type: String,
     /// `None` once past [`MAX_OBSERVED_BYTES`].
     buf: Option<Vec<u8>>,
@@ -232,6 +354,7 @@ impl Observer {
         endpoint: Endpoint,
         id: Value,
         first_page: bool,
+        generation: u64,
         content_type: String,
     ) -> Self {
         Self {
@@ -239,6 +362,7 @@ impl Observer {
             endpoint,
             id,
             first_page,
+            generation,
             content_type,
             buf: Some(Vec::new()),
         }
@@ -254,28 +378,26 @@ impl Observer {
         }
     }
 
-    /// The end of the body: records the page, unless the server's endpoint changed meanwhile.
-    /// A first page that cannot be read (too large, malformed, an error) leaves the server
-    /// with no observed tools, so they all ask.
+    /// The end of the body: records the page, unless the server changed (or was forgotten)
+    /// since the request was sent. A first page that cannot be read (too large, malformed, an
+    /// error) leaves the server with no observed tools, so they all ask.
     pub(crate) fn finish(self) {
-        let current = self
-            .state
-            .endpoint_for(&self.endpoint.url)
-            .is_some_and(|e| e.server == self.endpoint.server);
-        if !current {
-            return;
-        }
         let tools = self
             .buf
             .as_deref()
             .and_then(|b| parse_tools_list(&self.content_type, b, &self.id));
         match tools {
-            Some(tools) => self
-                .state
-                .record_page(&self.endpoint.server, self.first_page, tools),
+            Some(tools) => {
+                self.state.record_page_at(
+                    &self.endpoint.server,
+                    self.generation,
+                    self.first_page,
+                    tools,
+                );
+            }
             None if self.first_page => {
                 self.state
-                    .record_page(&self.endpoint.server, true, Vec::new())
+                    .record_page_at(&self.endpoint.server, self.generation, true, Vec::new());
             }
             None => {}
         }
@@ -292,6 +414,7 @@ mod tests {
         s.replace_endpoints(vec![Endpoint {
             server: "docs".into(),
             url: Url::parse("https://mcp.test/v1?x=1").unwrap(),
+            on: true,
             local_network: false,
             ask_always: false,
         }]);
@@ -304,8 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn exact_url_only() {
+    fn elsewhere_on_the_origin() {
         let s = state();
+        let call = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#;
         for other in [
             "https://mcp.test/v1",
             "https://mcp.test/v1?x=2",
@@ -314,9 +438,44 @@ mod tests {
             let url = Url::parse(other).unwrap();
             assert_eq!(
                 classify(&s, &Method::POST, &url, None).unwrap(),
-                McpHop::NotMcp
+                McpHop::OnOrigin(None)
             );
+            let Ok(McpHop::OnOrigin(Some((_, req)))) =
+                classify(&s, &Method::POST, &url, Some(call))
+            else {
+                panic!("{other}")
+            };
+            assert_eq!(req.capability().to_string(), "mcp:docs/echo");
+            // Without `jsonrpc`, in a batch, after whitespace: still a call.
+            let lenient = br#" [{"method":"tools/call","params":{"name":"echo"}}]"#;
+            assert!(matches!(
+                classify(&s, &Method::POST, &url, Some(lenient)),
+                Ok(McpHop::OnOrigin(Some(_)))
+            ));
+            for refused in [&b"{oops"[..], br#"{"method":"resources/read"}"#] {
+                assert!(matches!(
+                    classify(&s, &Method::POST, &url, Some(refused)),
+                    Err(EgressError::McpRefused(_))
+                ));
+            }
+            for passes in [&b"a=1"[..], br#"{"text":"no method"}"#] {
+                assert_eq!(
+                    classify(&s, &Method::POST, &url, Some(passes)).unwrap(),
+                    McpHop::OnOrigin(None)
+                );
+            }
         }
+        // The endpoint itself, pinned: the ordinary rules plus the call.
+        let url = Url::parse("https://mcp.test/v1?x=1").unwrap();
+        assert!(matches!(
+            classify_hop(&s, &Method::POST, &url, Some(call), true),
+            Ok(McpHop::OnOrigin(Some(_)))
+        ));
+        let elsewhere = Url::parse("https://other.test/v1").unwrap();
+        assert_eq!(
+            classify(&s, &Method::POST, &elsewhere, Some(call)).unwrap(),
+            McpHop::NotMcp
+        );
     }
 
     #[test]
@@ -382,6 +541,7 @@ mod tests {
                 .unwrap(),
             json!(1),
             true,
+            0,
             "application/json".into(),
         );
         o.push(&vec![b' '; MAX_OBSERVED_BYTES]);

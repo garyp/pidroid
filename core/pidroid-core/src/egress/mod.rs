@@ -88,12 +88,15 @@
 //! `PlaceholderRefused` and `SsrfBlocked` (see [`AuditKind`]).
 //!
 //! **MCP endpoints** ([`mcp`], plan 2e decisions 2, 3 and 11). A hop whose URL is exactly a
-//! configured MCP server's ([`EgressConfig::mcp`]) skips the origin rule: only allowlisted
-//! JSON-RPC methods are sent, and each `tools/call` is authorized as `mcp:<server>/<tool>` with
-//! its real arguments, for the fetch's tool call as any check is. The placeholder and
-//! `secret:<name>:inject` rules apply as for any hop. A server marked "On my local network"
-//! lifts the SSRF filter for that URL's connect only. A redirect hop off the endpoint is an
-//! ordinary hop, and so is a pinned redirect hop onto it. A `tools/list` answer is also read
+//! configured MCP server's ([`EgressConfig::mcp`]), while it is on, skips the origin rule: only
+//! allowlisted JSON-RPC methods are sent, and each `tools/call` is authorized as
+//! `mcp:<server>/<tool>` with its real arguments, for the fetch's tool call as any check is.
+//! The placeholder and `secret:<name>:inject` rules apply as for any hop. A server marked "On
+//! my local network" lifts the SSRF filter for that URL's connect only. Any other hop to a
+//! configured server's origin (another path or query, a server that is off, a pinned redirect
+//! hop) is an ordinary hop whose JSON body is also checked, its `tools/call` asked as on the
+//! endpoint. A server's token (the secret `mcp-<name>`) is substituted only on an unpinned hop
+//! to that exact endpoint URL while the server is on, and dropped on any later hop elsewhere. A `tools/list` answer is also read
 //! as JS reads it ([`mcp::Observer`]), so the tools the server itself marks read-only become
 //! the broker's read-only defaults.
 //!
@@ -326,8 +329,9 @@ struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>);
 struct McpUse {
     /// The endpoint is "On my local network": its connect skips the SSRF filter.
     local_network: bool,
-    /// A `tools/list`: `(endpoint, JSON-RPC id, first page)`, observed on the way to JS.
-    list: Option<(Endpoint, Value, bool)>,
+    /// A `tools/list`: `(endpoint, JSON-RPC id, first page, generation)`, observed on the way
+    /// to JS.
+    list: Option<(Endpoint, Value, bool, u64)>,
 }
 
 /// The checked, immutable policy plus the client and open bodies.
@@ -808,14 +812,56 @@ impl Inner {
                 req.url.scheme()
             )));
         };
+        let here = crate::mcp::without_fragment(&req.url);
         req.headers.retain(|h| match &h.secret_origins {
-            Some(origins) => origins.contains(&origin),
+            Some(origins) => {
+                origins.contains(&origin) && h.secret_url.as_ref().is_none_or(|u| *u == here)
+            }
             None => true,
         });
         let set = self.secrets.current();
+        // An MCP server's token (`mcp-<name>`) goes only to that server's exact endpoint URL
+        // while it is on, never elsewhere on its origin (fix round 1, I1), and never on a
+        // pinned hop.
+        let token_of = pin
+            .is_none()
+            .then(|| self.mcp.endpoint_for(&req.url))
+            .flatten()
+            .map(|e| crate::mcp::secret_name(&e.server));
+        let mcp_secret = |name: &str| name.starts_with("mcp-");
+        let excluded = |b: &SecretBinding| {
+            mcp_secret(&b.name) && token_of.as_deref() != Some(b.name.as_str())
+        };
+        let filtered: Vec<(SecretBinding, String)>;
+        let bindings: &[(SecretBinding, String)] = if set.bindings.iter().any(|(b, _)| excluded(b))
+        {
+            filtered = set
+                .bindings
+                .iter()
+                .filter(|(b, _)| !excluded(b))
+                .cloned()
+                .collect();
+            &filtered
+        } else {
+            &set.bindings
+        };
+        // The headers that will carry an MCP token: pinned to this URL from now on.
+        let token_headers: Vec<usize> = req
+            .headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| {
+                h.secret_origins.is_none()
+                    && bindings.iter().any(|(b, _)| {
+                        mcp_secret(&b.name)
+                            && h.name.eq_ignore_ascii_case(&b.header)
+                            && h.value == format!("{}{}", b.prefix, b.placeholder())
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
         // The secrets whose placeholder is used, read before substitution replaces it.
-        let used: Vec<&str> = set
-            .bindings
+        let used: Vec<&str> = bindings
             .iter()
             .filter(|(b, _)| {
                 let value = format!("{}{}", b.prefix, b.placeholder());
@@ -827,8 +873,13 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
-        check_and_substitute(req, &set.bindings)
+        check_and_substitute(req, bindings)
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
+        for i in token_headers {
+            if req.headers[i].secret_origins.is_some() {
+                req.headers[i].secret_url = Some(here.clone());
+            }
+        }
         let hop = self
             .authorize_hop(req, origin, &set, auths, who, pin, cancelled.as_deref_mut())
             .await?;
@@ -886,41 +937,71 @@ impl Inner {
         pin: Option<HopPin>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
+        // Every origin of a provider's binding is metered, however it is authorized.
+        let metered = set.provider_of(&origin).is_some();
+        // An MCP endpoint's URL: configuring the server is the grant; its body is checked
+        // instead (decisions 3 and 11). Elsewhere on a configured server's origin (a pinned
+        // hop included) the ordinary rules apply, and a `tools/call` in the body is asked too.
+        let method = Method::from_bytes(req.method.as_bytes())
+            .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
+        let hop = mcp::classify_hop(
+            &self.mcp,
+            &method,
+            &req.url,
+            req.body.as_deref(),
+            pin.is_some(),
+        )?;
+        let use_of = |e: &Endpoint, list| {
+            Some(McpUse {
+                local_network: e.local_network,
+                list,
+            })
+        };
+        let also = match hop {
+            McpHop::NotMcp => None,
+            McpHop::OnOrigin(call) => call,
+            McpHop::Plain(e) => return Ok(HopOrigin(origin, metered, None, use_of(&e, None))),
+            McpHop::Call(e, call) => {
+                self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
+                return Ok(HopOrigin(origin, metered, None, use_of(&e, None)));
+            }
+            McpHop::ListTools {
+                endpoint,
+                id,
+                first_page,
+                generation,
+            } => {
+                let list = Some((endpoint.clone(), id, first_page, generation));
+                return Ok(HopOrigin(origin, metered, None, use_of(&endpoint, list)));
+            }
+        };
+        let hop = self
+            .authorize_origin(req, origin, set, auths, who, pin, cancelled.as_deref_mut())
+            .await?;
+        if let Some((_, call)) = also {
+            self.ask(&call, who, None, cancelled).await?;
+        }
+        Ok(hop)
+    }
+
+    /// The `net:`/`model:` part of [`Self::authorize_hop`]: everything but the MCP endpoint
+    /// rule.
+    #[allow(clippy::too_many_arguments)]
+    async fn authorize_origin(
+        &self,
+        req: &PreparedRequest,
+        origin: String,
+        set: &SecretSet,
+        auths: &mut Vec<Authorized>,
+        who: Who<'_>,
+        pin: Option<HopPin>,
+        mut cancelled: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<HopOrigin, EgressError> {
         // A request that cannot be stated as a capability use is refused, never let through.
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
             EgressError::CapabilityDenied(format!("{origin}: {}", e.0))
         };
-        // Every origin of a provider's binding is metered, however it is authorized.
         let metered = set.provider_of(&origin).is_some();
-        // An MCP endpoint's URL: configuring the server is the grant; its body is checked
-        // instead (decisions 3 and 11). A pinned redirect hop is an ordinary hop.
-        if pin.is_none() {
-            let method = Method::from_bytes(req.method.as_bytes())
-                .map_err(|_| EgressError::Network(format!("invalid method {:?}", req.method)))?;
-            let hop = mcp::classify(&self.mcp, &method, &req.url, req.body.as_deref())?;
-            let use_of = |e: &Endpoint, list| {
-                Some(McpUse {
-                    local_network: e.local_network,
-                    list,
-                })
-            };
-            match hop {
-                McpHop::NotMcp => {}
-                McpHop::Plain(e) => return Ok(HopOrigin(origin, metered, None, use_of(&e, None))),
-                McpHop::Call(e, call) => {
-                    self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
-                    return Ok(HopOrigin(origin, metered, None, use_of(&e, None)));
-                }
-                McpHop::ListTools {
-                    endpoint,
-                    id,
-                    first_page,
-                } => {
-                    let u = use_of(&endpoint, Some((endpoint.clone(), id, first_page)));
-                    return Ok(HopOrigin(origin, metered, None, u));
-                }
-            }
-        }
         if let (Some(p @ HopPin { ip, local: true }), Some(_)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
@@ -1144,7 +1225,7 @@ impl Inner {
             "headers": headers,
         });
         let observer = match origin.3.and_then(|m| m.list) {
-            Some((endpoint, id, first_page)) if status.is_success() => {
+            Some((endpoint, id, first_page, generation)) if status.is_success() => {
                 let content_type = resp
                     .headers()
                     .get(reqwest::header::CONTENT_TYPE)
@@ -1155,6 +1236,7 @@ impl Inner {
                     endpoint,
                     id,
                     first_page,
+                    generation,
                     content_type,
                 ))
             }
