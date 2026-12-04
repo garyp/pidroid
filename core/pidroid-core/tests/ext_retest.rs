@@ -338,7 +338,7 @@ async fn slow_transpile_retest_stays_active() {
     install(dir.path(), &[(fixture("greeter"), true)]);
     let model = ScriptedServer::start(vec![]).await;
     let mut cfg = test_config(dir.path(), &model.origin());
-    cfg.converter = Arc::new(Slow(Duration::from_secs(4)));
+    cfg.converter = Arc::new(Slow(Duration::from_secs(2)));
     cfg.debug_ext_tests_wall = Some(Duration::from_secs(1));
     let agent = start(cfg).await;
     within("re-tests", agent.debug_retests_done()).await;

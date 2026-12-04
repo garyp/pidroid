@@ -817,12 +817,16 @@ async fn slow_transpile_at_load_keeps_the_version() {
     install(dir.path(), &[fixture("greeter")]);
     let model = ScriptedServer::start(vec![]).await;
     let mut cfg = test_config(dir.path(), &model.origin());
-    cfg.converter = Arc::new(Slow(Duration::from_secs(8)));
-    cfg.debug_ext_load_timeout = Some(Duration::from_secs(2));
+    cfg.converter = Arc::new(Slow(Duration::from_secs(5)));
+    cfg.debug_ext_load_timeout = Some(Duration::from_secs(1));
     let t0 = std::time::Instant::now();
     let agent = start(cfg).await;
-    // Without the cap on the transpile, the start would wait at least 8 s.
-    assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
+    // Without the cap on the transpile, the start would wait at least 5 s.
+    assert!(
+        t0.elapsed() < Duration::from_millis(4_000),
+        "{:?}",
+        t0.elapsed()
+    );
     assert_eq!(agent.debug_boots(), 1, "no runtime restart");
     assert!(!agent
         .debug_extensions()
