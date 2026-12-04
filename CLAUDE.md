@@ -46,3 +46,15 @@
   use the upstream capability, recommended pattern or example if one exists. Don't rely on
   memory of how a library works; cite the upstream file or page in the plan or report.
 - Only build something custom when upstream has nothing suitable, and say why in the plan.
+
+## Testing cadence (owner, 2026-12-04)
+
+- A task runs only the tests relevant to its change (focused `cargo nextest` targets, `npm test`, the affected
+  Flutter tests). The full `scripts/test.sh` and the emulator journeys run at the end of each phase, and at
+  intermediate milestones in bigger phases.
+
+## Autonomy between phases (owner, 2026-12-04)
+
+- When a phase finishes, plan the next one and start it without waiting for the owner to review the spec or plan.
+  Decide open questions yourself, record each decision and the question behind it, and present them to the owner at
+  the end of the phase.
