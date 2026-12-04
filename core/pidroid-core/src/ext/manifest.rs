@@ -464,6 +464,8 @@ fn check_request(at: &str, r: &Value) -> Result<(), String> {
         }
         "secret" => identifier(&field, &bad, "name")?,
         "model" => identifier(&field, &bad, "provider")?,
+        // No `args` in a template: the request carries `{}`, deliberately, and a "Once" answer
+        // binds exactly that (egress checks the real arguments against it).
         "mcp" => {
             identifier(&field, &bad, "server")?;
             identifier(&field, &bad, "tool")?;

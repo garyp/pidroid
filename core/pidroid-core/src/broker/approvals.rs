@@ -642,6 +642,15 @@ impl Broker {
                 let (capability, params) = request.into_parts();
                 let target = match params {
                     _ if domain.is_some() => Target::Subdomains,
+                    // Plan 2e decision 2: a "Once" answer to an MCP call never covers other
+                    // arguments; without any it covers only requests without any.
+                    Params::None
+                        if allow
+                            && scope == GrantScope::Once
+                            && matches!(capability, Capability::Mcp { .. }) =>
+                    {
+                        Target::Exact(Params::None)
+                    }
                     Params::None => Target::Any,
                     _ if !allow || site => Target::Any,
                     // G2: a lasting answer to an http(s) link covers its origin; any other

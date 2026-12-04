@@ -292,9 +292,10 @@ pub enum Params {
     Device {
         args: Value,
     },
-    /// An MCP tool call's arguments (an object). An `mcp` request without them has
-    /// [`Params::None`]: capability scope. [`Target::Exact`](super::Target::Exact) compares
-    /// the `Value`s, so key order does not matter (plan 2e decision 2).
+    /// An MCP tool call's arguments (an object; `{}` when absent on the wire). Only Rust builds
+    /// an `mcp` request with [`Params::None`] (capability scope).
+    /// [`Target::Exact`](super::Target::Exact) compares the `Value`s, so key order does not
+    /// matter (plan 2e decision 2).
     Mcp {
         args: Value,
     },
@@ -465,19 +466,15 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 },
                 Params::None,
             ),
-            // The wire type cannot tell absent `args` from `{}` (typify defaults the map): both
-            // are capability scope. Egress builds a `tools/call` request with its arguments.
+            // Always the call's arguments, absent meaning `{}` (as `device`): a "Once" answer
+            // binds exactly them (plan 2e decision 2), never capability scope.
             W::Mcp { server, tool, args } => (
                 Capability::Mcp {
                     server: identifier("MCP server", &server)?,
                     tool: identifier("MCP tool", &tool)?,
                 },
-                if args.is_empty() {
-                    Params::None
-                } else {
-                    Params::Mcp {
-                        args: Value::Object(args),
-                    }
+                Params::Mcp {
+                    args: Value::Object(args),
                 },
             ),
         };

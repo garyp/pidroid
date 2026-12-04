@@ -2167,3 +2167,28 @@ fn read_only_defaults_dynamic() {
     b.forget_mcp("docs");
     assert_eq!(b.check(&req, None), Mode::Ask);
 }
+
+/// Fix round 1: a "Once" answer to an MCP request with no arguments (`{}`, or capability scope
+/// built by Rust) never covers a call with other arguments.
+#[test]
+fn once_without_args_binds_exactly() {
+    let f = fixture();
+    let b = &f.broker;
+    let x = mcp(serde_json::json!({"q": "x"}));
+    let empty = mcp(serde_json::json!({}));
+    let k = lease(b, "t1", &empty);
+    assert_eq!(b.check(&empty, Some(&k)), Mode::Allow);
+    assert!(required(b.authorize(&x, None, Some(&k))));
+    let scope = CapabilityRequest::new(
+        Capability::Mcp {
+            server: "docs".into(),
+            tool: "search".into(),
+        },
+        Params::None,
+    )
+    .unwrap();
+    let k = lease(b, "t2", &scope);
+    assert_eq!(b.check(&scope, Some(&k)), Mode::Allow);
+    assert!(required(b.authorize(&x, None, Some(&k))));
+    assert!(required(b.authorize(&empty, None, Some(&k))));
+}

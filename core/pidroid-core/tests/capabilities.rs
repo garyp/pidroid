@@ -421,8 +421,14 @@ fn mcp_params_args_roundtrip() {
         }
     );
     assert!(convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":3}"#).is_err());
+    // Absent arguments are `{}`, never capability scope.
     let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
-    assert_eq!(*r.params(), Params::None);
+    assert_eq!(
+        *r.params(),
+        Params::Mcp {
+            args: serde_json::json!({})
+        }
+    );
     // Built directly, the arguments must be an object too.
     let cap = Capability::Mcp {
         server: "docs".into(),
@@ -480,7 +486,7 @@ fn card_shows_arguments_cut() {
     let bidi = field(&req(serde_json::json!({ "q": "a\u{202E}b" })));
     assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
     assert_eq!(bidi, "{\"q\":\"a\u{FFFD}b\"}");
-    // No arguments: the server and tool only.
+    // No arguments: shown as `{}`.
     let bare = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
-    assert_eq!(card_fields(&bare).len(), 2);
+    assert_eq!(field(&bare), "{}");
 }
