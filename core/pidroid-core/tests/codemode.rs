@@ -197,7 +197,7 @@ async fn prompt_has_codemode_section_and_guideline() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// `codemode` is a model-only tool (`callers: ["model"]`, pi-durable `codemode.js` L70): a
+/// `codemode` is a model-only tool (`callers: ["model"]`, pi-durable 1.8.0 `codemode.js` L72): a
 /// script neither sees nor can call it.
 #[tokio::test(flavor = "multi_thread")]
 async fn scripts_cannot_start_scripts() {
@@ -1554,7 +1554,7 @@ async fn waiting_survives_more_kills_than_restart_limit() {
 // `dist/codemode/codemode.js` L73). The rerun runs the script from the start in a fresh child
 // and replays the journal: a journaled call's result is delivered again, not run again
 // (`onCall`/`deliverReplayed`, L458–513). The determinism layer makes the replayed script take
-// the same path, so its calls match the journal's (`diverge`, L325).
+// the same path, so its calls match the journal's (`diverge`, pi-durable 1.8.0 `codemode.js` L330).
 
 /// An agent config on `dir` with the debug tools, `PAGE` going to `pages` when given, and
 /// codemode's interrupt budget `budget` (`None`: the shipped one).

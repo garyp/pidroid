@@ -54,7 +54,7 @@
   intermediate milestones in bigger phases.
 - In a cloud session Flutter and the Android SDK are installed but not on PATH; `scripts/test.sh` then silently skips
   its Flutter and Android steps. Before the phase-end run (and any emulator run):
-  `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk`.
+  `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
 
 ## Autonomy between phases (owner, 2026-12-04)
 

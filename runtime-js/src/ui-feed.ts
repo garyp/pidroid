@@ -313,7 +313,7 @@ function withCallSummary(details: unknown): unknown {
 }
 
 /**
- * `text` cut as upstream cuts a details row's arguments (`codemode.js` L51–54 `cut`: 197 units and `...`), except that
+ * `text` cut as upstream cuts a details row's arguments (`codemode.js` L53–56 `cut`: 197 units and `...`), except that
  * a cut that would end on the high half of a surrogate pair ends one unit earlier (review Minor 1).
  */
 function previewArgs(text: string): string {
