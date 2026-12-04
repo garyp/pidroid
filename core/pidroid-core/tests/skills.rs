@@ -1187,8 +1187,13 @@ async fn section_text_unchanged_for_builtins() {
         .unwrap();
     let section = skills_section(&server, 0);
     assert_eq!(section, builtin_only_section());
-    // The text has no XML to escape (the template does not escape it).
-    assert!(!builtin_only_section().contains('&'));
+    // The built-ins' text has nothing XML escapes (the expected text is built unescaped).
+    for s in builtin_skills() {
+        for field in ["name", "description", "location"] {
+            let v = s[field].as_str().unwrap();
+            assert!(!v.contains(['&', '<', '>', '"', '\'']), "{field}: {v}");
+        }
+    }
     within("close", agent.close()).await.unwrap();
 }
 
@@ -1334,6 +1339,41 @@ async fn builtin_wins_name_collision() {
     );
     let builtin = row(&list, "a2ui", "builtin").unwrap();
     assert_eq!(builtin.state, "on");
+    within("close", agent.close()).await.unwrap();
+}
+
+/// Task 3 review, Important 1: the listed text follows the files, not a stale cache. A
+/// reviewed skill is listed; its description changes and is approved again; the next request
+/// lists the new description (whether or not the watch has reported the change yet).
+#[tokio::test]
+async fn rewritten_and_reapproved_skill_lists_new_text() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), "demo", &[("SKILL.md", DEMO_MD)]);
+    let agent = agent_on(dir.path(), &server).await;
+    agent.skills().debug_approve_current(&user("demo")).unwrap();
+    within("submit", agent.submit("hello", "r1", None))
+        .await
+        .unwrap();
+    assert!(skills_section(&server, 0).contains("<description>A demo skill.</description>"));
+    seed(
+        dir.path(),
+        "demo",
+        &[(
+            "SKILL.md",
+            "---\nname: demo\ndescription: The new reviewed text.\n---\nDo the demo.\n",
+        )],
+    );
+    agent.skills().debug_approve_current(&user("demo")).unwrap();
+    within("submit", agent.submit("again", "r2", None))
+        .await
+        .unwrap();
+    let section = skills_section(&server, 1);
+    assert!(
+        section.contains("<description>The new reviewed text.</description>"),
+        "{section}"
+    );
+    assert!(!section.contains("A demo skill."), "{section}");
     within("close", agent.close()).await.unwrap();
 }
 

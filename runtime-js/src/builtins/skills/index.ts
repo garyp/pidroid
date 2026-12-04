@@ -17,12 +17,16 @@
 // - re-rendered per request from a cached discovery (Durable re-renders sections before each request and resends
 //   only what changed: pi-durable README "System Prompt"), not loaded once at startup.
 //
-// The cache holds only the discovery (names, descriptions, paths). It is dropped by Durable's own `ExecutionEnv.watch`
-// on `/files/skills` (pi-durable 1.7.0 `dist/env/index.d.ts` L61–96, L211; the pattern of upstream's own
+// The cache holds only the discovery (names, descriptions, paths), each skill's text bound to the hash Rust gave its
+// directory both before and after the text was read (`scan`). It is dropped by Durable's own `ExecutionEnv.watch` on
+// `/files/skills` (pi-durable 1.7.0 `dist/env/index.d.ts` L61–96, L211; the pattern of upstream's own
 // `testing/env-conformance.js` L259–265, which watches a skills tree), watched before each scan so no change is
 // missed; a `failed` or `overflow` change drops it too. Which user skills are on is never cached: every render asks
-// Rust (`skills_check`), so a changed file or a record change applies at the next request. That makes the record
-// generation `skills_check` returns (plan 2d F8) unnecessary here: there is no state cache for it to invalidate.
+// Rust (`skills_check`), and lists a user skill only when Rust reports it on under the very hash its text is bound to.
+// A skill on under another hash (a change the watch has not reported yet, or a change and a change back) drops the
+// cache and rescans before the section is rendered. So the watch only saves work; it is not what keeps unreviewed
+// text out. The record generation `skills_check` returns (plan 2d F8) is not used: there is no state cache for it to
+// invalidate.
 //
 // Settings: after each scan, and at a request whose clash winners changed, the discovered index goes to Rust
 // (`ui_skills`), with each name clash's winner among the skills that are on (`takenBy`, plan 2d F6). The scan runs
@@ -34,7 +38,7 @@
 // not a boundary (plan 2d "Security"): Rust's broker decides every read and write, and skill files grant nothing.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { defineExtension, section } from "@earendil-works/pi-durable";
-import type { FileChange, FileWatcher } from "@earendil-works/pi-durable/env";
+import type { ExecutionEnv, FileChange, FileWatcher } from "@earendil-works/pi-durable/env";
 import skillsJson from "../../../dist/skills.json";
 import { hostCall } from "../../host.ts";
 import { DEFAULT_CWD, VfsExecutionEnv } from "../../vfs-env.ts";
@@ -144,8 +148,39 @@ export function resolveIndex(
   return { listed: listed.slice(0, MAX_LISTED_SKILLS), on, takenBy };
 }
 
-/** One scan of `/files/skills`: the user skills (one level deep), their diagnostics and scripts counts. */
-type Discovered = { skills: Skill[]; diagnostics: SkillDiagnostic[]; scripts: Map<Skill, number> };
+/** What `skills_check` says of one directory: its hash (`null` past a cap) and its state code. */
+type Checked = { hash: string | null; state: string };
+
+/**
+ * What the built-in reads and calls, replaceable in tests only (`debugSkillsDeps`): the skills root, the environment
+ * it is read through, `skills_check` and `ui_skills`.
+ */
+export type SkillsDeps = {
+  root: string;
+  env(): ExecutionEnv;
+  check(dirs: readonly string[]): Promise<{ dir: string; hash: string | null; state: string }[]>;
+  ui(payload: unknown): Promise<unknown>;
+};
+
+/** `skills_check` takes at most this many dirs per call (Rust's `MAX_CHECK_DIRS`). */
+const MAX_CHECK_DIRS = 256;
+
+const DEFAULT_DEPS: SkillsDeps = {
+  root: USER_SKILLS,
+  // The VFS, naming no tool call.
+  env: () => new VfsExecutionEnv(DEFAULT_CWD),
+  check: async dirs => (await hostCall<{ skills: { dir: string; hash: string | null; state: string }[] }>("skills_check", { ext: SKILLS_EXT, dirs })).skills,
+  ui: payload => hostCall("ui_skills", payload),
+};
+let deps: SkillsDeps = DEFAULT_DEPS;
+
+/**
+ * One scan of `/files/skills`: the user skills (one level deep), their diagnostics and scripts counts, and the hash
+ * each one's text is bound to. `skills` holds every skill found (for Settings); `hashes` only those whose text was
+ * read between two `skills_check` calls that gave the same hash (Important 1 of the Task 3 review). Only those can be
+ * listed, and only while Rust reports that same hash on. `complete` says every skill found got a hash.
+ */
+type Discovered = { skills: Skill[]; diagnostics: SkillDiagnostic[]; scripts: Map<Skill, number>; hashes: Map<Skill, string>; complete: boolean };
 
 /** The last scan, while the watch vouches for it. */
 let cache: Discovered | undefined;
@@ -157,9 +192,22 @@ let epoch = 0;
 let watcher: FileWatcher | undefined;
 /** Set by `stopSkills`: nothing starts after it. */
 let stopped = false;
+/** The `ui_skills` push Rust last accepted. */
+let lastPushed: string | undefined;
 
-/** The environment scans and the watch read through: the VFS, naming no tool call. */
-const vfs = (): VfsExecutionEnv => new VfsExecutionEnv(DEFAULT_CWD);
+/** `skills_check` for `dirs`, in calls of at most 256: each dir's answer (a dir that is gone has none). A failed call
+ * answers nothing for its dirs, so their skills are not on (closed). */
+async function check(dirs: readonly string[]): Promise<Map<string, Checked>> {
+  const out = new Map<string, Checked>();
+  for (let i = 0; i < dirs.length; i += MAX_CHECK_DIRS) {
+    try {
+      for (const c of await deps.check(dirs.slice(i, i + MAX_CHECK_DIRS))) out.set(c.dir, { hash: c.hash, state: c.state });
+    } catch {
+      // Closed: none of these is on.
+    }
+  }
+  return out;
+}
 
 /** Drops the cache and scans again in the background, so Settings follows the files without a request. */
 function changed(change: FileChange, from: FileWatcher | undefined): void {
@@ -174,8 +222,8 @@ function changed(change: FileChange, from: FileWatcher | undefined): void {
 async function ensureWatch(): Promise<void> {
   if (watcher !== undefined || stopped) return;
   let started: FileWatcher | undefined;
-  const res = await vfs().watch(
-    [{ path: USER_SKILLS, recursive: true, exclude: { hidden: true, names: ["node_modules"] } }],
+  const res = await deps.env().watch(
+    [{ path: deps.root, recursive: true, exclude: { hidden: true, names: ["node_modules"] } }],
     change => changed(change, started),
     BACKGROUND_CONTEXT,
   );
@@ -190,7 +238,7 @@ async function ensureWatch(): Promise<void> {
 }
 
 /** Files under `dir` whose names do not end `.js`: scripts PiDroid cannot run (plan 2d Copy, "Scripts note"). */
-async function countScripts(env: VfsExecutionEnv, dir: string): Promise<number> {
+async function countScripts(env: ExecutionEnv, dir: string): Promise<number> {
   let count = 0;
   let seen = 0;
   async function walk(d: string, depth: number): Promise<void> {
@@ -206,14 +254,32 @@ async function countScripts(env: VfsExecutionEnv, dir: string): Promise<number> 
   return count;
 }
 
-/** Reads `/files/skills`: the skills one level deep, in directories Rust can name. */
+/** Whether `name` is a directory name Rust accepts as `<root>/<dir>` (`is_segment`). */
+const nameable = (name: string): boolean => SEGMENT.test(name) && name !== "." && name !== "..";
+
+/**
+ * Reads the skills root: the skills one level deep, in directories Rust can name, each skill's text bound to a hash.
+ * Rust hashes every candidate directory before the read and every skill directory after it; a skill's text is kept for
+ * listing only when both hashes are the same, and that hash is stored with it. A write during the read changes the
+ * second hash, so its text is never bound to a hash it was not read under.
+ */
 async function scan(): Promise<Discovered> {
-  const env = vfs();
-  const found = await discoverSkills(env, USER_SKILLS, BACKGROUND_CONTEXT, "user");
-  const skills = found.skills.filter(s => !s.dir.includes("/") && SEGMENT.test(s.dir) && s.dir !== "." && s.dir !== "..");
+  const env = deps.env();
+  const root = deps.root;
+  const top = await env.listDir(root, BACKGROUND_CONTEXT);
+  const candidates = top.ok ? top.value.filter(e => e.kind === "directory" && nameable(e.name)).map(e => `${root}/${e.name}`) : [];
+  const before = await check(candidates);
+  const found = await discoverSkills(env, root, BACKGROUND_CONTEXT, "user");
+  const skills = found.skills.filter(s => !s.dir.includes("/") && nameable(s.dir));
+  const after = await check(skills.map(s => s.baseDir));
+  const hashes = new Map<Skill, string>();
+  for (const s of skills) {
+    const h = before.get(s.baseDir)?.hash;
+    if (typeof h === "string" && after.get(s.baseDir)?.hash === h) hashes.set(s, h);
+  }
   const scripts = new Map<Skill, number>();
   for (const s of skills) scripts.set(s, await countScripts(env, `${s.baseDir}/scripts`));
-  return { skills, diagnostics: found.diagnostics, scripts };
+  return { skills, diagnostics: found.diagnostics, scripts, hashes, complete: hashes.size === skills.length };
 }
 
 /** The discovered user skills: the cache, or a scan (pushed to Settings once done). */
@@ -224,8 +290,9 @@ function discovered(): Promise<Discovered> {
       await ensureWatch().catch(() => {});
       const started = epoch;
       const found = await scan();
-      if (started === epoch && watcher !== undefined) cache = found;
-      await push(found, await onDirs(found.skills), true);
+      // A scan that overlapped a change, or bound some text to no hash, is used once and not kept.
+      if (started === epoch && watcher !== undefined && found.complete) cache = found;
+      await push(found, await check(found.skills.map(s => s.baseDir)), true);
       return found;
     };
     scanning = run().finally(() => {
@@ -233,6 +300,14 @@ function discovered(): Promise<Discovered> {
     });
   }
   return scanning;
+}
+
+/** Drops the cache and scans afresh, after any scan already running (which may predate a change). */
+async function rescan(): Promise<Discovered> {
+  await scanning?.catch(() => undefined);
+  epoch++;
+  cache = undefined;
+  return discovered();
 }
 
 /** Scans in the background (a change while scanning starts the next one). */
@@ -255,13 +330,29 @@ type Row = {
   takenBy: { source: Skill["source"]; name?: string; extension?: string } | null;
 };
 
-/** Whether `skill` is on: a built-in, or a user skill whose directory is in `on` (Rust's record). */
-const isOnIn = (on: ReadonlySet<string>) => (skill: Skill): boolean => skill.source === "builtin" || on.has(skill.baseDir);
+/**
+ * Whether `skill` is on: a built-in, or a user skill Rust reports on now, whose text was read under the very hash Rust
+ * reports (so the text listed is the text the user reviewed).
+ */
+const isOnIn =
+  (found: Discovered, states: ReadonlyMap<string, Checked>) =>
+  (skill: Skill): boolean => {
+    if (skill.source === "builtin") return true;
+    const now = states.get(skill.baseDir);
+    return now?.state === "on" && typeof now.hash === "string" && found.hashes.get(skill) === now.hash;
+  };
 
-/** Settings' rows for `found`, given the on directories: built-ins, then user skills; each clash's loser names its winner. */
-function rows(found: Discovered, on: ReadonlySet<string>, compact: boolean): Row[] {
+/** Whether a user skill Rust reports on has text bound to another hash (or none): the cache is stale for it. */
+const stale = (found: Discovered, states: ReadonlyMap<string, Checked>): boolean =>
+  found.skills.some(s => {
+    const now = states.get(s.baseDir);
+    return now?.state === "on" && found.hashes.get(s) !== now.hash;
+  });
+
+/** Settings' rows for `found`, given Rust's states: built-ins, then user skills; each clash's loser names its winner. */
+function rows(found: Discovered, states: ReadonlyMap<string, Checked>, compact: boolean): Row[] {
   const all = [...BUILTINS, ...found.skills];
-  const { takenBy } = resolveIndex(all, isOnIn(on));
+  const { takenBy } = resolveIndex(all, isOnIn(found, states));
   return all.map(s => {
     const winner = takenBy.get(s);
     return {
@@ -290,22 +381,19 @@ function rows(found: Discovered, on: ReadonlySet<string>, compact: boolean): Row
 
 const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
 
-/** The `ui_skills` push Rust last accepted. */
-let lastPushed: string | undefined;
-
 /**
  * Pushes Settings' rows for `found` to Rust. `always` (after every scan) pushes even unchanged rows: Rust merges each
  * push with the record and the files' current hashes, so a push after a file change shows `Changed since review`.
  * Otherwise (each request) it pushes only when the rows changed, which a record change can do, since which skills are
  * on decides each clash's winner.
  */
-async function push(found: Discovered, on: ReadonlySet<string>, always: boolean): Promise<void> {
-  let json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, on, false) });
+async function push(found: Discovered, states: ReadonlyMap<string, Checked>, always: boolean): Promise<void> {
+  let json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, false) });
   // Within Rust's cap: shorter descriptions and no diagnostics, if need be.
-  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, on, true) });
+  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, true) });
   if (!always && json === lastPushed) return;
   try {
-    await hostCall("ui_skills", JSON.parse(json));
+    await deps.ui(JSON.parse(json));
     lastPushed = json;
   } catch {
     // A refused push changes nothing in Rust; the next one tries again.
@@ -313,32 +401,25 @@ async function push(found: Discovered, on: ReadonlySet<string>, always: boolean)
   }
 }
 
-/** Which user skills Rust's record reports on (`skills_check`); none when the call fails (closed). */
-async function onDirs(skills: readonly Skill[]): Promise<Set<string>> {
-  if (skills.length === 0) return new Set();
-  try {
-    const res = await hostCall<{ skills: { dir: string; state: string }[] }>("skills_check", {
-      ext: SKILLS_EXT,
-      dirs: skills.map(s => s.baseDir),
-    });
-    return new Set(res.skills.filter(s => s.state === "on").map(s => s.dir));
-  } catch {
-    return new Set();
-  }
-}
-
 /**
  * The skills index: `on` (every skill that is on, for the composer's picker) and `listed` (what the prompt lists).
- * Built-ins first, then user skills Rust reports on; a name clash is first-wins (built-ins win, owner answer 8; Task 7
- * adds extension skills after user skills, owner answer 1). See `resolveIndex`.
+ * Built-ins first, then user skills Rust reports on now with the hash their text was read under; a name clash is
+ * first-wins (built-ins win, owner answer 8; Task 7 adds extension skills after user skills, owner answer 1). See
+ * `resolveIndex`. When Rust reports a skill on under a hash its cached text is not bound to (the files changed and the
+ * watch has not said so yet, or changed back: ABA), the cache is dropped and the root scanned again, once; a skill
+ * still unbound after that is not on.
  */
 export async function skillIndex(_context: Context): Promise<{ listed: Skill[]; on: Skill[] }> {
-  const found = await discovered();
-  const on = await onDirs(found.skills);
+  let found = await discovered();
+  let states = await check(found.skills.map(s => s.baseDir));
+  if (stale(found, states)) {
+    found = await rescan();
+    states = await check(found.skills.map(s => s.baseDir));
+  }
   // Settings follows a record change that moves a clash's winner from the next request on.
-  await push(found, on, false);
-  const { listed, on: onSkills } = resolveIndex([...BUILTINS, ...found.skills], isOnIn(on));
-  return { listed, on: onSkills };
+  await push(found, states, false);
+  const { listed, on } = resolveIndex([...BUILTINS, ...found.skills], isOnIn(found, states));
+  return { listed, on };
 }
 
 /** The section, for every request. */
@@ -358,7 +439,20 @@ export async function stopSkills(): Promise<void> {
   const w = watcher;
   watcher = undefined;
   cache = undefined;
+  lastPushed = undefined;
   if (w !== undefined) await w.stop(BACKGROUND_CONTEXT).catch(() => {});
+}
+
+/**
+ * Test-only: replaces what the built-in reads and calls (`deps` over `DEFAULT_DEPS`; none restores the defaults), after
+ * stopping any watch and clearing the cache, so a Node test can force a race deterministically.
+ */
+export async function debugSkillsDeps(partial?: Partial<SkillsDeps>): Promise<void> {
+  await stopSkills();
+  await scanning?.catch(() => undefined);
+  deps = partial === undefined ? DEFAULT_DEPS : { ...DEFAULT_DEPS, ...partial };
+  epoch++;
+  stopped = false;
 }
 
 export const Skills = defineExtension({ name: "skills", sections: [section("skills", render)] });

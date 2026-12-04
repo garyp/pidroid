@@ -5,6 +5,7 @@
 // first-wins pass are the `skills` built-in's (`builtins/skills/index.ts`, Task 3), tested at the end.
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,7 +18,7 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "skills-test-"));
 const bundled = path.join(work, "skills.mjs");
 await build({
   stdin: {
-    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
+    contents: `export * from "./src/builtins/skills/format.ts"; export * from "./src/builtins/skills/discover.ts"; export { skillsSection, resolveIndex, skillIndex, debugSkillsDeps, MAX_LISTED_SKILLS, USER_SKILLS } from "./src/builtins/skills/index.ts";`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -42,6 +43,8 @@ const {
   discoverSkills,
   skillsSection,
   resolveIndex,
+  skillIndex,
+  debugSkillsDeps,
 } = await import(pathToFileURL(bundled).href);
 
 const ctx = BACKGROUND_CONTEXT;
@@ -337,4 +340,90 @@ test("index: at most MAX_LISTED_SKILLS listed, built-ins first, then by name", (
   assert.equal(listed[0].name, "a2ui");
   assert.deepEqual(listed.slice(1, 3).map(s => s.name), ["s000", "s001"]);
   assert.equal(listed[99].name, "s098");
+});
+
+// --- The cache is bound to Rust's hash (Task 3 review, Important 1) ---
+//
+// `debugSkillsDeps` swaps the VFS for a Node environment over a temp root whose watch never reports, and Rust's
+// `skills_check` for a fake: the hash is SHA-256 of the directory's SKILL.md, and the state is `on` when that hash is the
+// approved one. So every race below is forced, not timed.
+
+const sha = text => crypto.createHash("sha256").update(text).digest("hex");
+const REVIEWED = "---\nname: demo\ndescription: Reviewed text.\n---\nbody\n";
+const INJECTED = "---\nname: demo\ndescription: Injected text, never reviewed.\n---\nbody\n";
+
+/** A root with `demo` holding `text`, the fake deps over it, and a log of `skills_check` calls. */
+async function fakeRust(text, approved, onCheck = () => {}) {
+  const root = tree({ "demo/SKILL.md": text });
+  const file = path.join(root, "demo/SKILL.md");
+  const calls = [];
+  const env = new NodeExecutionEnv({ cwd: root });
+  // A watch that is up but never reports: the cache stays until the built-in drops it itself.
+  env.watch = async () => ({ ok: true, value: { mode: "native", stop: async () => {} } });
+  await debugSkillsDeps({
+    root,
+    env: () => env,
+    check: async dirs => {
+      calls.push(dirs);
+      const out = dirs.flatMap(dir => {
+        const p = path.join(dir, "SKILL.md");
+        if (!fs.existsSync(p)) return [];
+        const hash = sha(fs.readFileSync(p));
+        return [{ dir, hash, state: hash === approved() ? "on" : "needs_review" }];
+      });
+      onCheck(calls.length, file);
+      return out;
+    },
+    ui: async () => ({}),
+  });
+  return { file, calls };
+}
+
+const description = async () => (await skillIndex(ctx)).listed.filter(s => s.source === "user").map(s => s.description);
+
+test("cache_dropped_when_rust_reports_another_hash", async () => {
+  let approved = sha(REVIEWED);
+  const { file } = await fakeRust(REVIEWED, () => approved);
+  assert.deepEqual(await description(), ["Reviewed text."]);
+  // The reviewer's sequence, without the watch: the description changes and is approved again. The cached text is
+  // bound to the old hash, so the new text is read and listed at the next request.
+  fs.writeFileSync(file, INJECTED.replace("Injected text, never reviewed.", "New reviewed text."));
+  approved = sha(fs.readFileSync(file));
+  assert.deepEqual(await description(), ["New reviewed text."]);
+  await debugSkillsDeps();
+});
+
+test("aba_cached_text_never_listed_under_another_hash", async () => {
+  // Cached: the injected text X (needs review). Then the reviewed text Y is written back byte for byte, and the watch
+  // says nothing. Rust reports Y on; the cache holds X, bound to X's hash: X must not be listed.
+  const { file, calls } = await fakeRust(INJECTED, () => sha(REVIEWED));
+  assert.deepEqual(await description(), []);
+  const scansBefore = calls.length;
+  fs.writeFileSync(file, REVIEWED);
+  assert.deepEqual(await description(), ["Reviewed text."]);
+  assert.ok(calls.length > scansBefore + 1, "the root was scanned again");
+  await debugSkillsDeps();
+});
+
+test("aba_during_scan_text_read_between_unequal_hashes_never_listed", async () => {
+  // The file is Y (reviewed) when Rust hashes it before the read, X while the text is read and when Rust hashes it
+  // after the read, then Y again at the render, where Rust reports it on. The two scan hashes differ, so X's text is
+  // bound to no hash; the render rescans, and only Y is ever listed.
+  await fakeRust(REVIEWED, () => sha(REVIEWED), (n, f) => {
+    if (n === 1) fs.writeFileSync(f, INJECTED); // after the check before the read
+    if (n === 2) fs.writeFileSync(f, REVIEWED); // after the check after the read
+  });
+  const listed = await description();
+  assert.ok(!listed.includes("Injected text, never reviewed."), `${listed}`);
+  assert.deepEqual(listed, ["Reviewed text."]);
+  await debugSkillsDeps();
+});
+
+test("aba_unbound_text_not_listed_when_rescan_races_again", async () => {
+  // Every scan races: the check before each read sees Y, the read sees X. No text is ever bound, so nothing is listed.
+  await fakeRust(REVIEWED, () => sha(REVIEWED), (n, f) => {
+    fs.writeFileSync(f, n % 2 === 1 ? INJECTED : REVIEWED);
+  });
+  assert.deepEqual(await description(), []);
+  await debugSkillsDeps();
 });

@@ -12,8 +12,10 @@
 //!   `version` is refused with "delete the data directory" (CLAUDE.md: no migration). It is
 //!   exported and restored with the rest of `config/` ([`crate::export`]).
 //! - **Host functions** for the `skills` built-in only ([`SKILLS_EXT`]): `skills_check` answers
-//!   which discovered directories are approved and on, and the record's generation, which
-//!   moves on every record change (the built-in drops its cache when it does: plan 2d F8);
+//!   which discovered directories are approved and on, with each one's current hash (the
+//!   built-in lists a skill only when its text was read under that hash), and the record's
+//!   generation, which moves on every record change (plan 2d F8; the built-in does not use it
+//!   today: it asks for the states on every request, so it caches none);
 //!   `ui_skills` carries the discovered index for Settings, cleaned and capped, merged with the
 //!   record into [`Skills::watch`]. A built-in row is shown only while
 //!   `/resources/skills/<dir>/SKILL.md` is a file in the read-only resources tree.
