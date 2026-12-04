@@ -99,19 +99,20 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `policy.db`, grants, `fs:/files:write`) → JS (`approvals`, Durable park/resume, upstream
   `write`) → VFS.
 
-### J4. Approval from a notification: Allow once, Deny, tap to the Inbox
+### J4. Approval from a notification: Allow once, tap to the Inbox
 
 - **Preconditions:** key set; a turn parked on a write approval; the app goes to the background.
-- **Steps:** press Home; pull down the shade; **Allow once** (then a second write: **Deny**;
-  then, with the page.test grants revoked in Settings → Permissions, a `web_fetch` of
-  `http://page.test/page/moved.html`: **Allow site for 1 hour**; then a third write: tap the
-  notification itself); reopen the app.
+- **Steps:** press Home; pull down the shade; **Allow once**; then a second write: tap the
+  notification itself; reopen the app.
 - **Expected:** the notification "PiDroid asks: write" appears only in the background; Allow once
-  runs the write and the turn finishes while the app is in the background; Deny ends the call with
-  an error; a web page request also offers **Allow site for 1 hour** (owner answers A3 and
-  2026-12-02, the card's site default), which lets the fetch and its same-site redirect through
-  (the test revokes that grant at the end); tapping the notification opens the Inbox (the app bar
-  reads `Inbox`, the drawer marks it) with the card, where Allow answers it.
+  runs the write and the turn finishes while the app is in the background; tapping the notification
+  opens the Inbox (the app bar reads `Inbox`, the drawer marks it) with the card, where Allow
+  answers it.
+- **Not on the device:** **Deny** and (a web page request) **Allow site for 1 hour** (owner answers
+  A3 and 2026-12-02) go through the same receiver; each action's answer is pinned by the JVM test
+  `ApprovalActionTest` (action to `allow` and scope `once` / `site-1h`; a deny never grants the
+  site), and what a deny or a site grant does is covered by the desktop approval and `web_fetch`
+  tests.
 - **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
 
@@ -503,7 +504,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J1 First run, key | fully: `ui:set_key_boots` | `ui:set_key_boots` (now also checks Chat's `missing_key` first) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
 | J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
-| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, Deny and Allow site for 1 hour, tap → Inbox); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
+| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, tap → Inbox); the JVM `ApprovalActionTest` (every action's answer); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
 | J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
