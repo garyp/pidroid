@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pidroid_core::convert::{ChildRunner, ConvertError, Converter, Op};
+use pidroid_core::ext::transpile::OXC_VERSION;
 use pidroid_core::ext::{TranspileCache, TranspileError};
 use rquickjs::{Context, Function, Module, Runtime};
 
@@ -118,6 +119,14 @@ fn cache_hits_by_content() {
     assert!(cache.get("index.ts", "let x: = 1;").is_err());
     assert!(cache.get("index.ts", "let x: = 1;").is_err());
     assert_eq!(cache.debug_transpiled(), 5);
+}
+
+/// The cache key's oxc version is the one built.
+#[test]
+fn oxc_version_matches_the_lock_file() {
+    let lock = include_str!("../../Cargo.lock");
+    let want = format!("name = \"oxc\"\nversion = \"{OXC_VERSION}\"\n");
+    assert!(lock.contains(&want), "Cargo.lock has no oxc {OXC_VERSION}");
 }
 
 /// Review I1: oxc recurses without a depth limit, so deep input can overflow the transpile
