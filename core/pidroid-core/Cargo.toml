@@ -145,6 +145,10 @@ name = "env_conformance"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "mcp_conformance"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "codemode_conformance"
 required-features = ["test-hooks"]
 

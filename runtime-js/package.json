@@ -18,7 +18,10 @@
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-codemode": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
+    "@noble/hashes": "2.4.0",
+    "buffer": "6.0.3",
     "yaml": "2.9.1"
   },
   "devDependencies": {

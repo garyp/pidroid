@@ -166,6 +166,26 @@ async fn whole_file_reads_are_capped_at_32_mib() {
     assert_eq!(read(0).await, "0");
 }
 
+/// `VfsExecutionEnv.flushDir` reaches `vfs_flush_dir`: ok on a directory, `not_directory` on a file.
+#[tokio::test]
+async fn flush_dir_on_directory_and_file() {
+    let (dir, agent) = agent_with_bundle().await;
+    std::fs::create_dir(dir.path().join("vfs/workspace/sub")).unwrap();
+    std::fs::write(dir.path().join("vfs/workspace/f.txt"), b"x").unwrap();
+    let flush = |path: &'static str| {
+        let agent = &agent;
+        async move {
+            agent
+                .debug_call("conformance", "probeFlushDir", &json!([path]).to_string())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(flush("/workspace/sub").await, r#""ok""#);
+    assert_eq!(flush("/workspace").await, r#""ok""#);
+    assert_eq!(flush("/workspace/f.txt").await, r#""not_directory""#);
+}
+
 /// `probeWriteFile(path, size, call)`: `"ok"` or `"<code>: <message>"`.
 async fn probe_write_call(agent: &Agent, path: &str, size: usize, call: Option<&str>) -> String {
     let out = agent

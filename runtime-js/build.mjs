@@ -1,5 +1,6 @@
 // Bundles the Pi harness into one Node-free ESM file for QuickJS.
-// Aliased Node built-ins (see src/node-shims): fs, fs/promises, child_process, crypto, os, path, readline, stream, util
+// Aliased Node built-ins (see src/node-shims): fs, fs/promises, child_process, crypto, os, path, process, readline, stream, util,
+// and the `cross-spawn` package (pi-mcp's stdio transport imports it)
 // (each also reachable as node:<name>). Shims: load-time calls are no-ops, all else throws.
 // `pidroid:*` modules resolve per built-in extension (build-plugin.mjs).
 import { build } from "esbuild";
@@ -175,6 +176,8 @@ const result = await build({
   conditions: ["import", "default"],
   metafile: true,
   alias: shims,
+  // Free `Buffer` references (pi-mcp) resolve to the `buffer` package; no global is defined.
+  inject: ["src/node-shims/buffer-inject.ts"],
   plugins: [pidroidModules({ roots: ["src/builtins"] }), unusedPrelude],
 });
 for (const f of result.outputFiles) writeIfChanged(f.path, f.contents);
@@ -182,4 +185,15 @@ writeIfChanged(`dist/${name}.meta.json`, JSON.stringify(result.metafile));
 // Fails fast instead of at the Android library check (scripts/test.sh): the prelude must not be in the bundle.
 if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) {
   throw new Error(`dist/${name}.mjs contains the codemode prelude, which only the codemode child may hold`);
+}
+// pi-mcp's stdio transport, `cross-spawn` and the OAuth callback server (node:http) must stay out: their imports are
+// shimmed only so esbuild resolves them, and `sideEffects: false` drops the classes. The metafile's `inputs` still
+// lists a file esbuild parsed and then tree-shook, so the check is on what reaches the output (`bytesInOutput`).
+// Fails if one is ever bundled.
+{
+  const banned = Object.values(result.metafile.outputs)
+    .flatMap(o => Object.entries(o.inputs))
+    .filter(([p, i]) => i.bytesInOutput > 0 && (p.includes("pi-mcp/dist/transports/stdio.js") || p.includes("cross-spawn") || p.includes("pi-mcp/dist/oauth/")))
+    .map(([p]) => p);
+  if (banned.length > 0) throw new Error(`dist/${name}.mjs bundles pi-mcp's stdio or OAuth code: ${banned.join(", ")}`);
 }

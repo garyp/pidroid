@@ -1,4 +1,7 @@
 //! Scripted chunked HTTP/1.1 test server.
+mod mcp;
+pub use mcp::{McpTestConfig, McpTestServer};
+
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::body::{Body, Frame, Incoming};

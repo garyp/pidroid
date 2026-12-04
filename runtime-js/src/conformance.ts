@@ -26,6 +26,7 @@ import {
   type CodemodeSandboxBaseOptions,
 } from "@earendil-works/pi-codemode/portable";
 import { CODEMODE_HEAP_BYTES, pidroidRemote } from "./codemode-remote.ts";
+import { createMcpToolName, McpClient, StreamableHttpTransport } from "@earendil-works/pi-mcp";
 
 /** Timeout of a case that sets no `timeoutMs` of its own. */
 const CASE_TIMEOUT_MS = 30_000;
@@ -193,6 +194,39 @@ export async function probeReaderRead(path: string, offset: number, length: numb
 export async function probeReadBinaryFile(path: string): Promise<number | string> {
   const bytes = await new VfsExecutionEnv("/workspace").readBinaryFile(path, BACKGROUND_CONTEXT);
   return bytes.ok ? bytes.value.length : bytes.error.code;
+}
+
+/** `flushDir(path)` on a `VfsExecutionEnv`: `"ok"` or the error code (`not_directory` for a file). */
+export async function probeFlushDir(path: string): Promise<string> {
+  const done = await new VfsExecutionEnv("/workspace").flushDir(path, BACKGROUND_CONTEXT);
+  return done.ok ? "ok" : done.error.code;
+}
+
+// ---- pi-mcp 1.8.0 on QuickJS (plan 2e Task 1) ----
+
+/**
+ * Connects pi-mcp's `McpClient` to the MCP server at `url` over `StreamableHttpTransport` (no GET stream), lists its
+ * tools, calls `echo {text:"hi"}`, and names a long tool as `createMcpToolName` does (the sha256 suffix runs `createHash`).
+ * A failure is returned as `error`, with whatever was gathered before it.
+ */
+export async function mcpProbe(url: string): Promise<{ tools: string[]; echo: string; longName: string; error?: string }> {
+  const out: { tools: string[]; echo: string; longName: string; error?: string } = {
+    tools: [],
+    echo: "",
+    longName: createMcpToolName("s", "t".repeat(80)),
+  };
+  const client = new McpClient({ name: "pidroid", version: "probe" });
+  try {
+    await client.connect(new StreamableHttpTransport({ url, openGetStream: false }));
+    out.tools = (await client.listTools()).map(t => t.name);
+    const res = await client.callTool("echo", { text: "hi" });
+    out.echo = res.content.map(c => (c.type === "text" ? c.text : "")).join("");
+  } catch (e) {
+    out.error = errorMessage(e);
+  } finally {
+    await client.close().catch(() => {});
+  }
+  return out;
 }
 
 /**
