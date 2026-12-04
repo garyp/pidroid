@@ -128,6 +128,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiExtensionProposal> dco_decode_list_ui_extension_proposal(dynamic raw);
 
   @protected
+  List<UiExtensionSkill> dco_decode_list_ui_extension_skill(dynamic raw);
+
+  @protected
   List<UiExtensionVersion> dco_decode_list_ui_extension_version(dynamic raw);
 
   @protected
@@ -222,6 +225,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw);
+
+  @protected
+  UiExtensionSkill dco_decode_ui_extension_skill(dynamic raw);
 
   @protected
   UiExtensionVersion dco_decode_ui_extension_version(dynamic raw);
@@ -437,6 +443,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiExtensionSkill> sse_decode_list_ui_extension_skill(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiExtensionVersion> sse_decode_list_ui_extension_version(
     SseDeserializer deserializer,
   );
@@ -545,6 +556,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiExtensionProposal sse_decode_ui_extension_proposal(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiExtensionSkill sse_decode_ui_extension_skill(SseDeserializer deserializer);
 
   @protected
   UiExtensionVersion sse_decode_ui_extension_version(
@@ -797,6 +811,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_extension_skill(
+    List<UiExtensionSkill> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_extension_version(
     List<UiExtensionVersion> self,
     SseSerializer serializer,
@@ -928,6 +948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_extension_proposal(
     UiExtensionProposal self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_extension_skill(
+    UiExtensionSkill self,
     SseSerializer serializer,
   );
 

@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -463,6 +463,14 @@ class UiExtensionProposal {
   /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
   final String tests;
 
+  /// The skills the extension ships, by path (plan 2d Task 7): Install adds them, reviewed
+  /// when shown in full.
+  final List<UiExtensionSkill> skills;
+
+  /// Skills the extension holds but that are left out (a name clash inside it, no
+  /// description), each `<path>: <why>`: untrusted plain text.
+  final List<String> skillNotes;
+
   const UiExtensionProposal({
     required this.id,
     required this.name,
@@ -475,6 +483,8 @@ class UiExtensionProposal {
     required this.diff,
     required this.diffTruncated,
     required this.tests,
+    required this.skills,
+    required this.skillNotes,
   });
 
   @override
@@ -489,7 +499,9 @@ class UiExtensionProposal {
       files.hashCode ^
       diff.hashCode ^
       diffTruncated.hashCode ^
-      tests.hashCode;
+      tests.hashCode ^
+      skills.hashCode ^
+      skillNotes.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -506,7 +518,39 @@ class UiExtensionProposal {
           files == other.files &&
           diff == other.diff &&
           diffTruncated == other.diffTruncated &&
-          tests == other.tests;
+          tests == other.tests &&
+          skills == other.skills &&
+          skillNotes == other.skillNotes;
+}
+
+/// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
+/// frontmatter, cleaned: untrusted plain text.
+class UiExtensionSkill {
+  final String name;
+  final String description;
+
+  /// Every file of the skill is in the card's diff, none cut: Install records it as reviewed.
+  /// Otherwise it needs a review in Settings → Skills after installing.
+  final bool shownInFull;
+
+  const UiExtensionSkill({
+    required this.name,
+    required this.description,
+    required this.shownInFull,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ description.hashCode ^ shownInFull.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiExtensionSkill &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          description == other.description &&
+          shownInFull == other.shownInFull;
 }
 
 /// One installed version of an extension.
@@ -1039,8 +1083,9 @@ class UiSecret {
 /// `state_text` and `source_text` are Rust's own copy.
 class UiSkill {
   /// The review record's key: `user/<dir>` for a skill of yours (what [`review_skill`],
-  /// [`set_skill_on`] and [`delete_skill`] take), `builtin/<dir>` for a built-in one (which
-  /// none takes).
+  /// [`set_skill_on`] and [`delete_skill`] take), `ext/<extension>/<path>` for an
+  /// extension's (review and on/off; never deleted: it goes with its extension),
+  /// `builtin/<dir>` for a built-in one (which none takes).
   ///
   /// [`review_skill`]: crate::ui::api::review_skill
   /// [`set_skill_on`]: crate::ui::api::set_skill_on
@@ -1049,10 +1094,10 @@ class UiSkill {
   final String name;
   final String description;
 
-  /// `builtin` or `user`.
+  /// `builtin`, `user` or `extension`.
   final String source;
 
-  /// `Built in` or `Your skill`.
+  /// `Built in`, `Your skill` or `From extension <extension> <version>`.
   final String sourceText;
 
   /// `on`, `off`, `needs_review`, `changed`, `too_large` or `name_taken`.

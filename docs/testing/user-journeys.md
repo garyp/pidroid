@@ -507,6 +507,30 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   read back, record on) → JS (`skillsChanged`) → mock (the prompt's `<available_skills>`) →
   Settings → Skills.
 
+### J31. An extension brings a skill
+
+- **Preconditions:** the J30 data dir.
+- **Steps:** `pidroid-call:codemode` copies the shipped example
+  `/resources/examples/extensions/skill-pack/` (`package.json`, `index.ts`, `test.ts`,
+  `skills/trip-notes/SKILL.md`; text only) to `/workspace/ext-drafts/skill-pack/` (no card: the
+  workspace); `pidroid-call:propose_extension {"name": "skill-pack"}`; Inbox →
+  `Install skill-pack 1.0.0?` → **Install**. In a new conversation
+  `pidroid-probe:<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md`; then
+  `pidroid-call:read` of that path and `pidroid-call:write` `/extensions/skill-pack/1.0.0/x.md`;
+  then Settings → Skills.
+- **Expected:** the card lists `trip-notes: Keep notes for a trip…` and `Installing adds these
+  skills. Their files are shown above.`; after Install the card is gone and the probe answers
+  `Probe found`; the read returns the skill's text with no card; the write ends
+  `CapabilityDenied` with no card; Settings shows the row `trip-notes`, `On`, `From extension
+  skill-pack 1.0.0`, and no Delete. The needle has no `</location>` (the mock's org.json writes
+  `</` as `<\/`, as in J29).
+- **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
+  upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
+  `answer_extension_proposal` (install, record each skill shown in full as reviewed, activate,
+  `skillsChanged`) → JS (`skills_extension_dirs`, the skill read at its installed path) → mock
+  (the prompt's `<available_skills>`); the agent's `read`/`write` → broker
+  (`fs:/extensions:read` allow, `fs:/extensions:write` deny) → Settings → Skills.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -584,6 +608,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J28 Skill from the composer | not (new in plan 2d; desktop `skills.rs` `invocation_*`, widget tests in `composer_test.dart`) | `ui:skill_invoke_from_composer` |
 | J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` |
 | J30 Agent proposes a skill, Add | not (new in plan 2d; desktop `skills_propose.rs`, widget tests in `skill_card_test.dart`) | `ui:skill_propose_add` |
+| J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` |
 
 ### Run notes
 

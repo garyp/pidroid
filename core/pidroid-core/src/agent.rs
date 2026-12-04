@@ -776,6 +776,9 @@ impl Agent {
                 }
             };
         let extensions = Arc::new(extensions);
+        // Extension skills (plan 2d Task 7): the skills of the active versions are listed, and
+        // an install records the ones its card showed in full.
+        skills.attach_extensions(extensions.clone());
         let transpile = Arc::new(TranspileCache::new(
             data_dir.ext_js_cache_dir(),
             cfg.converter.clone(),
@@ -1301,7 +1304,18 @@ impl Agent {
     /// tests in the sandbox first ([`retest`], spec §7.7): when they fail it is refused the same
     /// way (`<name> <version>: its tests failed: …`); when they could not run it is refused
     /// with no load error; when they pass its stamp is recorded, then it loads.
+    ///
+    /// Either way the `skills` built-in then pushes Settings' rows again
+    /// ([`Agent::skills_changed`]): which version is active decides which extension skills are
+    /// listed (plan 2d Task 7).
     pub async fn activate(&self, name: &str, version: &str) -> Result<(), AgentError> {
+        let out = self.activate_now(name, version).await;
+        self.skills_changed().await;
+        out
+    }
+
+    /// [`Agent::activate`] without the skills push.
+    async fn activate_now(&self, name: &str, version: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
             return Err(AgentError::Terminal(reason));
@@ -1358,7 +1372,16 @@ impl Agent {
     /// only the active versions) rather than left offering its tools. Tasks of its own kinds
     /// are then blocked: the `TasksBlocked` notice offers to stop them
     /// ([`refresh_blocked_notice`]).
+    ///
+    /// The `skills` built-in then pushes Settings' rows again, without the extension's skills.
     pub async fn deactivate(&self, name: &str) -> Result<(), AgentError> {
+        let out = self.deactivate_now(name).await;
+        self.skills_changed().await;
+        out
+    }
+
+    /// [`Agent::deactivate`] without the skills push.
+    async fn deactivate_now(&self, name: &str) -> Result<(), AgentError> {
         let _one = self.settings.activation.lock().await;
         if let AgentState::Terminal(reason) = self.settings.diag.settled().await {
             return Err(AgentError::Terminal(reason));
@@ -2177,7 +2200,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ui_conversations".into(),
         ui_conversations_fn(settings.conversations.clone()),
     );
-    // `skills_check` and `ui_skills`: the `skills` built-in's only ([`crate::skills`]).
+    // `skills_check`, `ui_skills` and `skills_extension_dirs`: the `skills` built-in's only
+    // ([`crate::skills`]).
     host.extend(settings.skills.host_fns());
     // `skill_propose`: the `skills` built-in's `propose_skill` (plan 2d Task 6).
     host.insert(
@@ -2218,6 +2242,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.extensions.clone(),
             settings.tests.clone(),
         ),
+    );
+    // `edit_extension` (plan 2d Task 7, owner answer 13): the install flow's built-in copies an
+    // installed version back into a draft.
+    host.insert(
+        "ext_edit".into(),
+        crate::ext::proposal::edit_host_fn(vfs.clone(), settings.extensions.clone()),
     );
     host.insert(
         "surface_update".into(),

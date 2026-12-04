@@ -114,3 +114,28 @@ test("extensions_doc_describes_tests", () => {
   assert.ok(!doc.includes('"not run"'));
   assert.ok(!doc.includes("comes later"));
 });
+
+// Plan 2d Task 7 (owner answer 10): the agent can read every installed extension, never write one.
+test("extensions_mount_read_only", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(
+    readme.includes("| `/extensions` | installed extensions, every version, in `/extensions/<name>/<version>/` | read only |"),
+    "the README's /extensions row",
+  );
+  assert.ok(doc.includes("`/extensions` read allow; `/inbox` write, `/resources` write and `/extensions` write denied"));
+  assert.ok(!doc.includes("you cannot read or write it"));
+  const how = fs.readFileSync("agent-docs/docs/how-pi-works.md", "utf8");
+  assert.ok(how.includes("(writing `/inbox` or `/resources`, writing `/extensions`)"));
+});
+
+// Plan 2d Task 7 (owner answer 13): changing an installed extension starts with edit_extension.
+test("edit_extension_documented", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  const change =
+    "To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise " +
+    "`version`, and call `propose_extension`.";
+  assert.ok(readme.includes(change), "README");
+  assert.ok(doc.includes(change), "extensions.md");
+  assert.ok(doc.includes("inside a skill directory any file type is allowed (see [Ship skills](#ship-skills))"));
+  assert.ok(doc.includes("\n## Ship skills\n"));
+});

@@ -394,6 +394,23 @@ pub struct UiExtensionProposal {
     pub diff_truncated: i64,
     /// Its tests' passed run (a failing suite makes no proposal): `passed: 2 tests in 1.4 s`.
     pub tests: String,
+    /// The skills the extension ships, by path (plan 2d Task 7): Install adds them, reviewed
+    /// when shown in full.
+    pub skills: Vec<UiExtensionSkill>,
+    /// Skills the extension holds but that are left out (a name clash inside it, no
+    /// description), each `<path>: <why>`: untrusted plain text.
+    pub skill_notes: Vec<String>,
+}
+
+/// One skill on an install card. `name` and `description` are Rust's parse of its `SKILL.md`
+/// frontmatter, cleaned: untrusted plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiExtensionSkill {
+    pub name: String,
+    pub description: String,
+    /// Every file of the skill is in the card's diff, none cut: Install records it as reviewed.
+    /// Otherwise it needs a review in Settings → Skills after installing.
+    pub shown_in_full: bool,
 }
 
 /// One capability declaration on an install card.
@@ -575,8 +592,9 @@ pub struct UiOpenLink {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSkill {
     /// The review record's key: `user/<dir>` for a skill of yours (what [`review_skill`],
-    /// [`set_skill_on`] and [`delete_skill`] take), `builtin/<dir>` for a built-in one (which
-    /// none takes).
+    /// [`set_skill_on`] and [`delete_skill`] take), `ext/<extension>/<path>` for an
+    /// extension's (review and on/off; never deleted: it goes with its extension),
+    /// `builtin/<dir>` for a built-in one (which none takes).
     ///
     /// [`review_skill`]: crate::ui::api::review_skill
     /// [`set_skill_on`]: crate::ui::api::set_skill_on
@@ -584,9 +602,9 @@ pub struct UiSkill {
     pub key: String,
     pub name: String,
     pub description: String,
-    /// `builtin` or `user`.
+    /// `builtin`, `user` or `extension`.
     pub source: String,
-    /// `Built in` or `Your skill`.
+    /// `Built in`, `Your skill` or `From extension <extension> <version>`.
     pub source_text: String,
     /// `on`, `off`, `needs_review`, `changed`, `too_large` or `name_taken`.
     pub state: String,

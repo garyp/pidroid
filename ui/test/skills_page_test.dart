@@ -19,11 +19,19 @@ UiSkill skill(
   int scripts = 0,
   List<String> diagnostics = const [],
 }) => UiSkill(
-  key: source == 'builtin' ? 'builtin/$dir' : 'user/$dir',
+  key: switch (source) {
+    'builtin' => 'builtin/$dir',
+    'extension' => 'ext/pack/skills/$dir',
+    _ => 'user/$dir',
+  },
   name: dir,
   description: 'About $dir, **not markdown**.',
   source: source,
-  sourceText: source == 'builtin' ? 'Built in' : 'Your skill',
+  sourceText: switch (source) {
+    'builtin' => 'Built in',
+    'extension' => 'From extension pack 1.0.0',
+    _ => 'Your skill',
+  },
   state: state,
   stateText:
       stateText ??
@@ -294,5 +302,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(answer, isTrue);
     expect(gateway.calls.where((c) => c == 'approveSkill(r1)').length, 2);
+  });
+
+  // Plan 2d Task 7: an extension's skill shows where it comes from, and has Review and
+  // Turn on/off but no Delete (it leaves with its extension).
+  testWidgets('skills_page_extension_skill_rows', (tester) async {
+    await pumpPage(tester, [
+      skill('trip-notes', source: 'extension', state: 'on'),
+      skill('cut', source: 'extension'),
+    ]);
+    expect(find.text('From extension pack 1.0.0'), findsNWidgets(2));
+    expect(rowButton('ext/pack/skills/trip-notes', 'Turn off'), findsOneWidget);
+    expect(rowButton('ext/pack/skills/cut', 'Review'), findsOneWidget);
+    for (final key in ['ext/pack/skills/trip-notes', 'ext/pack/skills/cut']) {
+      expect(rowButton(key, 'Delete'), findsNothing, reason: key);
+    }
   });
 }

@@ -100,6 +100,21 @@ async fn fetch_page_example_suite_passes() {
     assert_eq!(report.passed, ["fetch_page > reports a fetch that fails"]);
 }
 
+/// The shipped `skill-pack` example (plan 2d Task 7, journey J31) passes its test, and its one
+/// skill is found the Pi package way (`skills/`).
+#[tokio::test]
+async fn skill_pack_example_suite_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = shipped_example("skill-pack");
+    let skills = pidroid_core::ext::extension_skills(&snap, &snap.manifest().unwrap()).unwrap();
+    assert_eq!(skills.roots(), ["skills/trip-notes"]);
+    assert_eq!(skills.skills[0].name, "trip-notes");
+    assert!(skills.diagnostics.is_empty(), "{:?}", skills.diagnostics);
+    let report = run(&ext_tests(dir.path()), &snap).await.unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(report.passed, ["skill-pack > installs under its name"]);
+}
+
 #[tokio::test]
 async fn reference_suite_passes_within_ten_seconds() {
     let dir = tempfile::tempdir().unwrap();

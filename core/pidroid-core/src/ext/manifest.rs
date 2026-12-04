@@ -49,6 +49,12 @@ pub struct Manifest {
     /// `pidroid.toolViews` (`{}` when absent): each view checked by
     /// [`crate::a2ui::check_tool_view`].
     pub tool_views: Value,
+    /// `pi.skills` as written (plan 2d Task 7), `Some` when `pi` lists any resource
+    /// (`extensions`, `skills`, `prompts` or `themes`: upstream pi-coding-agent 1.8.0
+    /// `hasManifestResourceFields`, `dist/core/package-manager.js` L490–492), so the package's
+    /// skills are then exactly the ones `pi.skills` names (none when it is absent); `None`: the
+    /// conventional `skills/` directory ([`crate::ext::skills::extension_skills`]).
+    pub pi_skills: Option<Vec<String>>,
 }
 
 /// The keys `pidroid` may have.
@@ -81,12 +87,16 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
         ));
     }
     let description = string(&top, "description", "description")?.map(str::to_owned);
+    let mut pi_skills = None;
     if let Some(pi) = top.get("pi") {
         if pi.get("extensions").is_some() {
             return Err(
                 "pi.extensions: PiDroid does not read it; list the entries in pidroid.extensions"
                     .into(),
             );
+        }
+        if PI_RESOURCES.iter().any(|k| pi.get(*k).is_some()) {
+            pi_skills = Some(skill_entries(pi.get("skills"))?);
         }
     }
     let Some(Value::Object(pidroid)) = top.get("pidroid") else {
@@ -117,7 +127,37 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
         test: test.to_owned(),
         capabilities,
         tool_views,
+        pi_skills,
     })
+}
+
+/// The resource keys of upstream's `pi` manifest (`RESOURCE_TYPES`, `package-manager.js` L86).
+const PI_RESOURCES: [&str; 4] = ["extensions", "skills", "prompts", "themes"];
+
+/// Most entries in `pi.skills`.
+pub const MAX_SKILL_ENTRIES: usize = 64;
+
+/// `pi.skills`: a list of strings (paths, globs, `!`/`+`/`-` patterns), or nothing when absent.
+fn skill_entries(v: Option<&Value>) -> Result<Vec<String>, String> {
+    let Some(v) = v else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(list) = v else {
+        return Err("pi.skills: not a list of strings".into());
+    };
+    if list.len() > MAX_SKILL_ENTRIES {
+        return Err(format!(
+            "pi.skills: {} entries; at most {MAX_SKILL_ENTRIES}",
+            list.len()
+        ));
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, e)| match e {
+            Value::String(s) if !s.is_empty() && s.len() <= 512 => Ok(s.clone()),
+            _ => Err(format!("pi.skills[{i}]: not a path or pattern string")),
+        })
+        .collect()
 }
 
 /// `^[a-z0-9-]{1,64}$`.

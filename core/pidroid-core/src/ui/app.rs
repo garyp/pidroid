@@ -23,7 +23,7 @@ use crate::gateway::BudgetLimits;
 use crate::surfaces::read_home;
 use crate::ext::{ExtError, ExtensionStore, ExtensionVersion, ProposalCard};
 use crate::ui::api::types::{
-    UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
+    UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
     UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiToolView,
@@ -970,6 +970,16 @@ fn proposal_view(id: &str, card_json: &str) -> Option<UiExtensionProposal> {
         diff: card.diff,
         diff_truncated: to_i64(card.diff_truncated),
         tests: card.tests,
+        skills: card
+            .skills
+            .into_iter()
+            .map(|s| UiExtensionSkill {
+                name: s.name,
+                description: s.description,
+                shown_in_full: s.shown_in_full,
+            })
+            .collect(),
+        skill_notes: card.skill_notes,
     })
 }
 

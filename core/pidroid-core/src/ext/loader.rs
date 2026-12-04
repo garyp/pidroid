@@ -122,7 +122,8 @@ struct Version {
 /// An installed version's files as JS, ready for [`ExtModules::add`].
 pub struct Prepared(Version);
 
-/// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap`, whose manifest is `m`, through
+/// Transpiles the code files (`.ts`, `.js`, `.mjs`) of `snap` outside its skill directories,
+/// whose manifest is `m`, through
 /// `cache`. Blocking: run it on a blocking thread, outside the runtime's CPU slice (P12). The
 /// error names the file.
 pub fn prepare(
@@ -130,9 +131,20 @@ pub fn prepare(
     m: &Manifest,
     cache: &TranspileCache,
 ) -> Result<Prepared, TranspileError> {
+    // Skill files are not extension code (plan 2d Task 7): nothing under a skill directory is
+    // transpiled, binary or not, so the loader cannot import one, and an entry or import naming
+    // one is refused like any other non-module file.
+    let roots: Vec<String> = super::skills::extension_skills(snap, m)
+        .map_err(TranspileError::Refused)?
+        .roots()
+        .into_iter()
+        .map(|r| format!("{r}/"))
+        .collect();
     let mut js = BTreeMap::new();
     for (path, bytes) in &snap.files {
-        if ![".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e)) {
+        if ![".ts", ".js", ".mjs"].iter().any(|e| path.ends_with(e))
+            || roots.iter().any(|r| path.starts_with(r.as_str()))
+        {
             continue;
         }
         let source = std::str::from_utf8(bytes)

@@ -16,8 +16,9 @@ import 'skill_review_page.dart';
 /// the scripts note and its diagnostics, then the skills found but not listed
 /// ([Gateway.watchSkillProblems]). **Review** (needs review or changed) and **Import** (the
 /// document picker: a `.zip` or `.skill` archive) open [SkillReviewPage]; **Turn on**/**Turn
-/// off** and **Delete** (after a confirm) act on a skill of yours. A built-in skill has no
-/// actions; an extension's could only be turned off (plan 2d Task 7).
+/// off** and **Delete** (after a confirm) act on a skill of yours. An extension's skill has
+/// Review and Turn on/off but no Delete: it leaves with its extension (plan 2d Task 7). A
+/// built-in skill has no actions.
 ///
 /// Names, descriptions, diagnostics and problems come from skill files, so they sit in
 /// [AgentContentFrame]s as plain text. One action runs at a time.
@@ -151,21 +152,24 @@ class _SkillsPageState extends State<SkillsPage> {
   Widget _row(UiSkill s) {
     final theme = Theme.of(context);
     final mine = s.source == 'user';
+    // An extension's skill is reviewed and turned on or off like one of yours; it leaves
+    // with its extension, so it has no Delete (plan 2d Task 7).
+    final editable = mine || s.source == 'extension';
     final scripts = s.scripts.toInt();
     final buttons = <Widget>[
-      if (mine && (s.state == 'needs_review' || s.state == 'changed'))
+      if (editable && (s.state == 'needs_review' || s.state == 'changed'))
         TextButton(
           onPressed: _busy ? null : () => _review(s),
           child: const Text('Review'),
         ),
-      if (mine && s.state == 'off')
+      if (editable && s.state == 'off')
         TextButton(
           onPressed: _busy
               ? null
               : () => _run(() => widget.gateway.setSkillOn(s.key, true)),
           child: const Text('Turn on'),
         ),
-      if (mine && (s.state == 'on' || s.state == 'name_taken'))
+      if (editable && (s.state == 'on' || s.state == 'name_taken'))
         TextButton(
           onPressed: _busy
               ? null

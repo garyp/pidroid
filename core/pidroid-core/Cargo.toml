@@ -307,3 +307,11 @@ required-features = ["test-hooks"]
 [[test]]
 name = "skills_propose"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_skills"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "ext_edit"
+required-features = ["test-hooks"]

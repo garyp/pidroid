@@ -227,6 +227,36 @@ pub fn tool_call_sse(tool: &str, input: &Value) -> String {
     .concat()
 }
 
+/// One Anthropic SSE answer that makes `calls`, in order, each a `tool_use` block of its own
+/// (ids `toolu_1`, `toolu_2`, …).
+pub fn tool_calls_sse(calls: &[(&str, Value)]) -> String {
+    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+    let mut out = vec![ev(
+        "message_start",
+        json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+    )];
+    for (index, (tool, input)) in calls.iter().enumerate() {
+        out.push(ev(
+            "content_block_start",
+            json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":format!("toolu_{}", index + 1),"name":tool,"input":{}}}),
+        ));
+        out.push(ev(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":index,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
+        ));
+        out.push(ev(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":index}),
+        ));
+    }
+    out.push(ev(
+        "message_delta",
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+    ));
+    out.push(ev("message_stop", json!({"type":"message_stop"})));
+    out.concat()
+}
+
 /// The text of every tool result in the root conversation (test-only adapter export).
 #[cfg(feature = "test-hooks")]
 pub async fn tool_results(agent: &Agent) -> Vec<String> {

@@ -200,13 +200,9 @@ async fn extensions_and_inbox_write_denied() {
             "CapabilityDenied",
         );
     }
-    // Reading the inbox is allowed; the extensions mount is denied entirely.
+    // Reading both is allowed (plan 2d Task 7: the agent reads installed extensions).
     assert_err(f.read("/inbox/missing").await, "not_found", "");
-    assert_err(
-        f.read("/extensions/a").await,
-        "permission_denied",
-        "CapabilityDenied",
-    );
+    assert_err(f.read("/extensions/a").await, "not_found", "");
 }
 
 #[tokio::test]
@@ -745,7 +741,19 @@ async fn list_files_git_rules_stop_at_the_mount_root() {
 #[tokio::test]
 async fn list_files_needs_read_and_a_mount() {
     let f = Fixture::new().await;
-    assert_err(list_files(&f, "/extensions").await, "permission_denied", "");
+    f.agent
+        .grants()
+        .set(GrantSpec {
+            capability: Capability::Fs {
+                mount: Mount::Files,
+                op: FsOp::Read,
+            },
+            target: Target::Any,
+            mode: Mode::Deny,
+            scope: GrantScope::Always,
+        })
+        .unwrap();
+    assert_err(list_files(&f, "/files").await, "permission_denied", "");
     assert_err(list_files(&f, "/").await, "not_supported", "");
     assert_eq!(
         list_files(&f, "/inbox").await.unwrap(),

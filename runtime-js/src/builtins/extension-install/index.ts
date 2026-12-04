@@ -13,7 +13,7 @@
 // staged; Rust checks the rest of the manifest.
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { obj, str } from "@earendil-works/pi-schema";
+import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { validatePayload } from "@a2ui/agent";
 import { callOf, declareCapabilities, fsRequest } from "../../approvals.ts";
 import { hostCall } from "../../host.ts";
@@ -33,6 +33,14 @@ export function draftDir(name: unknown): string | undefined {
 declareCapabilities("propose_extension", args => {
   const dir = draftDir(args.name);
   return dir === undefined ? [] : fsRequest("read", dir);
+});
+
+// `edit_extension` writes the draft under the call's lease: `fs:/workspace:write` on its directory (a default allow, so
+// no card: it writes only into the agent's own scratch, with bytes from an extension the user installed). The installed
+// files are read by Rust from the store, the trusted copy, so the read side needs no request of its own.
+declareCapabilities("edit_extension", args => {
+  const dir = draftDir(args.name);
+  return dir === undefined ? [] : fsRequest("write", dir);
 });
 
 function failure(text: string) {
@@ -109,4 +117,47 @@ const proposeTool = defineTool({
   },
 });
 
-export const ExtensionInstall = defineExtension({ name: "extension-install", tools: [proposeTool] });
+// `edit_extension` (plan 2d Task 7, owner answer 13): copies the active installed version of an extension back into
+// its draft, byte for byte, so the agent can change it and propose it again. Rust (host call `ext_edit`,
+// core/pidroid-core/src/ext/proposal.rs) refuses built-ins, unknown and turned-off extensions, files that no longer match
+// what the user installed, and a draft that already has files unless `replace` is set; the copy is swapped in whole, so a
+// failure leaves the old draft or nothing. `replay: "unsafe"` as `propose_extension`: a call cut off by a restart ends
+// `interrupted`, and a second run would only meet the existing draft.
+const editTool = defineTool({
+  name: "edit_extension",
+  description:
+    `Copy the active installed version of an extension into ${DRAFTS}/<name>, so you can change it: edit the draft, ` +
+    "raise its version and call propose_extension; the card shows what changed. Refused when the draft already has " +
+    "files, unless replace is true (which overwrites them); reuse that draft instead if it is current.",
+  parameters: obj({
+    name: str({ description: "The installed extension's name." }),
+    replace: opt(bool({ description: `Overwrite ${DRAFTS}/<name> if it already has files.` })),
+  }),
+  replay: "unsafe",
+  execute: async (args, _api, context: Context) => {
+    const dir = draftDir(args.name);
+    if (dir === undefined) return failure("name: not 1-64 characters of lowercase letters, digits and hyphens");
+    const call = callOf(context);
+    let copied: { draft: string; version: string };
+    try {
+      copied = await hostCall("ext_edit", {
+        ext: "extension-install",
+        ...(call === undefined ? {} : { call }),
+        name: args.name,
+        replace: args.replace === true,
+      });
+    } catch (e) {
+      return failure(e instanceof Error ? e.message : String(e));
+    }
+    return {
+      output: [
+        {
+          type: "text",
+          text: `Copied ${args.name} ${copied.version} to ${dir}/. Edit it, raise version and call propose_extension.`,
+        },
+      ],
+    };
+  },
+});
+
+export const ExtensionInstall = defineExtension({ name: "extension-install", tools: [proposeTool, editTool] });

@@ -55,6 +55,16 @@ pub const EXTENSION_RULES: Rules = Rules {
     utf8_only: true,
 };
 
+/// The walk of an extension's directory ([`read_draft`], [`read_installed`]): the caps of
+/// [`EXTENSION_RULES`] but any type and any bytes; [`Snapshot::check_types`] then holds every
+/// file outside the extension's skill directories to [`FILE_TYPES`] and UTF-8 (plan 2d Task 7,
+/// owner answer 12: a skill directory may hold files of any type).
+pub const EXTENSION_WALK_RULES: Rules = Rules {
+    file_types: None,
+    utf8_only: false,
+    ..EXTENSION_RULES
+};
+
 /// An extension's files: relative path (`/`-separated) → bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Snapshot {
@@ -88,18 +98,23 @@ fn read_error(what: impl std::fmt::Display, e: &std::io::Error) -> ReadError {
 /// Reads the draft at `dir` (the agent's `/workspace/ext-drafts/<name>`) within the caps:
 /// at most [`MAX_FILES`] regular files (symlinks and other special files refused) of at most
 /// [`MAX_FILE_BYTES`] each and [`MAX_TOTAL_BYTES`] together; path segments of
-/// `[A-Za-z0-9._-]{1,64}` (not `.` or `..`), at most [`MAX_DEPTH`] deep; types in
-/// [`FILE_TYPES`]; UTF-8 text. Empty directories are skipped. The first file that breaks a
-/// cap, in path order, is named in the error with the cap.
+/// `[A-Za-z0-9._-]{1,64}` (not `.` or `..`), at most [`MAX_DEPTH`] deep. Empty directories are
+/// skipped. The first file that breaks a cap, in path order, is named in the error with the
+/// cap. Then [`Snapshot::check_extension_types`]: types in [`FILE_TYPES`] and UTF-8 text,
+/// except inside the extension's skill directories.
 pub fn read_draft(dir: &Path) -> Result<Snapshot, String> {
-    read_with(dir, &EXTENSION_RULES).map_err(|e| e.to_string())
+    let snap = read_with(dir, &EXTENSION_WALK_RULES).map_err(|e| e.to_string())?;
+    snap.check_extension_types()?;
+    Ok(snap)
 }
 
 /// Reads an installed version's directory (`<data>/vfs/extensions/<name>/<version>`), with the
 /// same rules as [`read_draft`]: it was written from a snapshot that met them, and anything
-/// else in it is a change since the install.
+/// else in it is a change since the install. A pinned version re-reads the same way.
 pub fn read_installed(dir: &Path) -> Result<Snapshot, ReadError> {
-    read_with(dir, &EXTENSION_RULES)
+    let snap = read_with(dir, &EXTENSION_WALK_RULES)?;
+    snap.check_extension_types().map_err(ReadError::Rules)?;
+    Ok(snap)
 }
 
 /// Reads `dir` as a [`Snapshot`] under `rules` (see [`read_draft`] for how the caps apply):
@@ -257,6 +272,41 @@ impl Snapshot {
             h.update(bytes);
         }
         h.finalize().into()
+    }
+
+    /// Refuses a file outside every directory of `roots` (skill directories, `/`-separated
+    /// paths of this snapshot) whose type is not in [`FILE_TYPES`] or that is not UTF-8 text,
+    /// naming the first in path order with the read's own messages.
+    pub fn check_types(&self, roots: &[String]) -> Result<(), String> {
+        for (rel, bytes) in &self.files {
+            if roots
+                .iter()
+                .any(|r| rel.strip_prefix(r.as_str()).is_some_and(|t| t.starts_with('/')))
+            {
+                continue;
+            }
+            if !FILE_TYPES.iter().any(|t| rel.ends_with(t)) {
+                return Err(format!(
+                    "{rel}: file type not allowed (only {})",
+                    FILE_TYPES.join(" ")
+                ));
+            }
+            if std::str::from_utf8(bytes).is_err() {
+                return Err(format!("{rel}: not UTF-8 text"));
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Snapshot::check_types`] with the skill directories of this extension
+    /// ([`super::skills::extension_skills`]), whose error it returns. A snapshot whose manifest
+    /// does not parse has none: its manifest error comes when it is used.
+    pub fn check_extension_types(&self) -> Result<(), String> {
+        let roots = match self.manifest() {
+            Ok(m) => super::skills::extension_skills(self, &m)?.roots(),
+            Err(_) => Vec::new(),
+        };
+        self.check_types(&roots)
     }
 
     /// `package.json`, parsed ([`parse_manifest`]), whose entries and test are files of this

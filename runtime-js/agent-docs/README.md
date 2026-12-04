@@ -20,7 +20,7 @@ Files live in a virtual file system with these mounts:
 | `/files` | the user's files | read; writing asks the user |
 | `/inbox` | the user's attachments, in `/inbox/attachments/<conversation id>/` | read only |
 | `/shared` | folders the user picked in Android's file picker | asks the user |
-| `/extensions` | installed extensions | no access |
+| `/extensions` | installed extensions, every version, in `/extensions/<name>/<version>/` | read only |
 | `/resources` | this documentation, examples, skills and package sources | read only |
 
 Network requests go through the core too. Every side effect is a capability (`fs:/files:write`, `net:https://example.com`, `device:share`, ...) that the core checks against the user's grants. Some are allowed by default; others ask: the call waits while the user answers an approval card, and the user decides whether the answer holds once, for an hour, or always. A call the user denies, or one that is never allowed, fails with `CapabilityDenied`. A tool call asks on its own card: for the capabilities it declares up front, for its nested calls (codemode's included), and for the requests it makes with the call's signal. A request without the signal belongs to no call: it gets no card, fails with `CapabilityRequired: <capability>`, and leaves a notice in the Inbox. The `request_grant` tool is only for hooks and background tasks, which run outside any tool call; do not use it for a tool call or to retry one. See [How PiDroid works](docs/how-pi-works.md#trust-and-permissions).
@@ -31,7 +31,7 @@ The user sets the model and its API key in Settings. The key never reaches the J
 
 PiDroid's extensions are TypeScript modules that call `defineExtension` from `@earendil-works/pi-durable`. Read [docs/extensions.md](docs/extensions.md) before writing one, and the package sources under `/resources/src/<package>/` for the exact API: each has its `README.md`, its `.d.ts` types and its compiled `.js`.
 
-To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card (see [docs/extensions.md](docs/extensions.md)).
+To add an extension, draft it under `/workspace/ext-drafts/<name>` and call `propose_extension`; the user installs it from the Inbox card. To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise `version`, and call `propose_extension`. The card shows what changed (see [docs/extensions.md](docs/extensions.md)).
 
 ## License
 

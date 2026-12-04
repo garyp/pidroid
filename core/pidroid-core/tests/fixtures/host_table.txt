@@ -7,6 +7,7 @@ codemode_reply
 codemode_stop
 device_call
 diag_report
+ext_edit
 ext_faulted
 ext_propose
 fetch_abort
@@ -17,6 +18,7 @@ image_prepare
 run_failed
 skill_propose
 skills_check
+skills_extension_dirs
 sql_all
 sql_begin
 sql_close

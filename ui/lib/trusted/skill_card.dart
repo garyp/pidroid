@@ -145,6 +145,8 @@ class _SkillCardState extends State<SkillCard> {
                 child: Text('Show all (${lines.length} lines)'),
               ),
             ),
+          if (p.diffTruncated.toInt() case final truncated when truncated > 0)
+            Text('$truncated more lines not shown', style: body),
           if (_error case final error?) ...[
             const SizedBox(height: 8),
             Text(error, style: body?.copyWith(color: scheme.error)),

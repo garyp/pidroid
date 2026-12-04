@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::manifest::is_name;
-use super::snapshot::{read_draft, Snapshot};
+use super::snapshot::{read_draft, Snapshot, EXTENSION_RULES};
 use super::store::{hex, ExtError, ExtensionStore};
 use super::tests::{ExtTests, TestError, TestReport};
 use crate::broker::capability::{card_unsafe, fill_card_template, FsOp};
@@ -95,6 +95,30 @@ pub struct ProposalCard {
     pub diff_truncated: u64,
     /// The passed test run: `passed: 2 tests in 1.4 s` ([`TestReport::card_text`]).
     pub tests: String,
+    /// The skills the extension ships ([`super::skills::extension_skills`]), by path (plan 2d
+    /// Task 7). Install records as reviewed those shown in full.
+    pub skills: Vec<CardSkill>,
+    /// Skills left out (a name clash inside the extension, no description), each
+    /// `<path>: <why>`, cleaned.
+    pub skill_notes: Vec<String>,
+}
+
+/// One skill on an install card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardSkill {
+    /// Its directory in the package (`skills/trip-notes`): the record's key.
+    pub root: String,
+    /// Rust's parse of its frontmatter, cleaned and cut (64 and 1024 characters).
+    pub name: String,
+    pub description: String,
+    /// Every file of the skill appears in the card's diff with no line cut and none left out
+    /// (a binary file's one line counts as shown; a file unchanged from the previous version
+    /// has nothing to show). Install records only these as reviewed.
+    pub shown_in_full: bool,
+    /// The diff's base (the active version) has no skill here, so all its files are shown as
+    /// new: install then reviews it when it is shown in full, whatever came before (plan 2d
+    /// F17).
+    pub new: bool,
 }
 
 /// Builds the card of `snap`, whose tests passed with `report`, against the active version of
@@ -145,10 +169,29 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         .as_ref()
         .map(|v| v.manifest.capabilities.clone())
         .unwrap_or_default();
-    let (mut diff, diff_truncated) = source_diff(&old_files, &snap.files);
+    let skills = super::skills::extension_skills(snap, &m)?;
+    let shown = diff_detail(&old_files, &snap.files);
+    let (mut diff, diff_truncated) = (shown.text, shown.more);
     if let Some(note) = note {
         diff = format!("{note}\n{diff}");
     }
+    let card_skills = skills
+        .skills
+        .iter()
+        .map(|s| {
+            let prefix = format!("{}/", s.root);
+            CardSkill {
+                root: s.root.clone(),
+                name: crate::skills::clean(&s.name, crate::skills::MAX_NAME_CHARS),
+                description: crate::skills::clean(
+                    &s.description,
+                    crate::skills::MAX_DESCRIPTION_CHARS,
+                ),
+                shown_in_full: !shown.cut.iter().any(|p| p.starts_with(&prefix)),
+                new: !old_files.contains_key(&format!("{prefix}SKILL.md")),
+            }
+        })
+        .collect();
     Ok(ProposalCard {
         name: m.name.clone(),
         version: m.version.clone(),
@@ -167,6 +210,12 @@ pub fn card(store: &ExtensionStore, snap: &Snapshot) -> Result<ProposalCard, Str
         diff,
         diff_truncated,
         tests: String::new(),
+        skills: card_skills,
+        skill_notes: skills
+            .diagnostics
+            .iter()
+            .map(|d| crate::skills::clean(d, crate::skills::MAX_DIAGNOSTIC_CHARS))
+            .collect(),
     })
 }
 
@@ -239,12 +288,30 @@ fn describe(t: &Value) -> String {
 
 /// A unified diff (`similar`) of every file that differs between `old` and `new`, in path
 /// order, capped at [`MAX_DIFF_LINES`] lines of [`MAX_DIFF_LINE_CHARS`] characters and
-/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out. Shared with
-/// the skill proposal card ([`crate::skills::Skills::propose`], plan 2d Task 6).
+/// [`MAX_DIFF_BYTES`] bytes in all; returns it and how many lines were left out. A file that is
+/// not UTF-8 text on either side is one line (plan 2d Task 7, owner answer 12): `Binary file
+/// <path>, <n> bytes`, `Binary file <path>: <old> → <new> bytes` or `Binary file <path>
+/// removed`. Shared with the skill proposal card ([`crate::skills::Skills::propose`], plan 2d
+/// Task 6).
 pub(crate) fn source_diff(
     old: &BTreeMap<String, Vec<u8>>,
     new: &BTreeMap<String, Vec<u8>>,
 ) -> (String, u64) {
+    let d = diff_detail(old, new);
+    (d.text, d.more)
+}
+
+/// [`source_diff`]'s diff, and which files the caps cut.
+pub(crate) struct Diff {
+    pub text: String,
+    /// Lines left out.
+    pub more: u64,
+    /// The paths with a line cut at [`MAX_DIFF_LINE_CHARS`] or a line left out.
+    pub cut: std::collections::BTreeSet<String>,
+}
+
+/// [`source_diff`], with the paths the caps cut.
+pub(crate) fn diff_detail(old: &BTreeMap<String, Vec<u8>>, new: &BTreeMap<String, Vec<u8>>) -> Diff {
     let mut paths: Vec<&String> = old.keys().chain(new.keys()).collect();
     paths.sort();
     paths.dedup();
@@ -254,12 +321,28 @@ pub(crate) fn source_diff(
             .map(|b| String::from_utf8_lossy(b).into_owned())
             .unwrap_or_default()
     };
-    let mut lines: Vec<String> = vec![];
+    let binary = |b: Option<&Vec<u8>>| b.is_some_and(|b| std::str::from_utf8(b).is_err());
+    let mut cut = std::collections::BTreeSet::new();
+    // Each line with its file.
+    let mut lines: Vec<(&String, String)> = vec![];
     for p in paths {
-        let (a, b) = (text(old, p), text(new, p));
-        if a == b {
+        let (o, n) = (old.get(p.as_str()), new.get(p.as_str()));
+        if o == n {
             continue;
         }
+        if binary(o) || binary(n) {
+            let shown = clean(p);
+            let line = match (o, n) {
+                (None, Some(n)) => format!("Binary file {shown}, {} bytes", n.len()),
+                (Some(o), Some(n)) => {
+                    format!("Binary file {shown}: {} → {} bytes", o.len(), n.len())
+                }
+                _ => format!("Binary file {shown} removed"),
+            };
+            lines.push((p, line));
+            continue;
+        }
+        let (a, b) = (text(old, p), text(new, p));
         let diff = similar::TextDiff::configure()
             .timeout(DIFF_TIMEOUT)
             .diff_lines(&a, &b);
@@ -268,28 +351,38 @@ pub(crate) fn source_diff(
             .context_radius(3)
             .header(&format!("a/{p}"), &format!("b/{p}"))
             .to_string();
-        lines.extend(unified.lines().map(|l| clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>())));
+        for l in unified.lines() {
+            if l.chars().count() > MAX_DIFF_LINE_CHARS {
+                cut.insert(p.clone());
+            }
+            lines.push((p, clean(&l.chars().take(MAX_DIFF_LINE_CHARS).collect::<String>())));
+        }
     }
     // The lines that fit both caps; each takes its length and a newline.
     let mut bytes = 0;
     let kept = lines
         .iter()
         .take(MAX_DIFF_LINES)
-        .take_while(|l| {
+        .take_while(|(_, l)| {
             bytes += l.len() + 1;
             bytes <= MAX_DIFF_BYTES
         })
         .count();
     let more = lines.len() - kept;
-    lines.truncate(kept);
+    cut.extend(lines[kept..].iter().map(|(p, _)| (*p).clone()));
+    let mut out: Vec<String> = lines.into_iter().take(kept).map(|(_, l)| l).collect();
     if more > 0 {
-        lines.push(format!("… {more} more lines"));
+        out.push(format!("… {more} more lines"));
     }
-    let mut diff = lines.join("\n");
-    if !diff.is_empty() {
-        diff.push('\n');
+    let mut text = out.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
     }
-    (diff, more as u64)
+    Diff {
+        text,
+        more: more as u64,
+        cut,
+    }
 }
 
 /// The extension allowed to call `ext_propose`: the install flow's built-in.
@@ -338,13 +431,111 @@ pub(crate) fn host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>, tests: Arc<ExtT
     })
 }
 
+/// Arguments of `ext_edit`; a wrong-typed `ext` or `call` counts as absent.
+#[derive(Deserialize)]
+struct EditArgs {
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    call: Option<String>,
+    name: String,
+    #[serde(default)]
+    replace: bool,
+}
+
+/// Host function `ext_edit {ext, call, name, replace?}` -> `{draft, version}` (plan 2d Task 7,
+/// owner answer 13): copies the active installed version of extension `name`, byte for byte,
+/// into the agent's draft `/workspace/ext-drafts/<name>`, so it can edit it, raise `version`
+/// and propose it. Only [`PROPOSER`] may call it. The draft is resolved with [`Vfs::resolve`]
+/// for writing, which authorizes `fs:/workspace:write` for tool call `call` (its lease counts),
+/// as `ext_propose` does for reading. The files come from the store, verified against the pin
+/// ([`ExtensionStore::verify`]), never through the VFS. Refused, in order: a built-in or
+/// reserved name; no installed version; no active version (turned off); files that no longer
+/// match the pin; a draft that already has files, unless `replace`. The copy is written beside
+/// the draft and swapped in ([`Snapshot::replace_at`]), so a failure leaves the old draft or
+/// nothing, never a mix.
+pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let (vfs, store) = (vfs.clone(), store.clone());
+        async move {
+            let out = blocking(move || edit(&vfs, &store, &json)).await?;
+            Ok(out.to_string())
+        }
+    })
+}
+
+/// [`edit_host_fn`]'s work.
+fn edit(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Value, String> {
+    let v: Value =
+        serde_json::from_str(json).map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
+    let args: EditArgs = crate::host_args::parse(&v)
+        .map_err(|e| format!("BadHandle: bad ext_edit arguments: {e}"))?;
+    if args.ext.as_deref() != Some(PROPOSER) {
+        return Err(format!("BadHandle: only {PROPOSER} edits extensions"));
+    }
+    let name = args.name.as_str();
+    if !is_name(name) {
+        return Err(
+            "invalid: name: not 1-64 characters of lowercase letters, digits and hyphens".into(),
+        );
+    }
+    if super::is_reserved_name(name) {
+        return Err(format!("{name} is built into PiDroid and cannot be edited"));
+    }
+    let path = format!("/workspace/ext-drafts/{name}");
+    let resolved = vfs
+        .resolve(&path, FsOp::Write, args.call.as_deref())
+        .map_err(|e| e.message)?;
+    let disk = resolved.disk().map_err(|e| e.message)?.to_path_buf();
+    let versions = store.versions().map_err(|e| e.to_string())?;
+    let mine: Vec<_> = versions.into_iter().filter(|v| v.name == name).collect();
+    if mine.is_empty() {
+        return Err(format!("no installed extension named {name}"));
+    }
+    let Some(active) = mine.into_iter().find(|v| v.active) else {
+        return Err(format!(
+            "{name} is turned off; the user can turn it on in Settings → Extensions, and its \
+             versions are readable under /extensions/{name}/"
+        ));
+    };
+    let snap = store.verify(&active).map_err(|e| match e {
+        ExtError::PinMismatch { .. } => format!(
+            "{name} {}: its files no longer match what the user installed",
+            active.version
+        ),
+        e => e.to_string(),
+    })?;
+    let io = |e: std::io::Error| format!("{path}: {e}");
+    match std::fs::symlink_metadata(&disk) {
+        Ok(m) => {
+            let has_files = !m.is_dir()
+                || std::fs::read_dir(&disk).map_err(io)?.next().is_some();
+            if has_files && !args.replace {
+                return Err(format!(
+                    "{path} already has files; pass replace: true to overwrite it, or edit that draft"
+                ));
+            }
+            if !m.is_dir() {
+                std::fs::remove_file(&disk).map_err(io)?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(e)),
+    }
+    if let Some(parent) = disk.parent() {
+        std::fs::create_dir_all(parent).map_err(io)?;
+    }
+    snap.replace_at(&disk, &EXTENSION_RULES).map_err(io)?;
+    Ok(json!({"draft": path, "version": active.version}))
+}
+
 /// Runs `f` on a blocking thread.
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| format!("invalid: ext_propose panicked: {e}"))?
+        .map_err(|e| format!("invalid: extension host call panicked: {e}"))?
 }
 
 /// The agent's error for a run whose cases failed: the counts, then the first

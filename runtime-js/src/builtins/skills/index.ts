@@ -46,9 +46,17 @@
 // `validateName` (`dist/core/skills.js` L61–75, ported in format.ts) before Rust checks it again. One difference: the
 // frontmatter `name` must equal the folder name, which upstream only recommends (`docs/skills.md` L83).
 //
+// Extension skills (plan 2d Task 7, owner answers 1 and 11): an installed extension ships skills the Pi package way
+// (`pi.skills`, or its `skills/` folder; Rust finds them in the pinned snapshot, core/pidroid-core/src/ext/skills.rs).
+// Every render asks Rust which skill directories the active versions have (`skills_extension_dirs`) and loads each as
+// one skill root at its real path, `/extensions/<extension>/<version>/<root>`, so the model reads the skill in place.
+// They come after the user's skills (built-in > user > extension; between two extensions, the one whose name sorts
+// first). No watch is needed: an installed version never changes, so each directory is read once
+// (`extensionFound`), and Rust calls `skillsChanged` on install and activation.
+//
 // Core-only by design (plan 2d F15; the 2c Audit table): `yaml` (bundled), `VfsExecutionEnv`, `dist/skills.json`,
-// `declareCapabilities`/`fsRequest`, and the host calls `skills_check` / `ui_skills` / `skill_propose`, which Rust
-// answers only for `ext: "skills"`. The listing filter is UX,
+// `declareCapabilities`/`fsRequest`, and the host calls `skills_check` / `ui_skills` / `skill_propose` /
+// `skills_extension_dirs`, which Rust answers only for `ext: "skills"`. The listing filter is UX,
 // not a boundary (plan 2d "Security"): Rust's broker decides every read and write, and skill files grant nothing.
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, section } from "@earendil-works/pi-durable";
@@ -138,7 +146,7 @@ const byName = (a: Skill, b: Skill): number => (a.name < b.name ? -1 : a.name > 
 
 /**
  * Upstream's first-wins pass (`loadSkills`, `skills.js` L321–358) over `skills` in precedence order (built-ins, then
- * user skills in discovery order; Task 7 adds extension skills last), with one divergence (controller ruling on Task 3,
+ * user skills in discovery order, then extension skills by extension name and directory), with one divergence (controller ruling on Task 3,
  * plan 2d "Where PiDroid differs from Pi"): only skills that are on (`isOn`: built-ins, and user skills Rust's record
  * reports reviewed and on) compete. Upstream has no review, so every loaded skill competes there; here an unreviewed
  * or turned-off skill never hides an on one, and shows its own state in Settings, not "Name taken". Among on skills
@@ -181,7 +189,12 @@ export type SkillsDeps = {
   ui(payload: unknown): Promise<unknown>;
   /** A built-in skill's `SKILL.md` text (under `/resources`, which the runtime cannot write), or `undefined`. */
   readBuiltin(path: string): Promise<string | undefined>;
+  /** The skill directories of the active extension versions (`skills_extension_dirs`). */
+  extensionDirs(): Promise<ExtensionDir[]>;
 };
+
+/** One skill directory of an active extension version, as Rust names it. */
+export type ExtensionDir = { extension: string; version: string; dir: string };
 
 /**
  * Dirs per `skills_check` call: Rust's limit is 256 (`MAX_CHECK_DIRS`), but one answer carries at most 16 MiB of
@@ -199,6 +212,8 @@ const DEFAULT_DEPS: SkillsDeps = {
     const read = await new VfsExecutionEnv(DEFAULT_CWD).readTextFile(path, BACKGROUND_CONTEXT);
     return read.ok ? read.value : undefined;
   },
+  extensionDirs: async () =>
+    (await hostCall<{ dirs: ExtensionDir[] }>("skills_extension_dirs", { ext: SKILLS_EXT })).dirs,
 };
 let deps: SkillsDeps = DEFAULT_DEPS;
 
@@ -229,6 +244,44 @@ let stopped = false;
 /** The `ui_skills` push Rust last accepted. */
 let lastPushed: string | undefined;
 
+/** One extension skill directory, read once (an installed version never changes): its skill, if it is one, its
+ * diagnostics and its scripts count. */
+type ExtensionFound = ExtensionDir & { skill?: Skill; diagnostics: SkillDiagnostic[]; scripts: number };
+
+/** Extension skill directories read so far, by directory. */
+const extensionCache = new Map<string, ExtensionFound>();
+
+/**
+ * The active extension versions' skill directories now (asked of Rust at every render, so a version turned on or off
+ * shows at once), by extension name, then directory, each read once. A failed call gives none: closed.
+ */
+async function extensionFound(): Promise<ExtensionFound[]> {
+  let dirs: ExtensionDir[];
+  try {
+    dirs = await deps.extensionDirs();
+  } catch {
+    return [];
+  }
+  const sorted = [...dirs].sort((a, b) =>
+    a.extension !== b.extension ? (a.extension < b.extension ? -1 : 1) : a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0,
+  );
+  const out: ExtensionFound[] = [];
+  for (const d of sorted) {
+    let found = extensionCache.get(d.dir);
+    if (found === undefined) {
+      const env = deps.env();
+      const read = await discoverSkills(env, d.dir, BACKGROUND_CONTEXT, "extension", d.extension);
+      const skill = read.skills.find(s => s.baseDir === d.dir);
+      found = { ...d, diagnostics: read.diagnostics, scripts: await countScripts(env, `${d.dir}/scripts`) };
+      if (skill !== undefined) found.skill = skill;
+      // Only a read that found the skill is kept: a failed one is tried again.
+      if (skill !== undefined) extensionCache.set(d.dir, found);
+    }
+    out.push(found);
+  }
+  return out;
+}
+
 /** `skills_check` for `dirs`, `CHECK_CHUNK` at a time: each dir's answer (a dir that is gone has none). A failed call
  * answers nothing for its dirs, so their skills are not on (closed). */
 async function check(dirs: readonly string[]): Promise<Map<string, Checked>> {
@@ -240,6 +293,14 @@ async function check(dirs: readonly string[]): Promise<Map<string, Checked>> {
       // Closed: none of these is on.
     }
   }
+  return out;
+}
+
+/** Rust's states of the user skill directories and of the extension ones, each asked in chunks of their own (a stale
+ * extension directory, refused, never closes a user skill). */
+async function checkAll(found: Discovered, extensions: readonly ExtensionFound[]): Promise<Map<string, Checked>> {
+  const out = await check(found.dirs);
+  for (const [dir, c] of await check(extensions.map(e => e.dir))) out.set(dir, c);
   return out;
 }
 
@@ -338,7 +399,8 @@ function discovered(): Promise<Discovered> {
       const found = await scan();
       // A scan that overlapped a change is used once and not kept.
       if (started === epoch && watcher !== undefined) cache = found;
-      await push(found, await check(found.dirs), true);
+      const extensions = await extensionFound();
+      await push(found, await checkAll(found, extensions), extensions, true);
       return found;
     };
     scanning = run().finally(() => {
@@ -377,6 +439,7 @@ type Row = {
 function effective(
   found: Discovered,
   states: ReadonlyMap<string, Checked>,
+  extensions: readonly ExtensionFound[],
 ): { all: Skill[]; on: Set<Skill>; text: Map<Skill, string> } {
   const on = new Set<Skill>(BUILTINS);
   const text = new Map<Skill, string>();
@@ -396,13 +459,35 @@ function effective(
     const seen = found.skills.find(s => s.baseDir === dir);
     if (seen !== undefined) user.push(seen);
   }
-  return { all: [...BUILTINS, ...user], on, text };
+  // Extension skills, after the user's: the same rule, the text from Rust's read of the installed files.
+  const ext: Skill[] = [];
+  for (const e of extensions) {
+    const now = states.get(e.dir);
+    if (now?.state === "on" && typeof now.skillMd === "string") {
+      const parsed = skillFromText(`${e.dir}/SKILL.md`, now.skillMd, "extension", e.extension).skill;
+      if (parsed != null) {
+        ext.push(parsed);
+        on.add(parsed);
+        text.set(parsed, now.skillMd);
+        continue;
+      }
+    }
+    if (e.skill !== undefined) ext.push(e.skill);
+  }
+  return { all: [...BUILTINS, ...user, ...ext], on, text };
 }
 
 /** Settings' rows for `found`, given Rust's states: built-ins, then user skills; each clash's loser names its winner. */
-function rows(found: Discovered, states: ReadonlyMap<string, Checked>, compact: boolean): Row[] {
-  const { all, on } = effective(found, states);
+function rows(
+  found: Discovered,
+  states: ReadonlyMap<string, Checked>,
+  extensions: readonly ExtensionFound[],
+  compact: boolean,
+): Row[] {
+  const { all, on } = effective(found, states, extensions);
   const { takenBy } = resolveIndex(all, s => on.has(s));
+  const extDiagnostics = extensions.flatMap(e => e.diagnostics);
+  const extScripts = new Map(extensions.map(e => [e.dir, e.scripts]));
   return all.map(s => {
     const winner = takenBy.get(s);
     return {
@@ -412,11 +497,11 @@ function rows(found: Discovered, states: ReadonlyMap<string, Checked>, compact: 
       source: s.source,
       diagnostics: compact
         ? []
-        : found.diagnostics
+        : [...found.diagnostics, ...extDiagnostics]
             .filter(d => d.path === s.filePath)
             .slice(0, MAX_UI_DIAGNOSTICS)
             .map(d => cutChars(d.message, MAX_DIAGNOSTIC_CHARS)),
-      scripts: found.scripts.get(s.baseDir) ?? 0,
+      scripts: found.scripts.get(s.baseDir) ?? extScripts.get(s.baseDir) ?? 0,
       takenBy:
         winner === undefined
           ? null
@@ -450,12 +535,18 @@ const utf8Length = (s: string): number => new TextEncoder().encode(s).length;
  * Otherwise (each request) it pushes only when the rows changed, which a record change can do, since which skills are
  * on decides each clash's winner.
  */
-async function push(found: Discovered, states: ReadonlyMap<string, Checked>, always: boolean): Promise<void> {
-  const full = rows(found, states, false);
-  const shown = problems(found, new Set(effective(found, states).all.map(s => s.filePath)));
+async function push(
+  found: Discovered,
+  states: ReadonlyMap<string, Checked>,
+  extensions: readonly ExtensionFound[],
+  always: boolean,
+): Promise<void> {
+  const full = rows(found, states, extensions, false);
+  const shown = problems(found, new Set(effective(found, states, extensions).all.map(s => s.filePath)));
   let json = JSON.stringify({ ext: SKILLS_EXT, skills: full, problems: shown });
   // Within Rust's cap: shorter descriptions and no diagnostics or problems, if need be.
-  if (utf8Length(json) > MAX_UI_BYTES) json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, true), problems: [] });
+  if (utf8Length(json) > MAX_UI_BYTES)
+    json = JSON.stringify({ ext: SKILLS_EXT, skills: rows(found, states, extensions, true), problems: [] });
   if (!always && json === lastPushed) return;
   try {
     await deps.ui(JSON.parse(json));
@@ -469,15 +560,16 @@ async function push(found: Discovered, states: ReadonlyMap<string, Checked>, alw
 /**
  * The skills index: `on` (every skill that is on, for the composer's picker) and `listed` (what the prompt lists).
  * Built-ins first, then the user skills Rust reports on now, parsed from the SKILL.md text Rust hashed (`effective`); a
- * name clash is first-wins (built-ins win, owner answer 8; Task 7 adds extension skills after user skills, owner
- * answer 1). See `resolveIndex`.
+ * name clash is first-wins (built-ins win, owner answer 8; extension skills come after user skills, owner answer
+ * 1). See `resolveIndex`.
  */
 export async function skillIndex(_context: Context): Promise<{ listed: Skill[]; on: Skill[] }> {
   const found = await discovered();
-  const states = await check(found.dirs);
+  const extensions = await extensionFound();
+  const states = await checkAll(found, extensions);
   // Settings follows a record change that moves a clash's winner from the next request on.
-  await push(found, states, false);
-  const { all, on } = effective(found, states);
+  await push(found, states, extensions, false);
+  const { all, on } = effective(found, states, extensions);
   const index = resolveIndex(all, s => on.has(s));
   return { listed: index.listed, on: index.on };
 }
@@ -491,8 +583,9 @@ export async function skillIndex(_context: Context): Promise<{ listed: Skill[]; 
  */
 export async function skillInvocation(name: string, _context: Context): Promise<{ skill: Skill; raw: string }> {
   const found = await discovered();
-  const states = await check(found.dirs);
-  const { all, on, text } = effective(found, states);
+  const extensions = await extensionFound();
+  const states = await checkAll(found, extensions);
+  const { all, on, text } = effective(found, states, extensions);
   const skill = resolveIndex(all, s => on.has(s)).on.find(s => s.name === name);
   const raw =
     skill === undefined ? undefined : skill.source === "builtin" ? await deps.readBuiltin(skill.filePath) : text.get(skill);
@@ -512,9 +605,11 @@ export async function skillsChanged(): Promise<void> {
   // from here on sees the change).
   epoch++;
   cache = undefined;
+  extensionCache.clear();
   await scanning?.catch(() => undefined);
   const found = await discovered();
-  await push(found, await check(found.dirs), true);
+  const extensions = await extensionFound();
+  await push(found, await checkAll(found, extensions), extensions, true);
 }
 
 /** The section, for every request. */
@@ -535,6 +630,7 @@ export async function stopSkills(): Promise<void> {
   watcher = undefined;
   cache = undefined;
   lastPushed = undefined;
+  extensionCache.clear();
   if (w !== undefined) await w.stop(BACKGROUND_CONTEXT).catch(() => {});
 }
 

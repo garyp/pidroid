@@ -2312,6 +2312,20 @@ impl SseDecode for Vec<crate::ui::api::types::UiExtensionProposal> {
     }
 }
 
+impl SseDecode for Vec<crate::ui::api::types::UiExtensionSkill> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::ui::api::types::UiExtensionSkill>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::ui::api::types::UiExtensionVersion> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -2763,6 +2777,9 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
         let mut var_diff = <String>::sse_decode(deserializer);
         let mut var_diffTruncated = <i64>::sse_decode(deserializer);
         let mut var_tests = <String>::sse_decode(deserializer);
+        let mut var_skills =
+            <Vec<crate::ui::api::types::UiExtensionSkill>>::sse_decode(deserializer);
+        let mut var_skillNotes = <Vec<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiExtensionProposal {
             id: var_id,
             name: var_name,
@@ -2775,6 +2792,22 @@ impl SseDecode for crate::ui::api::types::UiExtensionProposal {
             diff: var_diff,
             diff_truncated: var_diffTruncated,
             tests: var_tests,
+            skills: var_skills,
+            skill_notes: var_skillNotes,
+        };
+    }
+}
+
+impl SseDecode for crate::ui::api::types::UiExtensionSkill {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_description = <String>::sse_decode(deserializer);
+        let mut var_shownInFull = <bool>::sse_decode(deserializer);
+        return crate::ui::api::types::UiExtensionSkill {
+            name: var_name,
+            description: var_description,
+            shown_in_full: var_shownInFull,
         };
     }
 }
@@ -3664,6 +3697,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtensionProposa
             self.diff.into_into_dart().into_dart(),
             self.diff_truncated.into_into_dart().into_dart(),
             self.tests.into_into_dart().into_dart(),
+            self.skills.into_into_dart().into_dart(),
+            self.skill_notes.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3676,6 +3711,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiExtensionProposa
     for crate::ui::api::types::UiExtensionProposal
 {
     fn into_into_dart(self) -> crate::ui::api::types::UiExtensionProposal {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiExtensionSkill {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.name.into_into_dart().into_dart(),
+            self.description.into_into_dart().into_dart(),
+            self.shown_in_full.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::ui::api::types::UiExtensionSkill
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiExtensionSkill>
+    for crate::ui::api::types::UiExtensionSkill
+{
+    fn into_into_dart(self) -> crate::ui::api::types::UiExtensionSkill {
         self
     }
 }
@@ -4573,6 +4630,16 @@ impl SseEncode for Vec<crate::ui::api::types::UiExtensionProposal> {
     }
 }
 
+impl SseEncode for Vec<crate::ui::api::types::UiExtensionSkill> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::ui::api::types::UiExtensionSkill>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::ui::api::types::UiExtensionVersion> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -4903,6 +4970,17 @@ impl SseEncode for crate::ui::api::types::UiExtensionProposal {
         <String>::sse_encode(self.diff, serializer);
         <i64>::sse_encode(self.diff_truncated, serializer);
         <String>::sse_encode(self.tests, serializer);
+        <Vec<crate::ui::api::types::UiExtensionSkill>>::sse_encode(self.skills, serializer);
+        <Vec<String>>::sse_encode(self.skill_notes, serializer);
+    }
+}
+
+impl SseEncode for crate::ui::api::types::UiExtensionSkill {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.name, serializer);
+        <String>::sse_encode(self.description, serializer);
+        <bool>::sse_encode(self.shown_in_full, serializer);
     }
 }
 

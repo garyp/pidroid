@@ -218,6 +218,9 @@ UiExtensionProposal updateProposal({
   String? description =
       'Greets someone by name and saves the greeting to a file.',
   String? diff,
+  int diffTruncated = 0,
+  List<UiExtensionSkill> skills = const [],
+  List<String> skillNotes = const [],
 }) => UiExtensionProposal(
   id: 'prop_1',
   name: 'greeter',
@@ -254,8 +257,10 @@ UiExtensionProposal updateProposal({
           '-const GREETING = "Hello";\n'
           '+const GREETING = "Hi";\n'
           ' export const E = defineExtension({ name: "greeter" });',
-  diffTruncated: 0,
+  diffTruncated: diffTruncated,
   tests: 'passed: 2 tests in 1.4 s',
+  skills: skills,
+  skillNotes: skillNotes,
 );
 
 /// pi-ai's models as the picker tests list them: Haiku takes `off`, Sonnet does not.

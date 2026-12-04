@@ -487,14 +487,17 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
     use Mode::*;
     match cap {
         Capability::Fs { mount, op } => match (mount, op) {
+            // `/extensions` read: every installed version, read only (plan 2d Task 7, owner
+            // answer 10); only the trusted install flow writes there.
             (Mount::Workspace, _)
             | (Mount::Files, FsOp::Read)
             | (Mount::Inbox, FsOp::Read)
-            | (Mount::Resources, FsOp::Read) => Allow,
+            | (Mount::Resources, FsOp::Read)
+            | (Mount::Extensions, FsOp::Read) => Allow,
             (Mount::Files, FsOp::Write) | (Mount::Shared, _) => Ask,
-            (Mount::Inbox, FsOp::Write) | (Mount::Extensions, _) | (Mount::Resources, FsOp::Write) => {
-                Deny
-            }
+            (Mount::Inbox, FsOp::Write)
+            | (Mount::Extensions, FsOp::Write)
+            | (Mount::Resources, FsOp::Write) => Deny,
         },
         Capability::Net { .. } => Ask,
         // Toward the secret's own origins only; the placeholder rule enforces that.

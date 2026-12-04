@@ -18,6 +18,7 @@ const _md =
 UiSkillProposal _proposal({
   bool replaces = false,
   String description = 'Plans a trip.',
+  int diffTruncated = 0,
 }) => UiSkillProposal(
   id: 'sk_1',
   name: 'trip',
@@ -29,7 +30,7 @@ UiSkillProposal _proposal({
     UiSkillFile(path: 'scripts/pack.py', bytes: 14),
   ],
   diffFromCurrent: '--- a/SKILL.md\n+++ b/SKILL.md\n@@ -0,0 +1 @@\n+**Pack**\n',
-  diffTruncated: 0,
+  diffTruncated: diffTruncated,
   scripts: 1,
   replaces: replaces,
 );
@@ -156,5 +157,26 @@ void main() {
     expect(find.byType(SkillCard), findsOneWidget);
     expect(find.text('Add skill trip?'), findsOneWidget);
     expect(find.text('Nothing needs you.'), findsNothing);
+  });
+
+  // Carried from Task 6: the diff lines Rust left out are counted on the card.
+  testWidgets('skill_card_counts_lines_not_shown', (tester) async {
+    await _pump(
+      tester,
+      SingleChildScrollView(
+        child: SkillCard(proposal: _proposal(), gateway: FakeGateway()),
+      ),
+    );
+    expect(_inCard(find.textContaining('more lines not shown')), findsNothing);
+    await _pump(
+      tester,
+      SingleChildScrollView(
+        child: SkillCard(
+          proposal: _proposal(diffTruncated: 7),
+          gateway: FakeGateway(),
+        ),
+      ),
+    );
+    expect(_inCard(find.text('7 more lines not shown')), findsOneWidget);
   });
 }

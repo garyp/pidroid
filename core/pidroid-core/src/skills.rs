@@ -57,7 +57,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -68,7 +68,8 @@ use crate::broker::capability::card_unsafe;
 use crate::ext::manifest::{is_name, is_version};
 use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
 use crate::ext::snapshot::EXTENSION_RULES;
-use crate::ext::Snapshot;
+use crate::ext::proposal::CardSkill;
+use crate::ext::{ExtSkill, ExtensionStore, Snapshot};
 use crate::broker::capability::FsOp;
 use crate::runtime::{json_host_fn, HostFn, HostTable};
 use crate::ui::api::types::{UiSkill, UiSkillFile, UiSkillProposal, UiSkillReview};
@@ -342,6 +343,44 @@ impl SkillRecord {
         e.hashes.insert(version.into(), hash);
         e.on = true;
         self.commit(next)
+    }
+
+    /// Records that the user reviewed `key` at `version` with files hashing to `hash` (an
+    /// extension's install, plan 2d Task 7): a new key is turned on, an existing one keeps its
+    /// on or off (owner answer 1, update rule).
+    pub fn record_version(
+        &mut self,
+        key: &SkillKey,
+        version: &str,
+        hash: [u8; 32],
+    ) -> Result<(), SkillsError> {
+        if !is_version(version) {
+            return Err(SkillsError::NotFound(format!(
+                "{:?} is not a version",
+                cut(version, 64)
+            )));
+        }
+        let mut next = self.skills.clone();
+        next.entry(key.clone())
+            .or_insert(Entry {
+                hashes: BTreeMap::new(),
+                on: true,
+            })
+            .hashes
+            .insert(version.into(), hash);
+        self.commit(next)
+    }
+
+    /// Whether `key` was reviewed at `version` (with whatever hash).
+    pub fn is_reviewed(&self, key: &SkillKey, version: &str) -> bool {
+        self.skills
+            .get(key)
+            .is_some_and(|e| e.hashes.contains_key(version))
+    }
+
+    /// Whether `key` was reviewed at any version.
+    pub fn has_review(&self, key: &SkillKey) -> bool {
+        self.skills.get(key).is_some_and(|e| !e.hashes.is_empty())
     }
 
     /// Turns `key` on or off; [`SkillsError::NotFound`] when it was never approved.
@@ -842,6 +881,7 @@ pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
 enum Source {
     Builtin,
     User,
+    Extension,
 }
 
 impl Source {
@@ -849,6 +889,7 @@ impl Source {
         match s {
             "builtin" => Some(Self::Builtin),
             "user" => Some(Self::User),
+            "extension" => Some(Self::Extension),
             _ => None,
         }
     }
@@ -856,12 +897,7 @@ impl Source {
         match self {
             Self::Builtin => "builtin",
             Self::User => "user",
-        }
-    }
-    fn text(self) -> &'static str {
-        match self {
-            Self::Builtin => "Built in",
-            Self::User => "Your skill",
+            Self::Extension => "extension",
         }
     }
 }
@@ -890,8 +926,11 @@ impl TakenBy {
 struct Listed {
     name: String,
     description: String,
-    /// The directory's last segment (under [`USER_SKILLS`] or [`BUILTIN_SKILLS`]).
+    /// The directory's last segment (under [`USER_SKILLS`] or [`BUILTIN_SKILLS`]); an extension
+    /// skill's directory in its package (`skills/trip-notes`).
     dir: String,
+    /// An extension skill's extension and version (`/extensions/<extension>/<version>/<dir>`).
+    ext: Option<(String, String)>,
     source: Source,
     diagnostics: Vec<String>,
     scripts: i64,
@@ -949,12 +988,27 @@ pub struct Skills {
     /// waits for the second before it reads the draft.
     #[cfg(feature = "test-hooks")]
     hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// The installed extensions, whose active versions' skills are listed (plan 2d Task 7;
+    /// [`Skills::attach_extensions`]). None: no extension skills.
+    extensions: OnceLock<Arc<ExtensionStore>>,
+    /// The skills of each installed version read so far, by `(name, version, pin)`: a version
+    /// never changes once installed, and its pin is checked when it is first read.
+    ext_skills: Mutex<HashMap<(String, String, String), Arc<Vec<ExtSkill>>>>,
+}
+
+/// One active extension version's skills.
+struct ActiveExt {
+    extension: String,
+    version: String,
+    skills: Arc<Vec<ExtSkill>>,
 }
 
 /// A review shown in Settings: what Turn on records.
 struct Staged {
-    /// The `<dir>` of `/files/skills/<dir>`.
-    dir: String,
+    /// The skill: `user/<dir>` (`/files/skills/<dir>`) or an extension's.
+    key: SkillKey,
+    /// The version it is recorded under: [`USER_VERSION`], or the extension's active version.
+    version: String,
     /// An import's files, written on Turn on; `None` for a directory already there.
     snapshot: Option<Snapshot>,
     /// The hash of the files the review showed.
@@ -987,7 +1041,151 @@ impl Skills {
             proposal_changes: watch::Sender::new(0),
             #[cfg(feature = "test-hooks")]
             hold: Mutex::new(None),
+            extensions: OnceLock::new(),
+            ext_skills: Mutex::new(HashMap::new()),
         }))
+    }
+
+    /// Lists the skills of `store`'s active versions from now on (plan 2d Task 7), and lets the
+    /// store record an install's reviewed skills here ([`ExtensionStore::attach_skills`]). Once.
+    pub fn attach_extensions(self: &Arc<Self>, store: Arc<ExtensionStore>) {
+        store.attach_skills(Arc::downgrade(self));
+        let _ = self.extensions.set(store);
+    }
+
+    /// The active extension versions with their skills, by extension name (owner answer 1:
+    /// between two extensions, the one whose name sorts first wins a name). A version whose
+    /// files no longer match its pin, or that cannot be read now, has none.
+    fn active_extensions(&self) -> Vec<ActiveExt> {
+        let Some(store) = self.extensions.get() else {
+            return Vec::new();
+        };
+        let mut active = match store.active() {
+            Ok(a) => a,
+            Err(e) => {
+                log::warn!(target: LOG, "extension skills: {e}");
+                return Vec::new();
+            }
+        };
+        active.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut out = Vec::new();
+        for v in active {
+            let id = (v.name.clone(), v.version.clone(), v.digest.clone());
+            let cached = lock(&self.ext_skills).get(&id).cloned();
+            let skills = match cached {
+                Some(s) => s,
+                None => {
+                    let read = store
+                        .verify(&v)
+                        .map_err(|e| e.to_string())
+                        .and_then(|snap| crate::ext::extension_skills(&snap, &v.manifest));
+                    match read {
+                        Ok(found) => {
+                            let s = Arc::new(found.skills);
+                            lock(&self.ext_skills).insert(id, s.clone());
+                            s
+                        }
+                        Err(e) => {
+                            log::warn!(target: LOG, "skills of {} {}: {e}", v.name, v.version);
+                            Arc::new(Vec::new())
+                        }
+                    }
+                }
+            };
+            out.push(ActiveExt {
+                extension: v.name,
+                version: v.version,
+                skills,
+            });
+        }
+        out
+    }
+
+    /// Whether `root` is a skill of `extension`'s active version `version`.
+    fn is_active_root(&self, extension: &str, version: &str, root: &str) -> bool {
+        self.active_extensions().iter().any(|a| {
+            a.extension == extension && a.version == version && a.skills.iter().any(|s| s.root == root)
+        })
+    }
+
+    /// The active version of `extension`, if `root` is one of its skills.
+    fn active_version_of(&self, extension: &str, root: &str) -> Option<String> {
+        self.active_extensions()
+            .into_iter()
+            .find(|a| a.extension == extension && a.skills.iter().any(|s| s.root == root))
+            .map(|a| a.version)
+    }
+
+    /// `<vfs>/extensions/<extension>/<version>/<root>`.
+    fn ext_path(&self, extension: &str, version: &str, root: &str) -> PathBuf {
+        self.vfs_root
+            .join("extensions")
+            .join(extension)
+            .join(version)
+            .join(root)
+    }
+
+    /// The state of an extension skill at `version` with files hashing to `hash`: the
+    /// record's, except that a skill reviewed at another version but not this one is
+    /// [`SkillState::Changed`] (an update whose new files the card did not show in full).
+    fn ext_state(&self, key: &SkillKey, version: &str, hash: Option<[u8; 32]>) -> SkillState {
+        let record = lock(&self.record);
+        match record.state(key, version, hash) {
+            SkillState::NeedsReview if record.has_review(key) => SkillState::Changed,
+            s => s,
+        }
+    }
+
+    /// The `skills_extension_dirs` answer: one entry per skill of each active version, by
+    /// extension name, then path.
+    fn extension_dirs(&self) -> Value {
+        let dirs: Vec<Value> = self
+            .active_extensions()
+            .iter()
+            .flat_map(|a| {
+                a.skills.iter().map(|s| {
+                    json!({
+                        "extension": a.extension,
+                        "version": a.version,
+                        "dir": format!("/extensions/{}/{}/{}", a.extension, a.version, s.root),
+                    })
+                })
+            })
+            .collect();
+        json!({ "dirs": dirs })
+    }
+
+    /// Records an installed extension version's skills (plan 2d Task 7, from
+    /// [`ExtensionStore::install`]): each skill its card showed in full is recorded as reviewed
+    /// at `version` with its hash in `hashes` (by root) when it is new to the card's diff base or
+    /// its previous version (`previous`) was reviewed (plan 2d F17); every other one stays
+    /// [`SkillState::NeedsReview`]. A new key is turned on, an existing one keeps its on or off.
+    pub fn record_extension_install(
+        &self,
+        extension: &str,
+        version: &str,
+        previous: Option<&str>,
+        card: &[CardSkill],
+        hashes: &BTreeMap<String, [u8; 32]>,
+    ) -> Result<(), SkillsError> {
+        {
+            let mut record = lock(&self.record);
+            for c in card.iter().filter(|c| c.shown_in_full) {
+                let Some(hash) = hashes.get(&c.root) else {
+                    continue;
+                };
+                let key = SkillKey::Ext {
+                    extension: extension.to_owned(),
+                    skill: c.root.clone(),
+                };
+                let reviewed_before = previous.is_some_and(|p| record.is_reviewed(&key, p));
+                if c.new || reviewed_before {
+                    record.record_version(&key, version, *hash)?;
+                }
+            }
+        }
+        self.changed();
+        Ok(())
     }
 
     /// The record's generation: it moves on every change ([`Skills::approve`],
@@ -1011,8 +1209,19 @@ impl Skills {
 
     /// The state of user skill `key` now (its files hashed, or the cached hash).
     pub fn state(&self, key: &SkillKey) -> SkillState {
-        let SkillKey::User(name) = key else {
-            return SkillState::NeedsReview;
+        let name = match key {
+            SkillKey::User(name) => name,
+            SkillKey::Ext { extension, skill } => {
+                let Some(version) = self.active_version_of(extension, skill) else {
+                    return SkillState::NeedsReview;
+                };
+                let hash = match self.hash(&self.ext_path(extension, &version, skill)) {
+                    Hashed::Hash(h, _) => Some(h),
+                    Hashed::TooLarge(_) => None,
+                    Hashed::Absent => return SkillState::NeedsReview,
+                };
+                return self.ext_state(key, &version, hash);
+            }
         };
         let hash = match self.hash_user(name) {
             Hashed::Hash(h, _) => Some(h),
@@ -1026,19 +1235,29 @@ impl Skills {
     /// Skills). [`SkillsError::NotFound`] for another kind of key or a directory that is not
     /// there; [`SkillsError::NotASkill`] past a [`SKILL_RULES`] cap or without `SKILL.md`.
     pub fn review(&self, key: &SkillKey) -> Result<UiSkillReview, SkillsError> {
-        let SkillKey::User(dir) = key else {
-            return Err(SkillsError::NotFound(format!(
-                "{key}: only your own skills are reviewed here"
-            )));
+        let (path, version, shown) = match key {
+            SkillKey::User(dir) => (
+                self.user_root().join(dir),
+                USER_VERSION.to_owned(),
+                format!("{USER_SKILLS}/{dir}"),
+            ),
+            // An extension skill of the active version, read from its installed files.
+            SkillKey::Ext { extension, skill } => {
+                let version = self.active_version_of(extension, skill).ok_or_else(|| {
+                    SkillsError::NotFound(format!(
+                        "{key}: no active version of {extension} has this skill"
+                    ))
+                })?;
+                (
+                    self.ext_path(extension, &version, skill),
+                    version.clone(),
+                    format!("/extensions/{extension}/{version}/{skill}"),
+                )
+            }
         };
-        let path = self.user_root().join(dir);
         match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_dir() => {}
-            _ => {
-                return Err(SkillsError::NotFound(format!(
-                    "no skill at {USER_SKILLS}/{dir}"
-                )))
-            }
+            _ => return Err(SkillsError::NotFound(format!("no skill at {shown}"))),
         }
         let snapshot = read_with(&path, &SKILL_RULES).map_err(|e| match e {
             ReadError::Rules(m) => SkillsError::NotASkill(self.vfs_text(&m)),
@@ -1048,8 +1267,10 @@ impl Skills {
             return Err(SkillsError::NotASkill("the folder has no SKILL.md".into()));
         }
         let hash = snapshot.digest();
-        let review = review_view(dir, &snapshot, hash, true);
-        self.stage(review, dir, None, hash, true)
+        let dir = shown.rsplit('/').next().unwrap_or("").to_owned();
+        let mut review = review_view(&dir, &snapshot, hash, true);
+        review.key = key.to_string();
+        self.stage(review, key.clone(), version, None, hash, true)
     }
 
     /// Reads `archive` (a `.zip`/`.skill` file's bytes) as a skill ([`read_archive`]) and
@@ -1083,14 +1304,22 @@ impl Skills {
         let hash = snapshot.digest();
         let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
         let review = review_view(&name, &snapshot, hash, replaces);
-        self.stage(review, &name, Some(snapshot), hash, replaces)
+        self.stage(
+            review,
+            SkillKey::User(name.clone()),
+            USER_VERSION.into(),
+            Some(snapshot),
+            hash,
+            replaces,
+        )
     }
 
     /// Keeps a review under a fresh id (dropping the oldest past [`MAX_STAGED_REVIEWS`]).
     fn stage(
         &self,
         mut review: UiSkillReview,
-        dir: &str,
+        key: SkillKey,
+        version: String,
         snapshot: Option<Snapshot>,
         hash: [u8; 32],
         replaces: bool,
@@ -1105,7 +1334,8 @@ impl Skills {
         staged.push((
             review.id.clone(),
             Staged {
-                dir: dir.into(),
+                key,
+                version,
                 snapshot,
                 hash,
                 replaces,
@@ -1137,7 +1367,16 @@ impl Skills {
     /// away since it was staged). Turn on and Add share it.
     fn write_and_record(&self, staged: Staged) -> Result<(), SkillsError> {
         let _one = lock(&self.writing);
-        let path = self.user_root().join(&staged.dir);
+        let path = match &staged.key {
+            SkillKey::User(dir) => self.user_root().join(dir),
+            SkillKey::Ext { extension, skill } => {
+                // Reviewed at the version active then: still the active one.
+                if self.active_version_of(extension, skill).as_deref() != Some(&staged.version) {
+                    return Err(SkillsError::ChangedWhileReviewing);
+                }
+                self.ext_path(extension, &staged.version, skill)
+            }
+        };
         if let Some(snapshot) = &staged.snapshot {
             if std::fs::symlink_metadata(&path).is_ok() != staged.replaces {
                 return Err(SkillsError::ChangedWhileReviewing);
@@ -1151,7 +1390,7 @@ impl Skills {
             Ok(s) if s.digest() == staged.hash => {}
             _ => return Err(SkillsError::ChangedWhileReviewing),
         }
-        self.approve(&SkillKey::User(staged.dir), USER_VERSION, staged.hash)
+        self.approve(&staged.key, &staged.version, staged.hash)
     }
 
     /// Deletes user skill `key`: its directory under `/files/skills` and its record entry (a
@@ -1283,7 +1522,8 @@ impl Skills {
             replaces,
         };
         let staged = Staged {
-            dir: name.to_owned(),
+            key: SkillKey::User(name.to_owned()),
+            version: USER_VERSION.into(),
             snapshot: Some(snapshot),
             hash,
             replaces,
@@ -1438,14 +1678,37 @@ impl Skills {
             if !seen.insert(dir.as_str()) {
                 continue;
             }
-            let name = user_dir(dir).expect("checked by the host function");
-            let (hash, md) = match self.hash_user(name) {
+            let (name, hashed, state_of): (&str, Hashed, Box<dyn Fn(Option<[u8; 32]>) -> SkillState>) =
+                match user_dir(dir) {
+                    Some(name) => {
+                        let key = SkillKey::User(name.into());
+                        (
+                            name,
+                            self.hash_user(name),
+                            Box::new(move |h| lock(&self.record).state(&key, USER_VERSION, h)),
+                        )
+                    }
+                    None => {
+                        let (extension, version, root) =
+                            ext_dir(dir).expect("checked by the host function");
+                        let key = SkillKey::Ext {
+                            extension: extension.into(),
+                            skill: root.into(),
+                        };
+                        let version = version.to_owned();
+                        (
+                            root.rsplit('/').next().unwrap_or(root),
+                            self.hash(&self.ext_path(extension, &version, root)),
+                            Box::new(move |h| self.ext_state(&key, &version, h)),
+                        )
+                    }
+                };
+            let (hash, md) = match hashed {
                 Hashed::Hash(h, md) => (Some(h), md),
                 Hashed::TooLarge(_) => (None, None),
                 Hashed::Absent => continue,
             };
-            let key = SkillKey::User(name.into());
-            let state = lock(&self.record).state(&key, USER_VERSION, hash);
+            let state = state_of(hash);
             let mut entry = json!({
                 "dir": dir,
                 "name": name,
@@ -1476,20 +1739,44 @@ impl Skills {
         if is_segment(name) && self.builtin_exists(name) {
             return Ok(());
         }
-        let dir = lock(&self.listing)
+        let found = lock(&self.listing)
             .iter()
-            .find(|l| l.source == Source::User && l.name == name && l.taken_by.is_none())
-            .map(|l| l.dir.clone());
-        let Some(dir) = dir else {
+            .find(|l| l.source != Source::Builtin && l.name == name && l.taken_by.is_none())
+            .map(|l| (l.dir.clone(), l.ext.clone()));
+        let Some((dir, ext)) = found else {
             return Err(SkillsError::NotOn(shown()));
         };
-        let Hashed::Hash(h, Some(md)) = self.hash_user(&dir) else {
-            return Err(SkillsError::NotOn(shown()));
+        let md = match ext {
+            None => {
+                let Hashed::Hash(h, Some(md)) = self.hash_user(&dir) else {
+                    return Err(SkillsError::NotOn(shown()));
+                };
+                let key = SkillKey::User(dir);
+                if lock(&self.record).state(&key, USER_VERSION, Some(h)) != SkillState::On {
+                    return Err(SkillsError::NotOn(shown()));
+                }
+                md
+            }
+            // An extension skill: a skill of its extension's active version, on at that
+            // version with its current files (plan 2d Task 7, carried from Task 4).
+            Some((extension, version)) => {
+                if !self.is_active_root(&extension, &version, &dir) {
+                    return Err(SkillsError::NotOn(shown()));
+                }
+                let Hashed::Hash(h, Some(md)) = self.hash(&self.ext_path(&extension, &version, &dir))
+                else {
+                    return Err(SkillsError::NotOn(shown()));
+                };
+                let key = SkillKey::Ext {
+                    extension,
+                    skill: dir,
+                };
+                if self.ext_state(&key, &version, Some(h)) != SkillState::On {
+                    return Err(SkillsError::NotOn(shown()));
+                }
+                md
+            }
         };
-        let key = SkillKey::User(dir);
-        if lock(&self.record).state(&key, USER_VERSION, Some(h)) != SkillState::On {
-            return Err(SkillsError::NotOn(shown()));
-        }
         if md.len() > MAX_INVOKE_BYTES {
             return Err(SkillsError::InvokeTooLarge {
                 name: shown(),
@@ -1578,10 +1865,22 @@ impl Skills {
         let (state, state_text) = match (&l.taken_by, l.source) {
             (Some(t), _) => (SkillState::NameTaken, t.text()),
             (None, Source::Builtin) => (SkillState::On, SkillState::On.text().into()),
-            (None, Source::User) => {
-                let key = SkillKey::User(l.dir.clone());
-                let s = match self.hash_user(&l.dir) {
-                    Hashed::Hash(h, _) => lock(&self.record).state(&key, USER_VERSION, Some(h)),
+            (None, Source::User | Source::Extension) => {
+                let (key, hashed) = match &l.ext {
+                    None => (SkillKey::User(l.dir.clone()), self.hash_user(&l.dir)),
+                    Some((extension, version)) => (
+                        SkillKey::Ext {
+                            extension: extension.clone(),
+                            skill: l.dir.clone(),
+                        },
+                        self.hash(&self.ext_path(extension, version, &l.dir)),
+                    ),
+                };
+                let s = match hashed {
+                    Hashed::Hash(h, _) => match &l.ext {
+                        None => lock(&self.record).state(&key, USER_VERSION, Some(h)),
+                        Some((_, version)) => self.ext_state(&key, version, Some(h)),
+                    },
                     // Which file broke which cap (Task 2 review M3).
                     Hashed::TooLarge(why) => {
                         diagnostics.insert(0, clean(&why, MAX_DIAGNOSTIC_CHARS));
@@ -1593,16 +1892,27 @@ impl Skills {
                 (s, s.text().into())
             }
         };
-        let key = match l.source {
-            Source::Builtin => format!("builtin/{}", l.dir),
-            Source::User => SkillKey::User(l.dir.clone()).to_string(),
+        let (key, source_text) = match (l.source, &l.ext) {
+            (Source::Builtin, _) => (format!("builtin/{}", l.dir), "Built in".to_owned()),
+            (Source::User, _) | (Source::Extension, None) => (
+                SkillKey::User(l.dir.clone()).to_string(),
+                "Your skill".to_owned(),
+            ),
+            (Source::Extension, Some((extension, version))) => (
+                SkillKey::Ext {
+                    extension: extension.clone(),
+                    skill: l.dir.clone(),
+                }
+                .to_string(),
+                format!("From extension {extension} {version}"),
+            ),
         };
         UiSkill {
             key,
             name: l.name.clone(),
             description: l.description.clone(),
             source: l.source.code().into(),
-            source_text: l.source.text().into(),
+            source_text,
             state: state.code().into(),
             state_text,
             diagnostics,
@@ -1615,6 +1925,10 @@ impl Skills {
         let mut t = HostTable::new();
         t.insert("skills_check".into(), skills_check_fn(self.clone()));
         t.insert("ui_skills".into(), ui_skills_fn(self.clone()));
+        t.insert(
+            "skills_extension_dirs".into(),
+            extension_dirs_fn(self.clone()),
+        );
         t
     }
 }
@@ -1664,6 +1978,19 @@ fn stamps(dir: &Path, racy: Duration) -> Option<Vec<Stamp>> {
 /// The `<dir>` of `/files/skills/<dir>` (one path segment), if `dir` is that.
 fn user_dir(dir: &str) -> Option<&str> {
     dir.strip_prefix("/files/skills/").filter(|d| is_segment(d))
+}
+
+/// `(extension, version, root)` of `/extensions/<extension>/<version>/<root>`, if `dir` is
+/// that: an extension name, a version, and a root of at most an extension's depth less one
+/// (room for its `SKILL.md`).
+fn ext_dir(dir: &str) -> Option<(&str, &str, &str)> {
+    let rest = dir.strip_prefix("/extensions/")?;
+    let (extension, rest) = rest.split_once('/')?;
+    let (version, root) = rest.split_once('/')?;
+    (is_name(extension)
+        && is_version(version)
+        && check_path_within(root, EXTENSION_RULES.max_depth - 1).is_ok())
+    .then_some((extension, version, root))
 }
 
 /// The `<dir>` of `/resources/skills/<dir>`, if `dir` is that.
@@ -1716,7 +2043,7 @@ fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
             let mut list = Vec::with_capacity(dirs.len());
             for d in dirs {
                 let d = d.as_str().ok_or("BadHandle: skills_check needs dirs: [string]")?;
-                if user_dir(d).is_none() {
+                if user_dir(d).is_none() && ext_dir(d).is_none() {
                     return Err(format!(
                         "invalid: {:?} is not a {USER_SKILLS}/<dir> directory",
                         clean(d, 200)
@@ -1724,7 +2051,41 @@ fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
                 }
                 list.push(d.to_owned());
             }
+            // An `/extensions` directory only as a skill of its extension's active version.
+            let check = skills.clone();
+            let refused = blocking("skills_check", move || {
+                list.iter()
+                    .find(|d| {
+                        ext_dir(d).is_some_and(|(e, v, r)| !check.is_active_root(e, v, r))
+                    })
+                    .cloned()
+                    .map_or(Ok(list), Err)
+            })
+            .await?;
+            let list = refused.map_err(|d| {
+                format!(
+                    "invalid: {:?} is not a skill of an active extension version",
+                    clean(&d, 200)
+                )
+            })?;
             let out = blocking("skills_check", move || skills.check(&list)).await?;
+            Ok(out.to_string())
+        }
+    })
+}
+
+/// Host function `skills_extension_dirs` `{ext: "skills"}` -> `{dirs: [{extension, version,
+/// dir}]}`: one entry per skill of each active extension version, `dir` being
+/// `/extensions/<extension>/<version>/<root>` (plan 2d Task 7, owner answer 11: the model reads
+/// the skill in place), by extension name, then path. Core-only machinery like `skills_check`.
+fn extension_dirs_fn(skills: Arc<Skills>) -> HostFn {
+    json_host_fn(move |json: String| {
+        let skills = skills.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad skills_extension_dirs arguments: {e}"))?;
+            caller(&v, "skills_extension_dirs")?;
+            let out = blocking("skills_extension_dirs", move || skills.extension_dirs()).await?;
             Ok(out.to_string())
         }
     })
@@ -1797,13 +2158,18 @@ struct TakenArg {
 fn listed(a: ListedArg) -> Result<Listed, String> {
     let source = Source::parse(&a.source).ok_or_else(|| {
         format!(
-            "BadHandle: ui_skills source {:?} is not builtin or user",
+            "BadHandle: ui_skills source {:?} is not builtin, user or extension",
             clean(&a.source, 64)
         )
     })?;
+    let mut ext = None;
     let dir = match source {
         Source::Builtin => builtin_dir(&a.dir),
         Source::User => user_dir(&a.dir),
+        Source::Extension => ext_dir(&a.dir).map(|(e, v, root)| {
+            ext = Some((e.to_owned(), v.to_owned()));
+            root
+        }),
     }
     .ok_or_else(|| {
         format!(
@@ -1833,6 +2199,7 @@ fn listed(a: ListedArg) -> Result<Listed, String> {
         name: clean(&a.name, MAX_NAME_CHARS),
         description: clean(&a.description, MAX_DESCRIPTION_CHARS),
         dir: dir.to_owned(),
+        ext,
         source,
         diagnostics: a
             .diagnostics
@@ -1902,6 +2269,12 @@ fn ui_skills_fn(skills: Arc<Skills>) -> HostFn {
                 // JS cannot write `/resources`, so a pushed row cannot invent one.
                 let mut list = list;
                 list.retain(|l| l.source != Source::Builtin || skills.builtin_exists(&l.dir));
+                // An extension row only for a skill of an active version (a push can race an
+                // activation: a stale row is dropped, not refused).
+                list.retain(|l| match &l.ext {
+                    Some((e, v)) => skills.is_active_root(e, v, &l.dir),
+                    None => l.source != Source::Extension,
+                });
                 *lock(&skills.listing) = list;
                 skills.problems.send_replace(Arc::new(problems));
                 skills.publish();

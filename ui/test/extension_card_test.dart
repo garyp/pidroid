@@ -158,6 +158,8 @@ void main() {
         diff: p.diff,
         diffTruncated: 0,
         tests: p.tests,
+        skills: const [],
+        skillNotes: const [],
       ),
       FakeGateway(),
     );
@@ -182,5 +184,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(diff().data!.split('\n'), lines);
     expect(find.textContaining('Show all'), findsNothing);
+  });
+
+  // Plan 2d Task 7: the skills an extension ships, a binary file's one diff line (as Rust
+  // writes it), and the count of diff lines Rust left out.
+  testWidgets('extension_card_lists_skills_and_binaries', (tester) async {
+    final diff = [
+      '--- /dev/null',
+      '+++ b/skills/pics/SKILL.md',
+      '@@ -0,0 +1,4 @@',
+      '+---',
+      '+name: pics',
+      '+description: Pictures.',
+      '+---',
+      'Binary file skills/pics/logo.png, 2048 bytes',
+    ].join('\n');
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: diff,
+        skills: const [
+          UiExtensionSkill(
+            name: 'pics',
+            description: 'Pictures.',
+            shownInFull: true,
+          ),
+        ],
+        skillNotes: const [
+          'skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(
+      inCard(
+        find.textContaining('Binary file skills/pics/logo.png, 2048 bytes'),
+      ),
+      findsOneWidget,
+    );
+    expect(inCard(find.text('Skills')), findsOneWidget);
+    expect(inCard(find.text('pics: Pictures.')), findsOneWidget);
+    expect(
+      inCard(
+        find.text('Installing adds these skills. Their files are shown above.'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      inCard(
+        find.text(
+          'Left out: skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(inCard(find.textContaining('more lines not shown')), findsNothing);
+
+    // A skill the diff cut: Install leaves it for review in Settings → Skills.
+    await pumpCard(
+      tester,
+      updateProposal(
+        diff: diff,
+        diffTruncated: 12,
+        skills: const [
+          UiExtensionSkill(
+            name: 'pics',
+            description: 'Pictures.',
+            shownInFull: true,
+          ),
+          UiExtensionSkill(
+            name: 'long',
+            description: 'Long.',
+            shownInFull: false,
+          ),
+        ],
+      ),
+      FakeGateway(),
+    );
+    expect(inCard(find.text('12 more lines not shown')), findsOneWidget);
+    expect(inCard(find.text('Installing adds these skills.')), findsOneWidget);
+    expect(
+      inCard(
+        find.text(
+          'long: too long to show here; review it in Settings → Skills after installing.',
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(inCard(find.textContaining('pics: too long')), findsNothing);
   });
 }

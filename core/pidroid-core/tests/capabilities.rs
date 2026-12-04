@@ -84,7 +84,8 @@ fn default_modes_match_spec() {
     assert_eq!(mode(mcp("github", "search_issues")), Allow);
     // Not in the table: deny.
     assert_eq!(mode(fs(Mount::Inbox, FsOp::Write)), Deny);
-    assert_eq!(mode(fs(Mount::Extensions, FsOp::Read)), Deny);
+    // `/extensions` (plan 2d Task 7, owner answer 10): read allowed, write denied.
+    assert_eq!(mode(fs(Mount::Extensions, FsOp::Read)), Allow);
     assert_eq!(mode(fs(Mount::Extensions, FsOp::Write)), Deny);
     // The bundled resources (plan 1d Task 4, owner-approved): read allowed, anything else denied.
     assert_eq!(mode(fs(Mount::Resources, FsOp::Read)), Allow);
@@ -94,6 +95,21 @@ fn default_modes_match_spec() {
             provider: "openai".into()
         }),
         Deny
+    );
+}
+
+/// Plan 2d Task 7 (owner answer 10): the agent reads every installed extension and writes none;
+/// only the trusted install flow writes `/extensions`.
+#[test]
+fn extensions_read_allowed_write_denied() {
+    let d = defaults();
+    assert_eq!(
+        default_mode(&fs(Mount::Extensions, FsOp::Read), &d),
+        Mode::Allow
+    );
+    assert_eq!(
+        default_mode(&fs(Mount::Extensions, FsOp::Write), &d),
+        Mode::Deny
     );
 }
 

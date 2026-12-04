@@ -474,7 +474,11 @@ fn always_allow_cannot_open_default_deny_capabilities() {
     let b = &f.broker;
     for (mount, op, path) in [
         (Mount::Inbox, FsOp::Write, "/inbox/a.md"),
-        (Mount::Extensions, FsOp::Read, "/extensions/x/manifest.json"),
+        (
+            Mount::Extensions,
+            FsOp::Write,
+            "/extensions/x/manifest.json",
+        ),
     ] {
         b.admin()
             .set(GrantSpec {

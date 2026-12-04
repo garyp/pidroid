@@ -44,6 +44,7 @@ See [Examples Reference](#examples-reference) for working implementations.
   - [Tools that park](#tools-that-park)
   - [Calling Other Tools](#calling-other-tools)
 - [Custom UI](#custom-ui)
+- [Ship skills](#ship-skills)
 - [Error Handling](#error-handling)
 - [Testing](#testing)
 - [Examples Reference](#examples-reference)
@@ -80,9 +81,9 @@ The extension's `package.json` names it and its entry:
 
 ## Extension Locations
 
-An extension is a directory with a `package.json` and its TypeScript files. Drafts live in `/workspace/ext-drafts/<name>/`, where you can write and test them. Installed extensions live in `/extensions/<name>/<version>/`, which only PiDroid's trusted code can change; you cannot read or write it. Every installed version is kept, and only the one the user has active is loaded. To change an extension, edit the draft, raise `version` and propose it again: the card then shows what changed, including new capabilities. The user can turn an extension off, switch to an earlier version (roll back) in Settings → Extensions. A version whose files no longer match what the user installed is turned off.
+An extension is a directory with a `package.json` and its TypeScript files. Drafts live in `/workspace/ext-drafts/<name>/`, where you can write and test them. Installed extensions live in `/extensions/<name>/<version>/`. You can read every installed version, to inspect it; only PiDroid's trusted code can change it. Every installed version is kept, and only the one the user has active is loaded. To change an installed extension: call `edit_extension` (or reuse your draft if it is current), edit it, raise `version`, and call `propose_extension`. The card shows what changed, including new capabilities. The user can turn an extension off, switch to an earlier version (roll back) in Settings → Extensions. A version whose files no longer match what the user installed is turned off.
 
-A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in directories at most 6 deep; its files are `.ts`, `.js`, `.mjs`, `.json`, `.md` or `.txt`. The diff on the install card is capped at 256 KiB, so a very large change shows only its start: keep drafts small and propose changes in steps.
+A draft is limited to 128 files, at most 512 KiB each and 2 MiB in all, in directories at most 6 deep; its files are `.ts`, `.js`, `.mjs`, `.json`, `.md` or `.txt`; inside a skill directory any file type is allowed (see [Ship skills](#ship-skills)). The diff on the install card is capped at 256 KiB, so a very large change shows only its start: keep drafts small and propose changes in steps.
 
 `package.json` is standard, with a `"pidroid"` key:
 
@@ -347,7 +348,7 @@ The capability requests and their defaults:
 
 | Request | Capability | Default |
 |---|---|---|
-| `{ kind: "fs", mount?, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/inbox` write, `/resources` write and `/extensions` denied |
+| `{ kind: "fs", mount?, op, path }` | `fs:<mount>:<op>` | `/workspace` allow; `/files` read allow, write ask; `/inbox` read allow; `/resources` read allow; `/shared` ask; `/extensions` read allow; `/inbox` write, `/resources` write and `/extensions` write denied |
 | `{ kind: "net", origin?, method?, url? }` | `net:<origin>` | ask |
 | `{ kind: "device", op, args? }` | `device:<op>` | `share`, `intents.open` ask; `notify.post` allow |
 | `{ kind: "surface" }` | `surface:write` | allow |
@@ -394,6 +395,24 @@ An extension cannot ship Flutter code; the app draws everything. An extension sh
 - **Pinned surfaces:** `pidroid:surface`'s `update()` refreshes the data of surfaces pinned from a conversation; it cannot create or change their components.
 
 Approval cards are drawn by the app from the core's data, with a frame no extension can produce. An extension cannot draw or answer one.
+
+## Ship skills
+
+An extension can bring [skills](skills.md), declared the Pi package way:
+
+- by default, every folder with a `SKILL.md` under the package's `skills/` folder is a skill (folders starting with `.` and `node_modules` are skipped, and a skill folder is not searched further);
+- or list them in `package.json` under `"pi": { "skills": [...] }`: each entry is a folder (searched the same way), a `SKILL.md` path, or a glob such as `"./skills/*"`, inside the package; `"!./skills/old"` leaves one out. Once `pi` lists any of `skills`, `prompts` or `themes`, only what `pi.skills` lists is a skill. An entry outside the package, or one that matches no skill, is refused.
+
+```json
+{
+  "name": "skill-pack",
+  "version": "1.0.0",
+  "pi": { "skills": ["./skills/trip-notes"] },
+  "pidroid": { "extensions": ["./index.ts"], "test": "./test.ts" }
+}
+```
+
+An extension that brings only skills still needs its entry: `export const SkillPack = defineExtension({ name: "skill-pack", tools: [] });` (an extension value has `tools`, `hooks` or `sections`). A skill folder may hold files of any type (images, scripts, data), within the draft's limits. Skill files are not extension code: they are never loaded or transpiled, and an entry or import cannot name one. If two skills of one extension have the same name, the first by path is kept. The install card lists each skill with its description; installing adds them, and a skill whose files the card could not show in full waits for the user's review in Settings → Skills. You read a skill in place, at `/extensions/<name>/<version>/<folder>/SKILL.md` of the active version, as the `skills` section lists it. A skill of the user's or a built-in skill with the same name wins over it. See `/resources/examples/extensions/skill-pack/`.
 
 ## Error Handling
 
@@ -476,4 +495,5 @@ The tests run again after PiDroid updates its bundled packages (an extension sta
 
 - `/resources/examples/extensions/ask-before-sharing/`: an installable draft (`package.json`, `index.ts`, `test.ts`): a PiDroid tool that shares a file through `pidroid:device`, with its capability declared so the user approves each share, and a tool view. To try the flow, copy the directory to `/workspace/ext-drafts/ask-before-sharing` and propose it.
 - `/resources/examples/extensions/fetch-page/`: a small installable draft that reads a web page with plain `fetch` (passing the call's `context.abortSignal`) and `pidroid:html` `toText`. It declares no capability and has no approval code: PiDroid asks on the call's card for the request and for each redirect it follows.
+- `/resources/examples/extensions/skill-pack/`: a minimal extension with no tools that ships one skill, `skills/trip-notes/SKILL.md` (see [Ship skills](#ship-skills)).
 - `/resources/examples/durable/`: all of Pi Durable's own examples, as upstream ships them (with their `LICENSE`). Pi Durable's README (`/resources/src/@earendil-works/pi-durable/README.md`, "Examples") lists what each one shows. They import the package from its sources (`../../src/index.ts`); in an extension, import `@earendil-works/pi-durable` instead. They create their own `Harness`, storage and models to run standalone; an extension only defines and exports its `defineExtension`. Some examples use Node APIs; replace them with the APIs available here as needed.

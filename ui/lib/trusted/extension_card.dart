@@ -81,6 +81,11 @@ class _ExtensionCardState extends State<ExtensionCard> {
     final lines = p.diff.split('\n');
     final collapsed = !_showAll && lines.length > collapsedDiffLines;
     final diff = collapsed ? lines.take(collapsedDiffLines).join('\n') : p.diff;
+    final truncated = p.diffTruncated.toInt();
+    final cut = [
+      for (final k in p.skills)
+        if (!k.shownInFull) k,
+    ];
     return TrustedFrame(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -145,6 +150,40 @@ class _ExtensionCardState extends State<ExtensionCard> {
               child: TextButton(
                 onPressed: () => setState(() => _showAll = true),
                 child: Text('Show all (${lines.length} lines)'),
+              ),
+            ),
+          if (truncated > 0)
+            Text('$truncated more lines not shown', style: body),
+          if (p.skills.isNotEmpty || p.skillNotes.isNotEmpty)
+            SelectionArea(
+              child: Column(
+                key: const ValueKey('extension-skills'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 12),
+                  Text('Skills', style: label),
+                  const SizedBox(height: 4),
+                  // Names and descriptions come from the extension's files: plain text.
+                  for (final k in p.skills)
+                    Text('${k.name}: ${k.description}', style: body),
+                  if (p.skills.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      cut.isEmpty
+                          ? 'Installing adds these skills. Their files are shown above.'
+                          : 'Installing adds these skills.',
+                      style: body,
+                    ),
+                  ],
+                  for (final k in cut)
+                    Text(
+                      '${k.name}: too long to show here; review it in '
+                      'Settings → Skills after installing.',
+                      style: body,
+                    ),
+                  for (final note in p.skillNotes)
+                    Text('Left out: $note', style: body),
+                ],
               ),
             ),
           const SizedBox(height: 12),

@@ -2103,6 +2103,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiExtensionSkill> dco_decode_list_ui_extension_skill(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_ui_extension_skill).toList();
+  }
+
+  @protected
   List<UiExtensionVersion> dco_decode_list_ui_extension_version(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_ui_extension_version).toList();
@@ -2389,8 +2395,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiExtensionProposal dco_decode_ui_extension_proposal(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return UiExtensionProposal(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -2403,6 +2409,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       diff: dco_decode_String(arr[8]),
       diffTruncated: dco_decode_i_64(arr[9]),
       tests: dco_decode_String(arr[10]),
+      skills: dco_decode_list_ui_extension_skill(arr[11]),
+      skillNotes: dco_decode_list_String(arr[12]),
+    );
+  }
+
+  @protected
+  UiExtensionSkill dco_decode_ui_extension_skill(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return UiExtensionSkill(
+      name: dco_decode_String(arr[0]),
+      description: dco_decode_String(arr[1]),
+      shownInFull: dco_decode_bool(arr[2]),
     );
   }
 
@@ -3075,6 +3096,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<UiExtensionSkill> sse_decode_list_ui_extension_skill(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <UiExtensionSkill>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_ui_extension_skill(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<UiExtensionVersion> sse_decode_list_ui_extension_version(
     SseDeserializer deserializer,
   ) {
@@ -3509,6 +3544,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_diff = sse_decode_String(deserializer);
     var var_diffTruncated = sse_decode_i_64(deserializer);
     var var_tests = sse_decode_String(deserializer);
+    var var_skills = sse_decode_list_ui_extension_skill(deserializer);
+    var var_skillNotes = sse_decode_list_String(deserializer);
     return UiExtensionProposal(
       id: var_id,
       name: var_name,
@@ -3521,6 +3558,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       diff: var_diff,
       diffTruncated: var_diffTruncated,
       tests: var_tests,
+      skills: var_skills,
+      skillNotes: var_skillNotes,
+    );
+  }
+
+  @protected
+  UiExtensionSkill sse_decode_ui_extension_skill(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_name = sse_decode_String(deserializer);
+    var var_description = sse_decode_String(deserializer);
+    var var_shownInFull = sse_decode_bool(deserializer);
+    return UiExtensionSkill(
+      name: var_name,
+      description: var_description,
+      shownInFull: var_shownInFull,
     );
   }
 
@@ -4328,6 +4380,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_ui_extension_skill(
+    List<UiExtensionSkill> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_ui_extension_skill(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_ui_extension_version(
     List<UiExtensionVersion> self,
     SseSerializer serializer,
@@ -4680,6 +4744,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.diff, serializer);
     sse_encode_i_64(self.diffTruncated, serializer);
     sse_encode_String(self.tests, serializer);
+    sse_encode_list_ui_extension_skill(self.skills, serializer);
+    sse_encode_list_String(self.skillNotes, serializer);
+  }
+
+  @protected
+  void sse_encode_ui_extension_skill(
+    UiExtensionSkill self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.description, serializer);
+    sse_encode_bool(self.shownInFull, serializer);
   }
 
   @protected

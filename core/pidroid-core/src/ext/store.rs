@@ -14,7 +14,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rusqlite::{params, OptionalExtension};
 use tokio::sync::watch;
@@ -81,6 +81,8 @@ pub struct ExtensionStore {
     write: Mutex<()>,
     /// Bumped by every change of the versions or proposals ([`ExtensionStore::subscribe`]).
     changes: watch::Sender<u64>,
+    /// Where an install records its reviewed skills ([`ExtensionStore::attach_skills`]).
+    skills: OnceLock<Weak<crate::skills::Skills>>,
     #[cfg(feature = "test-hooks")]
     proposal_reads: std::sync::atomic::AtomicU32,
 }
@@ -98,6 +100,7 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            skills: OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
         };
@@ -113,6 +116,7 @@ impl ExtensionStore {
             policy,
             write: Mutex::new(()),
             changes: watch::Sender::new(0),
+            skills: OnceLock::new(),
             #[cfg(feature = "test-hooks")]
             proposal_reads: Default::default(),
         }
@@ -137,6 +141,13 @@ impl ExtensionStore {
 
     fn changed(&self) {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// From now on, [`ExtensionStore::install`] records each new version's skills that its
+    /// card showed in full in `skills`' review record (plan 2d Task 7;
+    /// [`crate::skills::Skills::attach_extensions`] calls it). Once.
+    pub fn attach_skills(&self, skills: Weak<crate::skills::Skills>) {
+        let _ = self.skills.set(skills);
     }
 
     /// The pending proposals, oldest first: each id with its card JSON.
@@ -278,10 +289,14 @@ impl ExtensionStore {
 
     /// Installs proposal `proposal`, inactive: its staged files, whose digest must still be
     /// the proposal's, are copied to `vfs/extensions/<name>/<version>`, then the version's row
-    /// is added and the proposal removed in one transaction.
+    /// is added and the proposal removed in one transaction. Then, with skills attached
+    /// ([`ExtensionStore::attach_skills`]), the skills its card showed in full are recorded
+    /// as reviewed ([`crate::skills::Skills::record_extension_install`]); a failure to record
+    /// is logged, and those skills stay to review in Settings.
     pub fn install(&self, proposal: &str) -> Result<ExtensionVersion, ExtError> {
         let _w = self.lock();
         let (name, version, digest, tests_stamp) = self.proposal(proposal)?;
+        let card_json = self.proposal_card(proposal)?;
         let staged = self.staging(proposal);
         let snap = read_installed(&staged).map_err(|e| ExtError::Io(e.to_string()))?;
         if hex(&snap.digest()) != digest {
@@ -334,6 +349,7 @@ impl ExtensionStore {
             return Err(e.into());
         }
         remove_dir(&staged);
+        self.record_skills(&snap, &m, &card_json);
         // Cached JS is content-addressed, but a new version is a cheap point to drop entries
         // no version uses any more (progress carry-over from Task 5).
         remove_dir(&self.dir.ext_js_cache_dir());
@@ -347,6 +363,36 @@ impl ExtensionStore {
             },
         );
         self.version(&name, &version)
+    }
+
+    /// Records the installed `snap`'s skills shown in full on its card (`card_json`, the
+    /// stored [`super::ProposalCard`]; one without skills records none).
+    fn record_skills(&self, snap: &Snapshot, m: &Manifest, card_json: &str) {
+        let Some(skills) = self.skills.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let card: serde_json::Value = serde_json::from_str(card_json).unwrap_or_default();
+        let listed: Vec<super::proposal::CardSkill> = card
+            .get("skills")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let previous = card.get("previous").and_then(|v| v.as_str());
+        let hashes = match super::skills::extension_skills(snap, m) {
+            Ok(found) => found
+                .skills
+                .into_iter()
+                .map(|s| (s.root, s.hash))
+                .collect(),
+            Err(e) => {
+                log::warn!(target: "pidroid::ext", "skills of {} {}: {e}", m.name, m.version);
+                return;
+            }
+        };
+        if let Err(e) =
+            skills.record_extension_install(&m.name, &m.version, previous, &listed, &hashes)
+        {
+            log::warn!(target: "pidroid::ext", "recording the skills of {} {}: {e}", m.name, m.version);
+        }
     }
 
     /// Makes `version` the name's one active version, or, with `None`, disables the name.

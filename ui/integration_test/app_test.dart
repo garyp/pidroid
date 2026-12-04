@@ -60,7 +60,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 38;
+const _expected = 39;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -1345,6 +1345,101 @@ void journeys() {
       ),
       timeout: const Duration(seconds: 30),
     );
+  });
+
+  pidroidTest('extension_skill_install', (tester) async {
+    // J31 (plan 2d Task 7, owner answers 10–12): an extension brings a skill. The agent copies
+    // the shipped `skill-pack` example (text only) into its drafts and proposes it; the Inbox
+    // card lists the skill, and Install adds it reviewed and on, so the next request lists it
+    // at the active version's real path. The agent reads the installed files with no card,
+    // and a write there is denied, also with no card. Settings → Skills shows the skill's
+    // source and no Delete.
+    const dir = '/extensions/skill-pack/1.0.0/skills/trip-notes';
+    await startApp(tester);
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'codemode', {
+      'code':
+          'const from = "/resources/examples/extensions/skill-pack/"; '
+          'const to = "/workspace/ext-drafts/skill-pack/"; '
+          'for (const f of ["package.json", "index.ts", "test.ts", "skills/trip-notes/SKILL.md"]) '
+          'await tools.write({ path: to + f, content: await tools.read({ path: from + f }) }); '
+          'return "copied";',
+    });
+    await answerWithoutCard(tester, before, 'copied');
+    before = await callTool(tester, 'propose_extension', {
+      'name': 'skill-pack',
+    });
+    await answerWithoutCard(tester, before, 'Proposed skill-pack 1.0.0');
+    await goTo(tester, 'Inbox');
+    final install = find.ancestor(
+      of: find.text('Install skill-pack 1.0.0?'),
+      matching: find.byType(ExtensionCard),
+    );
+    await waitFor(tester, install, timeout: const Duration(seconds: 30));
+    for (final text in [
+      'trip-notes: Keep notes for a trip',
+      'Installing adds these skills. Their files are shown above.',
+    ]) {
+      await waitFor(
+        tester,
+        find.descendant(of: install, matching: anyText(text)),
+        timeout: const Duration(seconds: 5),
+      );
+    }
+    await tap(
+      tester,
+      find.descendant(
+        of: install,
+        matching: find.widgetWithText(FilledButton, 'Install'),
+      ),
+    );
+    await waitUntil(
+      tester,
+      () => install.evaluate().isEmpty,
+      'the install card answered',
+      timeout: const Duration(seconds: 30),
+    );
+
+    // A new conversation: a conversation's later requests carry the section its first sent.
+    // No `</location>`: the mock re-serializes the request with org.json (`<\/`; see J29).
+    await openNewConversation(tester);
+    before = _answers().length;
+    await send(tester, 'pidroid-probe:<location>$dir/SKILL.md');
+    await waitAnswer(tester, before, 'Probe found');
+    before = await callTool(tester, 'read', {'path': '$dir/SKILL.md'});
+    await answerWithoutCard(tester, before, 'Keep notes for a trip');
+    before = await callTool(tester, 'write', {
+      'path': '/extensions/skill-pack/1.0.0/x.md',
+      'content': 'x',
+    });
+    await answerWithoutCard(tester, before, 'CapabilityDenied');
+
+    await openSettings(tester, 'Skills');
+    final row = find.byKey(
+      const ValueKey('skill:ext/skill-pack/skills/trip-notes'),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: row, matching: find.widgetWithText(Chip, 'On')),
+      timeout: const Duration(seconds: 30),
+    );
+    for (final text in ['trip-notes', 'From extension skill-pack 1.0.0']) {
+      if (find
+          .descendant(of: row, matching: find.text(text))
+          .evaluate()
+          .isEmpty) {
+        throw StateError('no "$text" in the row (showing: ${shownTexts()})');
+      }
+    }
+    if (find
+        .descendant(
+          of: row,
+          matching: find.widgetWithText(TextButton, 'Delete'),
+        )
+        .evaluate()
+        .isNotEmpty) {
+      throw StateError('an extension skill offers Delete');
+    }
   });
 
   pidroidTest('web_fetch_html', (tester) async {

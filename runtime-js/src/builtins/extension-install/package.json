@@ -1,5 +1,14 @@
 {
   "name": "extension-install",
   "version": "1.0.0",
-  "private": true
+  "private": true,
+  "pidroid": {
+    "toolViews": {
+      "edit_extension": {
+        "displayName": "Edit extension",
+        "icon": "tool",
+        "summary": "{args.name}"
+      }
+    }
+  }
 }
