@@ -196,23 +196,29 @@ node_package() {
   ' "$1" "${2:-}"
 }
 
-# Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in two
-# reads half a second apart, each read itself a cloud round trip, so a dialog, the notification
-# shade or a heads-up notification still moving is not tapped); prints its center.
+# Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in three
+# reads a second apart, so a dialog, the notification shade, a heads-up notification or a picker's
+# roots drawer still moving is not tapped); prints its center.
 wait_node() {
-  local i xy last=""
-  for i in $(seq 1 $(( ${2:-20} * 2 ))); do
+  local i xy last="" same=0
+  for i in $(seq 1 $(( ${2:-20} / 2 ))); do
     if xy="$(find_node "$1")"; then
       if [ "$xy" = "$last" ]; then
-        echo "$xy"
-        return 0
+        same=$((same + 1))
+        if [ "$same" -ge 2 ]; then
+          echo "$xy"
+          return 0
+        fi
+      else
+        same=0
       fi
       last="$xy"
-      sleep 0.5
+      sleep 1
       continue
     fi
     last=""
-    sleep 1
+    same=0
+    sleep 2
   done
   [ -n "$last" ] && { echo "$last"; return 0; }
   return 1
@@ -299,8 +305,8 @@ DRIVES_DONE=" "
 # Runs one DRIVE line's commands ($1: "<n> <command> ; <command> ...").
 drive() {
   local n="${1%% *}" rest="${1#* }" cmd arg xy cmds
-  # Whether the error-dialog check is current: it costs a tree read, so it runs once per line and
-  # again only after a command that can bring a dialog up (home, back, launch, ...).
+  # Whether the error-dialog check is current: it costs a tree read, so it runs again only after a
+  # command that can bring a dialog up (a crash or an ANR after a tap, press or pick included).
   local dialog_checked=""
   IFS=';' read -r -a cmds <<<"$rest"
   for cmd in "${cmds[@]}"; do
@@ -316,7 +322,7 @@ drive() {
         fi ;;
     esac
     case "${cmd%% *}" in
-      home|back|launch|terminate|shade|open|upload|sleep|passphrase) dialog_checked="" ;;
+      home|back|launch|terminate|shade|open|upload|sleep|passphrase|tap|press|pick) dialog_checked="" ;;
     esac
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
@@ -456,12 +462,9 @@ drive() {
       echo "DRIVE-FAIL $n: \"$cmd\" failed" | tee -a "$DRIVE_LOG" >&2
       return 1
     }
-    # Time for the screen to settle after a command that changes it; a tap, key or wait is
-    # followed by a command that waits for its node anyway.
-    case "${cmd%% *}" in
-      home|back|shade|launch|terminate|open|upload|press|pick) sleep 1 ;;
-      tap|type|key) sleep 0.3 ;;
-    esac
+    # Time for the screen to settle after a command that changes it (a picker's drawer closing over
+    # its list is the case that needs it: the next pick would tap the drawer's scrim).
+    sleep 1
   done
   echo "DRIVE-OK $n" | tee -a "$DRIVE_LOG" >&2
 }

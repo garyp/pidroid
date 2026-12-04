@@ -2078,22 +2078,23 @@ void journeys() {
       // Let the driver see this picker gone (it checks every ~0.7 s plus a tree read) before the
       // next one opens: the next opens in the same folder, so a check that saw it would tap the
       // same file again (seen 2026-12-03: the HEIC staged twice, plan.txt never).
-      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      // Reliability beats the seconds: a stalled pick costs a ten-minute inactivity timeout.
+      await Future<void>.delayed(const Duration(seconds: 5));
     }
 
     await pick(
       'Photos and videos',
-      'tap ~Photo taken on ; press Done',
+      'sleep 2 ; tap ~Photo taken on ; press Done',
       1,
     );
     await pick(
       'Files',
-      'tap Show roots ; tap Downloads ; pick photo-12mp.heic',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick photo-12mp.heic',
       2,
     );
     await pick(
       'Files',
-      'tap Show roots ; tap Downloads ; pick plan.txt',
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick plan.txt',
       3,
     );
     await waitUntil(
@@ -2147,7 +2148,7 @@ void journeys() {
     await startApp(tester);
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
-    drive('tap Show roots ; tap PiDroid test docs ; press SAVE');
+    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
     await tapAway(tester, find.text('Export…'));
     await awayAndBack(tester, away);
     final fields = find.descendant(
