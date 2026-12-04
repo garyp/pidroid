@@ -931,6 +931,15 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 
 ---
 
+## Entry record
+
+- **Task 9, emulator runs (2026-12-04, run.cloud API 36, runcloud CLI):**
+  - `scripts/emulator-selftest.sh ui`: passed=39 failed=0 expected=39, 11m41s, all 16 drives OK. J28–J31 (`skill_invoke_from_composer`, `skill_import_review`, `skill_propose_add`, `extension_skill_install`) pass.
+  - `scripts/emulator-selftest.sh all`: passed=44 failed=0 expected=44, 4m42s.
+  - No infra reruns (no 502/524, no ended session) and no flakes; each run deleted its emulator.
+
+---
+
 ## Dependencies
 
 - **`yaml` =2.9.1** (npm, runtime bundle).

@@ -537,7 +537,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-04, run.cloud API 36, plan 2d Task 7): `ui` 39 of 39 in one run, no drive
+Last runs (2026-12-04, run.cloud API 36, plan 2d Task 9): `ui` 39 of 39 (failed=0, expected=39) in
+one run of 11m41s, all 16 drives OK, J28–J31 (`skill_invoke_from_composer`, `skill_import_review`,
+`skill_propose_add`, `extension_skill_install`) pass; `all` 44 of 44 (failed=0) in 4m42s, no infra
+reruns. Before (plan 2d Task 7): `ui` 39 of 39 in one run, no drive
 failed; J31 passes. The first Task 7 run did not start (run.cloud's create answered 524). The
 second failed only in J31: its probe needle holds a path, and Android's org.json writes every `/`
 as `\/`, so the mock now reads `\/` back as `/` before it looks. Before (2026-12-04, plan 2d
