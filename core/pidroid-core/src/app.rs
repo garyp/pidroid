@@ -322,6 +322,9 @@ pub struct App {
     /// The installed extensions ([`App::watch_extensions`]): reread on every change of the
     /// running agent's extension store; the last list stays while the agent is stopped.
     pub(crate) installed: watch::Sender<Arc<Vec<UiExtension>>>,
+    /// The skills for Settings ([`App::watch_skills`]): each running agent's
+    /// ([`crate::skills::Skills::watch`]); the last list stays while the agent is stopped.
+    pub(crate) skills: watch::Sender<Arc<Vec<crate::ui::api::types::UiSkill>>>,
     /// The Inbox's proposal cards and the store change they were read at (the store's address
     /// and [`crate::ext::ExtensionStore::generation`]): reread only when the store changed.
     pub(crate) proposals: Mutex<Option<(usize, u64, Vec<UiExtensionProposal>)>>,
@@ -421,6 +424,7 @@ impl App {
             inbox: watch::Sender::new(Arc::new(UiInbox::default())),
             inbox_lock: Mutex::new(None),
             installed: watch::Sender::new(Arc::new(Vec::new())),
+            skills: watch::Sender::new(Arc::new(Vec::new())),
             proposals: Mutex::new(None),
             tool_views: Mutex::new(None),
             me: me.clone(),
@@ -932,6 +936,7 @@ impl App {
                     agent.selected_conversation(),
                 );
                 self.feed.forward_list(agent.watch_conversations());
+                self.forward_skills(agent.skills().watch());
                 inbox_changes = Some((
                     agent.broker_changes(),
                     agent.notice_changes(),

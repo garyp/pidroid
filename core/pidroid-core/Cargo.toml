@@ -294,3 +294,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "models"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "skills"
+required-features = ["test-hooks"]

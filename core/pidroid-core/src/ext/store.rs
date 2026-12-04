@@ -20,7 +20,7 @@ use rusqlite::{params, OptionalExtension};
 use tokio::sync::watch;
 
 use super::manifest::{is_name, is_version, parse_manifest, Manifest};
-use super::snapshot::{read_installed, ReadError, Snapshot, PACKAGE_JSON};
+use super::snapshot::{read_installed, ReadError, Snapshot, EXTENSION_RULES, PACKAGE_JSON};
 use crate::broker::{Clock, SystemClock};
 use crate::datadir::{sync_dir, DataDir};
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyError, PolicyStore};
@@ -200,7 +200,7 @@ impl ExtensionStore {
         })?;
         let id = random_id()?;
         let staged = self.staging(&id);
-        snap.write_to(&staged).map_err(io(&staged))?;
+        snap.write_to(&staged, &EXTENSION_RULES).map_err(io(&staged))?;
         let digest = hex(&snap.digest());
         let stored = self.policy.with_tx(|tx| {
             tx.execute("DELETE FROM ext_proposals WHERE name = ?1", [&m.name])?;
@@ -317,7 +317,7 @@ impl ExtensionStore {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&dest)(e)),
             _ => {}
         }
-        snap.write_to(&dest).map_err(io(&dest))?;
+        snap.write_to(&dest, &EXTENSION_RULES).map_err(io(&dest))?;
         let manifest_json = String::from_utf8_lossy(&snap.files[PACKAGE_JSON]).into_owned();
         let stored = self.policy.with_tx(|tx| {
             tx.execute(

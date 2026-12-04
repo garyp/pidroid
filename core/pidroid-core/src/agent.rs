@@ -495,6 +495,10 @@ pub enum AgentError {
     /// The extension store could not be opened.
     #[error(transparent)]
     Extension(#[from] ExtError),
+    /// The skills' review record (`config/skills.json`) could not be opened (another version,
+    /// say: delete the data directory).
+    #[error(transparent)]
+    Skills(#[from] crate::skills::SkillsError),
 }
 
 impl From<DataDirError> for AgentError {
@@ -595,6 +599,8 @@ struct Settings {
     /// The installed extensions: the data directory's one store (its start-up sweep ran when
     /// the agent opened it).
     extensions: Arc<ExtensionStore>,
+    /// The skills' review record and Settings view ([`crate::skills`]).
+    skills: Arc<crate::skills::Skills>,
     /// Installed extensions' files as JS (`cache/ext-js`), transpiled by `converter`.
     transpile: Arc<TranspileCache>,
     /// Runs extensions' tests in the sandbox, over `transpile`.
@@ -705,6 +711,7 @@ impl Agent {
         install_bundled_resources(&data_dir).await;
         boot_phase("resources");
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
+        let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
         let name = &cfg.provider.provider;
         let bindings = secrets.bindings_with_values()?;
@@ -835,6 +842,7 @@ impl Agent {
             #[cfg(feature = "test-hooks")]
             dns_overrides: cfg.debug_dns_overrides,
             extensions,
+            skills,
             transpile,
             tests,
             known: KnownExtensions::default(),
@@ -1186,6 +1194,12 @@ impl Agent {
     /// The installed extensions (the data directory's one [`ExtensionStore`]).
     pub fn extensions(&self) -> &Arc<ExtensionStore> {
         &self.settings.extensions
+    }
+
+    /// The skills' review record and Settings view ([`crate::skills::Skills`]); its methods
+    /// block on file I/O.
+    pub fn skills(&self) -> &Arc<crate::skills::Skills> {
+        &self.settings.skills
     }
 
     /// Runs extensions' tests in the sandbox (one run at a time, shared by every caller).
@@ -2054,6 +2068,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         "ui_conversations".into(),
         ui_conversations_fn(settings.conversations.clone()),
     );
+    // `skills_check` and `ui_skills`: the `skills` built-in's only ([`crate::skills`]).
+    host.extend(settings.skills.host_fns());
     host.insert(
         "run_failed".into(),
         run_failed_fn(settings.policy.clone(), settings.conversations.clone()),

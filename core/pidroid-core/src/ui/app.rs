@@ -26,7 +26,7 @@ use crate::ui::api::types::{
     UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionVersion,
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
-    UiRendererMessage, UiSurface, UiSurfaceInput, UiToolView,
+    UiRendererMessage, UiSkill, UiSurface, UiSurfaceInput, UiToolView,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
@@ -1348,6 +1348,49 @@ impl App {
     /// The installed extensions ([`App::extensions`]), then each change while the agent runs.
     pub fn watch_extensions(&self) -> watch::Receiver<Arc<Vec<UiExtension>>> {
         self.installed.subscribe()
+    }
+
+    /// The skills for Settings → Skills (plan 2d): the `skills` built-in's last index merged
+    /// with the review record, then each change. The list stays while the agent is stopped.
+    pub fn watch_skills(&self) -> watch::Receiver<Arc<Vec<UiSkill>>> {
+        self.skills.subscribe()
+    }
+
+    /// The skills now ([`App::watch_skills`]'s current list).
+    pub async fn skills(&self) -> Result<Vec<UiSkill>, AppError> {
+        Ok((**self.skills.borrow()).clone())
+    }
+
+    /// Test-only (plan 2d F7): approves the user skill `key` (`user/<dir>`) with its files as
+    /// they are now, as the review screen will, and returns their hash. Needs a running agent.
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_approve_skill(&self, key: &str) -> Result<[u8; 32], AppError> {
+        let key: crate::skills::SkillKey = key.parse().map_err(AppError::Invalid)?;
+        let skills = {
+            let slot = self.slot().await;
+            self.running(&slot)?.skills().clone()
+        };
+        tokio::task::spawn_blocking(move || skills.debug_approve_current(&key))
+            .await
+            .map_err(|e| AppError::Failed(format!("approving the skill: {e}")))?
+            .map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    /// Spawns the task that forwards a booted agent's skills view ([`App::watch_skills`]);
+    /// it ends with that agent's [`crate::skills::Skills`].
+    pub(crate) fn forward_skills(&self, mut rx: watch::Receiver<Arc<Vec<UiSkill>>>) {
+        let app: Weak<App> = self.me.clone();
+        tokio::spawn(async move {
+            loop {
+                let list = rx.borrow_and_update().clone();
+                let Some(a) = app.upgrade() else { return };
+                a.skills.send_replace(list);
+                drop(a);
+                if rx.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Spawns the task that recomputes the Inbox on every change of the running agent's

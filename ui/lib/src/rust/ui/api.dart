@@ -251,6 +251,14 @@ Future<String> instructions() => RustLib.instance.api.crateUiApiInstructions();
 Future<void> setInstructions({required String text}) =>
     RustLib.instance.api.crateUiApiSetInstructions(text: text);
 
+/// The skills for Settings → Skills (plan 2d): name, description and diagnostics are
+/// untrusted plain text; the state and source texts are Rust's.
+Future<List<UiSkill>> skills() => RustLib.instance.api.crateUiApiSkills();
+
+/// The skills ([`skills`]), then each change.
+Stream<List<UiSkill>> watchSkills() =>
+    RustLib.instance.api.crateUiApiWatchSkills();
+
 /// A refused or failed call.
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be

@@ -44,6 +44,7 @@ frb_hidden! {
     pub mod runtime;
     pub mod secrets;
     pub mod shims;
+    pub mod skills;
     pub mod storage;
     pub mod surfaces;
     pub mod vfs;

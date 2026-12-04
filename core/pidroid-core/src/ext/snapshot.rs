@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
@@ -24,6 +24,36 @@ pub const MAX_DEPTH: usize = 6;
 pub const FILE_TYPES: [&str; 6] = [".ts", ".js", ".mjs", ".json", ".md", ".txt"];
 /// The manifest's file.
 pub const PACKAGE_JSON: &str = "package.json";
+
+/// What a directory read as a [`Snapshot`] may hold ([`read_with`]). Every rule set also keeps
+/// the path rules ([`check_path`]: segments of `[A-Za-z0-9._-]{1,64}`, never `.` or `..`) and
+/// takes regular files only (no symlinks or other special files); empty directories are skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// Most files.
+    pub max_files: usize,
+    /// Largest file, in bytes.
+    pub max_file_bytes: u64,
+    /// All files together, in bytes.
+    pub max_total_bytes: u64,
+    /// Most path segments in a file's relative path, its name included.
+    pub max_depth: usize,
+    /// The file name endings allowed; `None` allows any.
+    pub file_types: Option<&'static [&'static str]>,
+    /// Whether every file must be UTF-8 text.
+    pub utf8_only: bool,
+}
+
+/// An extension's snapshot ([`read_draft`], [`read_installed`]): the caps above, the types in
+/// [`FILE_TYPES`], UTF-8 text.
+pub const EXTENSION_RULES: Rules = Rules {
+    max_files: MAX_FILES,
+    max_file_bytes: MAX_FILE_BYTES,
+    max_total_bytes: MAX_TOTAL_BYTES,
+    max_depth: MAX_DEPTH,
+    file_types: Some(&FILE_TYPES),
+    utf8_only: true,
+};
 
 /// An extension's files: relative path (`/`-separated) → bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -62,21 +92,31 @@ fn read_error(what: impl std::fmt::Display, e: &std::io::Error) -> ReadError {
 /// [`FILE_TYPES`]; UTF-8 text. Empty directories are skipped. The first file that breaks a
 /// cap, in path order, is named in the error with the cap.
 pub fn read_draft(dir: &Path) -> Result<Snapshot, String> {
-    read(dir).map_err(|e| e.to_string())
+    read_with(dir, &EXTENSION_RULES).map_err(|e| e.to_string())
 }
 
 /// Reads an installed version's directory (`<data>/vfs/extensions/<name>/<version>`), with the
 /// same rules as [`read_draft`]: it was written from a snapshot that met them, and anything
 /// else in it is a change since the install.
 pub fn read_installed(dir: &Path) -> Result<Snapshot, ReadError> {
-    read(dir)
+    read_with(dir, &EXTENSION_RULES)
 }
 
-fn read(dir: &Path) -> Result<Snapshot, ReadError> {
-    let rules = ReadError::Rules;
+/// Reads `dir` as a [`Snapshot`] under `rules` (see [`read_draft`] for how the caps apply):
+/// the first file that breaks one, in path order, is named in the error with the cap.
+pub fn read_with(dir: &Path, rules: &Rules) -> Result<Snapshot, ReadError> {
+    let Rules {
+        max_files,
+        max_file_bytes,
+        max_total_bytes,
+        max_depth,
+        file_types,
+        utf8_only,
+    } = *rules;
+    let rule = ReadError::Rules;
     let meta = fs::symlink_metadata(dir).map_err(|e| read_error(dir.display(), &e))?;
     if !meta.is_dir() {
-        return Err(rules(format!("{} is not a directory", dir.display())));
+        return Err(rule(format!("{} is not a directory", dir.display())));
     }
     let mut files = BTreeMap::new();
     let mut total = 0u64;
@@ -87,66 +127,68 @@ fn read(dir: &Path) -> Result<Snapshot, ReadError> {
     for entry in walk {
         let entry = entry.map_err(|e| match e.io_error() {
             Some(io) => read_error(dir.display(), io),
-            None => rules(format!("{}: {e}", dir.display())),
+            None => rule(format!("{}: {e}", dir.display())),
         })?;
         let rel = entry
             .path()
             .strip_prefix(dir)
-            .map_err(|e| rules(e.to_string()))?
+            .map_err(|e| rule(e.to_string()))?
             .to_str()
-            .ok_or_else(|| rules(format!("{}: the name is not UTF-8", entry.path().display())))?
+            .ok_or_else(|| rule(format!("{}: the name is not UTF-8", entry.path().display())))?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        check_path(&rel).map_err(rules)?;
+        check_path_within(&rel, max_depth).map_err(rule)?;
         let ft = entry.file_type();
         if ft.is_dir() {
             continue;
         }
         if !ft.is_file() {
-            return Err(rules(format!("{rel}: only regular files are allowed (no symlinks)")));
+            return Err(rule(format!("{rel}: only regular files are allowed (no symlinks)")));
         }
-        if !FILE_TYPES.iter().any(|t| rel.ends_with(t)) {
-            return Err(rules(format!(
-                "{rel}: file type not allowed (only {})",
-                FILE_TYPES.join(" ")
-            )));
+        if let Some(types) = file_types {
+            if !types.iter().any(|t| rel.ends_with(t)) {
+                return Err(rule(format!(
+                    "{rel}: file type not allowed (only {})",
+                    types.join(" ")
+                )));
+            }
         }
-        if files.len() == MAX_FILES {
-            return Err(rules(format!("{rel}: more than {MAX_FILES} files")));
+        if files.len() == max_files {
+            return Err(rule(format!("{rel}: more than {max_files} files")));
         }
         let len = entry
             .metadata()
             .map_err(|e| match e.io_error() {
                 Some(io) => read_error(&rel, io),
-                None => rules(format!("{rel}: {e}")),
+                None => rule(format!("{rel}: {e}")),
             })?
             .len();
-        if len > MAX_FILE_BYTES {
-            return Err(rules(format!(
-                "{rel}: {len} bytes; a file may have at most {MAX_FILE_BYTES}"
+        if len > max_file_bytes {
+            return Err(rule(format!(
+                "{rel}: {len} bytes; a file may have at most {max_file_bytes}"
             )));
         }
         let file = open_regular(entry.path()).map_err(|e| read_error(&rel, &e))?;
         // Read at most one byte past the cap, so a file that grew since the stat is caught.
         let mut bytes = Vec::with_capacity(len as usize);
         std::io::Read::read_to_end(
-            &mut std::io::Read::take(file, MAX_FILE_BYTES + 1),
+            &mut std::io::Read::take(file, max_file_bytes + 1),
             &mut bytes,
         )
         .map_err(|e| read_error(&rel, &e))?;
         let len = bytes.len() as u64;
-        if len > MAX_FILE_BYTES {
-            return Err(rules(format!(
-                "{rel}: {len} bytes; a file may have at most {MAX_FILE_BYTES}"
+        if len > max_file_bytes {
+            return Err(rule(format!(
+                "{rel}: {len} bytes; a file may have at most {max_file_bytes}"
             )));
         }
         total += len;
-        if total > MAX_TOTAL_BYTES {
-            return Err(rules(format!(
-                "{rel}: the files reach {total} bytes; at most {MAX_TOTAL_BYTES} in total"
+        if total > max_total_bytes {
+            return Err(rule(format!(
+                "{rel}: the files reach {total} bytes; at most {max_total_bytes} in total"
             )));
         }
-        if std::str::from_utf8(&bytes).is_err() {
-            return Err(rules(format!("{rel}: not UTF-8 text")));
+        if utf8_only && std::str::from_utf8(&bytes).is_err() {
+            return Err(rule(format!("{rel}: not UTF-8 text")));
         }
         files.insert(rel, bytes);
     }
@@ -171,28 +213,37 @@ fn open_regular(path: &Path) -> std::io::Result<fs::File> {
 }
 
 /// The path rules: `/`-separated segments of `[A-Za-z0-9._-]{1,64}`, none `.` or `..`, at most
-/// [`MAX_DEPTH`] of them.
+/// [`MAX_DEPTH`] of them (an extension's; [`check_path_within`] takes another depth).
 pub(crate) fn check_path(rel: &str) -> Result<(), String> {
+    check_path_within(rel, MAX_DEPTH)
+}
+
+/// [`check_path`] with at most `max_depth` segments.
+pub(crate) fn check_path_within(rel: &str, max_depth: usize) -> Result<(), String> {
     let segments: Vec<&str> = rel.split('/').collect();
     for s in &segments {
-        let ok = (1..=64).contains(&s.len())
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            && *s != "."
-            && *s != "..";
-        if !ok {
+        if !is_segment(s) {
             return Err(format!(
                 "{rel}: path segment {s:?} is not 1-64 characters of [A-Za-z0-9._-]"
             ));
         }
     }
-    if segments.len() > MAX_DEPTH {
+    if segments.len() > max_depth {
         return Err(format!(
-            "{rel}: {} levels deep; at most {MAX_DEPTH}",
+            "{rel}: {} levels deep; at most {max_depth}",
             segments.len()
         ));
     }
     Ok(())
+}
+
+/// One path segment: 1-64 characters of `[A-Za-z0-9._-]`, not `.` or `..`.
+pub(crate) fn is_segment(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && s != "."
+        && s != ".."
 }
 
 impl Snapshot {
@@ -231,15 +282,55 @@ impl Snapshot {
 
     /// Writes the files under `dir`, which must not exist: into `<dir>.tmp` (removed first if a
     /// crash left one), the whole tree synced, then renamed to `dir`. Every path is checked against
-    /// the path rules first ([`Snapshot::files`] is public), so none leaves `dir`.
-    pub fn write_to(&self, dir: &Path) -> std::io::Result<()> {
-        for rel in self.files.keys() {
-            check_path(rel)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-        }
+    /// the path rules with `rules`' depth first ([`Snapshot::files`] is public), so none leaves
+    /// `dir`.
+    pub fn write_to(&self, dir: &Path, rules: &Rules) -> std::io::Result<()> {
         let mut tmp = dir.as_os_str().to_owned();
         tmp.push(".tmp");
-        let tmp = Path::new(&tmp);
+        let tmp = PathBuf::from(tmp);
+        self.write_tree(&tmp, rules)?;
+        fs::rename(&tmp, dir)?;
+        sync_parent(dir)
+    }
+
+    /// [`Snapshot::write_to`], replacing `dir` when it exists (plan 2d F2: a skill imported or
+    /// added over an existing one), with the same checks. The new tree is written beside it to
+    /// the hidden `.pidroid-new-<name>` and synced; then the old `dir` is renamed to the hidden
+    /// `.pidroid-old-<name>`, the new one renamed in, and the old one removed. (Hidden, so no
+    /// skill discovery lists them, and never a name a user's directory has.) `rename(2)` cannot
+    /// replace a non-empty directory in one step, so between the two renames `dir` is absent:
+    /// a crash there leaves `.pidroid-old-<name>`, which the next call puts back before it
+    /// starts (or removes, when `dir` exists again).
+    pub fn replace_at(&self, dir: &Path, rules: &Rules) -> std::io::Result<()> {
+        let (new, old) = (hidden(dir, "new")?, hidden(dir, "old")?);
+        if fs::symlink_metadata(&old).is_ok() {
+            if fs::symlink_metadata(dir).is_ok() {
+                fs::remove_dir_all(&old)?;
+            } else {
+                fs::rename(&old, dir)?;
+            }
+        }
+        self.write_tree(&new, rules)?;
+        match fs::symlink_metadata(dir) {
+            Ok(_) => {
+                fs::rename(dir, &old)?;
+                fs::rename(&new, dir)?;
+                sync_parent(dir)?;
+                fs::remove_dir_all(&old)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::rename(&new, dir)?,
+            Err(e) => return Err(e),
+        }
+        sync_parent(dir)
+    }
+
+    /// Checks every path, then writes the tree, synced, into `tmp` (removed first if a crash
+    /// left one).
+    fn write_tree(&self, tmp: &Path, rules: &Rules) -> std::io::Result<()> {
+        for rel in self.files.keys() {
+            check_path_within(rel, rules.max_depth)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        }
         match fs::remove_dir_all(tmp) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -252,14 +343,27 @@ impl Snapshot {
             }
             fs::File::create(&path)?.write_all(bytes)?;
         }
-        // Every file and directory of the tree, before the rename publishes it.
-        crate::export::sync_tree(tmp)?;
-        fs::rename(tmp, dir)?;
-        if let Some(parent) = dir.parent() {
-            fs::File::open(parent)?.sync_all()?;
-        }
-        Ok(())
+        // Every file and directory of the tree, before a rename publishes it.
+        crate::export::sync_tree(tmp)
     }
+}
+
+/// `.pidroid-<what>-<name>` beside `dir` (`<parent>/<name>`).
+fn hidden(dir: &Path, what: &str) -> std::io::Result<PathBuf> {
+    let name = dir
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
+    let mut hidden = std::ffi::OsString::from(format!(".pidroid-{what}-"));
+    hidden.push(name);
+    Ok(dir.with_file_name(hidden))
+}
+
+/// Flushes the renames in `dir`'s parent.
+fn sync_parent(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// The snapshot key of a manifest path: `./index.ts` → `index.ts`.

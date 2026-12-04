@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use pidroid_core::ext::snapshot::EXTENSION_RULES;
 use pidroid_core::ext::{
     builtin_extensions, is_reserved_name, parse_manifest, read_draft, read_installed, Snapshot,
 };
@@ -284,16 +285,16 @@ fn write_to_round_trips() {
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
     // A temporary directory a crash left behind is replaced.
     std::fs::create_dir_all(root.path().join("greeter/1.0.0.tmp/stale")).unwrap();
-    snapshot.write_to(&dest).unwrap();
+    snapshot.write_to(&dest, &EXTENSION_RULES).unwrap();
     assert_eq!(read_installed(&dest).unwrap(), snapshot);
     assert!(!root.path().join("greeter/1.0.0.tmp").exists());
     // An existing version is never overwritten.
-    assert!(snapshot.write_to(&dest).is_err());
+    assert!(snapshot.write_to(&dest, &EXTENSION_RULES).is_err());
     // A path outside the rules is refused before anything is written.
     let mut bad = snapshot.clone();
     bad.files.insert("../escape.ts".into(), b"x".to_vec());
     let other = root.path().join("greeter/2.0.0");
-    assert!(bad.write_to(&other).is_err());
+    assert!(bad.write_to(&other, &EXTENSION_RULES).is_err());
     assert!(!other.exists() && !root.path().join("greeter/escape.ts").exists());
 }
 

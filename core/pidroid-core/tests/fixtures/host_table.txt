@@ -15,6 +15,7 @@ fetch_read
 html_text
 image_prepare
 run_failed
+skills_check
 sql_all
 sql_begin
 sql_close
@@ -29,6 +30,7 @@ surface_apply
 surface_update
 ui_conversation
 ui_conversations
+ui_skills
 user_instructions_get
 vfs_canonical
 vfs_exists

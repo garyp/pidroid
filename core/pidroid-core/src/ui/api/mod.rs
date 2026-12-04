@@ -27,7 +27,7 @@ use crate::surfaces::SurfaceError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
     UiInbox, UiLive, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope,
-    UiSecret, UiSurface, UiSurfaceInput, UiToolView,
+    UiSecret, UiSkill, UiSurface, UiSurfaceInput, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -608,6 +608,18 @@ pub async fn instructions() -> Result<String, UiError> {
 /// Replaces the user's standing instructions; over 32 KiB of UTF-8 is `invalid`.
 pub async fn set_instructions(text: String) -> Result<(), UiError> {
     run(|app| async move { app.set_instructions(&text).await }).await
+}
+
+/// The skills for Settings → Skills (plan 2d): name, description and diagnostics are
+/// untrusted plain text; the state and source texts are Rust's.
+pub async fn skills() -> Result<Vec<UiSkill>, UiError> {
+    run(|app| async move { app.skills().await }).await
+}
+
+/// The skills ([`skills`]), then each change.
+pub fn watch_skills(sink: StreamSink<Vec<UiSkill>>) -> Result<(), UiError> {
+    let rx = attached()?.app.watch_skills();
+    spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
 }
 
 #[cfg(test)]

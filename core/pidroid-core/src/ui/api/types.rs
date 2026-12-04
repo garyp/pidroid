@@ -532,3 +532,26 @@ pub struct UiOpenLink {
     pub status: String,
     pub approval_id: Option<String>,
 }
+
+/// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it
+/// (`ui_skills`), cleaned and capped by Rust, merged with Rust's review record. `name`,
+/// `description` and `diagnostics` are untrusted plain text (card-unsafe characters replaced);
+/// `state_text` and `source_text` are Rust's own copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkill {
+    pub name: String,
+    pub description: String,
+    /// `builtin` or `user`.
+    pub source: String,
+    /// `Built in` or `Your skill`.
+    pub source_text: String,
+    /// `on`, `off`, `needs_review`, `changed`, `too_large` or `name_taken`.
+    pub state: String,
+    /// The state as Settings shows it: `On`, `Off`, `Needs review`, `Changed since review`,
+    /// `Too large`, `Name taken by a built-in skill`, `Name taken by your skill <name>` or
+    /// `Name taken by extension <extension>`.
+    pub state_text: String,
+    pub diagnostics: Vec<String>,
+    /// Files under `scripts/` that PiDroid cannot run (not `.js`).
+    pub scripts: i64,
+}

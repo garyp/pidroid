@@ -11,6 +11,8 @@
 //!                                 read-only to the runtime, never exported or restored
 //! <root>/config/instructions.md  the user's standing instructions; outside the VFS, written only
 //!                                 by the trusted Settings page (F1), exported and restored
+//! <root>/config/skills.json      the skills' review record (crate::skills); outside the VFS,
+//!                                 written only by trusted UI, exported and restored
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -167,7 +169,7 @@ impl DataDir {
         self.keys_dir().join(crate::secrets::SECRETS_FILE)
     }
 
-    /// The user's configuration, outside the VFS (`instructions.md`).
+    /// The user's configuration, outside the VFS (`instructions.md`, `skills.json`).
     pub fn config_dir(&self) -> PathBuf {
         self.root.join(CONFIG)
     }
@@ -194,6 +196,8 @@ pub(crate) const EXT_STAGING: &str = "ext-staging";
 pub(crate) const CONFIG: &str = "config";
 /// The user's instructions, relative to the root.
 pub(crate) const INSTRUCTIONS: &str = "config/instructions.md";
+/// The skills' review record ([`crate::skills::SkillRecord`]), relative to the root.
+pub(crate) const SKILLS_RECORD: &str = "config/skills.json";
 /// The most UTF-8 bytes of user instructions [`write_instructions`] accepts (32 KiB).
 pub const MAX_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 

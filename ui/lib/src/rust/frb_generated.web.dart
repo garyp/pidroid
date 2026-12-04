@@ -38,6 +38,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<List<UiSkill>> dco_decode_StreamSink_list_ui_skill_Sse(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<List<UiSurface>> dco_decode_StreamSink_list_ui_surface_Sse(
     dynamic raw,
   );
@@ -139,6 +144,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
+
+  @protected
+  List<UiSkill> dco_decode_list_ui_skill(dynamic raw);
 
   @protected
   List<UiSlot> dco_decode_list_ui_slot(dynamic raw);
@@ -255,6 +263,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSecret dco_decode_ui_secret(dynamic raw);
 
   @protected
+  UiSkill dco_decode_ui_skill(dynamic raw);
+
+  @protected
   UiSlot dco_decode_ui_slot(dynamic raw);
 
   @protected
@@ -292,6 +303,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RustStreamSink<List<UiExtension>> sse_decode_StreamSink_list_ui_extension_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<List<UiSkill>> sse_decode_StreamSink_list_ui_skill_Sse(
     SseDeserializer deserializer,
   );
 
@@ -419,6 +435,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer);
+
+  @protected
+  List<UiSkill> sse_decode_list_ui_skill(SseDeserializer deserializer);
 
   @protected
   List<UiSlot> sse_decode_list_ui_slot(SseDeserializer deserializer);
@@ -549,6 +568,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiSecret sse_decode_ui_secret(SseDeserializer deserializer);
 
   @protected
+  UiSkill sse_decode_ui_skill(SseDeserializer deserializer);
+
+  @protected
   UiSlot sse_decode_ui_slot(SseDeserializer deserializer);
 
   @protected
@@ -590,6 +612,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_StreamSink_list_ui_extension_Sse(
     RustStreamSink<List<UiExtension>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_list_ui_skill_Sse(
+    RustStreamSink<List<UiSkill>> self,
     SseSerializer serializer,
   );
 
@@ -747,6 +775,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_secret(List<UiSecret> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_skill(List<UiSkill> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_ui_slot(List<UiSlot> self, SseSerializer serializer);
 
   @protected
@@ -895,6 +926,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_secret(UiSecret self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_skill(UiSkill self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_slot(UiSlot self, SseSerializer serializer);

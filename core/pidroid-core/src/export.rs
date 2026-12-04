@@ -10,6 +10,7 @@
 //! vfs/extensions/**
 //! vfs/inbox/**         the attachments, `inbox/attachments/<conversation id>/…` (format 2)
 //! config/instructions.md   the user's instructions, when set (at most 32 KiB)
+//! config/skills.json       the skills' review record, when any (at most 1 MiB; crate::skills)
 //! ```
 //!
 //! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
@@ -52,8 +53,10 @@ use crate::broker::capability::Defaults;
 use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, SystemClock};
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
-    EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING, SWAPPED,
+    EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING,
+    SKILLS_RECORD, SWAPPED,
 };
+use crate::skills::MAX_RECORD_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
 /// The archive format this build writes and restores.
@@ -333,14 +336,27 @@ fn write_archive(
     // over the cap (changed outside PiDroid) is exported cut, as the agent sees it and as a
     // restore accepts it.
     let path = root.join(INSTRUCTIONS);
+    let mut config = vec![];
     match exported_instructions(&path) {
-        Ok(Some(bytes)) => {
-            append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
-            let len = bytes.len() as u64;
-            append(&mut tar, INSTRUCTIONS, Some((&bytes[..], len))).map_err(&tar_err)?;
-        }
+        Ok(Some(bytes)) => config.push((INSTRUCTIONS, bytes)),
         Ok(None) => {}
         Err(e) => return Err(io_err(&path)(e)),
+    }
+    // The skills' review record, as the pins in `policy.db` are (plan 2d F3): also replaced
+    // atomically. One over the cap (changed outside PiDroid) is left out: its skills then
+    // restore as Needs review.
+    let path = root.join(SKILLS_RECORD);
+    match exported_record(&path) {
+        Ok(Some(bytes)) => config.push((SKILLS_RECORD, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
+    if !config.is_empty() {
+        append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
+    }
+    for (rel, bytes) in config {
+        let len = bytes.len() as u64;
+        append(&mut tar, rel, Some((&bytes[..], len))).map_err(&tar_err)?;
     }
     let stream = tar.into_inner().map_err(&tar_err)?;
     let mut writer = stream.finish().map_err(&tar_err)?;
@@ -381,6 +397,26 @@ fn exported_instructions(path: &Path) -> io::Result<Option<Vec<u8>>> {
         end -= 1;
     }
     Ok(Some(text.as_bytes()[..end].to_vec()))
+}
+
+/// The bytes to archive for the skills' record at `path`: `None` when it is absent or over
+/// [`MAX_RECORD_BYTES`] (a warning logged).
+fn exported_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    f.take(MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_RECORD_BYTES {
+        log::warn!(
+            target: "pidroid::export",
+            "the skills record is over {MAX_RECORD_BYTES} bytes; not exported"
+        );
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }
 
 /// Appends a directory (`data` is `None`) or a regular file of exactly `len` bytes, with fixed
@@ -709,6 +745,15 @@ fn stage(
         }
     }
 
+    // The skills' review record must be one this build reads (its version, every key and
+    // hash), as `policy.db`'s schema must.
+    match std::fs::read(staging.join(SKILLS_RECORD)) {
+        Ok(bytes) => crate::skills::check_record(&bytes)
+            .map_err(|e| corrupt(format!("{SKILLS_RECORD}: {e}")))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(SKILLS_RECORD))(e)),
+    }
+
     // Only now is the staged policy.db trusted enough to open as a PolicyStore.
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
     policy
@@ -844,6 +889,7 @@ fn check_entry(
         ["vfs", "files" | "extensions" | "inbox", ..] => true,
         [CONFIG] => is_dir,
         ["config", "instructions.md"] => !is_dir,
+        ["config", "skills.json"] => !is_dir,
         _ => false,
     };
     if !allowed {
@@ -851,6 +897,9 @@ fn check_entry(
     }
     if rel == INSTRUCTIONS && size > MAX_INSTRUCTIONS_BYTES as u64 {
         return unsafe_("instructions over 32 KiB");
+    }
+    if rel == SKILLS_RECORD && size > MAX_RECORD_BYTES as u64 {
+        return unsafe_("the skills record is over 1 MiB");
     }
     Ok((rel, is_dir))
 }
