@@ -148,6 +148,38 @@ async fn edit_replace_clears_first() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// Review M1: two concurrent edits of one name, each over an existing draft, leave one
+/// complete copy and no temporary sibling.
+#[tokio::test]
+async fn concurrent_edits_leave_one_complete_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path(), &[greeter()]);
+    let (agent, _server) = agent_on(dir.path(), &[]).await;
+    for round in 0..20 {
+        let deep = draft(dir.path()).join("a/b/c");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("old.txt"), format!("old {round}")).unwrap();
+        let (a, b) = tokio::join!(
+            edit(&agent, json!({"name": "greeter", "replace": true})),
+            edit(&agent, json!({"name": "greeter", "replace": true})),
+        );
+        assert!(a.is_ok() || b.is_ok(), "round {round}: {a:?} {b:?}");
+        for r in [&a, &b] {
+            if let Err(e) = r {
+                assert!(e.contains("call edit_extension again"), "{e}");
+            }
+        }
+        let copied = read_with(&draft(dir.path()), &EXTENSION_WALK_RULES).unwrap();
+        assert_eq!(copied, greeter(), "round {round}");
+        assert_eq!(
+            names(&dir.path().join("vfs/workspace/ext-drafts")),
+            vec!["greeter"],
+            "round {round}"
+        );
+    }
+    within("close", agent.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn edit_unknown_and_turned_off() {
     let dir = tempfile::tempdir().unwrap();

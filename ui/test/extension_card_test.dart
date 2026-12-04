@@ -3,6 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/extension_card.dart';
@@ -32,6 +33,12 @@ Future<void> pumpCard(
   );
   await tester.pumpAndSettle();
 }
+
+/// Whether `f` (one widget) sits inside an [AgentContentFrame].
+bool framed(Finder f) => find
+    .ancestor(of: f, matching: find.byType(AgentContentFrame))
+    .evaluate()
+    .isNotEmpty;
 
 Finder inCard(Finder f) =>
     find.descendant(of: find.byType(ExtensionCard), matching: f);
@@ -222,22 +229,24 @@ void main() {
       ),
       findsOneWidget,
     );
-    expect(inCard(find.text('Skills')), findsOneWidget);
-    expect(inCard(find.text('pics: Pictures.')), findsOneWidget);
-    expect(
-      inCard(
-        find.text('Installing adds these skills. Their files are shown above.'),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      inCard(
-        find.text(
-          'Left out: skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
-        ),
-      ),
-      findsOneWidget,
-    );
+    // The extension's text (skill rows, notes) is framed; the app's wording is not.
+    for (final text in [
+      'pics: Pictures.',
+      'skills/dup/SKILL.md: name "pics" collision (kept skills/pics/SKILL.md)',
+    ]) {
+      final f = inCard(find.text(text));
+      expect(f, findsOneWidget, reason: text);
+      expect(framed(f), isTrue, reason: text);
+    }
+    for (final text in [
+      'Skills',
+      'Installing adds these skills. Their files are shown above.',
+      'Left out',
+    ]) {
+      final f = inCard(find.text(text));
+      expect(f, findsOneWidget, reason: text);
+      expect(framed(f), isFalse, reason: text);
+    }
     expect(inCard(find.textContaining('more lines not shown')), findsNothing);
 
     // A skill the diff cut: Install leaves it for review in Settings → Skills.
@@ -263,14 +272,15 @@ void main() {
     );
     expect(inCard(find.text('12 more lines not shown')), findsOneWidget);
     expect(inCard(find.text('Installing adds these skills.')), findsOneWidget);
-    expect(
-      inCard(
-        find.text(
-          'long: too long to show here; review it in Settings → Skills after installing.',
-        ),
+    final note = inCard(
+      find.text(
+        'Too long to show here; review these in Settings → Skills after installing:',
       ),
-      findsOneWidget,
     );
-    expect(inCard(find.textContaining('pics: too long')), findsNothing);
+    expect(note, findsOneWidget);
+    expect(framed(note), isFalse);
+    final long = inCard(find.text('long'));
+    expect(long, findsOneWidget);
+    expect(framed(long), isTrue);
   });
 }

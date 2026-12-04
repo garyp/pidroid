@@ -452,8 +452,8 @@ struct EditArgs {
 /// ([`ExtensionStore::verify`]), never through the VFS. Refused, in order: a built-in or
 /// reserved name; no installed version; no active version (turned off); files that no longer
 /// match the pin; a draft that already has files, unless `replace`. The copy is written beside
-/// the draft and swapped in ([`Snapshot::replace_at`]), so a failure leaves the old draft or
-/// nothing, never a mix.
+/// a sibling unique to the call (`.<name>.edit-<id>`) and renamed into place, so a failure
+/// or a concurrent call leaves one complete copy (or the old draft, or nothing), never a mix.
 pub(crate) fn edit_host_fn(vfs: Arc<Vfs>, store: Arc<ExtensionStore>) -> HostFn {
     json_host_fn(move |json: String| {
         let (vfs, store) = (vfs.clone(), store.clone());
@@ -522,10 +522,47 @@ fn edit(vfs: &Vfs, store: &ExtensionStore, json: &str) -> Result<Value, String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(io(e)),
     }
-    if let Some(parent) = disk.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+    let parent = disk
+        .parent()
+        .ok_or_else(|| format!("{path}: no parent"))?
+        .to_path_buf();
+    std::fs::create_dir_all(&parent).map_err(io)?;
+    // A sibling unique to this call (`.<name>.edit-<id>`, hidden, so never a draft name): two
+    // calls for one name never write into the same directory, so the draft that ends up in
+    // place is one call's complete copy, never a mix.
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).map_err(|e| format!("random: {e}"))?;
+    let id = hex(&id);
+    let tmp = parent.join(format!(".{name}.edit-{id}"));
+    let old = parent.join(format!(".{name}.old-{id}"));
+    let cleanup = |p: &std::path::Path| match std::fs::remove_dir_all(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            log::warn!(target: "pidroid::ext", "removing {}: {e}", p.display())
+        }
+        _ => {}
+    };
+    if let Err(e) = snap.write_tree_at(&tmp, &EXTENSION_RULES) {
+        cleanup(&tmp);
+        return Err(io(e));
     }
-    snap.replace_at(&disk, &EXTENSION_RULES).map_err(io)?;
+    // The old draft (checked above) moves aside; another call may already have moved it.
+    match std::fs::rename(&disk, &old) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            cleanup(&tmp);
+            return Err(io(e));
+        }
+        _ => {}
+    }
+    // `rename(2)` does not replace a non-empty directory: if another call put its copy in place
+    // meanwhile, that complete copy stays and this one is dropped.
+    let placed = std::fs::rename(&tmp, &disk);
+    cleanup(&old);
+    if let Err(e) = placed {
+        cleanup(&tmp);
+        return Err(format!(
+            "{path} changed while copying ({e}); call edit_extension again"
+        ));
+    }
     Ok(json!({"draft": path, "version": active.version}))
 }
 

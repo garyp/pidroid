@@ -374,6 +374,12 @@ impl Snapshot {
         sync_parent(dir)
     }
 
+    /// Writes the files, synced, into `dir`, which the caller named uniquely (removed first if
+    /// it exists), with [`Snapshot::write_to`]'s path checks; nothing is renamed.
+    pub fn write_tree_at(&self, dir: &Path, rules: &Rules) -> std::io::Result<()> {
+        self.write_tree(dir, rules)
+    }
+
     /// Checks every path, then writes the tree, synced, into `tmp` (removed first if a crash
     /// left one).
     fn write_tree(&self, tmp: &Path, rules: &Rules) -> std::io::Result<()> {

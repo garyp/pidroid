@@ -2,6 +2,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
@@ -163,9 +164,20 @@ class _ExtensionCardState extends State<ExtensionCard> {
                   const SizedBox(height: 12),
                   Text('Skills', style: label),
                   const SizedBox(height: 4),
-                  // Names and descriptions come from the extension's files: plain text.
-                  for (final k in p.skills)
-                    Text('${k.name}: ${k.description}', style: body),
+                  // Names, descriptions and notes come from the extension's files: plain
+                  // text in agent frames. Only the app's own wording sits outside them.
+                  if (p.skills.isNotEmpty)
+                    AgentContentFrame(
+                      key: const ValueKey('extension-skill-list'),
+                      capped: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final k in p.skills)
+                            Text('${k.name}: ${k.description}', style: body),
+                        ],
+                      ),
+                    ),
                   if (p.skills.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(
@@ -175,14 +187,39 @@ class _ExtensionCardState extends State<ExtensionCard> {
                       style: body,
                     ),
                   ],
-                  for (final k in cut)
+                  if (cut.isNotEmpty) ...[
+                    const SizedBox(height: 4),
                     Text(
-                      '${k.name}: too long to show here; review it in '
-                      'Settings → Skills after installing.',
+                      'Too long to show here; review these in Settings → Skills '
+                      'after installing:',
                       style: body,
                     ),
-                  for (final note in p.skillNotes)
-                    Text('Left out: $note', style: body),
+                    AgentContentFrame(
+                      key: const ValueKey('extension-skill-cut'),
+                      capped: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final k in cut) Text(k.name, style: body),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (p.skillNotes.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Left out', style: body),
+                    AgentContentFrame(
+                      key: const ValueKey('extension-skill-notes'),
+                      capped: false,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (final note in p.skillNotes)
+                            Text(note, style: body),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
