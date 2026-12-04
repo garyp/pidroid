@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:a2ui_core/a2ui_core.dart';
@@ -163,8 +164,44 @@ class _InlineSurfaceState extends State<InlineSurface>
     with AutomaticKeepAliveClientMixin {
   bool _pinning = false;
 
+  /// Home has a pin for this surface (same conversation and surface key). Home's stream
+  /// sends the current pins on listen, then each change (a pin here, an unpin on Home), so
+  /// it is right after a reload; until its first event the row shows the Pin button.
+  bool _pinned = false;
+  StreamSubscription<List<UiSurface>>? _homeSub;
+
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchHome();
+  }
+
+  @override
+  void didUpdateWidget(InlineSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.gateway != widget.gateway) _watchHome();
+  }
+
+  void _watchHome() {
+    _homeSub?.cancel();
+    _homeSub = widget.gateway.home().listen((pins) {
+      final pinned = pins.any(
+        (p) =>
+            p.surfaceKey == widget.surfaceId &&
+            (p.conversationId ?? '') == widget.conversationId,
+      );
+      if (mounted && pinned != _pinned) setState(() => _pinned = pinned);
+    }, onError: (Object _) {});
+  }
+
+  @override
+  void dispose() {
+    _homeSub?.cancel();
+    super.dispose();
+  }
 
   Future<void> _pin(SurfaceModel<ComponentImplementation> model) async {
     setState(() => _pinning = true);
@@ -175,6 +212,8 @@ class _InlineSurfaceState extends State<InlineSurface>
         pinInput(model, widget.surfaceId, widget.conversationId),
       );
       text = 'Pinned to Home';
+      // At once; Home's next push confirms it (or an unpin there flips it back).
+      if (mounted) _pinned = true;
     } on UiError catch (e) {
       text = e.message;
     } on Object {
@@ -200,11 +239,17 @@ class _InlineSurfaceState extends State<InlineSurface>
       renderId: widget.renderId,
       footer: (model) => Align(
         alignment: AlignmentDirectional.centerStart,
-        child: TextButton.icon(
-          onPressed: _pinning ? null : () => _pin(model),
-          icon: const Icon(Icons.push_pin_outlined),
-          label: const Text('Pin to Home'),
-        ),
+        child: _pinned
+            ? TextButton.icon(
+                onPressed: null,
+                icon: const Icon(Icons.push_pin),
+                label: const Text('Pinned to Home'),
+              )
+            : TextButton.icon(
+                onPressed: _pinning ? null : () => _pin(model),
+                icon: const Icon(Icons.push_pin_outlined),
+                label: const Text('Pin to Home'),
+              ),
       ),
     );
   }

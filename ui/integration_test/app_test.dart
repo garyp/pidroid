@@ -817,6 +817,8 @@ void main() {
       find.text('Pinned to Home'),
       timeout: const Duration(seconds: 5),
     );
+    // The row itself now reads Pinned to Home (disabled), not Pin to Home.
+    expect(find.text('Pin to Home'), findsNothing);
     await goTo(tester, 'Home');
     await waitFor(
       tester,
@@ -1415,6 +1417,8 @@ void journeys() {
       find.text('Pinned to Home'),
       timeout: const Duration(seconds: 5),
     );
+    // The row itself now reads Pinned to Home (disabled), not Pin to Home.
+    expect(find.text('Pin to Home'), findsNothing);
 
     await goTo(tester, 'Home');
     final home = find.byType(HomePage);

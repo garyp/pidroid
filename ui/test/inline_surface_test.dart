@@ -450,7 +450,93 @@ void main() {
     expect(components.firstWhere((c) => c['id'] == 'name')['value'], {
       '@path': '/name',
     });
+    // The snackbar and the row's footer.
+    expect(find.text('Pinned to Home'), findsNWidgets(2));
+  });
+
+  UiSurface homePin({String key = 'main', String? conversationId = '7'}) =>
+      UiSurface(
+        id: 'srf_1',
+        catalogId: basicId,
+        componentsJson: '[]',
+        dataJson: '{}',
+        surfaceKey: key,
+        conversationId: conversationId,
+      );
+
+  Finder pinnedButton() => find.ancestor(
+    of: find.text('Pinned to Home'),
+    matching: find.byType(TextButton),
+  );
+
+  testWidgets('pin_state_not_pinned', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([renderUi('c1', 'Hi')], conversationId: '7'),
+    );
+    gateway.homeController.add([
+      homePin(key: 'other'),
+      homePin(conversationId: '8'),
+    ]);
+    await tester.pump();
+    expect(find.text('Pin to Home'), findsOneWidget);
+    expect(find.text('Pinned to Home'), findsNothing);
+  });
+
+  testWidgets('pin_state_pinned_at_load_is_disabled', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([renderUi('c1', 'Hi')], conversationId: '7'),
+    );
+    gateway.homeController.add([homePin()]);
+    await tester.pump();
+    expect(find.text('Pin to Home'), findsNothing);
     expect(find.text('Pinned to Home'), findsOneWidget);
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(tester.widget<TextButton>(pinnedButton()).onPressed, isNull);
+  });
+
+  testWidgets('pin_state_flips_on_pin_and_back_on_unpin', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([renderUi('c1', 'Hi')], conversationId: '7'),
+    );
+    gateway.homeController.add([]);
+    await tester.pump();
+    await tester.tap(find.text('Pin to Home'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pin to Home'), findsNothing);
+    expect(tester.widget<TextButton>(pinnedButton()).onPressed, isNull);
+    // Home confirms the pin, then the user unpins it there.
+    gateway.homeController.add([homePin()]);
+    await tester.pump();
+    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    gateway.homeController.add([]);
+    await tester.pump();
+    expect(find.text('Pin to Home'), findsOneWidget);
+    expect(find.byIcon(Icons.push_pin_outlined), findsOneWidget);
+  });
+
+  testWidgets('pin_state_removed_surface_has_no_footer', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([
+        createTracker('c1'),
+        renderCall('c2', [trackerDelete], updatedIds: ['tracker']),
+      ], conversationId: '7'),
+    );
+    gateway.homeController.add([homePin(key: 'tracker')]);
+    await tester.pump();
+    expect(find.text('Pinned to Home'), findsNothing);
+    expect(find.text('Pin to Home'), findsNothing);
   });
 
   testWidgets('pin_refused_shows_error', (tester) async {

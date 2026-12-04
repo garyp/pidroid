@@ -219,7 +219,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (`Action: sign_in`) in its conversation. (J10b) The box checks, and stays checked after the
   next answer; the long message has no scroll box of its own: the drag moves the feed. (J10c)
   `render_ui` updates any surface in place: Home's pinned copy and the chat's one tracker both
-  show the new task, and the update's row reads `Updated "tracker" above`.
+  show the new task, and the update's row reads `Updated "tracker" above`. After the pin the
+  chat row shows a disabled `Pinned to Home` (also after reopening the conversation); unpinning
+  on Home turns it back into `Pin to Home`.
 - **Crosses:** JS (`a2ui` built-in, `@a2ui/agent` compile, the canvas rebuilt from the
   conversation's earlier renders) → core (surfaces store, size limits, `surface_apply` to the
   pinned copies) → UI (`a2ui_flutter`, PiDroid catalog, `surfaceTracks`) → frb
