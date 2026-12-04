@@ -28,11 +28,15 @@ OUT="$(cd "$OUT" && pwd)"
 
 # pidroid-core embeds the agent bundle (runtime-js/dist/agent.mjs) at compile time.
 cd "$ROOT/runtime-js"
-if [ ! -d node_modules ]; then
-  npm ci
+# scripts/test.sh exports PIDROID_JS_BUILT=1 after its own build, so each Gradle Rust task does not repeat it.
+# (A repeat is harmless anyway: build.mjs rewrites a file only when its content changed.)
+if [ -z "${PIDROID_JS_BUILT:-}" ]; then
+  if [ ! -d node_modules ]; then
+    npm ci
+  fi
+  npm run build
+  npm run build:conformance
 fi
-npm run build
-npm run build:conformance
 
 # Bindgen (rquickjs on Android) needs the NDK's libclang and an API-versioned target: NDK r30's
 # sys/cdefs.h refuses unversioned triples, and cargo-ndk 4.1.2 passes unversioned ones. The

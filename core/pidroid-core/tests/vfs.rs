@@ -794,11 +794,6 @@ async fn reports_a_new_file(f: &Fixture, mode: &str) {
 }
 
 #[tokio::test]
-async fn watch_mode_native() {
-    reports_a_new_file(&Fixture::new().await, "native").await;
-}
-
-#[tokio::test]
 async fn watch_mode_polling_fallback() {
     reports_a_new_file(&Fixture::with_polling(true).await, "polling").await;
 }
@@ -883,9 +878,13 @@ async fn watch_entries_capped() {
     watch(&f, rec("/workspace/three")).await.unwrap();
 }
 
+/// One boot for three independent watch rules: native mode reports a new file, a change is reported and a stop answers `stopped`, and a watch needs read access.
 #[tokio::test]
-async fn watch_reports_changes_and_stops() {
+async fn watch_changes_and_read_gate() {
     let f = Fixture::new().await;
+    eprintln!("case: native mode reports a new file");
+    reports_a_new_file(&f, "native").await;
+    eprintln!("case: a change is reported, then stop answers stopped");
     let id = watch(&f, json!([{ "path": "/workspace/d/x" }]))
         .await
         .unwrap();
@@ -913,11 +912,7 @@ async fn watch_reports_changes_and_stops() {
     .await
     .unwrap();
     assert_eq!(next.unwrap(), json!({ "stopped": true }));
-}
-
-#[tokio::test]
-async fn watch_needs_read() {
-    let f = Fixture::new().await;
+    eprintln!("case: a watch needs read access (one refused target refuses the watch)");
     watch(&f, json!([{ "path": "/files", "recursive": true }]))
         .await
         .unwrap();
@@ -1358,8 +1353,10 @@ async fn shared_write_mkdir_remove() {
     .unwrap();
 }
 
+/// One boot for three independent `/shared` rules: unsupported operations, a path that escapes its mount, and ambiguous or vanished entries.
 #[tokio::test]
-async fn shared_unsupported_ops() {
+async fn shared_refusals_and_ambiguity() {
+    eprintln!("case: unsupported operations are not_supported");
     let s = Shared::new().await;
     s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
     s.grant(FsOp::Write, prefix("/shared/docs"), Mode::Allow);
@@ -1400,11 +1397,7 @@ async fn shared_unsupported_ops() {
     );
     not_supported(s.f.write_with("/shared/docs/a.txt", b"b", true).await);
     assert_eq!(std::fs::read(s.docs.join("a.txt")).unwrap(), b"a");
-}
-
-#[tokio::test]
-async fn shared_escape_refused() {
-    let s = Shared::new().await;
+    eprintln!("case: an escaping path is decided by its real mount");
     s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
     std::fs::write(s.f.vfs_dir().join("files/x"), b"files").unwrap();
     // Lexically `/files/x`: decided as `/files`, which a deny covers, never by the tree's grant.
@@ -1438,13 +1431,7 @@ async fn shared_escape_refused() {
         "permission_denied",
         "",
     );
-}
-
-/// Review Focus 5: a duplicate display name is refused, never resolved to the first match, and
-/// a document deleted outside the app is `not_found`.
-#[tokio::test]
-async fn shared_ambiguous_and_missing() {
-    let s = Shared::new().await;
+    eprintln!("case: ambiguous and vanished entries");
     s.grant(FsOp::Read, prefix("/shared/docs"), Mode::Allow);
     std::fs::write(s.docs.join("dup.txt"), b"one").unwrap();
     std::fs::write(s.docs.join("gone.txt"), b"two").unwrap();

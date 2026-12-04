@@ -4,7 +4,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +20,7 @@ use pidroid_core::ui::api::types::{UiConversation, UiItemKind, UiLive};
 use pidroid_core::ui::conversation::MAX_UI_TEXT;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -29,25 +30,9 @@ const THINKING: &str = include_str!("fixtures/anthropic_thinking.sse");
 /// The hello fixture's answer.
 const HELLO_TEXT: &str = "Hello there.";
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: &str) -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![script(first), script(HELLO)])]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// A running app over `dir` with the test key, its model requests going to `server`.

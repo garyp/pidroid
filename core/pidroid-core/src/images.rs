@@ -179,7 +179,7 @@ pub fn prepare_within(
 
 /// The `image_prepare` host function over `converter` (no capability: it reads and writes
 /// nothing).
-pub fn host_fns(converter: Arc<dyn Converter>) -> HostTable {
+pub fn host_fns(converter: Arc<dyn Converter>, timeout: Duration) -> HostTable {
     let f: HostFn = Arc::new(move |m: Message| {
         let converter = converter.clone();
         async move {
@@ -190,7 +190,7 @@ pub fn host_fns(converter: Arc<dyn Converter>) -> HostTable {
                 .await
                 .map_err(|e| format!("BadHandle: image_prepare: {e}"))?;
             let reply = tokio::task::spawn_blocking(move || {
-                prepare(converter.as_ref(), &bytes, limits)
+                prepare_within(converter.as_ref(), &bytes, limits, timeout)
             })
             .await
             .map_err(|_| "BadHandle: image_prepare panicked".to_string())?;

@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::{script, tool_call_sse, within};
+
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -36,50 +38,6 @@ describe("web_fetch2", () => {
   });
 });
 "#;
-
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
-/// One Anthropic SSE answer that calls `tool` with `input`.
-fn tool_call_sse(tool: &str, input: &Value) -> String {
-    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
-    [
-        ev(
-            "message_start",
-            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        ev(
-            "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
-        ),
-        ev(
-            "content_block_delta",
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
-        ),
-        ev(
-            "content_block_stop",
-            json!({"type":"content_block_stop","index":0}),
-        ),
-        ev(
-            "message_delta",
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
-        ),
-        ev("message_stop", json!({"type":"message_stop"})),
-    ]
-    .concat()
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
-}
 
 /// The copy's `index.ts`: the built-in's, with its one tool name and its one extension name
 /// changed.

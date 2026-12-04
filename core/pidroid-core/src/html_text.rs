@@ -82,7 +82,7 @@ pub fn message(e: &ConvertError) -> &'static str {
 }
 
 /// The `html_text` host function over `runner`.
-pub fn host_fns(runner: Arc<dyn Converter>) -> HostTable {
+pub fn host_fns(runner: Arc<dyn Converter>, timeout: Duration) -> HostTable {
     let f: HostFn = Arc::new(move |m: Message| {
         let runner = runner.clone();
         async move {
@@ -108,7 +108,7 @@ pub fn host_fns(runner: Arc<dyn Converter>) -> HostTable {
             let started = Instant::now();
             let len = html.len();
             let res = tokio::task::spawn_blocking(move || {
-                convert(runner.as_ref(), &html, max, CONVERT_TIMEOUT)
+                convert(runner.as_ref(), &html, max, timeout)
             })
             .await
             .map_err(|e| format!("BadHandle: html_text panicked: {e}"))?;

@@ -3,6 +3,8 @@
 
 mod common;
 
+use common::{script, tool_results, within};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,25 +29,9 @@ const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 const TOOL_WRITE_REL: &str = include_str!("fixtures/anthropic_tool_write_rel.sse");
 const TOOL_WRITE_TWO: &str = include_str!("fixtures/anthropic_tool_write_two.sse");
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: &str) -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![script(first), script(HELLO)])]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 async fn start(dir: &Path, server: &ScriptedServer) -> Agent {
@@ -95,15 +81,6 @@ fn the_card(pending: &[PendingApproval]) -> PendingApproval {
     assert_eq!(p.tool, "write");
     assert!(p.once_allowed);
     p
-}
-
-/// The text of every tool result in the root conversation (test-only adapter export).
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 fn assistant_last(transcript: &[(String, String)]) -> &str {

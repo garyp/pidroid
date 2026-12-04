@@ -5,6 +5,8 @@
 
 mod common;
 
+use common::within;
+
 use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
@@ -21,12 +23,6 @@ use test_support::{ScriptedServer, Step};
 
 /// The media origin, rewritten to the media server.
 const MEDIA: &str = "http://media.test";
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
-}
 
 fn config(dir: &Path, model: &ScriptedServer, media: &ScriptedServer) -> AgentConfig {
     let mut cfg = test_config(dir, &model.origin());
@@ -362,7 +358,8 @@ async fn edited_file_restaged() {
     within("close", agent.close()).await.unwrap();
 }
 
-/// M4: a download that stalls is given up at its deadline (30 s for an image).
+/// M4: a download that stalls is given up at its deadline (30 s for an image in the shipped
+/// build; 1 s here through `debug_image_fetch_timeout`).
 #[tokio::test]
 async fn stalled_download_times_out() {
     let dir = tempfile::tempdir().unwrap();
@@ -380,7 +377,9 @@ async fn stalled_download_times_out() {
         ]],
     )])
     .await;
-    let agent = start(config(dir.path(), &model, &media)).await;
+    let mut cfg = config(dir.path(), &model, &media);
+    cfg.debug_image_fetch_timeout = Some(Duration::from_secs(1));
+    let agent = start(cfg).await;
     allow_always(&agent, MEDIA);
     let started = std::time::Instant::now();
     let err = within(
@@ -390,10 +389,10 @@ async fn stalled_download_times_out() {
     .await
     .unwrap_err();
     assert!(
-        matches!(&err, MediaError::Failed(m) if m.contains("took over 30 s")),
+        matches!(&err, MediaError::Failed(m) if m.contains("took over 1 s")),
         "{err:?}"
     );
-    assert!(started.elapsed() < Duration::from_secs(45));
+    assert!(started.elapsed() < Duration::from_secs(10));
     within("close", agent.close()).await.unwrap();
 }
 

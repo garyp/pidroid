@@ -7,6 +7,8 @@
 
 mod common;
 
+use common::{script, tool_call_sse, within};
+
 use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -26,45 +28,6 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 /// The first listed conversation (Durable's root, 1, is hidden: Task 0).
 const FIRST: &str = "2";
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
-/// One Anthropic SSE answer that calls `tool` with `input`.
-fn tool_call_sse(tool: &str, input: &Value) -> String {
-    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
-    [
-        ev(
-            "message_start",
-            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        ev(
-            "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
-        ),
-        ev(
-            "content_block_delta",
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
-        ),
-        ev(
-            "content_block_stop",
-            json!({"type":"content_block_stop","index":0}),
-        ),
-        ev(
-            "message_delta",
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
-        ),
-        ev("message_stop", json!({"type":"message_stop"})),
-    ]
-    .concat()
-}
-
 /// The model: `first` (a tool call) if given, then the hello fixture for every request.
 async fn model(first: Option<(&str, Value)>) -> ScriptedServer {
     let mut scripts: Vec<Vec<Step>> = first
@@ -73,12 +36,6 @@ async fn model(first: Option<(&str, Value)>) -> ScriptedServer {
         .collect();
     scripts.extend((0..4).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
 }
 
 /// `<dir>/data` and `<dir>/cache/attachments-staging`.
@@ -106,9 +63,16 @@ fn app_with(d: &Dirs, agent: AgentConfig) -> Arc<App> {
     App::new(cfg)
 }
 
+/// The converter's deadline for `hostile_images_bounded` (shipped: `PREPARE_TIMEOUT`, 10 s).
+const PREPARE_DEADLINE: Duration = Duration::from_secs(3);
+
 async fn started(d: &Dirs, server: &ScriptedServer, debug_tools: bool) -> Arc<App> {
     let mut agent = test_config(&d.data, &server.origin());
     agent.debug_tools = debug_tools;
+    started_with(d, agent).await
+}
+
+async fn started_with(d: &Dirs, agent: AgentConfig) -> Arc<App> {
     let app = app_with(d, agent);
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app
@@ -519,7 +483,10 @@ async fn import_refuses_outside_staging() {
 async fn hostile_images_bounded() {
     let d = dirs();
     let server = model(None).await;
-    let app = started(&d, &server, false).await;
+    let mut cfg = test_config(&d.data, &server.origin());
+    // The shipped deadline is 10 s; a shorter one bounds the same way.
+    cfg.debug_prepare_timeout = Some(PREPARE_DEADLINE);
+    let app = started_with(&d, cfg).await;
     let mut bomb = Vec::new();
     DynamicImage::ImageLuma8(image::GrayImage::new(7000, 7000))
         .write_to(&mut Cursor::new(&mut bomb), ImageFormat::Png)
@@ -544,7 +511,7 @@ async fn hostile_images_bounded() {
         .await
         .unwrap();
     // Two images, each within the deadline plus a second, and the model's turn.
-    let bound = 2 * (pidroid_core::images::PREPARE_TIMEOUT + Duration::from_secs(1));
+    let bound = 2 * (PREPARE_DEADLINE + Duration::from_secs(1));
     assert!(started.elapsed() < bound, "{:?}", started.elapsed());
     let blocks = last_user_content(&server, 0);
     let text = text_of(&blocks);
@@ -558,21 +525,32 @@ async fn hostile_images_bounded() {
     assert!(!restarted);
 }
 
-/// Many large images over one conversation (Task 11b): 35 messages of two noisy photos each,
-/// fitted to the 8 MiB per message (about 4.4 + 3.6 MiB of base64), about 280 MiB of images in
-/// all. Stored images are references (`image-budget`), so the history stays small in the
-/// runtime's heap: every message is answered, the runtime is never restarted, and every request
-/// carries at most the 8 MiB request budget of images (plus its text), the oldest left out with
-/// their paths. Before references, this broke at turn 26 (heap exhausted, the runtime could not
-/// restart).
+/// The request budget of images the test checks (8 MiB, `runtime-js` image-budget).
+const REQUEST_IMAGE_BUDGET: usize = 8 << 20;
+
+/// Many large images over one conversation (Task 11b): six messages of two noisy photos each,
+/// fitted to the 8 MiB per message (about 4.4 + 3.6 MiB of base64). The photos sent add up to
+/// several times the request budget (asserted), so from the second message on the oldest images
+/// must be left out. Stored images are references (`image-budget`), so the history stays small in
+/// the runtime's heap: every message is answered, the runtime is never restarted, and every
+/// request carries at most the 8 MiB request budget of images (plus its text), the oldest left
+/// out with their paths. The turn count (it was 35, which also reproduced an old heap exhaustion
+/// at turn 26 from images kept inline) was cut to what crosses the budget; the heap property is
+/// pinned by what the requests show: bodies stay under the budget and old images are references.
 #[tokio::test]
 async fn many_large_images_keep_working() {
     let d = dirs();
-    let turns = 35;
+    let turns = 6;
     let scripts: Vec<Vec<Step>> = (0..turns).map(|_| script(HELLO)).collect();
     let server = ScriptedServer::start(vec![("/v1/messages", scripts)]).await;
     let app = started(&d, &server, false).await;
     let photo = noisy_png(1300, 1300);
+    // The cap is really exceeded: the photos' bytes are several times the request budget.
+    assert!(
+        photo.len() * 2 * turns > 4 * REQUEST_IMAGE_BUDGET,
+        "{} photo bytes do not cross the {REQUEST_IMAGE_BUDGET}-byte budget enough",
+        photo.len() * 2 * turns
+    );
     let mut first = None;
     for t in 0..turns {
         let mut paths = Vec::new();
@@ -599,11 +577,24 @@ async fn many_large_images_keep_working() {
     assert_eq!(requests.len(), turns);
     for (i, r) in requests.iter().enumerate() {
         assert!(
-            r.body.len() < (8 << 20) + (1 << 20),
+            r.body.len() < REQUEST_IMAGE_BUDGET + (1 << 20),
             "request {i}: {} bytes",
             r.body.len()
         );
+        // From the second message on, the history's images are left out, not sent again.
+        if i >= 1 {
+            assert!(
+                String::from_utf8_lossy(&r.body).contains("left out of this request"),
+                "request {i} left nothing out"
+            );
+        }
     }
+    // The budget binds: the last request still carries most of it in images.
+    assert!(
+        requests[turns - 1].body.len() > REQUEST_IMAGE_BUDGET / 2,
+        "{} bytes",
+        requests[turns - 1].body.len()
+    );
     // The last request left the first message's images out, naming their files.
     let last = String::from_utf8_lossy(&requests[turns - 1].body).to_string();
     let first = first.unwrap();

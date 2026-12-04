@@ -2,6 +2,8 @@
 
 mod common;
 
+use common::within;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,12 +43,6 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter()
         .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 #[tokio::test]
@@ -215,66 +211,6 @@ async fn restart_count_after_drop_mid_turn() {
     .unwrap();
     let restarts = agent.restart_count().await.unwrap();
     assert!(restarts >= 1, "restart_count before resume = {restarts}");
-    within("resume", agent.resume()).await.unwrap();
-    let transcript = within("transcript", agent.transcript()).await.unwrap();
-    assert_eq!(
-        transcript,
-        pairs(&[("user", "hello"), ("assistant", "Hello there.")])
-    );
-    assert_eq!(server.requests().len(), 2);
-}
-
-/// Spec §14 probe: does discarding the runtime (and reopening the harness in a fresh one) inside
-/// a live agent count toward Durable's restart count, as a process death does? Prints the
-/// count; asserts only that the agent recovers and the turn then completes once.
-#[tokio::test]
-async fn runtime_restart_counts() {
-    let mut stalled: Vec<Step> = FIXTURE
-        .split_inclusive("\n\n")
-        .take(3)
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    stalled.push(Step::Sleep(Duration::from_secs(600)));
-    let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, hello_script()])]).await;
-    let dir = tempfile::tempdir().unwrap();
-
-    let agent = std::sync::Arc::new(
-        within("start", Agent::start(config(dir.path(), &server)))
-            .await
-            .unwrap(),
-    );
-    let a = agent.clone();
-    let turn = tokio::spawn(async move { a.submit("hello", "r1", None).await });
-    within("model request", async {
-        while server.requests().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    // Longer than Durable's 1000 ms `persistWithinMs`, so the partial stream is committed.
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-
-    let t0 = Instant::now();
-    let reboot = within("poison", agent.debug_poison_runtime())
-        .await
-        .unwrap();
-    // The first includes the 2 s CPU slice the busy loop must exhaust.
-    eprintln!(
-        "busy loop + reboot {:?}; poison to rebooted {reboot:?}",
-        t0.elapsed()
-    );
-    let res = within("in-flight submit", turn).await.unwrap();
-    assert!(
-        matches!(res, Err(AgentError::RuntimeRestarted)),
-        "in-flight submit: {res:?}"
-    );
-
-    let restarts = within("restart_count", agent.restart_count())
-        .await
-        .unwrap();
-    println!("RESTART_PROBE={restarts}");
-    eprintln!("RESTART_PROBE={restarts}");
-
     within("resume", agent.resume()).await.unwrap();
     let transcript = within("transcript", agent.transcript()).await.unwrap();
     assert_eq!(

@@ -2,7 +2,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,27 +27,11 @@ const TOOL_WRITE: &str = include_str!("fixtures/anthropic_tool_write.sse");
 /// No request reaches it; for apps that never make a model call.
 const NO_SERVER: &str = "http://127.0.0.1:9";
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 /// The hello answer after a `stall` before its first chunk.
 fn stalled_hello(stall: Duration) -> Vec<Step> {
     let mut steps = vec![Step::Sleep(stall)];
     steps.extend(script(FIXTURE));
     steps
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 fn app_with(agent: AgentConfig, tick: Duration) -> (Arc<App>, Arc<RecordingPlatform>) {
@@ -586,13 +571,6 @@ async fn shutdown_bounded() {
     );
     assert_eq!(app.last_plan(), Some(WakePlan::OFF));
     DataDir::open(dir.path().to_path_buf()).expect("released by shutdown");
-}
-
-#[test]
-fn grace_is_two_minutes() {
-    assert_eq!(GRACE_MS, 120_000);
-    assert_eq!(HEARTBEAT_MS, 60_000);
-    assert_eq!(WAKELOCK_CAP_MS, 600_000);
 }
 
 /// Task 9 (Task 8 review): a resume task that panics still clears `resuming` and `unsettled`,

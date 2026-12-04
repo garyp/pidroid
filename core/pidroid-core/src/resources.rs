@@ -31,10 +31,18 @@ const STAMP: &str = ".sha256";
 /// then the stamp is written last. Failing to delete the replaced tree afterwards is only
 /// logged (`Ok(true)`); the next start removes it.
 pub fn install_resources(vfs_root: &Path) -> std::io::Result<bool> {
-    install(vfs_root, RESOURCES_TGZ, RESOURCES_SHA256)
+    install(vfs_root, RESOURCES_TGZ, RESOURCES_SHA256, true)
 }
 
-fn install(vfs_root: &Path, archive: &[u8], sha256: &str) -> std::io::Result<bool> {
+/// [`install_resources`] without the sync of the unpacked tree (test hooks): a test agent in a
+/// throwaway directory does not need a power-loss guarantee, and syncing ~1,500 files costs
+/// about a second per start. Shipped builds have no such entry point.
+#[cfg(feature = "test-hooks")]
+pub fn install_resources_unsynced(vfs_root: &Path) -> std::io::Result<bool> {
+    install(vfs_root, RESOURCES_TGZ, RESOURCES_SHA256, false)
+}
+
+fn install(vfs_root: &Path, archive: &[u8], sha256: &str, sync: bool) -> std::io::Result<bool> {
     let dir = vfs_root.join(DIR);
     let (tmp, old) = (vfs_root.join(TMP), vfs_root.join(OLD));
     for leftover in [&tmp, &old] {
@@ -49,7 +57,9 @@ fn install(vfs_root: &Path, archive: &[u8], sha256: &str) -> std::io::Result<boo
     unpack(archive, &tmp)?;
     // Every unpacked file and directory reaches the disk before the stamp that vouches for them,
     // so a power loss cannot leave short files behind a matching stamp.
-    crate::export::sync_tree(&tmp)?;
+    if sync {
+        crate::export::sync_tree(&tmp)?;
+    }
     let mut stamp = std::fs::File::create(tmp.join(STAMP))?;
     stamp.write_all(sha256.as_bytes())?;
     stamp.sync_all()?;
@@ -154,7 +164,7 @@ mod tests {
         tree(src.path());
         let archive = pack::pack_dir(src.path()).unwrap();
         let vfs = tempfile::tempdir().unwrap();
-        assert!(install(vfs.path(), &archive, "x").unwrap());
+        assert!(install(vfs.path(), &archive, "x", true).unwrap());
         let dir = vfs.path().join(DIR);
         assert_eq!(
             std::fs::read_to_string(dir.join("docs/deep/b.js")).unwrap(),
@@ -165,7 +175,7 @@ mod tests {
             "long"
         );
         assert_eq!(std::fs::read_to_string(dir.join(STAMP)).unwrap(), "x");
-        assert!(!install(vfs.path(), &archive, "x").unwrap());
+        assert!(!install(vfs.path(), &archive, "x", true).unwrap());
         assert!(!vfs.path().join(TMP).exists() && !vfs.path().join(OLD).exists());
     }
 

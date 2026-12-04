@@ -4,7 +4,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, tool_results, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiConversation, UiItem, UiItemKind, UiSurfaceInput};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -27,16 +28,6 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const RENDER_UI: &str = include_str!("fixtures/anthropic_render_ui.sse");
 /// That scenario's `expectWire` messages (also checked by `a2ui.test.mjs`).
 const LOGIN_WIRE: &str = r####"[{"version":"1.0","createSurface":{"surfaceId":"login","catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","sendDataModel":true,"components":[{"id":"root","component":"Card","child":"form"},{"id":"form","component":"Column","children":["heading","emailField","passwordField","signInButton"]},{"id":"heading","component":"Text","text":"### Sign in to your account"},{"id":"emailField","component":"TextField","label":"Email","value":{"@path":"/email"}},{"id":"passwordField","component":"TextField","label":"Password","value":{"@path":"/password"},"variant":"obscured"},{"id":"signInButton","component":"Button","variant":"primary","child":"signInLabel","action":{"event":{"name":"sign_in","context":{"email":{"@path":"/email"}}}}},{"id":"signInLabel","component":"Text","text":"Sign In"}],"dataModel":{"email":"","password":""}}}]"####;
-
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
 
 /// One Anthropic SSE answer that calls `tool` with `input`.
 fn tool_call_sse(tool: &str, input: &Value) -> String {
@@ -77,12 +68,6 @@ async fn server(first: &str) -> ScriptedServer {
     let mut scripts = vec![script(first)];
     scripts.extend((0..3).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// A running app over `dir` with the test key, its model requests going to `server`.
@@ -351,15 +336,6 @@ async fn render_ui_calls_in_one_answer_see_each_other() {
     assert!(!items[1].tool.as_ref().unwrap().is_error, "{items:?}");
     assert_eq!(items[1].text, "Updated in place: tracker.", "{items:?}");
     within("shutdown", app.shutdown()).await.unwrap();
-}
-
-/// The tool results the model got, through the agent's debug export.
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 /// The one tool result of a turn whose model calls `render_ui` with `ui`, then answers.

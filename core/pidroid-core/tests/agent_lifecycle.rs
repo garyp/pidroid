@@ -3,7 +3,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,24 +25,8 @@ fn hello_script() -> Vec<Step> {
     script(FIXTURE)
 }
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
 async fn hello_server() -> ScriptedServer {
     ScriptedServer::start(vec![("/v1/messages", vec![hello_script()])]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// No request reaches it; for agents that never make a model call.

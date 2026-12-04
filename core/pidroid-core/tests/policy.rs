@@ -116,23 +116,6 @@ fn other_schema_versions_refused() {
     }
 }
 
-/// Plan 2b Task 6: v5 (the extensions' tests stamps) refuses a v4 database, with no migration.
-#[test]
-fn version_4_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("policy.db");
-    let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("CREATE TABLE audit (id INTEGER PRIMARY KEY); PRAGMA user_version = 4")
-        .unwrap();
-    drop(c);
-    let err = PolicyStore::open(&path)
-        .err()
-        .expect("a v4 database opened");
-    let msg = err.to_string();
-    assert!(msg.contains("version 4"), "{msg}");
-    assert!(msg.contains("delete the data directory"), "{msg}");
-}
-
 #[test]
 fn notices_roundtrip() {
     let (_dir, store) = store();

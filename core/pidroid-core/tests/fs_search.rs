@@ -4,6 +4,8 @@
 
 mod common;
 
+use common::{script, tool_call_sse, tool_results, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,62 +16,17 @@ use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, Target};
 use pidroid_core::vfs::DirSharedFs;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 /// `grep {pattern: "needle", path: "/files"}`.
 const TOOL_GREP: &str = include_str!("fixtures/anthropic_tool_grep.sse");
-
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
-/// One Anthropic SSE answer that calls `tool` with `input`.
-fn tool_call_sse(tool: &str, input: &Value) -> String {
-    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
-    [
-        ev(
-            "message_start",
-            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        ev(
-            "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
-        ),
-        ev(
-            "content_block_delta",
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
-        ),
-        ev(
-            "content_block_stop",
-            json!({"type":"content_block_stop","index":0}),
-        ),
-        ev(
-            "message_delta",
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
-        ),
-        ev("message_stop", json!({"type":"message_stop"})),
-    ]
-    .concat()
-}
 
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: &str) -> ScriptedServer {
     let mut scripts = vec![script(first)];
     scripts.extend((0..3).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// Starts an agent on `dir`, waiting for an earlier one's lock to go.
@@ -89,14 +46,6 @@ async fn start_with(cfg: AgentConfig) -> Agent {
         }
     })
     .await
-}
-
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 /// Writes `text` at VFS path `vfs` (e.g. `/files/a.md`) under data dir `dir`.

@@ -6,7 +6,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,21 +19,12 @@ use pidroid_core::surfaces::BASIC_CATALOG_V1;
 use pidroid_core::ui::api::types::{UiConversation, UiItemKind, UiRendererMessage, UiSurfaceInput};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 use tokio::sync::watch;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 /// The first listed conversation (Durable's root, 1, is hidden: plan 2a Task 0).
 const FIRST: &str = "2";
-
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
 
 /// Request 0 gets `first`, every later request the hello fixture.
 async fn server(first: &str) -> ScriptedServer {
@@ -60,12 +52,6 @@ fn render(id: &str) -> String {
 fn redraw(id: &str) -> String {
     let ui = "<a2ui>\ndeleteSurface(\"form\")\n</a2ui>\n<a2ui>\nsurface(\"form\")\nroot = Text(\"hi\")\n</a2ui>";
     tool_call_sse_id("render_ui", id, &json!({ "ui": ui }))
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {

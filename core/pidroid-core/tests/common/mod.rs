@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
 use pidroid_core::broker::capability::{Capability, Defaults, Mode};
@@ -178,4 +179,60 @@ pub fn install(dir: &Path, snaps: &[Snapshot]) {
         let v = store.install(&id).unwrap();
         store.set_active(&v.name, Some(&v.version)).unwrap();
     }
+}
+
+/// Fails a test that hangs with `what` instead of waiting for the runner's timeout.
+pub async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), f)
+        .await
+        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
+}
+
+/// The steps of a scripted SSE answer: one chunk per event, then the end.
+pub fn script(fixture: &str) -> Vec<test_support::Step> {
+    let mut steps: Vec<test_support::Step> = fixture
+        .split_inclusive("\n\n")
+        .map(|ev| test_support::Step::Chunk(ev.as_bytes().to_vec()))
+        .collect();
+    steps.push(test_support::Step::End);
+    steps
+}
+
+/// One Anthropic SSE answer that calls `tool` with `input`.
+pub fn tool_call_sse(tool: &str, input: &Value) -> String {
+    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+    [
+        ev(
+            "message_start",
+            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+        ),
+        ev(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
+        ),
+        ev(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
+        ),
+        ev(
+            "content_block_stop",
+            json!({"type":"content_block_stop","index":0}),
+        ),
+        ev(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
+        ),
+        ev("message_stop", json!({"type":"message_stop"})),
+    ]
+    .concat()
+}
+
+/// The text of every tool result in the root conversation (test-only adapter export).
+#[cfg(feature = "test-hooks")]
+pub async fn tool_results(agent: &Agent) -> Vec<String> {
+    let out = agent
+        .debug_call("agent", "debugToolResults", "[]")
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
 }

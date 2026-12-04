@@ -82,14 +82,6 @@ pub enum MediaKind {
 }
 
 impl MediaKind {
-    /// How long a whole download may take, headers and body.
-    fn deadline(self) -> Duration {
-        match self {
-            Self::Image => IMAGE_FETCH_TIMEOUT,
-            Self::Video | Self::Audio => AV_FETCH_TIMEOUT,
-        }
-    }
-
     fn cap(self) -> u64 {
         match self {
             Self::Image => IMAGE_BYTES,
@@ -198,6 +190,8 @@ pub(crate) struct MediaCache {
     dir: PathBuf,
     cap: u64,
     slots: Arc<tokio::sync::Semaphore>,
+    /// How long an image's download may take ([`IMAGE_FETCH_TIMEOUT`]; a test sets less).
+    image_fetch: Duration,
 }
 
 impl MediaCache {
@@ -206,6 +200,22 @@ impl MediaCache {
             dir,
             cap,
             slots: Arc::new(tokio::sync::Semaphore::new(STAGE_SLOTS)),
+            image_fetch: IMAGE_FETCH_TIMEOUT,
+        }
+    }
+
+    /// Test-only: images download within `timeout` instead of [`IMAGE_FETCH_TIMEOUT`].
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn with_image_fetch_timeout(mut self, timeout: Duration) -> Self {
+        self.image_fetch = timeout;
+        self
+    }
+
+    /// How long a whole download of `kind` may take.
+    fn deadline(&self, kind: MediaKind) -> Duration {
+        match kind {
+            MediaKind::Image => self.image_fetch,
+            MediaKind::Video | MediaKind::Audio => AV_FETCH_TIMEOUT,
         }
     }
 
@@ -475,7 +485,7 @@ impl MediaHost {
                 let cap = kind.cap();
                 blocking(move || vfs.read_bounded(&path, cap).map_err(vfs_error)).await?
             }
-            Source::Http(url) => self.fetch(url.as_str(), kind.cap(), kind.deadline()).await?,
+            Source::Http(url) => self.fetch(url.as_str(), kind.cap(), self.cache.deadline(kind)).await?,
             Source::Data => decode_data_url(src)?,
         };
         let sniffed = sniff(&bytes)?;

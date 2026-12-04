@@ -10,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { PIDROID_MODULES, PUBLIC_BUILTINS, checkBuiltins, checkPublicImports, collectToolViews, pidroidModules } from "./build-plugin.mjs";
 import { buildResources } from "./scripts/resources.mjs";
+import { writeIfChanged } from "./scripts/write-if-changed.mjs";
 
 const conformance = process.argv.includes("--conformance");
 const name = conformance ? "conformance" : "agent";
@@ -31,7 +32,7 @@ fs.mkdirSync("dist", { recursive: true });
   const { version } = JSON.parse(fs.readFileSync(`${dir}/package.json`, "utf8"));
   if (version !== "1.7.0") throw new Error(`${dir} is ${version}; the codemode VM is a port of 1.7.0`);
   const { PRELUDE_SOURCE } = await import(pathToFileURL(path.resolve(dir, "dist/runtime/prelude-source.js")).href);
-  fs.writeFileSync("dist/codemode-prelude.js", PRELUDE_SOURCE);
+  writeIfChanged("dist/codemode-prelude.js", PRELUDE_SOURCE);
 }
 
 // The step order is fixed (plan 1d, P8): first the A2UI artifacts and the skills (dist/skills.json), then
@@ -62,17 +63,17 @@ const skills = [];
     });
     const a2ui = await import(pathToFileURL(out).href);
     const doc = a2ui.pidroidCatalog().transformedCatalog.toJson();
-    fs.writeFileSync("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
+    writeIfChanged("dist/a2ui-catalog.json", JSON.stringify(doc, null, 2) + "\n");
     skills.push({ name: a2ui.SKILL_NAME, description: a2ui.SKILL_DESCRIPTION, files: a2ui.skillFiles() });
     // The built-ins' tool views (spec §7.6), each view's components checked against the catalog; Rust embeds the file.
     const views = collectToolViews("src/builtins", a2ui.pidroidCatalog().transformedCatalog, a2ui.validatePayload);
-    fs.writeFileSync("dist/tool-views.json", JSON.stringify(views, null, 2) + "\n");
+    writeIfChanged("dist/tool-views.json", JSON.stringify(views, null, 2) + "\n");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 // The generated skills, `{ name, description, files }`, written to /resources/skills/<name>/; dist/skills.json lists them.
-fs.writeFileSync(
+writeIfChanged(
   "dist/skills.json",
   JSON.stringify(
     skills.map(s => ({ name: s.name, description: s.description, location: `/resources/skills/${s.name}/SKILL.md` })),
@@ -96,7 +97,7 @@ const OTHER_EXTENSIONS = {
   // Installed only in test builds (`BootConfig.debugTools`).
   "debug-tools": ["debug_image", "debug_count"],
 };
-fs.writeFileSync("dist/builtins.json", JSON.stringify({ ...builtinTools, ...OTHER_EXTENSIONS }, null, 2) + "\n");
+writeIfChanged("dist/builtins.json", JSON.stringify({ ...builtinTools, ...OTHER_EXTENSIONS }, null, 2) + "\n");
 
 // The import map of installed extensions (plan 2a Task 7), which Rust embeds (`ext::loader`): each package spec the
 // bundle serves them (`virtualModules` in src/entry.ts) with its export names, and each `pidroid:*` module's keys.
@@ -132,7 +133,7 @@ const STAMPED_PACKAGES = [
 const versions = STAMPED_PACKAGES.map(p => `${p}@${JSON.parse(fs.readFileSync(`node_modules/${p}/package.json`, "utf8")).version}`);
 const mapHash = createHash("sha256").update(JSON.stringify(importMap)).digest("hex").slice(0, 12);
 importMap.stamp = `${versions.join(" ")} map:${mapHash}`;
-fs.writeFileSync("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n");
+writeIfChanged("dist/import-map.json", JSON.stringify(importMap, null, 2) + "\n");
 
 // The codemode prelude stays out of the agent bundle: it runs only in the codemode child, and scripts/test.sh checks
 // that libpidroid_core.so has none of it. The codemode built-in imports only `RemoteCodemodeSandbox` (pi-codemode
@@ -166,6 +167,7 @@ const result = await build({
     ? { stdin: { contents: 'export * from "./src/entry.ts";\nexport * from "./src/conformance.ts";\n', resolveDir: ".", sourcefile: "conformance-entry.ts", loader: "ts" } }
     : { entryPoints: ["src/entry.ts"] }),
   outfile: `dist/${name}.mjs`,
+  write: false, // written below only when changed
   bundle: true,
   format: "esm",
   platform: "neutral",
@@ -175,7 +177,8 @@ const result = await build({
   alias: shims,
   plugins: [pidroidModules({ roots: ["src/builtins"] }), unusedPrelude],
 });
-fs.writeFileSync(`dist/${name}.meta.json`, JSON.stringify(result.metafile));
+for (const f of result.outputFiles) writeIfChanged(f.path, f.contents);
+writeIfChanged(`dist/${name}.meta.json`, JSON.stringify(result.metafile));
 // Fails fast instead of at the Android library check (scripts/test.sh): the prelude must not be in the bundle.
 if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) {
   throw new Error(`dist/${name}.mjs contains the codemode prelude, which only the codemode child may hold`);

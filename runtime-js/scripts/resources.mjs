@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeIfChanged } from "./write-if-changed.mjs";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -43,8 +44,10 @@ const isCode = rel => rel.endsWith(".js") || rel.endsWith(".d.ts");
  */
 export async function buildResources({ out, packages = PACKAGES, skills = [], root = ROOT }) {
   const outAbs = path.resolve(out);
-  fs.rmSync(outAbs, { recursive: true, force: true });
+  // Not wiped first: a file whose bytes are unchanged keeps its mtime (see writeIfChanged), and what this build did not
+  // write is pruned at the end.
   fs.mkdirSync(outAbs, { recursive: true });
+  const written = new Set();
   const stats = { files: 0, bytes: 0 };
 
   /** The absolute destination of `rel` under `out`; throws if it would leave `out`. */
@@ -59,7 +62,8 @@ export async function buildResources({ out, packages = PACKAGES, skills = [], ro
   const write = (rel, bytes) => {
     const to = dest(rel);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.writeFileSync(to, bytes);
+    writeIfChanged(to, bytes);
+    written.add(to);
     stats.files += 1;
     stats.bytes += bytes.length;
   };
@@ -103,5 +107,19 @@ export async function buildResources({ out, packages = PACKAGES, skills = [], ro
       return include.includes(parts[0]) || isCode(rel);
     });
   }
+  prune(outAbs, written);
   return stats;
+}
+
+/** Deletes the files under `dir` that `keep` lacks, then the directories that end up empty (not `dir` itself). */
+function prune(dir, keep) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      prune(p, keep);
+      if (fs.readdirSync(p).length === 0) fs.rmdirSync(p);
+    } else if (!keep.has(p)) {
+      fs.rmSync(p, { force: true });
+    }
+  }
 }

@@ -197,8 +197,8 @@ node_package() {
 }
 
 # Waits up to $2 s (default 20) for a node matching $1 that stays put (the same center in three
-# reads a second apart, so a dialog, the notification shade or a heads-up notification still
-# moving is not tapped); prints its center.
+# reads a second apart, so a dialog, the notification shade, a heads-up notification or a picker's
+# roots drawer still moving is not tapped); prints its center.
 wait_node() {
   local i xy last="" same=0
   for i in $(seq 1 $(( ${2:-20} / 2 ))); do
@@ -251,7 +251,7 @@ focus_node() {
       return 0
     fi
     "$RC" android press-key "$EMU" tab >/dev/null
-    sleep 1
+    sleep 0.3
   done
   return 1
 }
@@ -305,6 +305,9 @@ DRIVES_DONE=" "
 # Runs one DRIVE line's commands ($1: "<n> <command> ; <command> ...").
 drive() {
   local n="${1%% *}" rest="${1#* }" cmd arg xy cmds
+  # Whether the error-dialog check is current: it costs a tree read, so it runs again only after a
+  # command that can bring a dialog up (a crash or an ANR after a tap, press or pick included).
+  local dialog_checked=""
   IFS=';' read -r -a cmds <<<"$rest"
   for cmd in "${cmds[@]}"; do
     cmd="$(echo "$cmd" | sed 's/^ *//; s/ *$//')"
@@ -312,7 +315,14 @@ drive() {
     [ "$arg" = "$cmd" ] && arg=""
     echo "$(date +%T) drive $n: $cmd" >&2
     case "${cmd%% *}" in
-      home|back|shade|tap|expect|'tap?'|type|key|focus|press|pick|passphrase) close_error_dialog "$n" || return 1 ;;
+      home|back|shade|tap|expect|'tap?'|type|key|focus|press|pick|passphrase)
+        if [ -z "$dialog_checked" ]; then
+          close_error_dialog "$n" || return 1
+          dialog_checked=1
+        fi ;;
+    esac
+    case "${cmd%% *}" in
+      home|back|launch|terminate|shade|open|upload|sleep|passphrase|tap|press|pick) dialog_checked="" ;;
     esac
     case "${cmd%% *}" in
       home) "$RC" android press-button "$EMU" home >/dev/null ;;
@@ -367,8 +377,11 @@ drive() {
           # shellcheck disable=SC2086
           "$RC" android tap "$EMU" $xy >/dev/null
           gone=""
-          for k in 1 2 3 4; do
-            sleep 2
+          # Checked soon and often: the app comes back at once when the tap worked, and
+          # opens the next picker in the same folder a few seconds later, which a late check
+          # would take for this one still showing (2026-12-03).
+          for k in 1 2 3 4 5 6 7 8 9 10 11; do
+            sleep 0.7
             if [ -n "$pkg" ]; then
               node_package "$arg" "$pkg" || { gone=1; break; }
             else
@@ -449,6 +462,8 @@ drive() {
       echo "DRIVE-FAIL $n: \"$cmd\" failed" | tee -a "$DRIVE_LOG" >&2
       return 1
     }
+    # Time for the screen to settle after a command that changes it (a picker's drawer closing over
+    # its list is the case that needs it: the next pick would tap the drawer's scrim).
     sleep 1
   done
   echo "DRIVE-OK $n" | tee -a "$DRIVE_LOG" >&2

@@ -7,7 +7,8 @@
 
 mod common;
 
-use std::future::Future;
+use common::{script, within};
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +23,7 @@ use pidroid_core::policy::{Notice, NoticeKind, PolicyStore};
 use pidroid_core::ui::api::types::UiInbox;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::{json, Value};
-use test_support::{ScriptedServer, Step};
+use test_support::ScriptedServer;
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TITLE: &str = "Tasks are waiting for an extension";
@@ -42,15 +43,6 @@ fn install_sleeper(dir: &Path, stale: bool) {
     if stale {
         store.set_tests_stamp(&v.name, &v.version, "old").unwrap();
     }
-}
-
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
 }
 
 /// One Anthropic SSE answer that calls `nap` with `ms`.
@@ -84,12 +76,6 @@ async fn model(ms: u64, more: usize) -> ScriptedServer {
     let mut scripts = vec![script(&nap_sse(ms)), script(HELLO)];
     scripts.extend((0..more).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(120), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
 }
 
 async fn running(cfg: AgentConfig) -> Arc<App> {

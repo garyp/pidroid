@@ -100,19 +100,20 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `policy.db`, grants, `fs:/files:write`) → JS (`approvals`, Durable park/resume, upstream
   `write`) → VFS.
 
-### J4. Approval from a notification: Allow once, Deny, tap to the Inbox
+### J4. Approval from a notification: Allow once, tap to the Inbox
 
 - **Preconditions:** key set; a turn parked on a write approval; the app goes to the background.
-- **Steps:** press Home; pull down the shade; **Allow once** (then a second write: **Deny**;
-  then, with the page.test grants revoked in Settings → Permissions, a `web_fetch` of
-  `http://page.test/page/moved.html`: **Allow site for 1 hour**; then a third write: tap the
-  notification itself); reopen the app.
+- **Steps:** press Home; pull down the shade; **Allow once**; then a second write: tap the
+  notification itself; reopen the app.
 - **Expected:** the notification "PiDroid asks: write" appears only in the background; Allow once
-  runs the write and the turn finishes while the app is in the background; Deny ends the call with
-  an error; a web page request also offers **Allow site for 1 hour** (owner answers A3 and
-  2026-12-02, the card's site default), which lets the fetch and its same-site redirect through
-  (the test revokes that grant at the end); tapping the notification opens the Inbox (the app bar
-  reads `Inbox`, the drawer marks it) with the card, where Allow answers it.
+  runs the write and the turn finishes while the app is in the background; tapping the notification
+  opens the Inbox (the app bar reads `Inbox`, the drawer marks it) with the card, where Allow
+  answers it.
+- **Not on the device:** **Deny** and (a web page request) **Allow site for 1 hour** (owner answers
+  A3 and 2026-12-02) go through the same receiver; each action's answer is pinned by the JVM test
+  `ApprovalActionTest` (action to `allow` and scope `once` / `site-1h`; a deny never grants the
+  site), and what a deny or a site grant does is covered by the desktop approval and `web_fetch`
+  tests.
 - **Crosses:** core (`HostBridge.showApprovals`) → Android `ApprovalNotifier` (posting,
   `PendingIntent`s needing unlock) → `ApprovalReceiver` → core `answer` → JS resume → UI on return.
 
@@ -553,13 +554,13 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J1 First run, key | fully: `ui:set_key_boots` | `ui:set_key_boots` (now also checks Chat's `missing_key` first) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
 | J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
-| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, Deny and Allow site for 1 hour, tap → Inbox); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
+| J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, tap → Inbox); the JVM `ApprovalActionTest` (every action's answer); `all/notify` `approvalActionsRequireUnlock` (the three actions) |
 | J5 Inbox approval | not (only the empty Inbox: `ui:inbox_empty_after_answer`) | `ui:approval_always_and_revoke` (badge, Inbox card), `ui:approval_from_notification` |
 | J6 `/files` ls/find/grep | partly: grep (`ui:new_conversation_isolated`) | `ui:files_search` |
 | J7 `/shared` folder | partly: `all/saf` (core and provider, no picker or Folders page) | `ui:shared_folder` |
 | J8 web_fetch HTML | not on the emulator (`all/html` converts directly; desktop `web_fetch.rs`) | `ui:web_fetch_html` (Once, Allow page) |
-| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card) |
-| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_subdomain_grant_redirect` |
+| J8b Site grant, redirect | not (desktop `web_fetch.rs`) | `ui:web_site_grant_and_redirect` (the hop's card, the site grant, the local-network card; J8c continues in the same journey) |
+| J8c Site and subdomains, redirect | not (new in the app-test fix-ups; desktop `web_fetch.rs` and the broker's PSL tests) | `ui:web_site_grant_and_redirect` (its last part: the "Allow site and subdomains" card and the covered hop) |
 | J9 Attachments | not on the emulator (`all/images` prepares images directly) | `ui:attachments_pick_and_send` |
 | J10 render_ui, pin, actions | fully: `ui:render_ui_inline_and_pin`, `ui:home_action_starts_turn` | same; J10b checkbox and long message: `ui:surface_checkbox_toggles`; J10c update in place: `ui:surface_updates_in_place` |
 | J10c Update in place, chat and Home | not (new in the app-test fix-ups; desktop `render_ui.rs` `render_ui_update_reaches_pin`) | `ui:surface_updates_in_place` |
@@ -568,7 +569,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J13 Agent notification | partly: `all/device` `notify_opens_conversation` (the intent only) | `ui:notify_opens_conversation` |
 | J14 Conversations | partly: new and switch (`ui:new_conversation_isolated`) | `ui:new_conversation_isolated`, `ui:conversations_manage` |
 | J15 Failed run, Retry | not (desktop `retry.rs` only) | `ui:failed_run_retry` (conversation Retry); the Inbox notice of a crashed run stays desktop-only (`retry.rs`) |
-| J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved`, `ui:instructions_reach_model` |
+| J16 Instructions | partly: saved only (`ui:instructions_saved`) | `ui:instructions_saved_and_reach_model` (saved, reopened, then the next request carries them) |
 | J17 Budgets, permissions, activity | partly: `ui:budget_roundtrip`, `ui:activity_lists_answer` | plus `ui:approval_always_and_revoke` (Permissions), `ui:budget_counts_requests` |
 | J18 Export and restore | partly: `all/restore` `export_inspect_restore` (core and the restore screen with a debug passphrase; no Backup page or pickers) | `ui:export_restore` (and `all/restore`) |
 | J19 Killed mid-turn | fully (native): `all/lifecycle` `kill_resume_via_alarm` | same |

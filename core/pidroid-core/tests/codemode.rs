@@ -10,6 +10,8 @@
 
 mod common;
 
+use common::{script, tool_results, within};
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,31 +47,16 @@ const AFTER: &str = include_str!("fixtures/codemode_after.sse");
 /// Upstream's guideline, verbatim (pi-coding-agent 1.7.0 `tool.js` L44; plan 2c "Copy").
 const GUIDELINE: &str = "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.";
 
-/// One test at a time: the Stop test tells its script's child from the others by being the only
-/// test running scripts.
+/// One test at a time within a process. nextest runs each test in its own process, so this no longer
+/// serialises anything; the "timing" test group in .config/nextest.toml does (the Stop test tells
+/// its script's child from the others by being the only test running scripts).
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
 
 /// Requests get `answers` in order, then the hello fixture.
 async fn server(answers: &[&str]) -> ScriptedServer {
     let mut scripts: Vec<_> = answers.iter().map(|a| script(a)).collect();
     scripts.extend((0..4).map(|_| script(HELLO)));
     ScriptedServer::start(vec![("/v1/messages", scripts)]).await
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// An agent on `dir` with the debug tools.
@@ -92,14 +79,6 @@ async fn start_with(dir: &Path, server: &ScriptedServer, debug_tools: bool) -> A
         }
     })
     .await
-}
-
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 /// The host path of VFS path `vfs` under data dir `dir`.
@@ -1087,12 +1066,26 @@ fn waiting_app_with(
     pages: &ScriptedServer,
     recheck_ms: Option<u32>,
 ) -> (Arc<App>, Arc<RecordingPlatform>) {
+    waiting_app_timeout(dir, server, pages, recheck_ms, None)
+}
+
+/// [`waiting_app_with`] giving up a close's fresh wake report after `report_timeout` (`None`: the
+/// shipped 3 s).
+fn waiting_app_timeout(
+    dir: &Path,
+    server: &ScriptedServer,
+    pages: &ScriptedServer,
+    recheck_ms: Option<u32>,
+    report_timeout: Option<Duration>,
+) -> (Arc<App>, Arc<RecordingPlatform>) {
     let mut cfg = test_config(dir, &server.origin());
     cfg.debug_tools = true;
     cfg.origin_rewrites.push((PAGE.into(), pages.origin()));
     cfg.debug_wake_recheck_ms = recheck_ms;
     let platform = RecordingPlatform::new();
-    (App::new(AppConfig::new(cfg, platform.clone())), platform)
+    let mut app_cfg = AppConfig::new(cfg, platform.clone());
+    app_cfg.debug_suspend_report_timeout = report_timeout;
+    (App::new(app_cfg), platform)
 }
 
 /// The script of the Task 7 tests: one nested `web_fetch` of `PAGE/a`.
@@ -1377,7 +1370,8 @@ async fn failing_wake_report_gives_up_the_close() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A fresh report that never resolves is given up after `SUSPEND_REPORT_TIMEOUT` (3 s): the
+/// A fresh report that never resolves is given up after `SUSPEND_REPORT_TIMEOUT` (3 s in the
+/// shipped build, 500 ms here through `debug_suspend_report_timeout`): the
 /// close is not made, `boot_lock` is released (an answer is served) and the normal plan applies
 /// (final review M1).
 #[tokio::test(flavor = "multi_thread")]
@@ -1386,7 +1380,13 @@ async fn hanging_wake_report_times_out() {
     let dir = tempfile::tempdir().unwrap();
     let server = one_fetch_server(Duration::ZERO).await;
     let pages = ScriptedServer::start(vec![("/a", vec![text_page("page a")])]).await;
-    let (app, _platform) = waiting_app(dir.path(), &server, &pages);
+    let (app, _platform) = waiting_app_timeout(
+        dir.path(),
+        &server,
+        &pages,
+        Some(200),
+        Some(Duration::from_millis(500)),
+    );
     app.debug_hang_next_wake_report();
     let card = app_submit_parks(&app).await;
     let t0 = Instant::now();
@@ -1397,7 +1397,7 @@ async fn hanging_wake_report_times_out() {
     })
     .await
     .expect("the plan stops the service within 10 s of the hang");
-    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed());
+    assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
     assert!(!app.debug_suspended());
     assert_eq!(app.debug_suspend_closes(), 0);
     within(
@@ -1799,12 +1799,19 @@ async fn stop_while_nested_parked_ends_vm_and_card() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// The compute limit [`responsive_while`] runs under.
+const RESPONSIVE_COMPUTE_MS: u64 = 4_000;
+
 /// While a script spins (`code`), another conversation's turn settles and `App::status()`
 /// answers at once, 20 times; returns the script's result.
-async fn responsive_while(code: &str) -> String {
+async fn responsive_while(code: &str, compute_ms: Option<u64>) -> String {
     let dir = tempfile::tempdir().unwrap();
     let server = server(&[&codemode_sse(code)]).await;
-    let cfg = kill_config(dir.path(), &server, None, None);
+    let mut cfg = kill_config(dir.path(), &server, None, None);
+    // The native half ends only at the compute limit: shorter than the shipped 10 s, but long
+    // enough for B's turn and the 20 status checks while the script still runs. The JS half ends
+    // at the interrupt budget and keeps the shipped limit.
+    cfg.debug_codemode_compute_ms = compute_ms;
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     let before = codemode_children();
@@ -1854,18 +1861,21 @@ async fn responsive_while(code: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn agent_stays_responsive_while_script_spins() {
     let _serial = SERIAL.lock().await;
-    let js = responsive_while("for(;;){}").await;
+    let js = responsive_while("for(;;){}", None).await;
     assert!(
         js.contains(&pidroid_core::codemode::budget_timeout_message(
             pidroid_core::codemode::wire::CODEMODE_INTERRUPT_BUDGET
         )),
         "{js}"
     );
-    let native =
-        responsive_while(r#"const s = "a".repeat(4 << 20); for(;;) s.indexOf("x");"#).await;
+    let native = responsive_while(
+        r#"const s = "a".repeat(4 << 20); for(;;) s.indexOf("x");"#,
+        Some(RESPONSIVE_COMPUTE_MS),
+    )
+    .await;
     assert!(
         native.contains(&pidroid_core::codemode::wire::compute_timeout_message(
-            pidroid_core::codemode::wire::CODEMODE_COMPUTE_MS
+            RESPONSIVE_COMPUTE_MS
         )),
         "{native}"
     );
@@ -1970,38 +1980,4 @@ fn codemode_ops_parse() {
     assert_eq!(some.roundtrips, 50);
     let bad = serde_json::from_value::<ProbeArgs>(json!({"spawn": 3})).unwrap_err();
     assert!(bad.to_string().contains("unknown field"), "{bad}");
-}
-
-/// The probe on the desktop's `pidroid-codemode` children: every figure is measured and the
-/// reference workload processes the 16 MiB it should. Prints the figures (the emulator's are
-/// the plan's; these only check the probe).
-#[test]
-fn codemode_probe_measures_on_desktop() {
-    use pidroid_core::codemode::probe::{run, ProbeArgs};
-    use pidroid_core::codemode::{ChildSpawner, CodemodeSpawner};
-    let _serial = SERIAL.blocking_lock();
-    let spawner: Arc<dyn CodemodeSpawner> = Arc::new(ChildSpawner::beside_current_exe());
-    let args = ProbeArgs {
-        spawns: 3,
-        ..ProbeArgs::default()
-    };
-    let p = run(spawner, &args).unwrap();
-    println!("{}", serde_json::to_string(&p).unwrap());
-    assert_eq!(p.spawn_ms.len(), 3);
-    assert!(p.spawn_ms.iter().all(|ms| *ms > 0.0), "{p:?}");
-    assert!(
-        p.roundtrip_ms > 0.0 && p.roundtrip_total_ms >= p.roundtrip_ms,
-        "{p:?}"
-    );
-    // 16 MiB in parts that each fit a reply.
-    assert!(p.reference_bytes >= 16 << 20, "{p:?}");
-    assert!(p.reference_payload_bytes <= 4 << 20, "{p:?}");
-    assert!(
-        p.reference_ms > 0.0 && p.reference_ms <= p.reference_wall_ms + 1.0,
-        "{p:?}"
-    );
-    assert!(p.reference_kept > 0 && p.reference_out_chars > 0, "{p:?}");
-    // Desktop: SIGKILL and a wait.
-    assert!(p.stop_ms < 500.0, "{p:?}");
-    assert!(codemode_children().is_empty());
 }

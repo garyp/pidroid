@@ -2,10 +2,10 @@
 
 mod common;
 
-use std::future::Future;
+use common::within;
+
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::{config_without_key, test_config, TEST_KEY};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
@@ -19,12 +19,6 @@ use serde_json::{json, Value};
 
 /// No request reaches it: nothing here makes a model call.
 const NO_SERVER: &str = "http://127.0.0.1:9";
-
-async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
-}
 
 fn app(dir: &Path) -> Arc<App> {
     App::new(AppConfig::new(

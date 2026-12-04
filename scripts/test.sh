@@ -14,6 +14,8 @@ npm ci
 # Build first: the docs built-in imports dist/skills.json (typecheck), and the tests read dist/.
 npm run build
 npm run build:conformance
+# The Android library builds (scripts/build-android-libs.sh) skip their own JS build when this is set.
+export PIDROID_JS_BUILT=1
 npm run typecheck
 npm test
 npm run intl-audit
@@ -22,14 +24,72 @@ echo "== core: format =="
 cd "$ROOT/core"
 cargo fmt --all --check
 
+if ! cargo nextest --version >/dev/null 2>&1; then
+  echo "FAIL: cargo-nextest is missing: cargo install cargo-nextest --version 0.9.152 --locked" >&2
+  exit 1
+fi
+
 echo "== core: no test hooks =="
 # pidroid-core's codemode tests run the `pidroid-codemode` binary, another package's, which
-# `cargo test -p pidroid-core` does not build: build it first, so it is never missing or stale.
+# `cargo nextest run -p pidroid-core` does not build: build it first, so it is never missing or stale.
 cargo build -p pidroid-codemode --bins
-cargo test -p pidroid-core
+# The lib's unit tests only, which include the one test of the no-hooks build
+# (`agent::tests::origin_rewrite_refused_without_test_hooks`: origin rewrites are refused). Every
+# integration test has the same assertions in the test-hooks pass below, so repeating them here
+# only cost time. This pass still compiles the `not(test-hooks)` code paths.
+cargo nextest run -p pidroid-core --lib
 
 echo "== core: workspace with test hooks =="
-cargo test --workspace --features pidroid-core/test-hooks
+# nextest runs each test in its own process, so tests of different binaries overlap; the few that
+# assert tight wall-clock bounds run one at a time (core/.config/nextest.toml).
+cargo nextest run --workspace --features pidroid-core/test-hooks
+# nextest does not run doctests.
+cargo test --workspace --doc --features pidroid-core/test-hooks
+
+# Every test target and feature set leaves a ~100-300 MB executable in debug/deps, and a changed
+# source leaves the old-hash copy behind. Delete the test executables no pass of this run used: only
+# files named like a test binary of this workspace (never a bin's own copy, rlib, rmeta or .so), only
+# in debug/deps, and only when neither modified nor read for an hour, so a checkout sharing this
+# target dir keeps what it just built or reused (access times can be off on a noatime mount, where
+# only the modification time protects a binary). Any failure here skips the cleanup; it never fails
+# the run.
+(cd "$ROOT/core" && node - <<'JS'
+const { execFileSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+const run = (...cmd) =>
+  JSON.parse(execFileSync(cmd[0], cmd.slice(1), { encoding: "utf8", maxBuffer: 1 << 28 }));
+try {
+  const meta = run("cargo", "metadata", "--format-version", "1", "--no-deps");
+  const deps = fs.realpathSync(path.join(meta.target_directory, "debug", "deps"));
+  const bins = new Set(
+    meta.packages.flatMap((p) => p.targets.filter((t) => t.kind.includes("bin")).map((t) => t.name.replace(/-/g, "_"))),
+  );
+  const used = new Set();
+  for (const extra of [["--workspace", "--features", "pidroid-core/test-hooks"], ["-p", "pidroid-core", "--lib"]]) {
+    const list = run("cargo", "nextest", "list", ...extra, "--message-format", "json");
+    for (const s of Object.values(list["rust-suites"])) used.add(path.basename(fs.realpathSync(s["binary-path"])));
+  }
+  const names = new Set([...used].map((u) => u.slice(0, u.lastIndexOf("-"))).filter((n) => !bins.has(n)));
+  let freed = 0;
+  for (const f of fs.readdirSync(deps)) {
+    const i = f.lastIndexOf("-");
+    if (used.has(f) || !names.has(f.slice(0, i)) || f.length - i - 1 !== 16) continue;
+    const file = path.join(deps, f);
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || !(st.mode & 0o100) || Date.now() - Math.max(st.mtimeMs, st.atimeMs) < 3600e3) continue;
+      fs.rmSync(file);
+      freed += st.size;
+      fs.rmSync(file + ".d", { force: true });
+    } catch {}
+  }
+  console.log(`== stale test binaries removed: ${Math.floor(freed / 2 ** 20)} MB freed ==`);
+} catch (e) {
+  console.log(`== stale test binary cleanup skipped: ${e.message.split("\n")[0]} ==`);
+}
+JS
+) || echo "== stale test binary cleanup skipped =="
 
 if command -v flutter >/dev/null; then
   for tool in flutter_rust_bridge_codegen cargo-expand; do

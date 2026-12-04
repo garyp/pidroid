@@ -163,6 +163,10 @@ pub struct AppConfig {
     /// [`Agent::close`], as a slow close would.
     #[cfg(feature = "test-hooks")]
     pub debug_close_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Test-only: how long a close for waiting on the user waits for the runtime's fresh report
+    /// instead of [`SUSPEND_REPORT_TIMEOUT`] (3 s).
+    #[cfg(feature = "test-hooks")]
+    pub debug_suspend_report_timeout: Option<Duration>,
 }
 
 impl AppConfig {
@@ -177,7 +181,18 @@ impl AppConfig {
             debug_boot_gate: None,
             #[cfg(feature = "test-hooks")]
             debug_close_gate: None,
+            #[cfg(feature = "test-hooks")]
+            debug_suspend_report_timeout: None,
         }
+    }
+
+    /// How long a close for waiting on the user waits for the fresh report.
+    fn suspend_report_timeout(&self) -> Duration {
+        #[cfg(feature = "test-hooks")]
+        if let Some(t) = self.debug_suspend_report_timeout {
+            return t;
+        }
+        SUSPEND_REPORT_TIMEOUT
     }
 }
 
@@ -1149,7 +1164,7 @@ impl App {
         // [`SUSPEND_REPORT_TRIES`] failed ones in a row; the normal plan then applies.
         let fresh = match slot.as_ref() {
             Some(agent) => {
-                tokio::time::timeout(SUSPEND_REPORT_TIMEOUT, self.fresh_report(agent)).await
+                tokio::time::timeout(self.cfg.suspend_report_timeout(), self.fresh_report(agent)).await
             }
             None => return Suspend::NotNow,
         };
@@ -1173,7 +1188,8 @@ impl App {
             Err(_) => {
                 log::warn!(
                     target: LOG,
-                    "waiting on the user: no fresh report within {SUSPEND_REPORT_TIMEOUT:?}"
+                    "waiting on the user: no fresh report within {:?}",
+                    self.cfg.suspend_report_timeout()
                 );
                 self.give_up_suspend(seen);
                 return Suspend::NotNow;

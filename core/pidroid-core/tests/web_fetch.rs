@@ -4,6 +4,8 @@
 //! is served by a second `ScriptedServer`, with the page's origin rewritten to it (loopback, Ruling 8).
 
 mod common;
+
+use common::{script, tool_call_sse, tool_results, within};
 mod html_cases;
 
 use std::path::Path;
@@ -17,9 +19,9 @@ use pidroid_core::broker::{
     ApprovalAnswer, ApprovalChannel, Broker, GrantScope, GrantSpec, PendingApproval, SystemClock,
     Target,
 };
-use pidroid_core::html_text::{CONVERT_TIMEOUT, TOO_COMPLEX};
+use pidroid_core::html_text::TOO_COMPLEX;
 use pidroid_core::policy::{NoticeKind, PolicyStore};
-use serde_json::{json, Value};
+use serde_json::json;
 use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
@@ -27,45 +29,6 @@ const HELLO: &str = include_str!("fixtures/anthropic_hello.sse");
 const TOOL_WEB_FETCH: &str = include_str!("fixtures/anthropic_tool_web_fetch.sse");
 /// The page's origin, rewritten to the page server.
 const PAGE: &str = "http://page.test";
-
-/// A fixture as one `Chunk` per SSE event, then `End`.
-fn script(fixture: &str) -> Vec<Step> {
-    let mut steps: Vec<Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(Step::End);
-    steps
-}
-
-/// One Anthropic SSE answer that calls `tool` with `input`.
-fn tool_call_sse(tool: &str, input: &Value) -> String {
-    let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
-    [
-        ev(
-            "message_start",
-            json!({"type":"message_start","message":{"id":"msg_0","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
-        ),
-        ev(
-            "content_block_start",
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":tool,"input":{}}}),
-        ),
-        ev(
-            "content_block_delta",
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
-        ),
-        ev(
-            "content_block_stop",
-            json!({"type":"content_block_stop","index":0}),
-        ),
-        ev(
-            "message_delta",
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":12}}),
-        ),
-        ev("message_stop", json!({"type":"message_stop"})),
-    ]
-    .concat()
-}
 
 /// A `web_fetch` call of `url`.
 fn fetch_call(url: &str) -> String {
@@ -88,12 +51,6 @@ fn page(content_type: &str, body: Vec<u8>) -> Vec<Step> {
         Step::Chunk(body),
         Step::End,
     ]
-}
-
-async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(60), f)
-        .await
-        .unwrap_or_else(|_| panic!("{what} did not finish within 60 s"))
 }
 
 /// The test config with `PAGE` rewritten to `pages` too.
@@ -128,14 +85,6 @@ fn allow_always(agent: &Agent, origin: &str) {
             scope: GrantScope::Always,
         })
         .unwrap();
-}
-
-async fn tool_results(agent: &Agent) -> Vec<String> {
-    let out = agent
-        .debug_call("agent", "debugToolResults", "[]")
-        .await
-        .unwrap();
-    serde_json::from_str(&out).unwrap()
 }
 
 /// Runs one turn per call in order, each answered without parking, each within `max`;
@@ -303,6 +252,9 @@ async fn html_whole_body_converted() {
     within("close", agent.close()).await.unwrap();
 }
 
+/// The converter's deadline for `hostile_html_bounded`.
+const HOSTILE_DEADLINE: Duration = Duration::from_millis(1500);
+
 /// Hostile 4 MiB pages (the spike's worst shapes; tests/html_text.rs `hostile`): an attribute
 /// flood behind a misread tag, 700k nested `<div>`s, deep quotes around `pre` line breaks and a
 /// `<p>x` flood. The converter's process is killed at its deadline or runs out of its address
@@ -334,10 +286,13 @@ async fn hostile_html_bounded() {
         .map(|(i, b)| (PATHS[i], vec![page("text/html", b.clone().into_bytes())]))
         .collect();
     let pages = ScriptedServer::start(routes).await;
-    let agent = start(config(dir.path(), &model, &pages)).await;
+    let mut cfg = config(dir.path(), &model, &pages);
+    // The shipped deadline is `CONVERT_TIMEOUT` (3 s); a shorter one kills the converter the same way.
+    cfg.debug_convert_timeout = Some(HOSTILE_DEADLINE);
+    let agent = start(cfg).await;
     allow_always(&agent, PAGE);
     // The deadline, plus the model's turn and a 4 MiB fetch in a debug build.
-    let max = CONVERT_TIMEOUT + Duration::from_secs(4);
+    let max = HOSTILE_DEADLINE + Duration::from_secs(4);
     let results = answered(&agent, n, max).await;
     for (i, r) in results.iter().enumerate().take(n - 1) {
         assert_eq!(
