@@ -141,3 +141,17 @@ third-party one can replace.
 - **To design:** several extensions in one slot (side by side, as Pi's `setStatus` does, or last-wins with a
   Settings choice); update batching (context usage changes per token); Rust keeps each slot's last surface so it
   shows while the JS runtime is suspended, as with Home pins; a per-slot height limit.
+
+## Binary files (owner, 2026-12-04)
+
+- **`download(url, path)` tool.** Saves a URL's raw response bytes to `/workspace`, through the same network
+  permission card as `web_fetch` (which returns text only). Today nothing can bring a binary file from the network
+  into the agent's files.
+- **Codemode with standard JS APIs, binary-capable (needs design).** Scripts should be able to use standard APIs
+  such as `fetch` and an `fs` module, including binary data (`ArrayBuffer`/`Uint8Array`), instead of only the
+  text-only `write` tool (pi-durable `dist/tools/write.js` L8-9). The owner rejected a base64 patch on `write`:
+  PiDroid needs proper binary file support. Design constraints: the codemode sandbox holds zero capabilities today
+  (spec §7.8, ocap by construction), so `fetch` and `fs` inside a script must be host functions Rust installs and
+  gates with the same capabilities, grants and cards as the agent's own calls; secrets never enter the sandbox;
+  check upstream pi-codemode first for an API to follow. Until then a binary file reaches a draft only through
+  `edit_extension` or a user-imported skill (Phase 2d ruling).
