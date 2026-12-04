@@ -49,6 +49,17 @@ Adopt it when released, with secure delete on, and delete the conversation's att
   bundle them (design open: how in-app edits and the repository stay in sync).
 - **Update any JS without reinstalling the APK.** Including moving to a new Pi Durable version by prompting the agent
   and reloading the JS bundle.
+- **Two-actor architecture (open, owner 2026-12-04).** Goal: change the app from the phone without a Rust build or a
+  new APK; priorities are agent behavior and tools, then screens, then security rules. Shape: an **untrusted actor**
+  (Durable harness, extensions, model output in one JS environment; codemode stays its own child process), a
+  **trusted actor** (a separate JS process taking the policy logic now in Rust: broker, grants, approvals, skill and
+  extension review, surfaces), and a **thin Rust kernel** (secrets, the secret-injecting egress proxy, VFS mounts,
+  process isolation, signature checks), so a bad trusted-JS update still cannot leak a secret or reach an unapproved
+  host. It fits Pi Durable: the untrusted side keeps reaching the trusted side through the seams it uses today
+  (storage, `ExecutionEnv`, egress, approvals); only the implementer changes from Rust to trusted JS. Open: the
+  actor-to-actor API; how a trusted-actor update is signed and approved (owner key, diff on a trusted screen, never
+  installable by the agent); whether Chord's workers/links run on QuickJS; Flutter screens still need an APK
+  (A2UI surfaces and extension UI slots are the runtime path).
 - **Several AI providers.** Keys for more than one provider; choose the provider and model per conversation (v1 stays
   one provider, spec OD-30).
 - **Per-message actions** like Pi coding agent's: fork from a message, copy, retry (delete waits for upstream
