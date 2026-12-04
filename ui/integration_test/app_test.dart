@@ -1832,8 +1832,10 @@ void journeys() {
   });
 
   pidroidTest('approval_from_notification', (tester) async {
-    // In the background, pending approvals are notifications: Allow once, Deny and (a web
-    // page request) Allow site for 1 hour from the shade, and a tap on one opens the Inbox.
+    // In the background, pending approvals are notifications: Allow once from the shade answers
+    // the card, and a tap on one opens the Inbox. Deny and Allow site for 1 hour map to their
+    // answers in the JVM test ApprovalActionTest (their semantics: Rust approvals.rs), so the shade
+    // is driven twice, not four times.
     await startApp(tester);
     await openNewConversation(tester);
     const allowed = '/files/journey/notified.md';
@@ -1844,7 +1846,7 @@ void journeys() {
     await cardWith(tester, allowed);
     var away = _lifecycle.away;
     drive(
-      'home ; sleep 3 ; shade ; press Allow once ; sleep 2 ; back ; launch',
+      'home ; sleep 1 ; shade ; press Allow once ; back ; launch',
     );
     await waitOffscreen(
       () =>
@@ -1858,44 +1860,6 @@ void journeys() {
       throw StateError('still pending: ${_inbox!.approvals.map((a) => a.id)}');
     }
 
-    const denied = '/files/journey/shade-denied.md';
-    before = await callTool(tester, 'write', {'path': denied, 'content': 'no'});
-    await cardWith(tester, denied);
-    away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; press Deny ; sleep 2 ; back ; launch');
-    await waitOffscreen(
-      () =>
-          _answers().length > before && _answers().last.contains('Tool error:'),
-      'the write denied from the notification',
-    ).catchError((Object e) {
-      throw StateError(
-        '$e; pending: ${_inbox?.approvals.map((a) => '${a.tool} ${a.id}').toList()}; '
-        'answers: ${_answers().skip(before).toList()}',
-      );
-    });
-    await awayAndBack(tester, away);
-    await waitAnswer(tester, before, 'Tool error:');
-
-    // A web page request also offers "Allow site for 1 hour" (owner answers A3, 2026-12-02):
-    // the whole site, as the card's default, so the same-site redirect needs no second answer.
-    // The earlier journeys' page and site grants for page.test go first.
-    await revokePageTestGrants(tester);
-    await goTo(tester, 'Chat');
-    before = await callTool(tester, 'web_fetch', {
-      'url': 'http://page.test/page/moved.html',
-    });
-    await cardWith(tester, 'http://page.test');
-    away = _lifecycle.away;
-    drive(
-      'home ; sleep 3 ; shade ; press Allow site for 1 hour ; sleep 2 ; back ; launch',
-    );
-    await waitOffscreen(
-      () => _answers().length > before && _answers().last.contains('heron'),
-      'the fetch allowed for the site from the notification',
-    );
-    await awayAndBack(tester, away);
-    await waitAnswer(tester, before, 'heron');
-
     const opened = '/files/journey/from-inbox.md';
     before = await callTool(tester, 'write', {
       'path': opened,
@@ -1903,7 +1867,7 @@ void journeys() {
     });
     await cardWith(tester, opened);
     away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap ~PiDroid asks');
+    drive('home ; sleep 1 ; shade ; tap ~PiDroid asks');
     await awayAndBack(tester, away);
     // The notification's route: the Inbox, with the card.
     final inboxCard = find.descendant(
@@ -1931,9 +1895,6 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
     await goTo(tester, 'Chat');
     await waitAnswer(tester, before, 'Successfully wrote to $opened');
-
-    // The shade's site answer left a 1-hour grant for page.test: later tests start clean.
-    await revokePageTestGrants(tester);
   });
 
   pidroidTest('notify_opens_conversation', (tester) async {
@@ -1956,7 +1917,7 @@ void journeys() {
       'another conversation shown',
     );
     final away = _lifecycle.away;
-    drive('home ; sleep 3 ; shade ; tap Journey reminder');
+    drive('home ; sleep 1 ; shade ; tap Journey reminder');
     await awayAndBack(tester, away);
     await waitUntil(
       tester,
@@ -2114,25 +2075,25 @@ void journeys() {
         'snackbars: ${[for (final e in find.descendant(of: find.byType(SnackBar), matching: find.byType(Text)).evaluate()) (e.widget as Text).data]})',
         timeout: const Duration(seconds: 30),
       );
-      // Let the driver see this picker gone (it checks every 2 s) before the next one opens:
-      // the next opens in the same folder, so a check that saw it would tap the same file
-      // again (seen 2026-12-03: the HEIC staged twice, plan.txt never).
-      await Future<void>.delayed(const Duration(seconds: 5));
+      // Let the driver see this picker gone (it checks every ~0.7 s plus a tree read) before the
+      // next one opens: the next opens in the same folder, so a check that saw it would tap the
+      // same file again (seen 2026-12-03: the HEIC staged twice, plan.txt never).
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
     }
 
     await pick(
       'Photos and videos',
-      'sleep 2 ; tap ~Photo taken on ; press Done',
+      'tap ~Photo taken on ; press Done',
       1,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick photo-12mp.heic',
+      'tap Show roots ; tap Downloads ; pick photo-12mp.heic',
       2,
     );
     await pick(
       'Files',
-      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick plan.txt',
+      'tap Show roots ; tap Downloads ; pick plan.txt',
       3,
     );
     await waitUntil(
@@ -2186,7 +2147,7 @@ void journeys() {
     await startApp(tester);
     await openSettings(tester, 'Backup');
     var away = _lifecycle.away;
-    drive('sleep 2 ; tap Show roots ; tap PiDroid test docs ; press SAVE');
+    drive('tap Show roots ; tap PiDroid test docs ; press SAVE');
     await tapAway(tester, find.text('Export…'));
     await awayAndBack(tester, away);
     final fields = find.descendant(
