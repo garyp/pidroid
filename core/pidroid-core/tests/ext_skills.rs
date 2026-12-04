@@ -919,3 +919,56 @@ async fn extension_skill_invocable_when_on() {
     );
     within("close", agent.close()).await.unwrap();
 }
+
+/// J31 on the desktop: the shipped `skill-pack` example, proposed for real (its test run in the
+/// sandbox), installed and activated as the Inbox's Install does, then a turn in a new
+/// conversation lists its skill at the installed path.
+#[tokio::test]
+async fn shipped_skill_pack_listed_after_propose() {
+    let server = provider(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../runtime-js/agent-docs/examples/extensions/skill-pack");
+    let draft = dir.path().join("vfs/workspace/ext-drafts/skill-pack");
+    read_draft(&example)
+        .unwrap()
+        .write_to(&draft, &pidroid_core::ext::snapshot::EXTENSION_RULES)
+        .unwrap();
+    let agent = agent_on(dir.path(), &server).await;
+    within("hello", agent.submit("hello", "r0", None))
+        .await
+        .unwrap();
+    let out = agent
+        .debug_host_call(
+            "ext_propose",
+            Message::json(json!({"ext": "extension-install", "name": "skill-pack"}).to_string()),
+        )
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_str(&out.json).unwrap();
+    assert_eq!(v["version"], "1.0.0", "{v}");
+    let store = agent.extensions().clone();
+    let (id, card_json) = store.proposals().unwrap().remove(0);
+    let card: ProposalCard = serde_json::from_str(&card_json).unwrap();
+    assert_eq!(card.skills.len(), 1);
+    assert!(card.skills[0].shown_in_full);
+    let installed = store.install(&id).unwrap();
+    within(
+        "activate",
+        agent.activate(&installed.name, &installed.version),
+    )
+    .await
+    .unwrap();
+    let conv = within("new", agent.create_conversation()).await.unwrap();
+    within("submit", agent.submit("probe", "r1", Some(&conv)))
+        .await
+        .unwrap();
+    let section = last_section(&server);
+    assert!(
+        section.contains(
+            "<location>/extensions/skill-pack/1.0.0/skills/trip-notes/SKILL.md</location>"
+        ),
+        "{section}"
+    );
+    within("close", agent.close()).await.unwrap();
+}

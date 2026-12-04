@@ -522,8 +522,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   skills. Their files are shown above.`; after Install the card is gone and the probe answers
   `Probe found`; the read returns the skill's text with no card; the write ends
   `CapabilityDenied` with no card; Settings shows the row `trip-notes`, `On`, `From extension
-  skill-pack 1.0.0`, and no Delete. The needle has no `</location>` (the mock's org.json writes
-  `</` as `<\/`, as in J29).
+  skill-pack 1.0.0`, and no Delete. Android's org.json writes every `/` as `\/`; the mock reads
+  each back as `/` before it looks for the needle, so the needle may hold a path.
 - **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
   upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
   `answer_extension_proposal` (install, record each skill shown in full as reviewed, activate,
@@ -537,7 +537,11 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-04, run.cloud API 36, plan 2d Task 6): `ui` 40 of 40 in one run, all 18 drives
+Last runs (2026-12-04, run.cloud API 36, plan 2d Task 7): `ui` 39 of 39 in one run, no drive
+failed; J31 passes. The first Task 7 run did not start (run.cloud's create answered 524). The
+second failed only in J31: its probe needle holds a path, and Android's org.json writes every `/`
+as `\/`, so the mock now reads `\/` back as `/` before it looks. Before (2026-12-04, plan 2d
+Task 6): `ui` 40 of 40 in one run, all 18 drives
 OK; J30 passes. Earlier runs of Task 6 failed only in J30, because the APK carried another
 worktree's agent bundle without `propose_skill` ("Tool propose_skill is not available"). Worktrees
 sharing `core/target` get the same build-script output dir, and its `rerun-if-changed` named the

@@ -43,7 +43,8 @@ import org.json.JSONObject
  *   [CODEMODE_KILL_MARKER] and [CODEMODE_SPIN_MARKER] are such calls of `codemode`.
  * - `pidroid-probe:<needle>` ([PROBE_MARKER]): the answer is `Probe found` when the request
  *   holds `<needle>` (the rest of the line) outside its last message (in the system prompt, or
- *   an earlier message), else `Probe missing`.
+ *   an earlier message), else `Probe missing`. The request is searched as Android's org.json
+ *   writes it, with each `\/` read back as `/`, so a needle may hold a path (journey J31).
  * - `pidroid-probe-user:<needle>` ([PROBE_USER_MARKER]): the same answer when the last message
  *   holds `<needle>` outside the marker's own line(s) (everything the turn added to what the user
  *   typed, such as an invoked skill's block: journey J28).
@@ -412,7 +413,9 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             // the needle.
             val request = JSONObject(body)
             request.optJSONArray("messages")?.let { it.remove(lastIndex(it)) }
-            return textSse(if (request.toString().contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
+            // Android's org.json writes every `/` as `\/`.
+            val written = request.toString().replace("\\/", "/")
+            return textSse(if (written.contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
         }
         Regex(Regex.escape(PROBE_USER_MARKER) + "([^\\n]+)").find(text)?.let { m ->
             // The user message without every occurrence of the marker and its needle (what the

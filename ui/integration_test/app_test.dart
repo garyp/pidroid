@@ -1401,11 +1401,16 @@ void journeys() {
     );
 
     // A new conversation: a conversation's later requests carry the section its first sent.
-    // No `</location>`: the mock re-serializes the request with org.json (`<\/`; see J29).
+    // Android's org.json writes every `/` as `\/`; the mock reads it back (MockServer.kt).
     await openNewConversation(tester);
     before = _answers().length;
     await send(tester, 'pidroid-probe:<location>$dir/SKILL.md');
-    await waitAnswer(tester, before, 'Probe found');
+    try {
+      await waitAnswer(tester, before, 'Probe found');
+    } on TimeoutException catch (e) {
+      final last = _answers().length > before ? _answers().last : '(none)';
+      throw TimeoutException('${e.message} (last answer: $last)');
+    }
     before = await callTool(tester, 'read', {'path': '$dir/SKILL.md'});
     await answerWithoutCard(tester, before, 'Keep notes for a trip');
     before = await callTool(tester, 'write', {
