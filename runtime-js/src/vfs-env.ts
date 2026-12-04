@@ -496,6 +496,11 @@ export class VfsExecutionEnv implements ExecutionEnv {
     return this.run("vfs_flush", { path: p }, context, p);
   }
 
+  async flushDir(path: string, context: Context): Promise<Result<void, FileError>> {
+    const p = this.resolve(path);
+    return this.run("vfs_flush_dir", { path: p }, context, p);
+  }
+
   async renameFile(sourcePath: string, destinationPath: string, context: Context): Promise<Result<void, FileError>> {
     const from = this.resolve(sourcePath);
     return this.run("vfs_rename", { from, to: this.resolve(destinationPath) }, context, from);

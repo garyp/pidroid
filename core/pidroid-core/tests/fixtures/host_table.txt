@@ -38,6 +38,7 @@ user_instructions_get
 vfs_canonical
 vfs_exists
 vfs_flush
+vfs_flush_dir
 vfs_glob_match
 vfs_grep_file
 vfs_info

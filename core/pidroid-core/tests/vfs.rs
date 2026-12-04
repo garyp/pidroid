@@ -369,6 +369,43 @@ async fn file_operations() {
         "",
     );
 
+    // Directory flush: only a real directory.
+    f.call("vfs_flush_dir", json!({"path": "/workspace/d"}))
+        .await
+        .unwrap();
+    assert_err(
+        f.call("vfs_flush_dir", json!({"path": "/workspace/d/e/f.txt"}))
+            .await,
+        "not_directory",
+        "",
+    );
+    assert_err(
+        f.call("vfs_flush_dir", json!({"path": "/workspace/nope"}))
+            .await,
+        "not_found",
+        "",
+    );
+    std::os::unix::fs::symlink(
+        f.vfs_dir().join("workspace/d"),
+        f.vfs_dir().join("workspace/dl"),
+    )
+    .unwrap();
+    assert_err(
+        f.call("vfs_flush_dir", json!({"path": "/workspace/dl"}))
+            .await,
+        "permission_denied",
+        "",
+    );
+    let ext_flush = f.call("vfs_flush", json!({"path": "/extensions"})).await;
+    let ext_flush_dir = f
+        .call("vfs_flush_dir", json!({"path": "/extensions"}))
+        .await;
+    assert_eq!(
+        ext_flush.as_ref().err().map(|e| e.0.clone()),
+        ext_flush_dir.as_ref().err().map(|e| e.0.clone()),
+        "{ext_flush:?} vs {ext_flush_dir:?}"
+    );
+
     // Exists, mkdir, remove.
     let exists = |p: &str| f.call("vfs_exists", json!({ "path": p }));
     assert_eq!(exists("/workspace/d").await.unwrap(), json!(true));
@@ -1393,6 +1430,10 @@ async fn shared_refusals_and_ambiguity() {
     );
     not_supported(
         s.f.call("vfs_flush", json!({"path": "/shared/docs/a.txt"}))
+            .await,
+    );
+    not_supported(
+        s.f.call("vfs_flush_dir", json!({"path": "/shared/docs"}))
             .await,
     );
     not_supported(

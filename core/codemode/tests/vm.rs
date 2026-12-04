@@ -28,9 +28,9 @@ const STARTED_AT: f64 = 1_768_471_200_000.0;
 const PINNED_SEED_ZERO: [f64; 2] = [0.6711372530266764, 0.7258461452833667];
 /// The first `Math.random()` with seed 1 (deterministic.test.ts L410).
 const PINNED_FIRST_RANDOM: f64 = 0.34227450605335275;
-/// FNV-1a (UTF-16 code units, as `vm.js` L46–54 computes `PRELUDE_HASH`) of pi-codemode 1.7.0's
+/// FNV-1a (UTF-16 code units, as `vm.js` L46–54 computes `PRELUDE_HASH`) of pi-codemode 1.8.0's
 /// `PRELUDE_SOURCE`, computed with Node from `dist/runtime/prelude-source.js`.
-const UPSTREAM_PRELUDE_HASH: &str = "4dce1bde";
+const UPSTREAM_PRELUDE_HASH: &str = "16ee7d04";
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -294,7 +294,7 @@ fn args_of(call: &Call) -> Value {
 // ---- P1: the prelude, unmodified ----
 
 #[test]
-fn prelude_is_upstream_1_7_0_unmodified() {
+fn prelude_is_upstream_1_8_0_unmodified() {
     assert_eq!(prelude_hash(), UPSTREAM_PRELUDE_HASH);
     let limits = VmLimits::default();
     assert_eq!(limits.interrupt_budget, CODEMODE_INTERRUPT_BUDGET);

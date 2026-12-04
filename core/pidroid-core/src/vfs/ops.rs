@@ -22,7 +22,12 @@ const TEMP_DIR: &str = "/workspace/.tmp";
 
 /// Opens `p` with `opts` and `O_NOFOLLOW`; a symlink there is `permission_denied`.
 pub(super) fn open_nofollow(opts: &mut OpenOptions, p: &Path, vfs: &str) -> Result<File, FsError> {
-    opts.custom_flags(libc::O_NOFOLLOW).open(p).map_err(|e| {
+    open_nofollow_with(opts, 0, p, vfs)
+}
+
+/// [`open_nofollow`] plus `extra` open(2) flags (`custom_flags` replaces, so they are combined here).
+fn open_nofollow_with(opts: &mut OpenOptions, extra: i32, p: &Path, vfs: &str) -> Result<File, FsError> {
+    opts.custom_flags(libc::O_NOFOLLOW | extra).open(p).map_err(|e| {
         if e.raw_os_error() == Some(libc::ELOOP) {
             FsError::permission_denied(format!("{vfs}: symbolic links are refused"))
         } else {
@@ -151,6 +156,21 @@ pub(super) fn flush(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
     // Opening a directory for writing fails with EISDIR.
     let file = open_nofollow(OpenOptions::new().read(true).write(true), r.disk()?, &r.vfs)?;
     file.sync_all().map_err(|e| FsError::io(&r.vfs, &e))?;
+    Ok(json!({}))
+}
+
+/// `vfs_flush_dir`: fsync a directory so entries created, renamed or removed in it are durable.
+/// Opened with `O_NOFOLLOW | O_DIRECTORY`: a symlink is refused, a file is `not_directory`.
+pub(super) fn flush_dir(vfs: &Vfs, args: &Value) -> Result<Value, FsError> {
+    let a: PathArgs = parse_args(args)?;
+    let r = vfs.resolve(&a.path, FsOp::Write, a.call.as_deref())?;
+    let dir = open_nofollow_with(
+        OpenOptions::new().read(true),
+        libc::O_DIRECTORY,
+        r.disk()?,
+        &r.vfs,
+    )?;
+    dir.sync_all().map_err(|e| FsError::io(&r.vfs, &e))?;
     Ok(json!({}))
 }
 

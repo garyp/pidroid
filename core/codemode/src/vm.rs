@@ -723,7 +723,7 @@ impl Vm {
         }
         // The prefix shares the first line with the script so reported line numbers match the
         // script as written (`vm.js` L270–274).
-        let source = format!("(async (tools, console) => {{{}\n}})", start.code);
+        let source = format!("(async () => {{{}\n}})", start.code);
         let api = self.api.as_ref().map(|a| a.api.clone());
         let compiled = self.ctx.with(|ctx| -> Result<Option<String>, String> {
             let api = api

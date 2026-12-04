@@ -33,8 +33,9 @@ pub const SYMLINK_CASES: [&str; 3] = [
     "watch reports changes to the file a watched symbolic link points to",
 ];
 
-/// Durable's storage suite: how many cases a full run passes (pi-durable 1.6.1).
-pub const STORAGE_CASES: u64 = 33;
+/// Durable's storage suite: how many cases a full run passes (pi-durable 1.8.0
+/// `dist/testing/storage-conformance.js`: 1.7.0's "keeps indexed string identities lossless" case is gone).
+pub const STORAGE_CASES: u64 = 32;
 
 /// How long one suite may run.
 const SUITE_TIMEOUT: Duration = Duration::from_secs(600);

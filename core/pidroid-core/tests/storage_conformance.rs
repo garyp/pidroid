@@ -31,7 +31,7 @@ fn check_storage_result_is_exact() {
     let ok = json!({ "passed": STORAGE_CASES, "failed": [] });
     assert!(check_storage_result(&ok).is_ok());
     let fewer = json!({ "passed": STORAGE_CASES - 1, "failed": [] });
-    assert!(check_storage_result(&fewer).unwrap_err().contains("not 33"));
+    assert!(check_storage_result(&fewer).unwrap_err().contains("not 32"));
     let failed = json!({ "passed": STORAGE_CASES, "failed": [{ "name": "x", "error": "e" }] });
     assert!(check_storage_result(&failed)
         .unwrap_err()

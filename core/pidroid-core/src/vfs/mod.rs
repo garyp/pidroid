@@ -21,7 +21,7 @@
 //! | Function | Capability |
 //! |---|---|
 //! | `vfs_info`, `vfs_list`, `vfs_list_files`, `vfs_grep_file`, `vfs_canonical`, `vfs_exists`, `vfs_open_reader`, `vfs_watch` (each target) | `fs:<m>:read` |
-//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
+//! | `vfs_write`, `vfs_truncate`, `vfs_flush`, `vfs_flush_dir`, `vfs_rename` (both sides), `vfs_mkdir`, `vfs_remove` | `fs:<m>:write` |
 //! | `vfs_temp` | `fs:/workspace:write` |
 //! | `vfs_glob_match` | none (touches no file) |
 //! | `vfs_reader_info`, `vfs_reader_read`, `vfs_reader_close`, `vfs_watch_next`, `vfs_watch_stop` | none (by handle) |
@@ -251,6 +251,7 @@ impl Vfs {
         add("vfs_glob_match", glob::glob_match);
         add("vfs_truncate", ops::truncate);
         add("vfs_flush", ops::flush);
+        add("vfs_flush_dir", ops::flush_dir);
         add("vfs_rename", ops::rename);
         add("vfs_mkdir", ops::mkdir);
         add("vfs_remove", ops::remove);
