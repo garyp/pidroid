@@ -260,7 +260,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 - **The `skills` section moves** from the `docs` built-in to the new `skills` built-in (spec §7.7 names a skills built-in). `docs` keeps the `docs` section only. Built-in skills keep coming from `dist/skills.json`; they are always listed and never reviewed, since they are part of the APK.
 - **Discovery is JS, the record is Rust.** JS owns the upstream rules (one parser). Rust owns hashing and approval.
   - JS sends the discovered directories to Rust's `skills_check`.
-  - Rust hashes them and answers which are approved and on.
+  - Rust hashes them and answers which are approved and on. For each one that is on it also returns the exact `SKILL.md` it hashed, from the same read (`skillMd`); JS parses the listed name and description from that text only (Task 3 fix round 1b), so the listed text is always the reviewed text.
   - JS pushes the full index (with diagnostics) to Rust through `ui_skills` for Settings, as `ui_conversations` does (`agent.rs` L2054).
   - The review screen re-reads the files in Rust and binds the approval to the hash of what it showed.
 - **Stored format.** `config/skills.json` is `{"version":1,"skills":{"<key>":{"hashes":{"<version or \"user\">":"<hex sha256>"},"on":true}}}`.
@@ -480,7 +480,8 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
     - `forget(key)` and `forget_version(key, version)`.
 
     User skills use the version `"user"`; Task 7 adds the extension calls.
-  - **Host fn `skills_check`** `{dirs: [string]}`, returning `{skills: [{dir, name, hash, state}]}`.
+  - **Host fn `skills_check`** `{ext: "skills", dirs: [string]}` (at most 256), returning `{skills: [{dir, name, hash, state, skillMd?}], generation}`. Only the `skills` built-in may call it (`ext`, advisory).
+    - `skillMd` is present only when `state` is `on`: the directory's `SKILL.md` from the very read the hash was computed over (also from the hash cache), as UTF-8 text; `null` when it is not UTF-8 or past `MAX_CHECK_TEXT_BYTES` (16 MiB of texts per answer, 16 of the largest `SKILL.md`s under `SKILL_RULES`' 1 MiB per file).
     - In this task each dir is a `/files/skills/<…>`; Task 7 adds `/extensions/<extension>/<active version>/<root>`.
     - The name is the directory's last segment. It is listed under that name only when `/files/skills/<name>` is a top-level skill (Scope: invocation needs a valid name).
     - Hashes are cached by `(dir, max mtime, file count)` and recomputed on a change.
@@ -523,8 +524,8 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 - **Produces** (`builtins/skills/index.ts`):
   - `export const USER_SKILLS = "/files/skills"`;
   - `export function skillsSection(skills: readonly Skill[]): string | undefined`, moved from `docs` unchanged in text. It filters `disableModelInvocation`, as upstream L284 does, and cuts descriptions at 1024 characters;
-  - `export async function skillIndex(context: Context): Promise<{ listed: Skill[]; on: Skill[] }>`: built-ins first, then user skills Rust reports `On`, then (from Task 7) extension skills Rust reports `On`, by extension name. Collisions follow first-wins (built-ins win; owner answer 8; users before extensions, owner answer 1). `on` includes `disableModelInvocation` skills, for the picker;
-  - `export const Skills: Extension`: `defineExtension({ name: "skills", sections: [section("skills", render)] })`. `render` uses the cache, which is invalidated by the watch on `/files/skills` (recursive) and by `skills_changed`. After each rescan it pushes `ui_skills`. A watch `failed` or `overflow` state drops the cache, so the next request rescans.
+  - `export async function skillIndex(context: Context): Promise<{ listed: Skill[]; on: Skill[] }>`: built-ins first, then user skills Rust reports `On`, each parsed with `skillFromText` from the `skillMd` Rust returned with that state (never from JS's own read; one reported on without `skillMd` is not on), then (from Task 7) extension skills Rust reports `On`, by extension name. Collisions follow first-wins (built-ins win; owner answer 8; users before extensions, owner answer 1). `on` includes `disableModelInvocation` skills, for the picker;
+  - `export const Skills: Extension`: `defineExtension({ name: "skills", sections: [section("skills", render)] })`. `render` asks `skills_check` about every directory of the cached discovery on every request (16 dirs a call, so every on directory's text fits Rust's answer budget). The discovery serves Settings and says which directories to ask about; it is invalidated by the watch on `/files/skills` (recursive), which is only a hint for when to look again, not what keeps unreviewed text out. After each rescan it pushes `ui_skills`. A watch `failed` or `overflow` state drops the cache, so the next request rescans.
 - `docs` exports only `DOCS_SECTION`.
 
 - [ ] **Step 1: Write the failing tests** in `core/pidroid-core/tests/skills.rs`. The mock provider records requests; skills are seeded into `vfs/files/skills`; the record is set through the frb API.

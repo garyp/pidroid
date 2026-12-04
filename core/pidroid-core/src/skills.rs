@@ -12,8 +12,9 @@
 //!   `version` is refused with "delete the data directory" (CLAUDE.md: no migration). It is
 //!   exported and restored with the rest of `config/` ([`crate::export`]).
 //! - **Host functions** for the `skills` built-in only ([`SKILLS_EXT`]): `skills_check` answers
-//!   which discovered directories are approved and on, with each one's current hash (the
-//!   built-in lists a skill only when its text was read under that hash), and the record's
+//!   which discovered directories are approved and on, with each one's current hash and, for
+//!   one that is on, its `SKILL.md` text from the same read the hash was computed over (the
+//!   built-in parses the listed name and description from that text only), and the record's
 //!   generation, which moves on every record change (plan 2d F8; the built-in does not use it
 //!   today: it asks for the states on every request, so it caches none);
 //!   `ui_skills` carries the discovered index for Settings, cleaned and capped, merged with the
@@ -93,6 +94,10 @@ pub const MAX_DIAGNOSTICS: usize = 32;
 pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 /// Most directories whose hashes are cached; past it the cache starts over.
 const MAX_CACHED: usize = 1024;
+/// Most `SKILL.md` text the hash cache keeps; past it the cache starts again.
+const MAX_CACHED_TEXT_BYTES: usize = 16 * 1024 * 1024;
+/// Most `skillMd` text one `skills_check` answer carries (16 of the largest `SKILL.md`s).
+pub const MAX_CHECK_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 const LOG: &str = "pidroid::skills";
 
@@ -486,7 +491,8 @@ struct Listed {
 
 /// What hashing a directory gave.
 enum Hashed {
-    Hash([u8; 32]),
+    /// The hash, and the directory's `SKILL.md` from the same read, if it is there and UTF-8.
+    Hash([u8; 32], Option<Arc<str>>),
     /// Past a [`SKILL_RULES`] cap, or holding something other than regular files.
     TooLarge,
     /// Not there (or not a directory), or unreadable right now.
@@ -510,7 +516,7 @@ pub struct Skills {
     record: Mutex<SkillRecord>,
     /// Moves on every record change ([`Skills::generation`]).
     generation: AtomicU64,
-    cache: Mutex<HashMap<PathBuf, (Vec<Stamp>, [u8; 32])>>,
+    cache: Mutex<HashMap<PathBuf, (Vec<Stamp>, [u8; 32], Option<Arc<str>>)>>,
     racy: Mutex<Duration>,
     /// Directories hashed (cache misses), for tests.
     hashed: AtomicU64,
@@ -558,7 +564,7 @@ impl Skills {
             return SkillState::NeedsReview;
         };
         let hash = match self.hash_user(name) {
-            Hashed::Hash(h) => Some(h),
+            Hashed::Hash(h, _) => Some(h),
             Hashed::TooLarge => None,
             Hashed::Absent => return SkillState::NeedsReview,
         };
@@ -598,7 +604,7 @@ impl Skills {
         let SkillKey::User(name) = key else {
             return Err(SkillsError::NotFound(format!("{key} is not a user skill")));
         };
-        let Hashed::Hash(h) = self.hash_user(name) else {
+        let Hashed::Hash(h, _) = self.hash_user(name) else {
             return Err(SkillsError::NotFound(format!(
                 "{USER_SKILLS}/{name} is missing or too large"
             )));
@@ -626,29 +632,40 @@ impl Skills {
 
     /// `skills_check`'s answer for `dirs` (each already checked to be `/files/skills/<dir>`):
     /// each directory that is there, once, with its name, hash (`null` past a cap) and state,
-    /// and the generation read before the states.
+    /// and the generation read before the states. A directory that is on also carries
+    /// `skillMd`: its `SKILL.md` from the very read the hash was computed over (exact; `null`
+    /// when not UTF-8; at most [`SKILL_RULES`]' 1 MiB per file), so the text the built-in lists is the text the
+    /// user reviewed. Past [`MAX_CHECK_TEXT_BYTES`] of texts in one answer, later ones are
+    /// `null` (not listed: the built-in asks for few dirs at a time).
     fn check(&self, dirs: &[String]) -> Value {
         let generation = self.generation();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
+        let mut text_bytes = 0usize;
         for dir in dirs {
             if !seen.insert(dir.as_str()) {
                 continue;
             }
             let name = user_dir(dir).expect("checked by the host function");
-            let hash = match self.hash_user(name) {
-                Hashed::Hash(h) => Some(h),
-                Hashed::TooLarge => None,
+            let (hash, md) = match self.hash_user(name) {
+                Hashed::Hash(h, md) => (Some(h), md),
+                Hashed::TooLarge => (None, None),
                 Hashed::Absent => continue,
             };
             let key = SkillKey::User(name.into());
             let state = lock(&self.record).state(&key, USER_VERSION, hash);
-            out.push(json!({
+            let mut entry = json!({
                 "dir": dir,
                 "name": name,
                 "hash": hash.map(|h| hex(&h)),
                 "state": state.code(),
-            }));
+            });
+            if state == SkillState::On {
+                let md = md.filter(|t| text_bytes + t.len() <= MAX_CHECK_TEXT_BYTES);
+                text_bytes += md.as_ref().map_or(0, |t| t.len());
+                entry["skillMd"] = md.map_or(Value::Null, |t| Value::String(t.to_string()));
+            }
+            out.push(entry);
         }
         json!({ "skills": out, "generation": generation })
     }
@@ -677,28 +694,39 @@ impl Skills {
         let racy = *lock(&self.racy);
         let stamps = stamps(dir, racy);
         if let Some(stamps) = &stamps {
-            if let Some((cached, h)) = lock(&self.cache).get(dir) {
+            if let Some((cached, h, md)) = lock(&self.cache).get(dir) {
                 if cached == stamps {
-                    return Hashed::Hash(*h);
+                    return Hashed::Hash(*h, md.clone());
                 }
             }
         }
         self.hashed.fetch_add(1, Ordering::SeqCst);
-        match hash_dir(dir) {
-            Ok(h) => {
+        match read_with(dir, &SKILL_RULES) {
+            Ok(snapshot) => {
+                let h = snapshot.digest();
+                let md: Option<Arc<str>> = snapshot
+                    .files
+                    .get("SKILL.md")
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                    .map(Arc::from);
                 let mut cache = lock(&self.cache);
                 match stamps {
                     Some(stamps) => {
-                        if cache.len() >= MAX_CACHED {
+                        let text: usize = cache
+                            .values()
+                            .map(|(_, _, t)| t.as_ref().map_or(0, |t| t.len()))
+                            .sum();
+                        let adding = md.as_ref().map_or(0, |t| t.len());
+                        if cache.len() >= MAX_CACHED || text + adding > MAX_CACHED_TEXT_BYTES {
                             cache.clear();
                         }
-                        cache.insert(dir.to_path_buf(), (stamps, h));
+                        cache.insert(dir.to_path_buf(), (stamps, h, md.clone()));
                     }
                     None => {
                         cache.remove(dir);
                     }
                 }
-                Hashed::Hash(h)
+                Hashed::Hash(h, md)
             }
             Err(ReadError::Rules(_)) => Hashed::TooLarge,
             Err(ReadError::Io(e)) => {
@@ -817,10 +845,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Host function `skills_check` `{ext: "skills", dirs: [string]}` ->
-/// `{skills: [{dir, name, hash, state}], generation}`. Each dir must be `/files/skills/<dir>`
+/// `{skills: [{dir, name, hash, state, skillMd?}], generation}`. Each dir must be `/files/skills/<dir>`
 /// (one segment of `[A-Za-z0-9._-]`; plan 2d F5), else the call is `invalid`; more than
 /// [`MAX_CHECK_DIRS`] is `LimitExceeded`. A directory that is not there is left out; `name` is
-/// its last segment; `hash` is `null` past a cap; `state` is a [`SkillState::code`].
+/// its last segment; `hash` is `null` past a cap; `state` is a [`SkillState::code`]; `skillMd`
+/// (only when `state` is `on`) is the `SKILL.md` text hashed with it, or `null` ([`Skills::check`]).
 /// `generation` moves on every record change (plan 2d F8).
 fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
     json_host_fn(move |json: String| {

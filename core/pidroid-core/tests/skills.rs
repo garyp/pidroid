@@ -397,6 +397,81 @@ async fn check_reports_states() {
     );
 }
 
+/// Fix round 1b: a directory that is on carries `skillMd`, its `SKILL.md` from the very read
+/// its hash was computed over (also on a cache hit); one that is not on carries none; one that
+/// is not UTF-8 carries `null`; past `MAX_CHECK_TEXT_BYTES` in one answer, later ones are `null`.
+#[tokio::test]
+async fn check_returns_hashed_skill_md() {
+    let data = Data::new();
+    let skills = data.skills();
+    demo_skill(&data.skill("demo"));
+    let md = std::fs::read_to_string(data.skill("demo").join("SKILL.md")).unwrap();
+
+    let e = check_one(&skills, "/files/skills/demo").await;
+    assert_eq!(e["state"], "needs_review");
+    assert!(e.get("skillMd").is_none(), "{e}");
+
+    skills.approve(&user("demo"), "user", hash_of(&e)).unwrap();
+    let e = check_one(&skills, "/files/skills/demo").await;
+    assert_eq!(
+        (e["state"].as_str(), e["skillMd"].as_str()),
+        (Some("on"), Some(md.as_str()))
+    );
+    let hashed = skills.debug_hash_count();
+    let e = check_one(&skills, "/files/skills/demo").await;
+    assert_eq!(skills.debug_hash_count(), hashed, "a cache hit");
+    assert_eq!(e["skillMd"].as_str(), Some(md.as_str()));
+
+    // Rewritten: changed, and its new text is not handed out.
+    std::fs::write(
+        data.skill("demo").join("SKILL.md"),
+        b"---\nname: demo\ndescription: Rewritten.\n---\n",
+    )
+    .unwrap();
+    let e = check_one(&skills, "/files/skills/demo").await;
+    assert_eq!(e["state"], "changed");
+    assert!(e.get("skillMd").is_none(), "{e}");
+
+    // Approved, then off: none.
+    skills.approve(&user("demo"), "user", hash_of(&e)).unwrap();
+    skills.set_on(&user("demo"), false).unwrap();
+    let e = check_one(&skills, "/files/skills/demo").await;
+    assert_eq!(e["state"], "off");
+    assert!(e.get("skillMd").is_none(), "{e}");
+
+    // On, but not UTF-8: null.
+    write_files(
+        &data.skill("bad"),
+        &[("SKILL.md", b"---\nname: bad\n---\n\xff\n")],
+    );
+    let e = check_one(&skills, "/files/skills/bad").await;
+    skills.approve(&user("bad"), "user", hash_of(&e)).unwrap();
+    let e = check_one(&skills, "/files/skills/bad").await;
+    assert_eq!(e["state"], "on");
+    assert!(e["skillMd"].is_null(), "{e}");
+
+    // The answer's text budget: 16 of the largest SKILL.mds fit, the 17th is null.
+    let big = format!("---\nname: x\n---\n{}", "a".repeat(1024 * 1024 - 1 - 16));
+    assert_eq!(big.len(), 1024 * 1024 - 1);
+    let dirs: Vec<String> = (0..17)
+        .map(|i| format!("/files/skills/big{i:02}"))
+        .collect();
+    for i in 0..17 {
+        let name = format!("big{i:02}");
+        write_files(&data.skill(&name), &[("SKILL.md", big.as_bytes())]);
+        let e = check_one(&skills, &dirs[i]).await;
+        skills.approve(&user(&name), "user", hash_of(&e)).unwrap();
+    }
+    let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let v = check(&skills, &refs).await;
+    let list = v["skills"].as_array().unwrap();
+    assert_eq!(list.len(), 17);
+    assert!(list[..16]
+        .iter()
+        .all(|e| e["skillMd"].as_str() == Some(big.as_str())));
+    assert!(list[16]["skillMd"].is_null());
+}
+
 /// F4: the hash cache keys on each file's path, size and times, so a rename (same size, same
 /// mtime) is seen; an unchanged directory is not hashed again.
 #[tokio::test]
