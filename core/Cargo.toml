@@ -118,3 +118,19 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.image-webp]
 opt-level = 3
+
+# Every test agent start unpacks the 7.8 MB gzip tar of /resources (miniz_oxide, flate2, tar,
+# sha2 for the stamp) and then runs on SQLite (libsqlite3-sys compiles the C with the profile's
+# opt-level): unoptimised, those dominate a start. Optimised once, they are cheap on every start.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.rusqlite]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.tar]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

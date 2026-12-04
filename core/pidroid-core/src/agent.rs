@@ -332,6 +332,11 @@ pub struct AgentConfig {
     /// Test-only: the wall cap of the agent's [`ExtTests`] runs, instead of 30 s.
     #[cfg(feature = "test-hooks")]
     pub debug_ext_tests_wall: Option<Duration>,
+    /// Test-only: unpack the bundled resources without syncing every file to disk (the default
+    /// here; the sync costs about a second per start). Set `false` to keep the shipped
+    /// behavior.
+    #[cfg(feature = "test-hooks")]
+    pub debug_skip_resources_sync: bool,
 }
 
 impl AgentConfig {
@@ -379,6 +384,8 @@ impl AgentConfig {
             debug_ext_tests_hold: None,
             #[cfg(feature = "test-hooks")]
             debug_ext_tests_wall: None,
+            #[cfg(feature = "test-hooks")]
+            debug_skip_resources_sync: true,
         }
     }
 }
@@ -708,7 +715,11 @@ impl Agent {
         boot_phases_start();
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
-        install_bundled_resources(&data_dir).await;
+        #[cfg(feature = "test-hooks")]
+        let skip_sync = cfg.debug_skip_resources_sync;
+        #[cfg(not(feature = "test-hooks"))]
+        let skip_sync = false;
+        install_bundled_resources(&data_dir, skip_sync).await;
         boot_phase("resources");
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
@@ -1996,10 +2007,17 @@ pub fn debug_boot_phases() -> Vec<(&'static str, f64)> {
 /// Unpacks the bundled `/resources` tree when the app's copy changed ([`install_resources`]),
 /// before the runtime boots. A failure is logged, not fatal: the agent runs without the docs, and
 /// the next start tries again (the stamp is written last).
-async fn install_bundled_resources(data_dir: &DataDir) {
+async fn install_bundled_resources(data_dir: &DataDir, skip_sync: bool) {
     let t0 = Instant::now();
     let vfs_root = data_dir.vfs_root();
-    let res = tokio::task::spawn_blocking(move || install_resources(&vfs_root))
+    let res = tokio::task::spawn_blocking(move || {
+        #[cfg(feature = "test-hooks")]
+        if skip_sync {
+            return crate::resources::install_resources_unsynced(&vfs_root);
+        }
+        let _ = skip_sync;
+        install_resources(&vfs_root)
+    })
         .await
         .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
     match res {
