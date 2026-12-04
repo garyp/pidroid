@@ -281,6 +281,8 @@ fn target_text(g: &Grant) -> String {
             .map(|(k, v)| format!("{k}: {v}"))
             .collect::<Vec<_>>()
             .join(", "),
+        // As the approval card shows them: compact, card-safe, cut.
+        Target::Exact(Params::Mcp { args }) => crate::broker::capability::card_arguments(args),
     }
 }
 

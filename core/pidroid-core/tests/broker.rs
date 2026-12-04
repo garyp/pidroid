@@ -2106,3 +2106,64 @@ async fn subdomain_grant_never_applies_to_pinned_hop() {
         "the stored pin counts"
     );
 }
+
+fn mcp(args: serde_json::Value) -> CapabilityRequest {
+    CapabilityRequest::new(
+        Capability::Mcp {
+            server: "docs".into(),
+            tool: "search".into(),
+        },
+        Params::Mcp { args },
+    )
+    .unwrap()
+}
+
+/// Plan 2e decision 2: "Once" covers exactly the card's arguments (key order aside); "Always"
+/// covers the tool with any arguments.
+#[test]
+fn once_exact_args_lasting_any() {
+    let f = fixture();
+    let b = &f.broker;
+    let x = mcp(serde_json::json!({"q": "x", "n": 1}));
+    let x_reordered: serde_json::Value = serde_json::from_str(r#"{"n":1,"q":"x"}"#).unwrap();
+    let y = mcp(serde_json::json!({"q": "y"}));
+    assert_eq!(b.check(&x, None), Mode::Ask);
+    let k = lease(b, "t1", &x);
+    assert_eq!(b.check(&x, Some(&k)), Mode::Allow);
+    assert_eq!(b.check(&mcp(x_reordered), Some(&k)), Mode::Allow);
+    assert_eq!(b.check(&y, Some(&k)), Mode::Ask);
+    assert!(required(b.authorize(&y, None, Some(&k))));
+    approve(b, "t2", &y, ApprovalAnswer::Allow(GrantScope::Always));
+    assert_eq!(b.check(&x, None), Mode::Allow);
+    assert_eq!(b.check(&y, None), Mode::Allow);
+    assert_eq!(
+        b.check(&mcp(serde_json::json!({"q": "z"})), None),
+        Mode::Allow
+    );
+    let grants = b.admin().list().unwrap();
+    let lasting: Vec<_> = grants
+        .iter()
+        .filter(|g| g.scope == GrantScope::Always)
+        .collect();
+    assert_eq!(lasting.len(), 1);
+    assert_eq!(lasting[0].target, Target::Any);
+}
+
+/// The read-only defaults are set at run time: a tool the server marks read-only is allowed
+/// until the server is forgotten.
+#[test]
+fn read_only_defaults_dynamic() {
+    let f = fixture();
+    let b = &f.broker;
+    let req = mcp(serde_json::json!({"q": "x"}));
+    assert_eq!(b.check(&req, None), Mode::Ask);
+    b.set_mcp_read_only("docs", vec!["search".into()]);
+    assert_eq!(b.check(&req, None), Mode::Allow);
+    // Replacing the server's set drops its other tools.
+    b.set_mcp_read_only("docs", vec!["other".into()]);
+    assert_eq!(b.check(&req, None), Mode::Ask);
+    b.set_mcp_read_only("docs", vec!["search".into()]);
+    b.set_mcp_read_only("wiki", vec!["search".into()]);
+    b.forget_mcp("docs");
+    assert_eq!(b.check(&req, None), Mode::Ask);
+}

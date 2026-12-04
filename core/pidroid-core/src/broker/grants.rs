@@ -199,6 +199,9 @@ fn params_from_json(v: &Value) -> Result<Params, PolicyError> {
         Ok(Params::Device { args }) if !args.is_object() => Err(corrupt(format!(
             "bad params {v}: device args must be an object"
         ))),
+        Ok(Params::Mcp { args }) if !args.is_object() => Err(corrupt(format!(
+            "bad params {v}: mcp args must be an object"
+        ))),
         Ok(p) => Ok(p),
         Err(e) => Err(corrupt(format!("bad params {v}: {e}"))),
     }

@@ -73,4 +73,7 @@ export interface McpRequest {
   kind: "mcp";
   server: string;
   tool: string;
+  args?: {
+    [k: string]: unknown;
+  };
 }

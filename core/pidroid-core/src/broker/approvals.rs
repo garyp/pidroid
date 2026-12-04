@@ -658,6 +658,9 @@ impl Broker {
                             None => Target::Exact(Params::Device { args }),
                         }
                     }
+                    // Plan 2e decision 2: a lasting answer to an MCP call covers the tool with
+                    // any arguments; `Once` covers exactly the card's.
+                    Params::Mcp { .. } if scope != GrantScope::Once => Target::Any,
                     p => Target::Exact(p),
                 };
                 let capability = domain.unwrap_or(capability);

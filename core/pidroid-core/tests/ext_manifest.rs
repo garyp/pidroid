@@ -309,3 +309,30 @@ fn example_manifest_parses() {
     assert_eq!(m.name, "ask-before-sharing");
     assert_eq!(m.capabilities.len(), 1);
 }
+
+/// Plan 2e: `mcp__…` names are PiDroid's MCP tools; an installed extension may not use them.
+#[test]
+fn manifest_refuses_mcp_tool_names() {
+    let caps = refused(|v| {
+        let greet = v["pidroid"]["capabilities"]["greet"].clone();
+        v["pidroid"]["capabilities"]["mcp__docs__search"] = greet;
+    });
+    assert_eq!(
+        caps,
+        "pidroid.capabilities.mcp__docs__search: mcp__docs__search starts with mcp__, \
+         which PiDroid keeps for MCP tools"
+    );
+    let views = refused(|v| {
+        let view = v["pidroid"]["toolViews"]["greet"].clone();
+        v["pidroid"]["toolViews"]["mcp__x"] = view;
+    });
+    assert_eq!(
+        views,
+        "pidroid.toolViews.mcp__x: mcp__x starts with mcp__, which PiDroid keeps for MCP tools"
+    );
+    // Only the prefix is reserved.
+    let mut v = greeter_json();
+    let greet = v["pidroid"]["capabilities"]["greet"].clone();
+    v["pidroid"]["capabilities"]["my_mcp__tool"] = greet;
+    parse_manifest(&serde_json::to_vec(&v).unwrap()).unwrap();
+}

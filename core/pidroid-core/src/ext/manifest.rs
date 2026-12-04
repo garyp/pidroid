@@ -187,6 +187,19 @@ fn is_tool_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
+/// The prefix of PiDroid's MCP tools (`mcp__<server>__<tool>`), which no extension may use.
+const MCP_TOOL_PREFIX: &str = "mcp__";
+
+/// Refuses an extension's tool name in PiDroid's MCP namespace (plan 2e).
+fn mcp_reserved(field: &str, tool: &str) -> Result<(), String> {
+    if tool.starts_with(MCP_TOOL_PREFIX) {
+        return Err(format!(
+            "{field}: {tool} starts with {MCP_TOOL_PREFIX}, which PiDroid keeps for MCP tools"
+        ));
+    }
+    Ok(())
+}
+
 /// `obj[key]` as a string; `None` when absent.
 fn string<'a>(obj: &'a Map<String, Value>, key: &str, field: &str) -> Result<Option<&'a str>, String> {
     match obj.get(key) {
@@ -241,6 +254,7 @@ fn capabilities(v: &Value) -> Result<BTreeMap<String, Vec<Value>>, String> {
                 "{field}: {tool:?} is not a tool name (1-64 characters of [A-Za-z0-9_-])"
             ));
         }
+        mcp_reserved(&field, tool)?;
         let Value::Array(requests) = list else {
             return Err(format!("{field}: not a list of requests"));
         };
@@ -266,6 +280,7 @@ fn tool_views(v: &Value) -> Result<Value, String> {
                 "{field}: {tool:?} is not a tool name (1-64 characters of [A-Za-z0-9_-])"
             ));
         }
+        mcp_reserved(&field, tool)?;
         // `check_tool_view` names the view's field first (`icon: …`); serde's errors do not.
         crate::a2ui::check_tool_view(view).map_err(|e| {
             let sep = if e.split_once(':').is_some_and(|(f, _)| !f.contains(' ')) {

@@ -6,7 +6,7 @@
 //! use, converted from the schema's [`wire`] types after validation and normalization.
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use serde_json::Value;
 
@@ -292,6 +292,12 @@ pub enum Params {
     Device {
         args: Value,
     },
+    /// An MCP tool call's arguments (an object). An `mcp` request without them has
+    /// [`Params::None`]: capability scope. [`Target::Exact`](super::Target::Exact) compares
+    /// the `Value`s, so key order does not matter (plan 2e decision 2).
+    Mcp {
+        args: Value,
+    },
 }
 
 /// A validated request: a capability and the parameters of one use. Its fields are private,
@@ -341,6 +347,12 @@ impl CapabilityRequest {
                     err(format!("device:{} arguments: {why}", op.as_str()))
                 })?;
                 Params::Device { args }
+            }
+            (Capability::Mcp { .. }, Params::Mcp { args }) => {
+                if !args.is_object() {
+                    return Err(err(format!("{name} arguments must be an object")));
+                }
+                Params::Mcp { args }
             }
             (
                 Capability::Secret { .. }
@@ -453,12 +465,20 @@ impl TryFrom<wire::CapabilityRequest> for CapabilityRequest {
                 },
                 Params::None,
             ),
-            W::Mcp { server, tool } => (
+            // The wire type cannot tell absent `args` from `{}` (typify defaults the map): both
+            // are capability scope. Egress builds a `tools/call` request with its arguments.
+            W::Mcp { server, tool, args } => (
                 Capability::Mcp {
                     server: identifier("MCP server", &server)?,
                     tool: identifier("MCP tool", &tool)?,
                 },
-                Params::None,
+                if args.is_empty() {
+                    Params::None
+                } else {
+                    Params::Mcp {
+                        args: Value::Object(args),
+                    }
+                },
             ),
         };
         Self::new(capability, params)
@@ -474,12 +494,13 @@ pub enum Mode {
 }
 
 /// The configuration the default modes depend on.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Defaults {
     /// Configured model providers; `model:<provider>` is allowed for these only.
     pub model_providers: Vec<String>,
-    /// `(server, tool)` pairs whose server annotates the tool read-only.
-    pub read_only_mcp_tools: Vec<(String, String)>,
+    /// `(server, tool)` pairs whose server annotates the tool read-only, set at run time
+    /// ([`Broker::set_mcp_read_only`](super::Broker::set_mcp_read_only)) and read per check.
+    pub read_only_mcp_tools: RwLock<Vec<(String, String)>>,
 }
 
 /// The spec §7.3 default for a capability. Anything not in the table is denied.
@@ -513,6 +534,8 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
         Capability::Model { .. } => Deny,
         Capability::Mcp { server, tool }
             if d.read_only_mcp_tools
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
                 .iter()
                 .any(|(s, t)| s == server && t == tool) =>
         {
@@ -547,7 +570,8 @@ fn templates() -> &'static [(String, String)] {
 /// The approval card's fields for `req`, in card order: `net` gives its origin first, then the
 /// method and URL of the use; `fs` gives the path (the mount when the use names none), the op
 /// and the mount; `device` its op, then the action's `path`, `url`, `title` and `text` (F4);
-/// every other kind its capability's own fields.
+/// `mcp` its server and tool, then the call's `arguments` ([`card_arguments`]); every other
+/// kind its capability's own fields.
 pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
     match (&req.capability, &req.params) {
         (Capability::Fs { mount, op }, params) => {
@@ -579,10 +603,31 @@ pub fn card_fields(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
             f
         }
         (Capability::Model { provider }, _) => vec![("provider", provider.clone())],
-        (Capability::Mcp { server, tool }, _) => {
-            vec![("server", server.clone()), ("tool", tool.clone())]
+        (Capability::Mcp { server, tool }, params) => {
+            let mut f = vec![("server", server.clone()), ("tool", tool.clone())];
+            if let Params::Mcp { args } = params {
+                f.push(("arguments", card_arguments(args)));
+            }
+            f
         }
     }
+}
+
+/// Most characters of an MCP call's `arguments` on its card, `…` included.
+pub const CARD_ARGUMENTS_CHARS: usize = 2000;
+
+/// An MCP call's arguments as its card shows them (plan 2e "Caps and values"): compact JSON,
+/// [card-unsafe](card_unsafe) characters replaced by U+FFFD, and past
+/// [`CARD_ARGUMENTS_CHARS`] cut to that many characters, the last one `…`.
+pub fn card_arguments(args: &Value) -> String {
+    let json = args.to_string();
+    let shown = |c: char| if card_unsafe(c) { '\u{FFFD}' } else { c };
+    if json.chars().count() <= CARD_ARGUMENTS_CHARS {
+        return json.chars().map(shown).collect();
+    }
+    let mut out: String = json.chars().take(CARD_ARGUMENTS_CHARS - 1).map(shown).collect();
+    out.push('…');
+    out
 }
 
 /// The schema `kind` of `c`'s request variant.
@@ -733,6 +778,7 @@ pub fn card_what(tool: &str, req: &CapabilityRequest, local: bool) -> CardWhat {
 
 /// The card's detail fields, under its line ([`card_what`]): a `net` request with a URL gives
 /// the URL, once; a `device` request its [`card_fields`] but `op` (the line names the action);
+/// an `mcp` request with arguments its `arguments` (the line names the server and tool);
 /// every other kind none (the line says it all).
 pub fn card_details(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
     match (&req.capability, &req.params) {
@@ -741,6 +787,9 @@ pub fn card_details(req: &CapabilityRequest) -> Vec<(&'static str, String)> {
             .into_iter()
             .filter(|(name, _)| *name != "op")
             .collect(),
+        (Capability::Mcp { .. }, Params::Mcp { args }) => {
+            vec![("arguments", card_arguments(args))]
+        }
         _ => vec![],
     }
 }

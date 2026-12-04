@@ -148,6 +148,9 @@
             "tool": {
               "type": "string",
               "minLength": 1
+            },
+            "args": {
+              "type": "object"
             }
           },
           "required": [

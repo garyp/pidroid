@@ -12,7 +12,10 @@ use proptest::prelude::*;
 fn defaults() -> Defaults {
     Defaults {
         model_providers: vec!["anthropic".into()],
-        read_only_mcp_tools: vec![("github".into(), "search_issues".into())],
+        read_only_mcp_tools: std::sync::RwLock::new(vec![(
+            "github".into(),
+            "search_issues".into(),
+        )]),
     }
 }
 
@@ -396,4 +399,88 @@ fn shared_capabilities_parse_and_ask() {
         convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/shared/docs/a"}"#).unwrap();
     assert_eq!(*r.capability(), fs(Mount::Shared, FsOp::Read));
     assert!(convert(r#"{"kind":"fs","mount":"/shared","op":"read","path":"/files/a"}"#).is_err());
+}
+
+/// Plan 2e decision 2: an `mcp` request carries the call's arguments, an object; without them
+/// it is decided at capability scope.
+#[test]
+fn mcp_params_args_roundtrip() {
+    use pidroid_core::broker::capability::Params;
+    let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":{"q":"x"}}"#).unwrap();
+    assert_eq!(
+        *r.capability(),
+        Capability::Mcp {
+            server: "docs".into(),
+            tool: "search".into()
+        }
+    );
+    assert_eq!(
+        *r.params(),
+        Params::Mcp {
+            args: serde_json::json!({"q": "x"})
+        }
+    );
+    assert!(convert(r#"{"kind":"mcp","server":"docs","tool":"search","args":3}"#).is_err());
+    let r = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
+    assert_eq!(*r.params(), Params::None);
+    // Built directly, the arguments must be an object too.
+    let cap = Capability::Mcp {
+        server: "docs".into(),
+        tool: "search".into(),
+    };
+    assert!(CapabilityRequest::new(
+        cap.clone(),
+        Params::Mcp {
+            args: serde_json::json!([1])
+        }
+    )
+    .is_err());
+    assert!(CapabilityRequest::new(
+        cap,
+        Params::Mcp {
+            args: serde_json::json!({})
+        }
+    )
+    .is_ok());
+}
+
+/// The card's `arguments`: compact JSON, cut at 2000 characters with `…`, card-unsafe
+/// characters replaced.
+#[test]
+fn card_shows_arguments_cut() {
+    use pidroid_core::broker::capability::{card_fields, Params};
+    let req = |args: serde_json::Value| {
+        CapabilityRequest::new(
+            Capability::Mcp {
+                server: "docs".into(),
+                tool: "search".into(),
+            },
+            Params::Mcp { args },
+        )
+        .unwrap()
+    };
+    let field = |r: &CapabilityRequest| {
+        let f = card_fields(r);
+        assert_eq!(f[0], ("server", "docs".to_owned()));
+        assert_eq!(f[1], ("tool", "search".to_owned()));
+        assert_eq!(f[2].0, "arguments");
+        assert_eq!(f.len(), 3);
+        f[2].1.clone()
+    };
+    let short = req(serde_json::json!({"q": "x", "n": 1}));
+    assert_eq!(field(&short), r#"{"n":1,"q":"x"}"#);
+    assert_eq!(
+        card_description(&short),
+        "Call the tool search on the MCP server docs"
+    );
+    let long = field(&req(serde_json::json!({ "q": "a".repeat(5000) })));
+    assert_eq!(long.chars().count(), 2000);
+    assert!(long.ends_with('…'), "{long}");
+    assert!(long.starts_with(r#"{"q":"aaa"#));
+    let bidi = field(&req(serde_json::json!({ "q": "a\u{202E}b" })));
+    assert!(!bidi.contains('\u{202E}'), "{bidi:?}");
+    assert_eq!(bidi, "{\"q\":\"a\u{FFFD}b\"}");
+    // No arguments: the server and tool only.
+    let bare = convert(r#"{"kind":"mcp","server":"docs","tool":"search"}"#).unwrap();
+    assert_eq!(card_fields(&bare).len(), 2);
 }

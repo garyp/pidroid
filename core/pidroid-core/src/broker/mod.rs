@@ -254,6 +254,27 @@ impl Broker {
         })
     }
 
+    /// Sets the tools of MCP server `server` that its last `tools/list` answer marked
+    /// `readOnlyHint: true` (and whose "Ask before every tool" is off): their `mcp:` requests
+    /// default to allow. Replaces the server's earlier set (plan 2e decision 2).
+    pub fn set_mcp_read_only(&self, server: &str, tools: Vec<String>) {
+        let mut set = self.read_only_mcp();
+        set.retain(|(s, _)| s != server);
+        set.extend(tools.into_iter().map(|t| (server.to_owned(), t)));
+    }
+
+    /// Forgets MCP server `server`'s read-only tools: its `mcp:` requests ask again.
+    pub fn forget_mcp(&self, server: &str) {
+        self.read_only_mcp().retain(|(s, _)| s != server);
+    }
+
+    fn read_only_mcp(&self) -> std::sync::RwLockWriteGuard<'_, Vec<(String, String)>> {
+        self.defaults
+            .read_only_mcp_tools
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A counter bumped whenever the pending approvals change: an approval is created,
     /// answered or cancelled. The value means nothing; read [`Broker::pending`] on a change.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -1101,6 +1122,8 @@ fn describe(req: &CapabilityRequest) -> String {
         Params::Fs { path } => format!("{cap} {path}"),
         Params::Net { method, url } => format!("{cap} {method} {url}"),
         Params::Device { args } => format!("{cap} {args}"),
+        // The arguments are the caller's own and may be long: the tool names the call.
+        Params::Mcp { .. } => cap,
     }
 }
 
