@@ -349,6 +349,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `fs:/workspace:{read,write}` | allow |
 | `fs:/files:read` / `fs:/files:write` | allow / ask |
 | `fs:/inbox:read` | allow |
+| `fs:/extensions:read` / `fs:/extensions:write` | allow / deny (only the install flow writes) |
 | `net:<origin>` | ask on first use per origin, then the user chooses the scope |
 | `secret:<name>:inject` | allow, toward that secret's own origins only |
 | `db:<namespace>` | allow, own namespace (advisory; per-extension identity is not enforced) |
@@ -358,7 +359,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `model:<provider>` | allow for the configured provider |
 | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only |
 
-The following are **core-only**: install or enable extensions, create pins, and change grants or secrets. They change only through the trusted UI.
+The following are **core-only**: install or enable extensions, approve, turn on or off, import and delete skills, create pins, and change grants or secrets. They change only through the trusted UI.
 
 #### Approvals
 
@@ -424,6 +425,7 @@ An append-only table, viewable in Settings → Activity, records:
   - `surfaces.db`: a cache of the surfaces pinned to Home (structure and data). Read by Rust for Home; written by the runtime only via `surface:write`. It is not a record of conversation UI; conversations render from the transcript.
   - `ext/<namespace>.db`: extension data, via `db:<namespace>`.
   - `policy.db`: grants, approvals, audit, secrets, pins. **Never opened through any facade.**
+  - `config/skills.json`: the review record for skills (which skill directories the user has reviewed, by hash, and whether each is on); not a database, outside the VFS, written only by trusted UI.
 - **SQL lockdown.** The facade is untrusted SQL from the runtime.
   - Each facade connection opens exactly one database file.
   - A SQLite authorizer (`sqlite3_set_authorizer`) denies `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension` (also disabled at build time) and every pragma except a short allowlist (e.g. `user_version`, `table_info`).
@@ -438,7 +440,7 @@ An append-only table, viewable in Settings → Activity, records:
   - `/files`: user documents and skills, exportable;
   - `/inbox`: the composer's attachments, per conversation (`/inbox/attachments/<conversation id>/`), exportable;
   - `/workspace`: agent scratch;
-  - `/extensions`: extension sources, written only by the install flow;
+  - `/extensions`: extension sources, every installed version, readable by the agent and written only by the install flow;
   - `/shared`: SAF folder trees the user picked, per grant.
 
   Durable's `ExecutionEnv` sits on the VFS. `exec` is unsupported in v1.
@@ -512,7 +514,7 @@ An append-only table, viewable in Settings → Activity, records:
 - **Extensions are standard Pi Durable extensions (OD-21).** An extension is a directory with a standard **`package.json`** (OD-23):
   - required: `name`, `version`, and a **`"pidroid"` key** with `extensions` (entry paths of Pi Durable extensions), declared capabilities (with concrete parameters where known), `toolViews`, and `test` (the test entry);
   - optional and ignored by the loader: `description`, `type`, `exports`, `dependencies`.
-  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. When importing a Pi package (a follow-up), PiDroid reads only its `pi.skills` ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
+  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. PiDroid reads only `pi.skills` (an extension's skills, plan 2d; and, when importing a Pi package later, the package's) ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
 
   The code is multi-file TypeScript (ES modules) that calls `defineExtension` from `@earendil-works/pi-durable`. It may import `pidroid:*` host modules, `@a2ui/agent`, vendored packages and its own files.
 
@@ -529,7 +531,7 @@ An append-only table, viewable in Settings → Activity, records:
     - **web-fetch:** an ordinary extension over plain `fetch` and `pidroid:html`, through Rust egress (a non-built-in copy behaves identically; plan 2c);
     - **conversation-meta:** title (auto-named), timestamps, pinned, and the conversation list;
     - **user-instructions:** a prompt section from a user-editable instructions document (replaces AGENTS.md/SYSTEM.md);
-    - **skills:** the agentskills.io index section, `read_skill` tool and explicit invocation;
+    - **skills:** the agentskills.io index section (bodies loaded with the upstream read tool), explicit invocation from the composer, propose_skill, and skills shipped in extensions (plan 2d);
     - **mcp-http:** MCP over Streamable HTTP (stdio is impossible on Android), built on pi-mcp's primitives. Servers use static tokens through the generic secret binding (MCP OAuth is Later). Each MCP tool is its own capability, `mcp:<server>/<tool>`, defaulting to `ask` unless the server annotates the tool read-only;
     - **attachments:** image and file attachments from the composer. Large images are resized by Android's image APIs in the Kotlin layer before submission, so the runtime needs no image processor;
     - **device:** intents, share and notifications via `pidroid:device`;
@@ -539,6 +541,8 @@ An append-only table, viewable in Settings → Activity, records:
 - **Skills** are agentskills.io `SKILL.md` directories under `/files/skills`.
   - A built-in indexes their names and descriptions into a prompt section and loads bodies on demand.
   - Skill files grant nothing.
+  - A skill is listed only after the user has reviewed its current files (Rust hashes each skill directory; `config/skills.json`). Skills arrive by import in Settings, by propose_skill, by an extension's install card when it shows them in full, or as files the user reviews. Precedence on a name clash: built-in, user, extension.
+  - An extension's skill directories may hold files of any type; skill files are never transpiled, and the install card lists files that are not text by name and size.
 - **Hot reload.** Durable's registry is changeable at runtime. Running calls finish on the old code. Conversations store extension names, and Durable reports `task_outdated` if a task kind disappears.
 
 ### 7.8 Code execution
@@ -582,6 +586,7 @@ Each Kotlin adapter is a provider behind `device_call`. Its schema lives in the 
    - declared capabilities, with a diff from the previous version;
    - the source diff;
    - test results.
+   To change an installed extension, the agent calls edit_extension, which copies the active version into /workspace/ext-drafts/<name>, then proposes it with a new version (plan 2d).
 4. On approval, Rust copies the extension to `/extensions/<name>/<version>`, pins its hash, and hot-loads it.
 5. Rust snapshots and hashes the draft before showing the card, then installs exactly that snapshot. Every version is kept, and rollback is one tap. A task that faults repeatedly shows in the Inbox, where the user can disable its extension.
 
@@ -1000,7 +1005,7 @@ Summary of the [full comparison](../../../egm-review/context/research-pi-coding-
 | image handling | Yes (`fitImage`) | Upstream, plus v1 attachments built-in |
 | fork/clone | Partial (`fork()`) | Upstream `fork()`; skip tree navigation and branch summaries |
 | MCP client | No (primitives in pi-mcp) | v1 built-in: mcp-http (Streamable HTTP only) |
-| skills | No | v1 built-in: skills |
+| skills | No | v1 built-in: skills (plan 2d) |
 | context files (AGENTS.md, SYSTEM.md) | No | v1 built-in: user-instructions |
 | session list, resume, naming | Partial | v1 built-in: conversation-meta |
 | auth and OAuth login | Partial (Node-only flows) | Rust/Kotlin, generic binding |

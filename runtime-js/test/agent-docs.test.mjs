@@ -139,3 +139,50 @@ test("edit_extension_documented", () => {
   assert.ok(doc.includes("inside a skill directory any file type is allowed (see [Ship skills](#ship-skills))"));
   assert.ok(doc.includes("\n## Ship skills\n"));
 });
+
+// Plan 2d Task 8: the skills page is upstream 1.8.0's, adapted to PiDroid's paths and limits.
+test("skills_doc_matches_pidroid", () => {
+  const page = fs.readFileSync("agent-docs/docs/skills.md", "utf8");
+  assert.ok(
+    page.startsWith(
+      "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+    ),
+  );
+  assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
+  for (const heading of ["Create a skill", "Understand how skills load", "Write portable frontmatter", "Validate and share a skill"]) {
+    assert.ok(page.includes(`\n## ${heading}\n`), heading);
+  }
+  assert.ok(page.includes("/files/skills/<name>/SKILL.md"));
+  assert.ok(page.includes("propose_skill"));
+  assert.ok(page.includes("Settings → Skills"));
+  assert.ok(page.includes("| `allowed-tools` | Experimental pre-approved tool list (parsed but ignored by PiDroid) |"));
+  assert.ok(page.includes("| `disable-model-invocation` | Hide the skill from automatic model selection |"));
+  assert.ok(
+    page.includes(
+      "To add or change a skill, draft it under /workspace/skill-drafts/<name>/ and call propose_skill; the user reviews and adds it from the Inbox. A skill is listed only after the user has reviewed its current files, and a change to any file needs another review. Writing into /files/skills directly works, but the skill stays unlisted until the user reviews it in Settings → Skills.",
+    ),
+  );
+  assert.ok(
+    page.includes(
+      "PiDroid has no shell and never runs a skill's scripts. A skill may include codemode scripts (scripts/*.js using the tools.* API, see codemode.md): read the script and pass its text to the codemode tool. Other scripts are reference only. A skill that needs new abilities pairs with an extension (extensions.md).",
+    ),
+  );
+  assert.ok(
+    page.includes(
+      'The user can also pick a skill in the composer; its instructions then arrive in the user\'s message as <skill name="…" location="…">…</skill>.',
+    ),
+  );
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("skills in /files/skills (listed after the user reviews them)"));
+  const codemode = fs.readFileSync("agent-docs/docs/codemode.md", "utf8");
+  assert.ok(codemode.includes("A skill may ship codemode scripts"));
+});
+
+test("extensions_doc_ships_skills", () => {
+  const ship = section("Ship skills");
+  assert.ok(ship.includes("`pi.skills`"));
+  assert.ok(ship.includes("`skills/`"));
+  assert.ok(ship.includes('defineExtension({ name: "skill-pack", tools: [] })'));
+  assert.ok(ship.includes("files that are not text"));
+  assert.ok(!ship.includes("lists binary files"));
+});

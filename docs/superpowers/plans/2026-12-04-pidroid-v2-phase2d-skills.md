@@ -335,7 +335,7 @@ pi-coding-agent 1.8.0 was read from its packed copy. The Agent Skills standard i
 | Settings tile | `Skills` (subtitle `Instructions the agent can load when a task needs them`) |
 | States | `On`, `Off`, `Needs review`, `Changed since review`, `Too large`, `Name taken by a built-in skill`, `Name taken by your skill <name>`, `Name taken by extension <extension>` |
 | Source line (Settings → Skills) | `Built in`, `Your skill`, `From extension <extension> <version>` |
-| Install card, Skills list (heading `Skills`) | one row per skill: `<name>: <description>` (Rust-parsed, cleaned). Then, when every skill was shown in full: `Installing adds these skills. Their files are shown above.` Otherwise, per cut skill: `<name>: too long to show here; review it in Settings → Skills after installing.` |
+| Install card, Skills list (heading `Skills`) | one row per skill: `<name>: <description>` (Rust-parsed, cleaned). Then, when every skill was shown in full: `Installing adds these skills. Their files are shown above.` Otherwise: `Too long to show here; review these in Settings → Skills after installing:` followed by the names of the cut skills. |
 | Install refusal, skills | `pi.skills: <entry> is outside the package` / `pi.skills: <entry> matches no skill` |
 | Card diff, binary file | `Binary file <path>, <n> bytes` / `Binary file <path>: <old> → <new> bytes` / `Binary file <path> removed` |
 | Review screen actions | `Turn on`, `Not now`; on the list: `Turn off`, `Delete`, `Import` |

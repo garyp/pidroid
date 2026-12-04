@@ -19,6 +19,8 @@ A script may start with an options line. It must be the first line; an options l
 
 The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:` and the error. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
+A skill may ship codemode scripts (`scripts/*.js` using the `tools.*` API); read the script and pass its text to the `codemode` tool (see [Skills](skills.md)).
+
 ## Globals
 
 | Global | Purpose |
