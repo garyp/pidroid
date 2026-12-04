@@ -453,3 +453,88 @@ async fn saves_while_the_agent_is_stopped() {
     app.remove_mcp_server("docs").await.unwrap();
     assert!(app.mcp_servers().await.unwrap().is_empty());
 }
+
+fn digest_of(archive: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(archive).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A restore onto this data directory keeps `keys/`: a token bound to the URL the archive no
+/// longer has is not this server's, so it shows `token-needed`.
+#[tokio::test]
+async fn restore_onto_existing_dir_with_another_url_needs_the_token() {
+    export::debug_set_work_factor(Some(10));
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let before = app(&root).await;
+    let mut add = input("docs", "https://new.example.com/mcp");
+    add.token = Some(TOKEN.into());
+    before.save_mcp_server(add.clone()).await.unwrap();
+    let archive = tmp.path().join("out.age");
+    before.export(&archive, PASS).await.unwrap();
+    // After the export the server moves to another origin, with a token bound to it.
+    let mut moved = add;
+    moved.original_name = Some("docs".into());
+    moved.url = "https://old.example.com/mcp".into();
+    before.save_mcp_server(moved).await.unwrap();
+    assert!(one(&before, "docs").await.has_token);
+    before.shutdown().await.unwrap();
+
+    export::restore(
+        &root,
+        &archive,
+        PASS,
+        RestoreConfirm::Digest(digest_of(&archive)),
+    )
+    .unwrap();
+    let after = app(&root).await;
+    let docs = one(&after, "docs").await;
+    assert_eq!(docs.url, "https://new.example.com/mcp");
+    assert_eq!(
+        mcp_secrets(&after).await[0].1,
+        vec!["https://old.example.com".to_string()],
+        "the old token is still in keys/"
+    );
+    assert!(!docs.has_token);
+    assert_eq!(docs.state, "token-needed");
+    after.shutdown().await.unwrap();
+}
+
+/// A secret named `mcp-<name>` set elsewhere (the generic Secrets path) with another binding is
+/// not the server's token: it shows `token-needed`, and the next save removes it and the
+/// server's grants.
+#[tokio::test]
+async fn hand_set_secret_with_another_binding_is_not_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    app.save_mcp_server(add.clone()).await.unwrap();
+    grant_search(&app, "docs").await;
+    let other = SecretBinding {
+        name: "mcp-docs".into(),
+        origins: vec!["https://elsewhere.example".into()],
+        header: "authorization".into(),
+        prefix: "Bearer ".into(),
+        provider: None,
+    };
+    app.with_agent(async |a| a.secrets().set(other, TOKEN).unwrap())
+        .await
+        .unwrap();
+    let docs = one(&app, "docs").await;
+    assert!(!docs.has_token);
+    assert_eq!(docs.state, "token-needed");
+
+    // A save that keeps the URL and brings no token: the stale secret and the grants go.
+    let mut keep = add;
+    keep.original_name = Some("docs".into());
+    keep.token = None;
+    app.save_mcp_server(keep).await.unwrap();
+    assert!(mcp_secrets(&app).await.is_empty());
+    assert!(mcp_grants(&app).await.is_empty());
+    assert_eq!(one(&app, "docs").await.state, "token-needed");
+    app.shutdown().await.unwrap();
+}

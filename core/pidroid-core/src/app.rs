@@ -1651,7 +1651,14 @@ impl App {
             .as_ref()
             .and_then(|o| o.auth.as_ref())
             .is_some_and(|a| saved.auth.as_ref().is_some_and(|b| a != b));
-        let fresh = old.is_none() || effect.url_changed;
+        // A stored token not bound as the server was (a restore onto this data directory with
+        // another URL, a secret set by hand, a save that failed after writing the store) is
+        // not this server's: it goes, with the grants, as for a URL change.
+        let stale = old.as_ref().is_some_and(|o| {
+            keys.binding_of(&secret)
+                .is_some_and(|b| Some(&b) != mcp::binding(o).as_ref())
+        });
+        let fresh = old.is_none() || effect.url_changed || stale;
         match (&token, mcp::binding(&saved)) {
             (Some(t), Some(b)) => keys.set_token(b, t, saved.local_network)?,
             _ if fresh || effect.removed_auth || header_changed => keys.remove_token(&secret)?,
@@ -1719,11 +1726,15 @@ impl App {
         store: &McpStore,
         keys: &McpKeys<'_>,
     ) -> Result<Vec<UiMcpServer>, AppError> {
-        let tokens = keys.token_names()?;
+        let tokens = keys.bindings()?;
         let list: Vec<UiMcpServer> = store
             .servers()
             .iter()
-            .map(|s| ui_mcp_server(s, tokens.contains(&mcp::secret_name(&s.name))))
+            .map(|s| {
+                // Stored and bound to this server's origin and header, as `binding` gives it.
+                let bound = tokens.get(&mcp::secret_name(&s.name)) == mcp::binding(s).as_ref();
+                ui_mcp_server(s, bound && s.auth.is_some())
+            })
             .collect();
         self.mcp_servers.send_replace(Arc::new(list.clone()));
         Ok(list)
@@ -1779,8 +1790,8 @@ impl<'a> McpKeys<'a> {
         Ok(Self::Offline { secrets, grants })
     }
 
-    /// The names of the stored secrets.
-    fn token_names(&self) -> Result<std::collections::HashSet<String>, AppError> {
+    /// The stored secrets' bindings, by name.
+    fn bindings(&self) -> Result<std::collections::HashMap<String, SecretBinding>, AppError> {
         let list = match self {
             Self::Agent(a) => a.secrets().list(),
             Self::Offline { secrets, .. } => secrets.list(),
@@ -1788,8 +1799,14 @@ impl<'a> McpKeys<'a> {
         Ok(list
             .map_err(AgentError::from)?
             .into_iter()
-            .map(|b| b.name)
+            .map(|b| (b.name.clone(), b))
             .collect())
+    }
+
+    /// The binding of stored secret `name`, if any. A store that cannot be read counts as none
+    /// here; the write that follows reports it.
+    fn binding_of(&self, name: &str) -> Option<SecretBinding> {
+        self.bindings().ok()?.remove(name)
     }
 
     fn set_token(&self, binding: SecretBinding, token: &str, local: bool) -> Result<(), AppError> {
