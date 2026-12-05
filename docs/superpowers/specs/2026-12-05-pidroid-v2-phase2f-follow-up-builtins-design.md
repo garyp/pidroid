@@ -296,7 +296,7 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
 
 ### Pi package import
 
-Controller calls C0–C4 ([Decisions for the owner](#decisions-for-the-owner)) set the rules in this section.
+Controller calls C0–C5 ([Decisions for the owner](#decisions-for-the-owner)) set the rules in this section.
 
 **Recognizing a package** (`read_archive` → `read_import`).
 
@@ -377,12 +377,11 @@ and prompts.`
 - Every importable item is shown in full, because the caps above guarantee it, and every item is new (C0). So each
   imported skill is recorded as reviewed and `On`. No cut path and no `Needs review` state come from this import.
 
-**Staging (C3).** A staged package review holds only the items to import, already extracted; the archive bytes are
-dropped after pass 2. Each review holds at most 32 skills × 4 MiB (`SKILL_RULES`) and 32 prompts × 64 KiB, and in
-any case no more than the 64 MiB content cap. Staging keeps at most 8 reviews (2d's `MAX_STAGED_REVIEWS`, oldest
-dropped). So the worst case is 8 × 64 MiB = **512 MiB** of memory. A real package is far smaller, but the planner
-should either keep staged items on disk under `cache/` instead of in memory, or cap a package's extracted items at
-16 MiB, which makes the worst case 128 MiB. This doc leaves that choice to the planner.
+**Staging (C3, C5).** A staged package review holds only the items to import, already extracted, in memory; the
+archive bytes are dropped after pass 2. Each review holds at most 32 skills × 4 MiB (`SKILL_RULES`) and 32 prompts ×
+64 KiB, and C5 caps the extracted bytes of a package's importable items at **16 MiB**: past it the package is refused
+(`The package is over 16 MiB of skills and prompts`). Staging keeps at most 8 reviews (2d's `MAX_STAGED_REVIEWS`,
+oldest dropped), so the worst case is 8 × 16 MiB = **128 MiB** of memory.
 
 **Writing (C4).**
 
@@ -409,7 +408,7 @@ should either keep staged items on disk under `cache/` instead of in memory, or 
 | Over the package limits | `Not shown: the package has more than fits one review` |
 | Ignored parts | as above |
 | Result | `Imported` / `Failed: <reason>`, per item |
-| Refusals | `Not a skill or Pi package: <reason>`; `This package has no skills or prompts PiDroid can import.`; whole-archive caps: `The package is over <cap>` |
+| Refusals | `Not a skill or Pi package: <reason>`; `This package has no skills or prompts PiDroid can import.`; whole-archive caps: `The package is over <cap>`; C5: `The package is over 16 MiB of skills and prompts` |
 
 **Security.** Import adds no new kind of exposure.
 
@@ -437,8 +436,8 @@ should either keep staged items on disk under `cache/` instead of in memory, or 
   - `ui_export_markdown`: caps, file-name cleaning, staging cleared, `Unavailable` without a runtime.
   - Package reading: `.tgz` and `.zip` layouts; scoped and odd npm names shown, never used as a path;
     `pi.skills`/`pi.prompts` with globs and exclusions; conventional directories.
-  - Whole-archive refusals: over 16 MiB compressed, 4096 entries or 64 MiB of content (a gzip bomb), and nothing
-    importable.
+  - Whole-archive refusals: over 16 MiB compressed, 4096 entries or 64 MiB of content (a gzip bomb), more than
+    16 MiB of importable items (C5), and nothing importable.
   - Files outside the roots, with hostile names, symlinks or device entries, are ignored and never read (C1).
   - Per-item skips: traversal, symlink, hard link or device entry inside a root; size lie; non-UTF-8; no
     description; bad name; existing, earlier-imported or built-in name (C0); entry outside the package or matching
@@ -578,9 +577,7 @@ C3. **Per-package caps.**
      - a skipped item is never imported;
      - staging keeps at most 8 reviews.
    - **Why:** every imported item must be shown in full on one screen, which is what makes the import a review.
-   - **Bound that follows:** a staged review holds only its extracted items, at most 64 MiB (the content cap), so 8
-     reviews come to at most 512 MiB. The planner keeps staged items on disk under `cache/`, or caps a package's
-     extracted items at 16 MiB (128 MiB worst case).
+   - **Bound that follows:** C5 below: at most 16 MiB of extracted items per staged review, 128 MiB for 8.
    - **Cost if wrong:** a very large package needs several imports of trimmed copies.
 C4. **Per-item writes, no rollback.**
    - **Question:** if writing one item fails part-way through, what happens to the items already written?
@@ -590,3 +587,12 @@ C4. **Per-item writes, no rollback.**
      rollback would add code for no gain.
    - **Cost if wrong:** after a failure you have part of a package. You can delete the imported items in Settings →
      Skills, or import again: items you already have are skipped (C0).
+C5. **Staged package reviews stay in memory, capped at 16 MiB of extracted items** (controller call at plan time,
+   2026-12-05; settles C3's open bound).
+   - **Question:** C3 left 8 staged reviews of up to 64 MiB each (512 MiB). Keep staged items on disk under `cache/`,
+     or cap them?
+   - **Decision:** staged reviews keep their extracted items in memory, capped at 16 MiB of extracted item bytes per
+     package. A package whose importable items (after per-item skips and the C3 limits) pass 16 MiB is refused with
+     `The package is over 16 MiB of skills and prompts`. 8 staged reviews come to at most 128 MiB.
+   - **Why:** simpler than on-disk staging (no files to clean up, nothing on disk the agent could race), and bounded.
+   - **Cost if wrong:** a package with more than 16 MiB of skill content is refused; the user imports a trimmed copy.
