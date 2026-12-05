@@ -136,40 +136,64 @@ const HTML_BLOCK_NAMES =
   "main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|" +
   "title|tr|track|ul";
 /**
- * A line (up to 3 spaces of indent) that starts a CommonMark HTML block by conditions 1–6 (§4.6): `<pre`, `<script`,
+ * A line (up to 3 spaces of indent, also after list markers or `>`) that starts a CommonMark HTML block by
+ * conditions 1–6 (§4.6): `<pre`, `<script`,
  * `<style`, `<textarea`; `<!--`; `<?`; `<!` and a letter; `<![CDATA[`; or an open or close tag of a block name. Such a
  * block runs to its end condition, which runtime text may never reach (an aborted reply): it would make the rest of the
  * export raw HTML, and a `</details>` or `<details>` line would end or open a collapsed block. Condition 7 blocks
  * cannot interrupt a paragraph and end at a blank line, which the export puts after every block.
  */
 const HTML_BLOCK_START = new RegExp(
-  `^( {0,3})(<(?:(?:pre|script|style|textarea)(?:[\\s>]|$)|!--|\\?|![A-Za-z]|!\\[CDATA\\[|\\/?(?:${HTML_BLOCK_NAMES})(?:[\\s>]|\\/>|$)))`,
+  `^(${"(?: {0,3}(?:(?:[-*+]|\\d{1,9}[.)]) {1,4}|> ?))*"} {0,3})(<(?:(?:pre|script|style|textarea)(?:[\\s>]|$)|!--|\\?|![A-Za-z]|!\\[CDATA\\[|\\/?(?:${HTML_BLOCK_NAMES})(?:[\\s>]|\\/>|$)))`,
   "i",
 );
 
 /**
+ * A fence opening line (CommonMark 0.31 §4.5): 3 or more backticks or tildes, after up to 3 spaces of indent (group 2)
+ * or after one or more list markers, each with 1–4 spaces after it (group 1, §5.2: the item's content starts after
+ * them); group 3 the fence, group 4 the info string.
+ */
+const FENCE_OPEN = /^(?:((?: {0,3}(?:[-*+]|\d{1,9}[.)]) {1,4})+)|( {0,3}))(`{3,}|~{3,})(.*)$/;
+
+/**
  * Runtime text (Markdown as the transcript shows it) made safe to place inside the export, in one pass over its lines:
- * - a code fence left open at its end is closed, at its opening fence's indent (0–3 spaces), so a reply cut off inside
- *   a code block (an aborted turn) cannot swallow the rest of the export; the same indent keeps a fence opened inside
- *   a list item (`1. Step:` then `   ```sh`) inside that item (CommonMark 0.31 §4.5, §5.2);
- * - outside fences, a line that would start an HTML block ({@link HTML_BLOCK_START}) gets its `<` backslash-escaped, so
- *   it shows as text (§2.4) and cannot open a block that never ends or close the export's own `<details>`.
- * Fences: up to 3 spaces of indent, 3 or more backticks or tildes (a backtick fence's info has no backtick); closed by
- * the same character, at least as many, with only spaces after.
+ * - a code fence left open at its end is closed, at its opening fence's indent, so a reply cut off inside a code block
+ *   (an aborted turn) cannot swallow the rest of the export (CommonMark 0.31 §4.5). A fence on a list item's marker
+ *   line (`- ```` , `1. ```bash`) belongs to the item: its content offset is the width of the markers, its closing
+ *   line is indented by that offset plus up to 3 spaces, and a non-blank line indented less ends the item and so the
+ *   fence (§5.2); the closer written at the end is indented by the offset, which keeps it inside the item. A fence
+ *   inside a list item's later lines (`1. Step:` then `   ```sh`) has offset 0 and its own indent (0–3 spaces).
+ * - outside fences, a line that would start an HTML block ({@link HTML_BLOCK_START}, also after list markers or `>`)
+ *   gets its `<` backslash-escaped, so it shows as text (§2.4) and cannot open a block that never ends or close the
+ *   export's own `<details>`.
+ * Conservative where this tracker does not model the container (a fence inside a blockquote, or indented 4 or more
+ * spaces under an item): such a line is not taken as a fence, so no closer is appended for it. A missing closer only
+ * leaves the aborted reply's own tail as code; a wrong closer would open a code block that swallows the rest of the file.
  */
 function safeMarkdown(text: string): string {
-  let open: { ch: string; n: number; indent: string } | undefined;
+  let open: { ch: string; n: number; offset: number; indent: string } | undefined;
   const lines = text.split("\n").map(line => {
-    const m = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
     if (open !== undefined) {
-      if (m && m[2]![0] === open.ch && m[2]!.length >= open.n && m[3]!.trim() === "") open = undefined;
+      const lead = /^ */.exec(line)![0].length;
+      if (line.trim() === "" || lead >= open.offset) {
+        const rest = line.slice(open.offset);
+        const close = /^ {0,3}(`{3,}|~{3,}) *$/.exec(rest);
+        if (close && close[1]![0] === open.ch && close[1]!.length >= open.n) open = undefined;
+        return line;
+      }
+      // A non-blank line indented less than the item's content ends the item, and the fence with it.
+      open = undefined;
+    }
+    const m = FENCE_OPEN.exec(line);
+    if (m && !(m[3]![0] === "`" && m[4]!.includes("`"))) {
+      const markers = m[1];
+      open =
+        markers === undefined
+          ? { ch: m[3]![0]!, n: m[3]!.length, offset: 0, indent: m[2]! }
+          : { ch: m[3]![0]!, n: m[3]!.length, offset: markers.length, indent: " ".repeat(markers.length) };
       return line;
     }
-    if (m && !(m[2]![0] === "`" && m[3]!.includes("`"))) {
-      open = { ch: m[2]![0]!, n: m[2]!.length, indent: m[1]! };
-      return line;
-    }
-    return line.replace(HTML_BLOCK_START, (_, indent: string, tag: string) => `${indent}\\${tag}`);
+    return line.replace(HTML_BLOCK_START, (_, prefix: string, tag: string) => `${prefix}\\${tag}`);
   });
   const out = lines.join("\n");
   return open === undefined ? out : `${out}\n${open.indent}${open.ch.repeat(open.n)}`;

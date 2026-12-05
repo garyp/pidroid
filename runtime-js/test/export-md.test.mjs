@@ -110,6 +110,23 @@ test("open_fence_closed_and_lines_escaped", async () => {
   listed.model[0].stopReason = "aborted";
   const md2 = await exportPages(META, pager([listed, user(4, "next")]).page);
   assert.ok(md2.includes("1. Step:\n   ```sh\n   echo hi\n   ```\n\n*Stopped*\n\n## You\nnext\n"), md2);
+  // A fence on a list marker line belongs to the item: a closed one gets no extra closer and its lines are not escaped;
+  // an unclosed one is closed at the item's content offset.
+  for (const [text, safe] of [
+    ["- ```\n  <pre>\n  ```\n\nAfter", "- ```\n  <pre>\n  ```\n\nAfter"],
+    ["1. ```bash\n   echo hi\n   ```\n2. next", "1. ```bash\n   echo hi\n   ```\n2. next"],
+    ["- ```\n  <pre>", "- ```\n  <pre>\n  ```"],
+    ["1. ```bash\n   echo hi", "1. ```bash\n   echo hi\n   ```"],
+    // A less-indented line ends the item and its fence; what follows is ordinary text again.
+    ["- ```\n  x\n<pre>", "- ```\n  x\n\\<pre>"],
+    // A fence in a blockquote is not tracked: no closer is guessed for it.
+    ["> ```\n> x", "> ```\n> x"],
+  ]) {
+    const turn = assistant(6, [{ type: "text", text }]);
+    turn.model[0].stopReason = "aborted";
+    const out = await exportPages(META, pager([turn, user(7, "next")]).page);
+    assert.ok(out.includes(`## PiDroid\n${safe}\n\n*Stopped*\n\n## You\nnext\n`), out);
+  }
   // An empty error message still reads as an error.
   const blank = assistant(5, [{ type: "text", text: "" }]);
   Object.assign(blank.model[0], { stopReason: "error", errorMessage: "" });
