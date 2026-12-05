@@ -354,7 +354,7 @@ The capability requests and their defaults:
 | `{ kind: "surface" }` | `surface:write` | allow |
 | `{ kind: "model", provider }` | `model:<provider>` | allow for the configured provider; other providers denied |
 | `{ kind: "secret", name }` | `secret:<name>:inject` | allow, toward that secret's own origins only |
-| `{ kind: "mcp", server, tool }` | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow) |
+| `{ kind: "mcp", server, tool, args? }` | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
 
 A denied call ends `CapabilityDenied: <why>: <capability>`; tell the user, do not retry it. Declarations are intent, not enforcement: they decide when the user is asked, and the core still checks each host call.
 

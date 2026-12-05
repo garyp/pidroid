@@ -42,6 +42,8 @@ A skill may ship codemode scripts (`scripts/*.js` using the `tools.*` API); read
 
 Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. Each method takes one object with the tool's arguments.
 
+The user's MCP servers are reached this way too (see [MCP servers](mcp.md)): call `tools.mcp__<server>__<tool>`, find tools with `searchTools()` and read a server's instructions with `describeNamespace("mcp__<server>")`.
+
 What a call resolves to depends on the tool:
 
 - Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.

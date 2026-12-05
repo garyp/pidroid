@@ -63,7 +63,7 @@ Defaults:
 | `device:notify.post` | allow |
 | `model:<provider>` | allow for the configured provider; other providers denied |
 | `secret:<name>:inject` | allow, toward that secret's own origins only |
-| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow) |
+| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (then allow); the card shows the arguments; Once covers those arguments, a lasting answer any. Tool names starting `mcp__` are reserved. |
 
 File access not listed (writing `/inbox` or `/resources`, writing `/extensions`) is denied, and a denial by default is final: no card can grant it. A tool declares the capabilities a call needs; before the call runs, a gate asks the core, and a call that needs the user parks on an approval card showing exactly those parameters. The user's answer creates a grant that holds once, for an hour, or always. The core then checks every host call against the grants, whatever the gate decided.
 

@@ -357,7 +357,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `device:share`, `device:intents.open` | ask |
 | `device:notify.post` | allow |
 | `model:<provider>` | allow for the configured provider |
-| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only |
+| `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (as Rust read it from the server's `tools/list` answer; per server, the user can turn this off). The card shows the call's arguments. |
 
 The following are **core-only**: install or enable extensions, approve, turn on or off, import and delete skills, create pins, and change grants or secrets. They change only through the trusted UI.
 
@@ -398,7 +398,7 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 - **OAuth (Later):** v1 uses API keys and static tokens only (OD-30). When subscription logins or MCP OAuth arrive, they run in Rust/Kotlin with a generic, data-driven OAuth2 refresh, so tokens never enter the runtime ([§12](#12-later)).
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
 - **v1 provider:** one provider with an **API key** (OD-30); proposed as Anthropic. Subscription OAuth logins come later, through the generic OAuth2 refresh.
-- The same binding mechanism serves MCP servers and, later, extensions' third-party credentials.
+- The same binding mechanism serves MCP servers (an MCP server's token is the secret `mcp-<server>`, sent only to the server's exact endpoint URL; sent only over https or to a local-network server) and, later, extensions' third-party credentials.
 
 #### Network egress
 
@@ -407,6 +407,8 @@ All egress goes through Rust:
 - per-origin grants;
 - manual redirects, with a re-check and cross-origin credential stripping on every hop;
 - SSRF filtering on the **resolved IP at connect time**, for every hop. Private, loopback and link-local ranges are blocked unless explicitly granted.
+
+An MCP server's endpoint URL, configured in Settings, needs no `net:` card; egress sends it only `initialize`, `ping`, `tools/list`, `server/discover`, notifications and responses, and checks each `tools/call` body as `mcp:<server>/<tool>` with its arguments (plan 2e). It accepts only UTF-8 JSON from an MCP server's origin.
 
 #### Audit
 
@@ -425,6 +427,7 @@ An append-only table, viewable in Settings → Activity, records:
   - `surfaces.db`: a cache of the surfaces pinned to Home (structure and data). Read by Rust for Home; written by the runtime only via `surface:write`. It is not a record of conversation UI; conversations render from the transcript.
   - `ext/<namespace>.db`: extension data, via `db:<namespace>`.
   - `policy.db`: grants, approvals, audit, secrets, pins. **Never opened through any facade.**
+  - `config/mcp.json`: the MCP servers the user configured in Settings (name, endpoint URL, options); outside the VFS, written only by trusted UI. It is exported; tokens are not.
   - `config/skills.json`: the review record for skills (which skill directories the user has reviewed, by hash, and whether each is on); not a database, outside the VFS, written only by trusted UI.
 - **SQL lockdown.** The facade is untrusted SQL from the runtime.
   - Each facade connection opens exactly one database file.
@@ -524,7 +527,7 @@ An append-only table, viewable in Settings → Activity, records:
   - Durable's `ExecutionEnv` covers files;
   - global `fetch` covers the network. A request names its tool call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`), so the core asks on that call's card ([§7.3](#73-security-boundary-and-capability-broker) step 7); a request without it belongs to no call. There is no PiDroid-specific option for this.
 - **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions).
-  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search`, compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
+  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search` (installed while an MCP server is on, plan 2e), compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
   - **v1 built-ins (PiDroid-written):**
     - **a2ui:** catalog-generated prompt section, Express parsing, surface writes;
     - **fs-search:** grep, find and ls over the Rust filesystem;
@@ -532,7 +535,7 @@ An append-only table, viewable in Settings → Activity, records:
     - **conversation-meta:** title (auto-named), timestamps, pinned, and the conversation list;
     - **user-instructions:** a prompt section from a user-editable instructions document (replaces AGENTS.md/SYSTEM.md);
     - **skills:** the agentskills.io index section (bodies loaded with the upstream read tool), explicit invocation from the composer, propose_skill, and skills shipped in extensions (plan 2d);
-    - **mcp-http:** MCP over Streamable HTTP (stdio is impossible on Android), built on pi-mcp's primitives. Servers use static tokens through the generic secret binding (MCP OAuth is Later). Each MCP tool is its own capability, `mcp:<server>/<tool>`, defaulting to `ask` unless the server annotates the tool read-only;
+    - **mcp-http:** MCP over Streamable HTTP (stdio is impossible on Android), on pi-mcp. Servers are added in Settings, with static tokens through the generic secret binding (MCP OAuth is Later). Each server is an extension with a code-mode namespace; its tools are deferred, found with `tool_search` or called from codemode. Each MCP tool is its own capability, `mcp:<server>/<tool>`, defaulting to `ask` unless the server annotates the tool read-only. Resources, prompts and the server-to-client stream are not used (plan 2e);
     - **attachments:** image and file attachments from the composer. Large images are resized by Android's image APIs in the Kotlin layer before submission, so the runtime needs no image processor;
     - **device:** intents, share and notifications via `pidroid:device`;
     - **`request_grant`** (an ordinary tool on the single approval path).
@@ -919,7 +922,7 @@ The requirements are fixed by this document; the implementation plan settles the
 - The wakelock cap value.
 - The codemode relay between the script VM and the agent runtime (settled in plan 2c: A′, [§7.8](#78-code-execution)).
 - The `restartLimit` value.
-- The Node shims pi-mcp needs on QuickJS (`Buffer`, `createHash`, stubbed stdio and loopback-server imports).
+- The Node shims pi-mcp needs on QuickJS (settled in plan 2e: `Buffer` from the `buffer` package by esbuild inject, `createHash` over `@noble/hashes`, stub `node:process` and `cross-spawn` modules; the loopback server is only in pi-mcp's `./oauth` export, which is not imported).
 
 ### Open questions
 

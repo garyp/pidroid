@@ -187,3 +187,19 @@ test("extensions_doc_ships_skills", () => {
   assert.ok(ship.includes("files that are not text"));
   assert.ok(!ship.includes("lists binary files"));
 });
+
+// Plan 2e Task 9: the MCP page is listed in the README and says how PiDroid exposes MCP tools.
+test("mcp_doc_listed_and_linked", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("(docs/mcp.md)"), "README links docs/mcp.md");
+  const page = fs.readFileSync("agent-docs/docs/mcp.md", "utf8");
+  assert.equal(
+    page.split("\n")[0],
+    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+  );
+  for (const needle of ["tool_search", "mcp__<server>__<tool>", "/workspace/.tmp/mcp/", "The user adds MCP servers in Settings"]) {
+    assert.ok(page.includes(needle), needle);
+  }
+  assert.ok(doc.includes("{ kind: \"mcp\", server, tool, args? }"), "extensions.md row has args");
+  assert.ok(doc.includes("Tool names starting `mcp__` are reserved."));
+});
