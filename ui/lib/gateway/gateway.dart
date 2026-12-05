@@ -174,6 +174,23 @@ abstract interface class Gateway {
   Future<List<UiSecret>> secrets();
   Future<void> removeSecret(String name);
 
+  /// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
+  /// user's; `state`, `error` and the tools are the runtime's and the server's (untrusted).
+  Future<List<UiMcpServer>> mcpServers();
+
+  /// [mcpServers], then each change.
+  Stream<List<UiMcpServer>> watchMcpServers();
+
+  /// Adds (`originalName` unset) or edits an MCP server. Throws [UiError] (`invalid`, with the
+  /// text to show under the form).
+  Future<void> saveMcpServer(UiMcpServerInput input);
+
+  /// Deletes an MCP server with its token and permissions. Throws [UiError] (`invalid`).
+  Future<void> removeMcpServer(String name);
+
+  /// Connects to an MCP server again. Throws [UiError] (`invalid`).
+  Future<void> reconnectMcpServer(String name);
+
   /// The tool views (`pidroid.toolViews`): the built-ins' (embedded in the core at build
   /// time, `builtin`), then every installed extension version's. A tool row picks its view by
   /// its stamp (`ext`, `ver`) and tool name. Read it again on each [watchExtensions] event.

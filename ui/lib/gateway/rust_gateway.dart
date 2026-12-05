@@ -173,6 +173,23 @@ class RustGateway implements Gateway {
   Future<void> removeSecret(String name) => api.removeSecret(name: name);
 
   @override
+  Future<List<UiMcpServer>> mcpServers() => api.mcpServers();
+
+  @override
+  Stream<List<UiMcpServer>> watchMcpServers() => api.watchMcpServers();
+
+  @override
+  Future<void> saveMcpServer(UiMcpServerInput input) =>
+      api.saveMcpServer(input: input);
+
+  @override
+  Future<void> removeMcpServer(String name) => api.removeMcpServer(name: name);
+
+  @override
+  Future<void> reconnectMcpServer(String name) =>
+      api.reconnectMcpServer(name: name);
+
+  @override
   Future<List<UiToolView>> toolViews() => api.toolViews();
 
   @override

@@ -52,6 +52,10 @@ class FakeGateway implements Gateway {
   List<UiExtension> nextExtensions = const [];
   String nextConversationId = '2';
   List<UiSkill> nextSkills = const [];
+  List<UiMcpServer> nextMcpServers = const [];
+  final mcpServersController = StreamController<List<UiMcpServer>>.broadcast(
+    sync: true,
+  );
 
   /// When set, every Future method throws it.
   UiError? failWith;
@@ -273,6 +277,28 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> removeSecret(String name) => _call('removeSecret($name)', null);
+
+  @override
+  Future<List<UiMcpServer>> mcpServers() => _call('mcpServers', nextMcpServers);
+
+  @override
+  Stream<List<UiMcpServer>> watchMcpServers() => mcpServersController.stream;
+
+  @override
+  Future<void> saveMcpServer(UiMcpServerInput i) => _call(
+    'saveMcpServer(${i.originalName}, ${i.name}, ${i.url}, ${i.description}, '
+    'on: ${i.on_}, local: ${i.localNetwork}, ask: ${i.askAlways}, '
+    'header: ${i.authHeader}, token: ${i.token}, clear: ${i.clearToken})',
+    null,
+  );
+
+  @override
+  Future<void> removeMcpServer(String name) =>
+      _call('removeMcpServer($name)', null);
+
+  @override
+  Future<void> reconnectMcpServer(String name) =>
+      _call('reconnectMcpServer($name)', null);
 
   @override
   Future<List<UiToolView>> toolViews() => _call('toolViews', nextToolViews);

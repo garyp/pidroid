@@ -1,0 +1,215 @@
+// Flutter 3.47 deprecated this library; see shell.dart.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../gateway/gateway.dart';
+import '../src/rust/ui/api.dart';
+import '../src/rust/ui/api/types.dart';
+import 'settings_page.dart';
+
+/// Opens the add sheet, or the edit sheet for [editing].
+Future<void> showMcpServerSheet(
+  BuildContext context,
+  Gateway gateway, {
+  UiMcpServer? editing,
+}) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  builder: (_) => McpServerSheet(gateway: gateway, editing: editing),
+);
+
+/// Add or edit one MCP server. The token field is never prefilled: Rust keeps the saved token
+/// unless a new one is typed or **Remove token** is chosen. A refused save shows Rust's text
+/// under the form.
+class McpServerSheet extends StatefulWidget {
+  const McpServerSheet({super.key, required this.gateway, this.editing});
+
+  final Gateway gateway;
+  final UiMcpServer? editing;
+
+  @override
+  State<McpServerSheet> createState() => _McpServerSheetState();
+}
+
+class _McpServerSheetState extends State<McpServerSheet> {
+  late final _name = TextEditingController(text: widget.editing?.name);
+  late final _url = TextEditingController(text: widget.editing?.url);
+  late final _description = TextEditingController(
+    text: widget.editing?.description,
+  );
+  final _token = TextEditingController();
+  late final _header = TextEditingController(
+    text: widget.editing?.authHeader ?? 'Authorization',
+  );
+  late bool _on = widget.editing?.on_ ?? true;
+  late bool _local = widget.editing?.localNetwork ?? false;
+  late bool _ask = widget.editing?.askAlways ?? false;
+  bool _clearToken = false;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _url.dispose();
+    _description.dispose();
+    _token.dispose();
+    _header.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final token = _token.text;
+    try {
+      await widget.gateway.saveMcpServer(
+        UiMcpServerInput(
+          originalName: widget.editing?.name,
+          name: _name.text.trim(),
+          url: _url.text.trim(),
+          description: _description.text.trim(),
+          on_: _on,
+          localNetwork: _local,
+          askAlways: _ask,
+          authHeader: _header.text.trim(),
+          token: token.isEmpty ? null : token,
+          clearToken: _clearToken && token.isEmpty,
+        ),
+      );
+      if (mounted) Navigator.of(context).pop();
+    } on UiError catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.editing;
+    final header = _header.text.trim().isEmpty
+        ? 'Authorization'
+        : _header.text.trim();
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              editing == null ? 'Add MCP server' : 'Edit ${editing.name}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _name,
+              readOnly: editing != null,
+              autocorrect: false,
+              decoration: const InputDecoration(
+                labelText: 'Name',
+                helperText: 'Letters, digits, - and _. Tools appear as mcp__<name>__<tool>.',
+                helperMaxLines: 2,
+              ),
+            ),
+            TextField(
+              controller: _url,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(labelText: 'Server URL'),
+            ),
+            TextField(
+              controller: _description,
+              decoration: const InputDecoration(
+                labelText: 'Description (optional)',
+                helperText:
+                    'One line telling the agent what this server is for.',
+                helperMaxLines: 2,
+              ),
+            ),
+            if (editing != null && editing.hasToken)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _clearToken
+                          ? 'The saved token is removed when you save'
+                          : 'A token is saved',
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => _clearToken = !_clearToken),
+                    child: Text(_clearToken ? 'Keep token' : 'Remove token'),
+                  ),
+                ],
+              ),
+            TextField(
+              controller: _token,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: 'Token (optional)',
+                helperText:
+                    'Sent only to this server, in the $header header. '
+                    'Leave empty to keep the saved token.',
+                helperMaxLines: 3,
+              ),
+            ),
+            TextField(
+              controller: _header,
+              autocorrect: false,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(labelText: 'Token header'),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('On'),
+              value: _on,
+              onChanged: (v) => setState(() => _on = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('On my local network'),
+              subtitle: const Text(
+                'Lets PiDroid reach this URL on a private or local address.',
+              ),
+              value: _local,
+              onChanged: (v) => setState(() => _local = v),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Ask before every tool'),
+              subtitle: const Text(
+                "Ignore the server's read-only marks and ask for every tool.",
+              ),
+              value: _ask,
+              onChanged: (v) => setState(() => _ask = v),
+            ),
+            if (_error case final e?) ErrorLine(e),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Cancel'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  onPressed: _busy ? null : _save,
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

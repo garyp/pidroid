@@ -18,6 +18,7 @@ import 'folders_page.dart';
 import 'grants_page.dart';
 import 'instructions_page.dart';
 import 'key_page.dart';
+import 'mcp_servers_page.dart';
 import 'secrets_page.dart';
 import 'skills_page.dart';
 
@@ -88,6 +89,12 @@ class SettingsPage extends StatelessWidget {
         'Skills',
         'Instructions the agent can load when a task needs them',
         (_) => SkillsPage(gateway: gateway, host: host),
+      ),
+      (
+        Icons.hub_outlined,
+        'MCP servers',
+        'Tools from servers you connect',
+        (_) => McpServersPage(gateway: gateway),
       ),
       (
         Icons.edit_note,
