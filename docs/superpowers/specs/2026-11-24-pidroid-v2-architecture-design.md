@@ -408,7 +408,14 @@ All egress goes through Rust:
 - manual redirects, with a re-check and cross-origin credential stripping on every hop;
 - SSRF filtering on the **resolved IP at connect time**, for every hop. Private, loopback and link-local ranges are blocked unless explicitly granted.
 
-An MCP server's endpoint URL, configured in Settings, needs no `net:` card; egress sends it only `initialize`, `ping`, `tools/list`, `server/discover`, notifications and responses, and checks each `tools/call` body as `mcp:<server>/<tool>` with its arguments (plan 2e). It accepts only UTF-8 JSON from an MCP server's origin.
+An MCP server's endpoint URL, configured in Settings, needs no `net:` card while the server is on. Egress sends the endpoint only `initialize`, `ping`, `server/discover`, `tools/list` (whose answer Rust reads for the read-only marks), the notifications `notifications/initialized`, `notifications/cancelled` and `notifications/progress`, and responses; `GET` and `DELETE` only without a body. It checks each `tools/call` body as `mcp:<server>/<tool>` with its arguments, and refuses every other method (plan 2e).
+
+The body checks hold on the whole origin of every configured server, on or off, not only at its exact endpoint URL (routers commonly ignore a query or a trailing `/`), and for redirect hops:
+
+- A request body sent there must be UTF-8 JSON as egress read it: no `Content-Encoding` but `identity`, one `Content-Type` with no `charset` but `utf-8`; at the endpoint exactly `application/json`. A body that looks like JSON must parse as one JSON-RPC message (or, off the endpoint, a batch) with no key repeated; its methods are held to the allowlist above and a `tools/call` is asked as at the endpoint.
+- The headers that MCP 2026-07-28 mirrors from the body (`Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) must mirror it exactly as pi-mcp encodes them (`dist/protocol/http-headers.js`), each at most once; an `Mcp-Param-*` header only for an `x-mcp-header` argument of the called tool's observed input schema. A request without a single JSON-RPC body carries none.
+
+The server's token is sent only to its exact endpoint URL while it is on.
 
 #### Audit
 
@@ -527,7 +534,7 @@ An append-only table, viewable in Settings → Activity, records:
   - Durable's `ExecutionEnv` covers files;
   - global `fetch` covers the network. A request names its tool call by the standard `signal` (`fetch(url, { signal: context.abortSignal })`), so the core asks on that call's card ([§7.3](#73-security-boundary-and-capability-broker) step 7); a request without it belongs to no call. There is no PiDroid-specific option for this.
 - **Built-ins** are standard extensions too. They replace the pi-coding-agent features PiDroid loses by moving to Pi Durable; the full comparison is in [Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions).
-  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search` (installed while an MCP server is on, plan 2e), compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
+  - **Used from upstream as-is:** read/write/edit tools (over the Rust `ExecutionEnv`), codemode, `tool_search` (installed while an MCP server is listed: on, and with its token stored if it needs one; plan 2e), compaction, steering/follow-up queueing, retries, usage, thinking levels, `fork()`.
   - **v1 built-ins (PiDroid-written):**
     - **a2ui:** catalog-generated prompt section, Express parsing, surface writes;
     - **fs-search:** grep, find and ls over the Rust filesystem;
