@@ -105,8 +105,48 @@ test("open_fence_closed_and_lines_escaped", async () => {
   // A reply cut off inside a code block is closed, so it cannot swallow the rest of the file.
   assert.ok(md.includes("Here:\n```js\nlet x = 1;\n```\n\n*Stopped*\n"), md);
   assert.ok(md.endsWith("\n*Error: bad \\*input\\* \\<b> line \\[x\\] \\_y*\n"), md);
+  // A fence opened inside a list item is closed at its own indent, so the item (and the file) goes on normally.
+  const listed = assistant(3, [{ type: "text", text: "1. Step:\n   ```sh\n   echo hi" }]);
+  listed.model[0].stopReason = "aborted";
+  const md2 = await exportPages(META, pager([listed, user(4, "next")]).page);
+  assert.ok(md2.includes("1. Step:\n   ```sh\n   echo hi\n   ```\n\n*Stopped*\n\n## You\nnext\n"), md2);
+  // An empty error message still reads as an error.
+  const blank = assistant(5, [{ type: "text", text: "" }]);
+  Object.assign(blank.model[0], { stopReason: "error", errorMessage: "" });
+  assert.ok((await exportPages(META, pager([blank]).page)).endsWith("\n*Error: error*\n"));
   const empty = await exportPages({ ...META, title: "  " }, pager([]).page);
   assert.equal(empty, "# Conversation\n\nExported from PiDroid on 2026-12-05 09:30. Model: claude-test.\n");
+});
+
+test("html_block_starts_escaped", async () => {
+  /** `text` as an aborted reply and its thinking, then a user turn: what the export makes of it. */
+  async function exported(text) {
+    const turn = assistant(1, [
+      { type: "thinking", thinking: text },
+      { type: "text", text },
+    ]);
+    turn.model[0].stopReason = "aborted";
+    return exportPages(META, pager([turn, user(2, "next")]).page);
+  }
+  const cases = [
+    ["<pre>\nx", "\\<pre>\nx"],
+    ["<!-- note\nx", "\\<!-- note\nx"],
+    ["<details>\nx", "\\<details>\nx"],
+    ["</details>\nx", "\\</details>\nx"],
+    ["x\n  <SCRIPT src=a>", "x\n  \\<SCRIPT src=a>"],
+    ["<?php\nx", "\\<?php\nx"],
+    ["<!DOCTYPE html>\nx", "\\<!DOCTYPE html>\nx"],
+    ["<![CDATA[\nx", "\\<![CDATA[\nx"],
+    ["<div/>\nx", "\\<div/>\nx"],
+  ];
+  for (const [text, safe] of cases) {
+    const md = await exported(text);
+    assert.ok(md.includes(`<details><summary>Thinking</summary>\n\n${safe}\n\n</details>\n\n${safe}\n\n*Stopped*\n\n## You\nnext\n`), md);
+  }
+  // Left as they are: inline HTML, an indented code line, and HTML inside a code fence.
+  for (const text of ["a <pre> b", "    <pre>", "<span>x</span>", "```\n<pre>\n```"]) {
+    assert.ok((await exported(text)).includes(`\n\n${text}\n\n*Stopped*`), text);
+  }
 });
 
 test("pages_past_100_entries", async () => {

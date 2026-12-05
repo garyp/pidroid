@@ -99,8 +99,11 @@ export function fenced(content: string): string {
 /**
  * `text` as a CommonMark code span (§6.1): a backtick run one longer than the longest in `text`, padded with a space on
  * each side when `text` starts or ends with a backtick, or starts and ends with a space (which the parser would strip).
+ * Empty `text` gives a span holding one space.
  */
 export function codeSpan(text: string): string {
+  // An empty span would be read as a literal pair of backticks; a lone space is a valid span (§6.1: not stripped).
+  if (text === "") return "` `";
   const ticks = "`".repeat(longestRun(text, "`") + 1);
   const pad =
     text.startsWith("`") || text.endsWith("`") || (text.length > 1 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "");
@@ -125,25 +128,51 @@ function headingText(text: string): string {
 }
 
 /**
- * `text` (Markdown as the transcript shows it) with a code fence left open at its end closed, so a reply cut off
- * inside a code block (an aborted turn) cannot swallow the rest of the export. Top-level fences only (CommonMark
- * §4.5: up to 3 spaces of indent, 3 or more backticks or tildes; closed by the same character, at least as many).
+ * Block names whose tag starts a CommonMark HTML block (0.31 §4.6 condition 6); `details` and `summary` among them.
  */
-function closeFences(text: string): string {
-  let open: { ch: string; n: number } | undefined;
-  for (const line of text.split("\n")) {
-    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!m) continue;
-    const ch = m[1]![0]!;
-    const n = m[1]!.length;
-    if (open === undefined) {
-      if (ch === "`" && m[2]!.includes("`")) continue;
-      open = { ch, n };
-    } else if (ch === open.ch && n >= open.n && m[2]!.trim() === "") {
-      open = undefined;
+const HTML_BLOCK_NAMES =
+  "address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|" +
+  "fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|" +
+  "main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|" +
+  "title|tr|track|ul";
+/**
+ * A line (up to 3 spaces of indent) that starts a CommonMark HTML block by conditions 1–6 (§4.6): `<pre`, `<script`,
+ * `<style`, `<textarea`; `<!--`; `<?`; `<!` and a letter; `<![CDATA[`; or an open or close tag of a block name. Such a
+ * block runs to its end condition, which runtime text may never reach (an aborted reply): it would make the rest of the
+ * export raw HTML, and a `</details>` or `<details>` line would end or open a collapsed block. Condition 7 blocks
+ * cannot interrupt a paragraph and end at a blank line, which the export puts after every block.
+ */
+const HTML_BLOCK_START = new RegExp(
+  `^( {0,3})(<(?:(?:pre|script|style|textarea)(?:[\\s>]|$)|!--|\\?|![A-Za-z]|!\\[CDATA\\[|\\/?(?:${HTML_BLOCK_NAMES})(?:[\\s>]|\\/>|$)))`,
+  "i",
+);
+
+/**
+ * Runtime text (Markdown as the transcript shows it) made safe to place inside the export, in one pass over its lines:
+ * - a code fence left open at its end is closed, at its opening fence's indent (0–3 spaces), so a reply cut off inside
+ *   a code block (an aborted turn) cannot swallow the rest of the export; the same indent keeps a fence opened inside
+ *   a list item (`1. Step:` then `   ```sh`) inside that item (CommonMark 0.31 §4.5, §5.2);
+ * - outside fences, a line that would start an HTML block ({@link HTML_BLOCK_START}) gets its `<` backslash-escaped, so
+ *   it shows as text (§2.4) and cannot open a block that never ends or close the export's own `<details>`.
+ * Fences: up to 3 spaces of indent, 3 or more backticks or tildes (a backtick fence's info has no backtick); closed by
+ * the same character, at least as many, with only spaces after.
+ */
+function safeMarkdown(text: string): string {
+  let open: { ch: string; n: number; indent: string } | undefined;
+  const lines = text.split("\n").map(line => {
+    const m = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open !== undefined) {
+      if (m && m[2]![0] === open.ch && m[2]!.length >= open.n && m[3]!.trim() === "") open = undefined;
+      return line;
     }
-  }
-  return open === undefined ? text : `${text}\n${open.ch.repeat(open.n)}`;
+    if (m && !(m[2]![0] === "`" && m[3]!.includes("`"))) {
+      open = { ch: m[2]![0]!, n: m[2]!.length, indent: m[1]! };
+      return line;
+    }
+    return line.replace(HTML_BLOCK_START, (_, indent: string, tag: string) => `${indent}\\${tag}`);
+  });
+  const out = lines.join("\n");
+  return open === undefined ? out : `${out}\n${open.indent}${open.ch.repeat(open.n)}`;
 }
 
 /** A collapsed `<details>` block with `summary` and Markdown `body`. */
@@ -229,7 +258,7 @@ class Writer {
       const summary = compactionSummary(e);
       if (summary === undefined) return;
       this.flushCalls();
-      this.block(details("Summary of earlier turns", closeFences(summary)));
+      this.block(details("Summary of earlier turns", safeMarkdown(summary)));
       return;
     }
     const f = shapeEntry(e, EXPORT_CAPS);
@@ -237,7 +266,7 @@ class Writer {
     if (f.role === "user") {
       this.flushCalls();
       this.heading("You");
-      if (f.text !== "") this.block(closeFences(f.text));
+      if (f.text !== "") this.block(safeMarkdown(f.text));
       const labels: string[] = [];
       if (f.template !== undefined) labels.push(`*Prompt: ${inline(f.template)}*`);
       if (f.skill !== undefined) labels.push(`*Skill: ${inline(f.skill)}*`);
@@ -249,21 +278,23 @@ class Writer {
     if (f.role === "assistant") {
       this.flushCalls();
       this.heading("PiDroid");
-      if (f.thinking !== undefined) this.block(details("Thinking", closeFences(f.thinking)));
+      if (f.thinking !== undefined) this.block(details("Thinking", safeMarkdown(f.thinking)));
       if (f.thinkingRedacted) this.block("*Thinking redacted*");
-      if (f.text !== "") this.block(closeFences(f.text));
+      if (f.text !== "") this.block(safeMarkdown(f.text));
       const m = e.model?.[0];
       const stop = m?.role === "assistant" ? m.stopReason : undefined;
       if (stop === "aborted") this.block("*Stopped*");
-      else if (stop === "error") this.block(`*Error: ${inline(f.error ?? "error")}*`);
+      else if (stop === "error") this.block(`*Error: ${inline(f.error || "error") || "error"}*`);
       for (const c of f.toolCalls) {
         const summary = toolSummary(c.args);
-        const line = `**Tool ${codeSpan(c.name)}**${summary === "" ? "" : ` ${codeSpan(summary)}`}`;
+        const line = `**Tool ${codeSpan(oneLine(c.name))}**${summary === "" ? "" : ` ${codeSpan(summary)}`}`;
         this.calls.push({ id: c.id, line });
       }
       return;
     }
-    // A tool result: under its call's line, which waits for it; otherwise on its own.
+    // A tool result: under its call's line, which waits for it; otherwise on its own. Call lines thus follow the order
+    // of their results: when results come out of call order, a call is written with its result, after the calls whose
+    // results came first; calls with no result yet are written, in call order, when the next turn or compaction comes.
     this.heading("PiDroid");
     const result =
       f.name === RENDER_UI && !f.isError
