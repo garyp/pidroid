@@ -109,6 +109,7 @@ import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOn
 import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
+import { exportPages } from "./export-md.ts";
 
 /**
  * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
@@ -694,6 +695,26 @@ export async function entriesBefore(
 ): Promise<{ entries: FeedEntry[]; more: boolean }> {
   const conversation = await conversationFor(conversationId);
   return entriesBeforeIn(conversation, id, limit);
+}
+
+/**
+ * Listed conversation `conversationId` as one Markdown file (plan 2f Task 4, spec "Markdown export"): every raw entry,
+ * paged ascending (`export-md.ts` `exportPages`), under its list title (`Conversation` when empty) and its configured
+ * model (`pi.agent`, as `shapeAgent` reads it; `unknown` when none). `exportedAt`: the phone's local time,
+ * `yyyy-mm-dd hh:mm` (Rust checks the shape). Unknown conversation: `NotFound: …`; past 8 MiB: `LimitExceeded: …`.
+ */
+export async function exportMarkdown(conversationId: string, exportedAt: string): Promise<{ title: string; markdown: string }> {
+  const { harness } = booted();
+  const conversation = await conversationFor(conversationId);
+  const list = await harness.snapshot(ConversationsDoc, BACKGROUND_CONTEXT);
+  const row = list?.items.find(it => it.id === String(conversation.id));
+  const title = row && row.title.trim() !== "" ? row.title : "Conversation";
+  const agent = await harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
+  const modelId = agent?.model?.modelId ?? "unknown";
+  const markdown = await exportPages({ title, modelId, exportedAt: String(exportedAt) }, (limit, cursor: Cursor | undefined) =>
+    conversation.entries({ order: "ascending" }, limit, cursor, BACKGROUND_CONTEXT),
+  );
+  return { title, markdown };
 }
 
 /**

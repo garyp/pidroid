@@ -1,0 +1,305 @@
+// The Markdown export of a conversation (plan 2f Task 4; spec "Markdown export"): every raw Durable entry, paged
+// ascending (pi-durable 1.8.0 `dist/harness/types.d.ts` L897 `Conversation.entries`; README L784: compaction never
+// changes the raw history), shaped by the feed's own reading (`ui-feed.ts` `shapeEntry`) with the export's caps, and
+// written as one GitHub-flavored Markdown string. Rust re-checks the size, stages the file and Android saves or shares
+// it (Task 5). Runtime glue like `entriesBefore`, not an extension.
+//
+// Upstream has no Markdown export: pi-coding-agent 1.8.0 `/export` writes HTML or JSONL (`docs/sessions.md` L74,
+// `docs/slash-commands.md` L37–42). This follows its HTML export's choices for what it includes
+// (`dist/core/export-html/template.js`): thinking blocks shown, as `<details>` here (L1363–1366, thinking expanded by
+// default L1946), tool outputs collapsed (L1947 `toolOutputsExpanded = false`), and a compaction as a collapsed summary
+// where it sits (L1426–1430). PiDroid's own choices (spec Decision 6, plan Decisions 6 and 16): tool outputs capped at
+// 16 KiB, generated UI and skill bodies left out, images as names, and the one-line tool summary of the app's fallback
+// tool row (`ui/lib/conversation/overlay.dart` L90–107 `argsSummary`, `tool_view.dart` L55–62 `oneLine`).
+import type { EntryRecord } from "@earendil-works/pi-durable";
+import { Cut, joinText, shapeEntry, utf8Length } from "./ui-feed.ts";
+import type { FeedEntry, ShapeCaps } from "./ui-feed.ts";
+
+/** Longest export, in UTF-8 bytes; past it the export stops (Rust re-checks it). */
+export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+/** Longest exported tool output, in UTF-8 bytes; the rest is counted in `[… <n> bytes not exported]`. */
+export const MAX_TOOL_OUTPUT_BYTES = 16 * 1024;
+/** Entries read per `Conversation.entries` page. */
+export const EXPORT_PAGE = 100;
+/** `shapeEntry`'s caps for the export: no text field is cut below the export's own limit. */
+export const EXPORT_CAPS: ShapeCaps = { text: MAX_EXPORT_BYTES, json: 64 * 1024 };
+
+/** `exportedAt`: the phone's local time as `yyyy-mm-dd hh:mm` (from Dart, plan Decision 7). */
+export type ExportMeta = { title: string; modelId: string; exportedAt: string };
+
+const LIMIT_ERROR = "LimitExceeded: the conversation is over 8 MiB as Markdown";
+/** The fallback tool row's longest summary, in UTF-16 units (`tool_view.dart` `maxSummary`). */
+const MAX_SUMMARY = 120;
+const RENDER_UI = "render_ui";
+const USER_INPUT = "pidroid.user-input";
+/** pi-durable 1.8.0 `CompactionEntry.kind` (`dist/entries.js` L30). */
+const COMPACTION = "pi.compaction";
+/** How Durable wraps a compaction summary (pi-durable 1.8.0 `dist/harness/compaction.js` L12–13, L392). */
+const SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const SUMMARY_SUFFIX = "\n</summary>";
+
+/**
+ * `text` on one line (whitespace runs become one space, trimmed), cut to 120 characters ending `…`, never splitting a
+ * surrogate pair: `tool_view.dart` L55–62 `oneLine`.
+ */
+function oneLine(text: string): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= MAX_SUMMARY) return t;
+  let cut = t.slice(0, MAX_SUMMARY - 1);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
+
+function json(v: unknown): string {
+  try {
+    return JSON.stringify(v) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The fallback tool row's one-line summary of a call's arguments (`overlay.dart` L90–107 `argsSummary`): the
+ * `key: value` pairs of a top-level object joined by `, ` (strings as they are, other values as JSON), or the JSON
+ * itself when it is not an object; `""` for none. Then {@link oneLine}.
+ */
+export function toolSummary(args: unknown): string {
+  if (args === undefined) return "";
+  const text =
+    args !== null && typeof args === "object" && !Array.isArray(args)
+      ? Object.entries(args)
+          .map(([k, v]) => `${k}: ${typeof v === "string" ? v : json(v)}`)
+          .join(", ")
+      : json(args);
+  return oneLine(text);
+}
+
+/** The longest run of `ch` in `s`. */
+function longestRun(s: string, ch: string): number {
+  let best = 0;
+  let run = 0;
+  for (const c of s) {
+    run = c === ch ? run + 1 : 0;
+    if (run > best) best = run;
+  }
+  return best;
+}
+
+/**
+ * `content` in a `~~~` code fence one longer than its longest run of `~` (at least 3), so no line of it can close the
+ * fence (CommonMark 0.31 §4.5: the closing fence is at least as long as the opening one).
+ */
+export function fenced(content: string): string {
+  const fence = "~".repeat(Math.max(3, longestRun(content, "~") + 1));
+  if (content === "") return `${fence}\n${fence}`;
+  return `${fence}\n${content}${content.endsWith("\n") ? "" : "\n"}${fence}`;
+}
+
+/**
+ * `text` as a CommonMark code span (§6.1): a backtick run one longer than the longest in `text`, padded with a space on
+ * each side when `text` starts or ends with a backtick, or starts and ends with a space (which the parser would strip).
+ */
+export function codeSpan(text: string): string {
+  const ticks = "`".repeat(longestRun(text, "`") + 1);
+  const pad =
+    text.startsWith("`") || text.endsWith("`") || (text.length > 1 && text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "");
+  return pad ? `${ticks} ${text} ${ticks}` : `${ticks}${text}${ticks}`;
+}
+
+/**
+ * Runtime or file text inside a line of the export's own Markdown (the title, the model, a label, an error): on one
+ * line, with the characters that could start inline markup backslash-escaped (CommonMark §2.4): `\`, backticks, `*`,
+ * `<`, `[`, `]`, `~`, `_` not inside a word, and `&` before an entity.
+ */
+function inline(text: string): string {
+  return text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[\\`*<[\]~]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])|&(?=#?[A-Za-z0-9]+;)/g, c => `\\${c}`);
+}
+
+/** A heading's text: {@link inline}, with a trailing run of `#` escaped so it is not read as a closing sequence. */
+function headingText(text: string): string {
+  return inline(text).replace(/#+$/, m => m.replace(/#/g, "\\#"));
+}
+
+/**
+ * `text` (Markdown as the transcript shows it) with a code fence left open at its end closed, so a reply cut off
+ * inside a code block (an aborted turn) cannot swallow the rest of the export. Top-level fences only (CommonMark
+ * §4.5: up to 3 spaces of indent, 3 or more backticks or tildes; closed by the same character, at least as many).
+ */
+function closeFences(text: string): string {
+  let open: { ch: string; n: number } | undefined;
+  for (const line of text.split("\n")) {
+    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!m) continue;
+    const ch = m[1]![0]!;
+    const n = m[1]!.length;
+    if (open === undefined) {
+      if (ch === "`" && m[2]!.includes("`")) continue;
+      open = { ch, n };
+    } else if (ch === open.ch && n >= open.n && m[2]!.trim() === "") {
+      open = undefined;
+    }
+  }
+  return open === undefined ? text : `${text}\n${open.ch.repeat(open.n)}`;
+}
+
+/** A collapsed `<details>` block with `summary` and Markdown `body`. */
+function details(summary: string, body: string): string {
+  return `<details><summary>${summary}</summary>\n\n${body}\n\n</details>`;
+}
+
+/** The file name of a VFS path (its last segment), on one line. */
+function baseName(p: string): string {
+  return p.slice(p.lastIndexOf("/") + 1).replace(/[\r\n]+/g, " ");
+}
+
+/** A tool output cut to {@link MAX_TOOL_OUTPUT_BYTES}, then `[… <n> bytes not exported]`. */
+function toolOutput(shown: FeedEntry & { role: "toolResult" }, e: EntryRecord): string {
+  const kept = new Cut().text(shown.text, MAX_TOOL_OUTPUT_BYTES);
+  if (kept.length === shown.text.length) return kept;
+  // Count from the whole output, not from the shaped text, which `EXPORT_CAPS` may already have cut.
+  const m = e.model?.[0];
+  const whole = m?.role === "toolResult" ? utf8Length(joinText(m.content, true)) : utf8Length(shown.text);
+  return `${kept}\n[… ${whole - utf8Length(kept)} bytes not exported]`;
+}
+
+/** The summary text of a compaction entry (Durable's wrapping removed), or undefined for another shape. */
+function compactionSummary(e: EntryRecord): string | undefined {
+  const m = e.model?.[0];
+  if (m?.role !== "user") return undefined;
+  let text = joinText(m.content, true);
+  if (text.startsWith(SUMMARY_PREFIX) && text.endsWith(SUMMARY_SUFFIX)) {
+    text = text.slice(SUMMARY_PREFIX.length, text.length - SUMMARY_SUFFIX.length);
+  }
+  return new Cut(EXPORT_CAPS).text(text.trim());
+}
+
+/** The paths of a `pidroid.user-input` entry's `data.attachments`. */
+function attachmentsOf(e: EntryRecord): string[] {
+  const list = (e.data as { attachments?: unknown } | null | undefined)?.attachments;
+  return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+}
+
+/** Writes the export, counting its UTF-8 bytes and refusing it past {@link MAX_EXPORT_BYTES}. */
+class Writer {
+  private parts: string[] = [];
+  private bytes = 0;
+  private role: "You" | "PiDroid" | undefined;
+  private afterHeading = false;
+  /** The current assistant turn's tool call lines whose results have not come yet, in call order. */
+  private calls: { id: string; line: string }[] = [];
+
+  constructor(meta: ExportMeta) {
+    const title = meta.title.trim() === "" ? "Conversation" : meta.title;
+    this.put(`# ${headingText(title)}\n\nExported from PiDroid on ${inline(meta.exportedAt)}. Model: ${inline(meta.modelId)}.\n`);
+  }
+
+  private put(s: string): void {
+    this.parts.push(s);
+    this.bytes += utf8Length(s);
+    if (this.bytes > MAX_EXPORT_BYTES) throw new Error(LIMIT_ERROR);
+  }
+
+  /** One block, after a blank line (or right under a heading). */
+  private block(s: string): void {
+    this.put(`${this.afterHeading ? "" : "\n"}${s}\n`);
+    this.afterHeading = false;
+  }
+
+  /** `## You` / `## PiDroid` when the role changes. */
+  private heading(role: "You" | "PiDroid"): void {
+    if (this.role === role) return;
+    this.role = role;
+    this.put(`\n## ${role}\n`);
+    this.afterHeading = true;
+  }
+
+  /** The tool call lines still waiting for a result, in call order. */
+  private flushCalls(): void {
+    const calls = this.calls;
+    this.calls = [];
+    for (const c of calls) this.block(c.line);
+  }
+
+  entry(e: EntryRecord): void {
+    if (e.kind === COMPACTION) {
+      const summary = compactionSummary(e);
+      if (summary === undefined) return;
+      this.flushCalls();
+      this.block(details("Summary of earlier turns", closeFences(summary)));
+      return;
+    }
+    const f = shapeEntry(e, EXPORT_CAPS);
+    if (!f) return;
+    if (f.role === "user") {
+      this.flushCalls();
+      this.heading("You");
+      if (f.text !== "") this.block(closeFences(f.text));
+      const labels: string[] = [];
+      if (f.template !== undefined) labels.push(`*Prompt: ${inline(f.template)}*`);
+      if (f.skill !== undefined) labels.push(`*Skill: ${inline(f.skill)}*`);
+      const files = e.kind === USER_INPUT ? attachmentsOf(e) : [];
+      if (files.length > 0) labels.push(`Attachments: ${files.map(p => codeSpan(baseName(p))).join(", ")}`);
+      if (labels.length > 0) this.block(labels.join(" · "));
+      return;
+    }
+    if (f.role === "assistant") {
+      this.flushCalls();
+      this.heading("PiDroid");
+      if (f.thinking !== undefined) this.block(details("Thinking", closeFences(f.thinking)));
+      if (f.thinkingRedacted) this.block("*Thinking redacted*");
+      if (f.text !== "") this.block(closeFences(f.text));
+      const m = e.model?.[0];
+      const stop = m?.role === "assistant" ? m.stopReason : undefined;
+      if (stop === "aborted") this.block("*Stopped*");
+      else if (stop === "error") this.block(`*Error: ${inline(f.error ?? "error")}*`);
+      for (const c of f.toolCalls) {
+        const summary = toolSummary(c.args);
+        const line = `**Tool ${codeSpan(c.name)}**${summary === "" ? "" : ` ${codeSpan(summary)}`}`;
+        this.calls.push({ id: c.id, line });
+      }
+      return;
+    }
+    // A tool result: under its call's line, which waits for it; otherwise on its own.
+    this.heading("PiDroid");
+    const result =
+      f.name === RENDER_UI && !f.isError
+        ? "\n*Generated UI (not exported)*"
+        : details(f.isError ? "Error" : "Result", fenced(toolOutput(f, e)));
+    const at = this.calls.findIndex(c => c.id === f.callId);
+    if (at < 0) {
+      this.block(result.replace(/^\n/, ""));
+      return;
+    }
+    const [call] = this.calls.splice(at, 1);
+    this.block(`${call!.line}\n${result}`);
+  }
+
+  finish(): string {
+    this.flushCalls();
+    return this.parts.join("");
+  }
+}
+
+/**
+ * The conversation as Markdown (spec "Markdown export → Format"): `page` is `Conversation.entries` in ascending order
+ * (Durable's `Page`: `items`, and `next` while more remain), asked `EXPORT_PAGE` entries at a time. Throws
+ * `LimitExceeded: the conversation is over 8 MiB as Markdown` as soon as the text passes `MAX_EXPORT_BYTES`, asking for
+ * no further page.
+ */
+export async function exportPages<C>(
+  meta: ExportMeta,
+  page: (limit: number, cursor: C | undefined) => Promise<{ items: readonly EntryRecord[]; next?: C }>,
+): Promise<string> {
+  const w = new Writer(meta);
+  let cursor: C | undefined;
+  do {
+    const p = await page(EXPORT_PAGE, cursor);
+    for (const e of p.items) w.entry(e);
+    cursor = p.next;
+  } while (cursor !== undefined);
+  return w.finish();
+}

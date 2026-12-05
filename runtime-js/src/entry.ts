@@ -34,6 +34,7 @@ export {
   debugHangClose,
   settingsForTest,
   entriesBefore,
+  exportMarkdown,
   createConversation,
   models,
   checkAgent,

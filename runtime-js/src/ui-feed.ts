@@ -155,12 +155,26 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 /** A JSON text holding a lone surrogate escape, which Rust's JSON parser refuses. */
 const LONE_SURROGATE_ESCAPE = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}/i;
 
+/**
+ * The caps {@link shapeEntry} applies: `text`, the longest text field in UTF-8 bytes; `json`, the longest serialized
+ * `args`/`details` (larger ones are dropped). The feed uses {@link FEED_CAPS}; the Markdown export its own
+ * (`export-md.ts` `EXPORT_CAPS`, plan 2f Decision 6).
+ */
+export type ShapeCaps = { text: number; json: number };
+/** The feed's caps (Rust's `MAX_UI_TEXT` and `MAX_UI_JSON`). */
+export const FEED_CAPS: ShapeCaps = { text: MAX_UI_TEXT, json: MAX_UI_JSON };
+
 /** Counts what the caps cut from one entry or slot. */
-class Cut {
+export class Cut {
   bytes = 0;
+  private readonly caps: ShapeCaps;
+
+  constructor(caps: ShapeCaps = FEED_CAPS) {
+    this.caps = caps;
+  }
 
   /** `s` made well-formed and cut to `max` UTF-8 bytes at a character boundary. */
-  text(s: string, max = MAX_UI_TEXT): string {
+  text(s: string, max = this.caps.text): string {
     const t = s.replace(LONE_SURROGATE, "�");
     // Fast path: no character takes more than 3 UTF-8 bytes per UTF-16 unit.
     if (t.length * 3 <= max) return t;
@@ -189,7 +203,7 @@ class Cut {
     return this.text(s, MAX_UI_ID);
   }
 
-  /** `v` unless its JSON is over `MAX_UI_JSON` bytes (or unparseable in Rust): then dropped and counted. */
+  /** `v` unless its JSON is over the `json` cap (or unparseable in Rust): then dropped and counted. */
   json(v: unknown): unknown {
     if (v === undefined) return undefined;
     let s: string | undefined;
@@ -200,8 +214,8 @@ class Cut {
     }
     if (s === undefined) return undefined;
     // Only escapes and ASCII would keep this under the cap per UTF-16 unit; count exactly once it might not be.
-    const n = s.length * 3 <= MAX_UI_JSON ? s.length : utf8Length(s);
-    if (n > MAX_UI_JSON || LONE_SURROGATE_ESCAPE.test(s)) {
+    const n = s.length * 3 <= this.caps.json ? s.length : utf8Length(s);
+    if (n > this.caps.json || LONE_SURROGATE_ESCAPE.test(s)) {
       this.bytes += n;
       return undefined;
     }
@@ -256,7 +270,7 @@ type Block = { type: string; text?: string; thinking?: string; redacted?: boolea
  * The joined text blocks of `content`; an image block, or a stored image reference (`image-budget`), becomes `[image]`
  * when `images`, else is dropped; other blocks are dropped.
  */
-function joinText(content: string | readonly Block[], images: boolean): string {
+export function joinText(content: string | readonly Block[], images: boolean): string {
   if (typeof content === "string") return content;
   const image = images ? "[image]" : "";
   return content
@@ -364,10 +378,11 @@ function codemodeDetails(children: readonly NestedToolSlot[]): { calls: unknown[
   return { calls, callSummary: callSummary(children.length) };
 }
 
-function shapeEntry(e: EntryRecord): FeedEntry | undefined {
+/** One entry shaped for the feed (or, with other `caps`, the Markdown export); undefined for kinds it does not show. */
+export function shapeEntry(e: EntryRecord, caps: ShapeCaps = FEED_CAPS): FeedEntry | undefined {
   const m = e.model?.[0];
   if (!m) return undefined;
-  const cut = new Cut();
+  const cut = new Cut(caps);
   if ((e.kind === UI_ACTION_KIND || e.kind === UI_ERROR_KIND) && m.role === "user") {
     const text = uiTurnText(e);
     if (text === undefined) return undefined;
