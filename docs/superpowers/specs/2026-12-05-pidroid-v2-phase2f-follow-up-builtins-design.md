@@ -150,13 +150,13 @@ GitHub-flavored Markdown renders.
 - **(a) Extend Settings → Skills → Import (chosen).** `read_archive` (`core/pidroid-core/src/skills.rs` L762) learns
   to recognize a package: a gzip tarball whose top folder is `package/` (`npm pack`), or a zip with `package.json`
   at its root or in its one top folder. Then:
-  - the existing `pi` manifest reading (`ext/manifest.rs` L89–100, split so it needs no `pidroid` key) finds the
-    package's resources;
+  - the existing `pi` manifest reading (`ext/manifest.rs` L89–100, split so it needs no `pidroid` key and no
+    extension-name rule) finds the package's resources;
   - the existing resolver (`ext/skills.rs` L72 `extension_skills`: upstream's `collectPackageResources`,
     `dist/core/package-manager.js` L2016–2061) finds the skills;
   - a sibling resolver finds the prompts (`FILE_PATTERNS.prompts` `/\.md$/`, L90; conventional `prompts/` scanned
     recursively by `collectFiles`, L178–218, L479–487).
-  The review screen lists every skill and prompt found.
+  The review screen lists every skill and prompt found, and the items it skips.
 - (b) A separate "Pi packages" Settings page that records installed packages and updates them. That is a package
   manager (records, updates, removal by package) for what are, after import, ordinary user skills and prompts.
   Rejected (YAGNI). It can be added later on top of (a).
@@ -296,6 +296,8 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
 
 ### Pi package import
 
+Controller calls C0–C4 ([Decisions for the owner](#decisions-for-the-owner)) set the rules in this section.
+
 **Recognizing a package** (`read_archive` → `read_import`).
 
 | Archive | Read as |
@@ -305,45 +307,95 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
 | gzip tar (magic `1f 8b`) whose entries are all under `package/` | Pi package (`npm pack`) |
 | anything else | `Not a skill or Pi package: <reason>` |
 
-- **Archive rules.** The 2d rules apply to both formats: entry names exactly as safe-normalized, segments
-  `[A-Za-z0-9._-]`, no `.`/`..`, no absolute paths, no symlinks, no hard links, no device entries (tar), no encrypted
-  entries (zip). Sizes are checked as declared and as read. A package may hold much more than its skills (code,
-  `dist/`, `node_modules/`), so reading takes two passes over the in-memory archive:
-  1. Read `package.json` (at most 1 MiB) and the list of paths and sizes, at most 4096 entries.
-  2. Resolve the resources, then read only the files under resolved skill roots and the resolved prompt files. Each
-     skill is held to `SKILL_RULES` and each prompt to 64 KiB.
-  Compressed input is at most 16 MiB (`MAX_IMPORT_PACKAGE_BYTES`; single skills keep 8 MiB), and decompressed bytes
-  read are at most 64 MiB in all. Paths outside skill roots are listed, never read, so their names need only pass
-  the archive rules.
-- **Resolution (upstream's rules).** If `pi` lists any resource field, `pi.skills` and `pi.prompts` name exactly what
-  is imported (paths, globs, `!`/`+`/`-`). Otherwise the conventional `skills/` and `prompts/` directories are used.
-  Skills come from 2d's resolver, which is generalized from a `Snapshot` to a path list. Prompts are `.md` files,
-  scanned recursively, skipping `.`-names and `node_modules` (`collectFiles`). PiDroid's differences, as in
-  `ext/skills.rs`:
-  - an entry outside the package or matching nothing refuses the import, naming the entry;
-  - a nested prompt whose name clashes with another prompt in the package loses to the first by path, with a
-    diagnostic.
-- **Ignored, and said so.** If the package has `pi.extensions`, an `extensions/` directory, `pi.themes` or a
-  `themes/` directory, the screen says `This package also has extensions or themes. PiDroid imports only its skills
-  and prompts.`
+2d's single-skill import keeps its behavior, including refusing the whole archive on any rule. Everything below
+applies to packages only.
+
+**Whole-archive caps (C1).** Past any of these the package is refused. The package is also refused when nothing
+importable is left (C2).
+
+- At most 16 MiB compressed (`MAX_IMPORT_PACKAGE_BYTES`; single skills keep 8 MiB).
+- At most 4096 entries.
+- At most 64 MiB of entry content in all. For a tar this is counted as the gzip stream is read; for a zip it is
+  counted over the declared sizes and then over the bytes actually read.
+- `package.json` at most 1 MiB.
+
+**Reading, in two passes over the in-memory archive.**
+
+1. Read `package.json` and the list of entry paths and sizes. Paths outside the skill and prompt roots are
+   ignored (C1): they are never extracted or read, and no path-segment, symlink or entry-type rule applies to them.
+   A package may hold anything there (code, `dist/`, `node_modules/`).
+2. Resolve the resources (below). Then read only the files under each resolved skill root and each resolved prompt
+   file. Inside a root, 2d's archive rules apply per item:
+   - entry names exactly as safe-normalized, segments `[A-Za-z0-9._-]`, no `.`/`..` and no absolute path;
+   - no symlink, hard link or device entry (tar), no encrypted entry (zip);
+   - sizes checked as declared and as read.
+   An item that breaks a rule is skipped with a note (C2).
+
+**Package identity (C1).** `name` and `version` from `package.json` are for display only. Any npm name is accepted,
+scoped included, and `ext/manifest.rs`'s `is_name` does not apply. They are never used as a path. The review screen
+shows them as untrusted text inside `AgentContentFrame`. The `pi` manifest reading is split from `parse_manifest`
+(`ext/manifest.rs` L89–100), so it needs neither a `pidroid` key nor a valid extension name.
+
+**Resolution (upstream's rules).** If `pi` lists any resource field, `pi.skills` and `pi.prompts` name exactly what
+is imported (paths, globs, `!`/`+`/`-`). Otherwise the conventional `skills/` and `prompts/` directories are used.
+
+- Skills come from 2d's resolver, generalized from a `Snapshot` to a path list.
+- Prompts are `.md` files, scanned recursively, skipping names that start with `.` and `node_modules`
+  (`collectFiles`).
+- PiDroid's differences, as in `ext/skills.rs`:
+  - a manifest entry that is outside the package, or that matches nothing, is shown on the screen as a note naming
+    the entry; the other items stay importable (C2);
+  - when two prompts in the package share a name, the first by path is kept and the other is skipped with a note.
+
+**Skipped items (C2, C3).** Each skipped item is listed on the review screen with a reason Rust wrote, and it is
+never imported.
+
+- **Per item:**
+  - a name that breaks the rule (skills: 2d's `validate_name`; prompts: the template name rule);
+  - a name the user already has: their own, an earlier import, or a built-in (C0);
+  - no description (skills);
+  - text that is not UTF-8 (`SKILL.md`, a prompt);
+  - a path or symlink rule broken inside its root;
+  - over its size cap: `SKILL_RULES`, `SKILL.md` over 256 KiB (`MAX_REVIEW_TEXT_BYTES`), a prompt over 64 KiB.
+- **Per package:** more than 32 skills or 32 prompts; more than 2 MiB of review text on the screen; a prompt that
+  would take the user's templates past 200. Items are taken in path order until a limit is hit. The rest show
+  `Not shown: the package has more than fits one review` (the 200 cap: `You have 200 prompts; delete some to import
+  more`).
+
+**Ignored parts, said so.** If the package has `pi.extensions`, an `extensions/` directory, `pi.themes` or a
+`themes/` directory, the screen says `This package also has extensions or themes. PiDroid imports only its skills
+and prompts.`
 
 **Review screen.** This is 2d's import review, grown to a list.
 
-- A header shows the package name and version from `package.json`, as untrusted text.
-- Then one block per skill: name, description, file list and `SKILL.md` text, exactly as the 2d review screen shows
-  one skill. Then one block per prompt: name and full text.
+- A header shows the package name and version.
+- Then one block per importable skill: name, description, file list and the full `SKILL.md` text, as the 2d review
+  screen shows one skill. Then one block per importable prompt: name and full text.
+- Then the skipped items with their reasons.
 - Everything is inside `AgentContentFrame`.
-- Buttons: `Import` and `Not now`.
-- On **Import**, Rust re-checks that the staged archive is the one it showed (the 2d staged-review id).
-  - Each skill shown in full is written to `/files/skills/<name>/` and recorded as reviewed and `On`.
-  - A skill the screen had to cut (`MAX_REVIEW_TEXT_BYTES`) is written as `Needs review`, and its block says so
-    (2d's install-card rule).
-  - Prompts are written to `/files/prompts/<name>.md`. Writes go through 2d's `replace_at`.
-- **Name clashes with what the user already has.** The block says `Replaces your skill <name>` or `Replaces your
-  prompt <name>`, and Import replaces it. The new bytes are what the screen showed, so they count as reviewed. A
-  replaced skill keeps its On/Off state, as an extension update does in 2d. A skill whose name a built-in holds is
-  still written and shows `Name taken by a built-in skill`, as in 2d.
-- **Nothing found:** `This package has no skills or prompts PiDroid can import.`
+- Buttons: `Import` and `Not now`. With nothing importable the package is refused instead (C2).
+- Every importable item is shown in full, because the caps above guarantee it, and every item is new (C0). So each
+  imported skill is recorded as reviewed and `On`. No cut path and no `Needs review` state come from this import.
+
+**Staging (C3).** A staged package review holds only the items to import, already extracted; the archive bytes are
+dropped after pass 2. Each review holds at most 32 skills × 4 MiB (`SKILL_RULES`) and 32 prompts × 64 KiB, and in
+any case no more than the 64 MiB content cap. Staging keeps at most 8 reviews (2d's `MAX_STAGED_REVIEWS`, oldest
+dropped). So the worst case is 8 × 64 MiB = **512 MiB** of memory. A real package is far smaller, but the planner
+should either keep staged items on disk under `cache/` instead of in memory, or cap a package's extracted items at
+16 MiB, which makes the worst case 128 MiB. This doc leaves that choice to the planner.
+
+**Writing (C4).**
+
+- On **Import**, Rust re-checks the staging id (2d's staged review), then writes the items one by one in path
+  order, skills first.
+- Each item is written atomically through 2d's `replace_at`: a temporary directory or file, then a rename. A skill
+  goes to `/files/skills/<name>/` and is recorded in `config/skills.json`; a prompt goes to
+  `/files/prompts/<name>.md`.
+- Each item's name is checked again just before its write. One that has appeared since the review fails with the
+  C0 reason and is not written.
+- There is no rollback. When one item fails, the items already written stay.
+- The result lists each item as `Imported` or `Failed: <reason>`. The screen shows it and Settings → Skills
+  refreshes.
 
 **Copy.**
 
@@ -351,17 +403,21 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
 |---|---|
 | Import button subtitle | `A skill (.zip, .skill) or a Pi package (.tgz, .zip)` |
 | Screen title | `Import from <package name> <version>` |
-| Sections | `Skills`, `Prompts` |
-| Cut skill | `Too long to show here; review it in Settings → Skills after importing.` |
-| Clash | `Replaces your skill <name>` / `Replaces your prompt <name>` |
+| Sections | `Skills`, `Prompts`, `Skipped` |
+| Name clash (C0) | `You already have a skill named <name>` / `You already have a prompt named <name>` / `Name taken by a built-in skill` |
+| Other skip reasons | Rust's reason, e.g. `Not UTF-8: <path>`, `Over 256 KiB: SKILL.md`, `No description`, `<path>: symbolic link`, `pi.skills: <entry> is outside the package`, `pi.prompts: <entry> matches no prompt` |
+| Over the package limits | `Not shown: the package has more than fits one review` |
 | Ignored parts | as above |
-| Refusals | `Not a skill or Pi package: <reason>`; `pi.skills: <entry> is outside the package` / `… matches no skill`; `pi.prompts: <entry> is outside the package` / `… matches no prompt` |
+| Result | `Imported` / `Failed: <reason>`, per item |
+| Refusals | `Not a skill or Pi package: <reason>`; `This package has no skills or prompts PiDroid can import.`; whole-archive caps: `The package is over <cap>` |
 
 **Security.** Import adds no new kind of exposure.
 
-- Skills go through the 2d review rule unchanged. Prompts are user-triggered text (Approach 1(d)).
-- Package code is never read as code, transpiled or run. Its files are listed by name only.
+- Skills go through the 2d review rule unchanged: each is shown in full before it is recorded. Prompts are
+  user-triggered text (Approach 1(d)).
+- Package code is never read, extracted, transpiled or run. Files outside the roots are not even extracted (C1).
 - Archive parsing runs in Rust with the caps above, before the screen.
+- An import never changes or deletes an existing skill or prompt (C0).
 - Import stays a core-only trusted-UI action, and the agent has no route to it.
 
 ## Testing
@@ -379,13 +435,20 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
 - **Rust (focused `cargo nextest`).**
   - The template list caps and name check, and submit with a template.
   - `ui_export_markdown`: caps, file-name cleaning, staging cleared, `Unavailable` without a runtime.
-  - Package reading: `.tgz` and `.zip` layouts; `pi.skills`/`pi.prompts` with globs and exclusions; conventional
-    directories; refusals (outside, matches nothing); hostile archives (traversal, symlink, hard link, device entry,
-    size lie, gzip bomb past 64 MiB, more than 4096 entries); files outside roots never read; replace and cut-skill
-    states in `config/skills.json`.
+  - Package reading: `.tgz` and `.zip` layouts; scoped and odd npm names shown, never used as a path;
+    `pi.skills`/`pi.prompts` with globs and exclusions; conventional directories.
+  - Whole-archive refusals: over 16 MiB compressed, 4096 entries or 64 MiB of content (a gzip bomb), and nothing
+    importable.
+  - Files outside the roots, with hostile names, symlinks or device entries, are ignored and never read (C1).
+  - Per-item skips: traversal, symlink, hard link or device entry inside a root; size lie; non-UTF-8; no
+    description; bad name; existing, earlier-imported or built-in name (C0); entry outside the package or matching
+    nothing (C2).
+  - Limits: the 33rd skill, the 2 MiB review-text cap, the 200-template cap (C3).
+  - Per-item writes: a failure part-way keeps the earlier items, and the result lists each (C4). Existing skills and
+    prompts are never changed (C0).
 - **Flutter widget tests.** The `/` sheet with both sections and empty states, the prompt chip and hint, both chips
-  together, the transcript label, the conversation menu's two items, and the package review screen (cut skill,
-  clash, ignored-parts line).
+  together, the transcript label, the conversation menu's two items, and the package review screen (skipped
+  items with reasons, ignored-parts line, per-item result).
 - **Emulator journeys.**
   - **J34:** the debug model writes `/files/prompts/j34.md` (Allow on the card); the user picks it from `/`, types
     an argument, sends; the transcript shows the expansion and the label.
@@ -440,12 +503,9 @@ Each was an open question. The phase proceeds on the decision as written.
      how Pi users share them.
    - **Cost if wrong:** you download the `.tgz` in a browser first. Prompt import is about a third of the import
      task's work.
-5. **An imported skill or prompt replaces yours with the same name.**
+5. **Name clashes on import: superseded by controller call C0 below.**
    - **Question:** what happens on a name clash with an existing user skill or prompt?
-   - **Decision:** replace, marked on the review screen. A replaced skill keeps its On/Off state.
-   - **Why:** re-importing a newer version of a package is the common case.
-   - **Cost if wrong:** an unnoticed replacement of a skill you edited. The screen names each one, and the backup
-     restores it.
+   - **Decision:** the first draft said replace. Controller call C0 overrides it: an import never replaces anything.
 6. **Export contents.**
    - **Question:** what goes into the export?
    - **Decision:** the transcript as the app shows it: thinking and tool results collapsed in `<details>`, each tool
@@ -469,3 +529,64 @@ Each was an open question. The phase proceeds on the decision as written.
    - **Decision:** JS reads and expands them, and Rust only caps the list.
    - **Why:** nothing about a template is a security decision, and you want to change behavior without Rust builds.
    - **Cost if wrong:** the Prompts list needs the runtime running (it is up whenever a conversation can be sent).
+
+### Controller calls (builder check, 2026-12-05)
+
+The controller made these calls on the builder check's questions. They bind the planner, and the owner reviews them
+with the rest.
+
+C0. **No import replaces anything the user has** (overrides draft decision 5).
+   - **Question:** what happens to an imported skill or prompt whose name the user already has: their own, an earlier
+     import, or a built-in?
+   - **Decision:** it is not written. The review screen shows it as skipped: `You already have a skill named <name>`,
+     `You already have a prompt named <name>` or `Name taken by a built-in skill`.
+   - **Why:** an import must never destroy the user's work. It also removes the question of what state a replaced
+     skill keeps: every imported item is new, recorded as reviewed and `On`.
+   - **Cost if wrong:** to update a package's skill, you delete yours first and then import again.
+C1. **Files outside the skill and prompt roots are ignored, and the package name is display-only.**
+   - **Question:** which archive rules apply to a package's other files, and must its `name` pass the extension-name
+     rule?
+   - **Decision:**
+     - Files outside the roots are never extracted or read, and no path-segment or symlink rule applies to them.
+     - The whole archive keeps the entry-count and total-size caps (4096 entries, 64 MiB of content, 16 MiB
+       compressed), and is refused past them.
+     - Inside the roots, 2d's archive rules apply per item.
+     - `name` and `version` are display-only: any npm name, scoped included, is accepted, never used as a path, and
+       shown as untrusted text inside `AgentContentFrame`. `is_name` does not apply.
+   - **Why:** real npm packages carry code and `node_modules` that PiDroid never uses. Refusing the package over
+     those files would refuse most packages, and they matter only if read.
+   - **Cost if wrong:** none for safety, since nothing outside the roots is read. A malformed archive is caught by
+     the whole-archive caps.
+C2. **A bad item is skipped with a note; the rest stay importable.**
+   - **Question:** should one bad skill or prompt refuse the whole package?
+   - **Decision:** no. Per-item failures show as skipped, with a reason Rust wrote:
+     - name rule; built-in or existing name; no description;
+     - non-UTF-8 text; path or symlink rule inside its root;
+     - over its size cap; a manifest entry outside the package or matching nothing.
+     The package is refused only when nothing importable remains, or on a whole-archive cap. 2d's single-skill import
+     keeps refusing on any rule; only this path changes.
+   - **Why:** packages often bundle many skills. One odd skill should not block the rest, and the screen says what was
+     left out.
+   - **Cost if wrong:** you might miss a skip note and expect a skill that never arrived. The result list repeats it.
+C3. **Per-package caps.**
+   - **Question:** how much can one package review hold?
+   - **Decision:**
+     - at most 32 skills and 32 prompts, and 2 MiB of review text across the screen;
+     - items past either limit are skipped with `Not shown: the package has more than fits one review`;
+     - per-item caps stay (256 KiB `SKILL.md`, 64 KiB prompt);
+     - prompts that would take you past 200 templates are skipped with a note;
+     - a skipped item is never imported;
+     - staging keeps at most 8 reviews.
+   - **Why:** every imported item must be shown in full on one screen, which is what makes the import a review.
+   - **Bound that follows:** a staged review holds only its extracted items, at most 64 MiB (the content cap), so 8
+     reviews come to at most 512 MiB. The planner keeps staged items on disk under `cache/`, or caps a package's
+     extracted items at 16 MiB (128 MiB worst case).
+   - **Cost if wrong:** a very large package needs several imports of trimmed copies.
+C4. **Per-item writes, no rollback.**
+   - **Question:** if writing one item fails part-way through, what happens to the items already written?
+   - **Decision:** each item is written atomically (temporary directory or file, then rename) and recorded. Items
+     already written stay when a later one fails. The result lists each item as `Imported` or `Failed: <reason>`.
+   - **Why:** every item is independent and new (C0), so a partial import leaves nothing inconsistent, and a
+     rollback would add code for no gain.
+   - **Cost if wrong:** after a failure you have part of a package. You can delete the imported items in Settings →
+     Skills, or import again: items you already have are skipped (C0).
