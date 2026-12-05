@@ -58,6 +58,14 @@ import { Approvals } from "./builtins/approvals/index.ts";
 import { RequestGrant } from "./builtins/request-grant/index.ts";
 import { Docs } from "./builtins/docs/index.ts";
 import { Skills, primeSkills, stopSkills } from "./builtins/skills/index.ts";
+import {
+  MAX_EXPANDED_BYTES,
+  PromptTemplates,
+  primeTemplates,
+  stopTemplates,
+  templateContent,
+} from "./builtins/prompt-templates/index.ts";
+import { expandTemplate } from "./builtins/prompt-templates/format.ts";
 import { invocationContent } from "./builtins/skills/invoke.ts";
 import { A2ui, errorTurnAllowed, latestRenderOf, pagedRenderHistory, setRenderHistory, uiTurn } from "./builtins/a2ui/index.ts";
 import type { UserSideInput } from "./builtins/a2ui/index.ts";
@@ -85,6 +93,7 @@ import fsToolsPkg from "./builtins/fs-tools/package.json";
 import requestGrantPkg from "./builtins/request-grant/package.json";
 import docsPkg from "./builtins/docs/package.json";
 import skillsPkg from "./builtins/skills/package.json";
+import promptTemplatesPkg from "./builtins/prompt-templates/package.json";
 import a2uiPkg from "./builtins/a2ui/package.json";
 import userInstructionsPkg from "./builtins/user-instructions/package.json";
 import fsSearchPkg from "./builtins/fs-search/package.json";
@@ -393,6 +402,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "docs", docsPkg, Docs);
   // Right after `docs`, so the system prompt keeps its section order (`docs`, then `skills`, as in plan 1d).
   installBuiltin(registry, "skills", skillsPkg, Skills);
+  // No tools and no section (plan 2f Decision 10): installed so its name is reserved like every built-in's.
+  installBuiltin(registry, "prompt-templates", promptTemplatesPkg, PromptTemplates);
   installBuiltin(registry, "a2ui", a2uiPkg, A2ui);
   setRenderHistory(readRenderHistory);
   installBuiltin(registry, "user-instructions", userInstructionsPkg, UserInstructions);
@@ -495,6 +506,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     await watchConversations(h);
     // Settings lists the skills from the start, not only after the first request (plan 2d Task 3); in the background.
     primeSkills();
+    // The composer's Prompts list, scanned once in the background (plan 2f Task 2).
+    primeTemplates();
     // Lists the configured MCP servers and connects them in the background: a server that is down blocks nothing.
     if (cfg.mcpOff !== true) await startMcp().catch(() => {});
     if (!selected) return null;
@@ -504,6 +517,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     await stopUiFeed().catch(() => {});
     await unwatchConversations().catch(() => {});
     await stopSkills().catch(() => {});
+    await stopTemplates().catch(() => {});
     await stopMcp().catch(() => {});
     harness = undefined;
     bindHarness(undefined);
@@ -721,6 +735,14 @@ function configuredModel() {
  * `LimitExceeded: …` past `MAX_INVOKE_BYTES`), then the attachments' lines and images as without one, and the entry is
  * `pidroid.user-input` with `data.skill`. The block is built before the commit, as attachments are fitted, and stored
  * in the admitted entry: a replay or a resumed run sends that entry, never reads the skill again.
+ *
+ * With `template` (plan 2f Task 2: a prompt template picked in the composer), the typed text is first replaced by the
+ * template's expansion with it (`expandTemplate` over `/files/prompts/<template>.md` read now: `NotFound: no prompt
+ * named <name>` when it is not there; `LimitExceeded: the prompt expands to <n> bytes; at most 262144`), and with a
+ * skill too the expansion follows the skill block in the place of its arguments (spec "Prompt templates": upstream
+ * expands a skill command before a template, `agent-session.js` L1782-1784). The entry then carries
+ * `data.template: {name}`. The list title is the typed text when not blank, else `Prompt: <name>`, else
+ * `Skill: <name>`.
  */
 export async function submit(
   text: string,
@@ -728,6 +750,7 @@ export async function submit(
   conversationId?: string,
   attachments?: string[],
   skill?: string | null,
+  template?: string | null,
 ): Promise<SubmitOutcome> {
   const { harness } = booted();
   if (typeof text !== "string") throw new Error("invalid: text must be a string");
@@ -735,21 +758,41 @@ export async function submit(
   if (!Array.isArray(paths) || paths.some(p => typeof p !== "string")) throw new Error("invalid: attachments must be paths");
   if (paths.length > MAX_ATTACHMENTS) throw new Error(`LimitExceeded: at most ${MAX_ATTACHMENTS} attachments`);
   if (skill != null && (typeof skill !== "string" || skill === "")) throw new Error("invalid: skill must be a name");
+  if (template != null && (typeof template !== "string" || template === "")) {
+    throw new Error("invalid: template must be a name");
+  }
   const conversation = await conversationFor(conversationId ?? undefined);
   await checkModel(conversation);
   // Built before the commit (it reads files and prepares images), as example 47 fits before it submits.
-  const typed = skill == null ? text : await invocationContent(skill, text, BACKGROUND_CONTEXT);
+  let typed = text;
+  if (template != null) {
+    typed = expandTemplate((await templateContent(template, BACKGROUND_CONTEXT)).content, text);
+    const bytes = new TextEncoder().encode(typed).length;
+    if (bytes > MAX_EXPANDED_BYTES) {
+      throw new Error(`LimitExceeded: the prompt expands to ${bytes} bytes; at most ${MAX_EXPANDED_BYTES}`);
+    }
+  }
+  if (skill != null) typed = await invocationContent(skill, typed, BACKGROUND_CONTEXT);
   let content: UserInput = typed;
   let entry: InputEntry | undefined;
-  if (paths.length > 0 || skill != null) {
+  if (paths.length > 0 || skill != null || template != null) {
     if (paths.length > 0) {
       content = await userContent(typed, paths, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
     }
-    entry = { kind: USER_INPUT_KIND, data: { attachments: [...paths], ...(skill == null ? {} : { skill: { name: skill } }) } };
+    entry = {
+      kind: USER_INPUT_KIND,
+      data: {
+        attachments: [...paths],
+        ...(skill == null ? {} : { skill: { name: skill } }),
+        ...(template == null ? {} : { template: { name: template } }),
+      },
+    };
   }
+  const title =
+    text.trim() !== "" ? text : template != null ? `Prompt: ${template}` : skill != null ? `Skill: ${skill}` : text;
   const id = await harness.commit(async tx => {
     // Documents may be written before and after the admission; table writes may not come before it.
-    await touch(tx, String(conversation.id), skill == null || text.trim() !== "" ? text : `Skill: ${skill}`);
+    await touch(tx, String(conversation.id), title);
     return conversation.admit(tx, { type: "input", content, requestId, ...(entry ? { entry } : {}) });
   }, BACKGROUND_CONTEXT);
   const submission = await harness.submission(id, BACKGROUND_CONTEXT);
@@ -1242,6 +1285,7 @@ export async function close(): Promise<void> {
   await stopUiFeed().catch(() => {});
   await unwatchConversations().catch(() => {});
   await stopSkills().catch(() => {});
+  await stopTemplates().catch(() => {});
   await stopMcp().catch(() => {});
   const h = harness;
   harness = undefined;

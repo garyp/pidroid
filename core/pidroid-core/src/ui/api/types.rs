@@ -158,6 +158,11 @@ pub struct UiItem {
     /// was typed, never the skill's body. The UI shows a `Skill: <name>` chip. Runtime-reported,
     /// like the rest.
     pub skill: Option<String>,
+    /// A user item whose turn was made from a prompt template picked in the composer (plan 2f
+    /// Task 2): its name (at most 64 characters, card-unsafe characters replaced). The item's
+    /// `text` is the template's expansion, the user's own message. The UI shows a
+    /// `Prompt: <name>` label. Runtime-reported, like the rest.
+    pub template: Option<String>,
     /// A [`UiItemKind::Thinking`] item whose entry has reasoning the provider redacted; `false`
     /// for other kinds. Runtime-reported, like the rest.
     pub redacted: bool,
@@ -583,6 +588,21 @@ pub struct UiOpenLink {
     /// `denied`.
     pub status: String,
     pub approval_id: Option<String>,
+}
+
+/// A prompt template for the composer's Prompts section (plan 2f Task 2): a
+/// `/files/prompts/<name>.md` file as the `prompt-templates` built-in lists it, capped and
+/// cleaned by Rust ([`crate::templates::cap_templates`]). Every field is untrusted plain text
+/// from the file, shown inside `AgentContentFrame`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiTemplate {
+    /// The file name without `.md`: 1-64 characters of `[A-Za-z0-9._-]`.
+    pub name: String,
+    /// The frontmatter's `description`, else the body's first non-blank line (60 characters
+    /// and `...`); at most 1024 characters.
+    pub description: String,
+    /// The frontmatter's `argument-hint`, at most 200 characters.
+    pub argument_hint: Option<String>,
 }
 
 /// A skill, for Settings → Skills (plan 2d): the `skills` built-in's index as it last pushed it

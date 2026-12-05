@@ -1780,7 +1780,7 @@ async fn invocation_reaches_model_once() {
     let agent = notes_agent(dir.path(), &server, NOTES_MD).await;
     within(
         "submit",
-        agent.submit_skill("  summarise it ", "r1", None, &[], Some("notes")),
+        agent.submit_input("  summarise it ", "r1", None, &[], Some("notes"), None),
     )
     .await
     .unwrap();
@@ -1800,7 +1800,7 @@ async fn invocation_reaches_model_once() {
     // A built-in skill, with no typed text: its block alone.
     within(
         "submit",
-        agent.submit_skill("", "r3", None, &[], Some("a2ui")),
+        agent.submit_input("", "r3", None, &[], Some("a2ui"), None),
     )
     .await
     .unwrap();
@@ -1832,8 +1832,10 @@ async fn invocation_block_fixed_at_admission() {
     let dir = tempfile::tempdir().unwrap();
     let agent = Arc::new(notes_agent(dir.path(), &server, NOTES_MD).await);
     let a = agent.clone();
-    let turn =
-        tokio::spawn(async move { a.submit_skill("go", "r1", None, &[], Some("notes")).await });
+    let turn = tokio::spawn(async move {
+        a.submit_input("go", "r1", None, &[], Some("notes"), None)
+            .await
+    });
     within("model request", async {
         while server.requests().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1881,7 +1883,7 @@ async fn refused(agent: &Agent, server: &test_support::ScriptedServer, name: &st
     let before = server.requests().len();
     let e = within(
         "submit",
-        agent.submit_skill("go", "rx", None, &[], Some(name)),
+        agent.submit_input("go", "rx", None, &[], Some(name), None),
     )
     .await
     .unwrap_err();
@@ -1940,7 +1942,7 @@ async fn invocation_refuses_off_or_unknown_skill() {
     // A name that is no plain name.
     let e = within(
         "submit",
-        agent.submit_skill("go", "ry", None, &[], Some("../x")),
+        agent.submit_input("go", "ry", None, &[], Some("../x"), None),
     )
     .await
     .unwrap_err();
@@ -1972,7 +1974,7 @@ async fn invocation_refuses_oversize_body() {
         .unwrap();
     within(
         "submit",
-        agent.submit_skill("", "r1", None, &[], Some("notes")),
+        agent.submit_input("", "r1", None, &[], Some("notes"), None),
     )
     .await
     .unwrap();

@@ -78,7 +78,7 @@ use crate::runtime::{
 use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
-use crate::ui::api::types::UiConversationMeta;
+use crate::ui::api::types::{UiConversationMeta, UiTemplate};
 use crate::ui::conversation::{
     parse_conversations, valid_conversation_id, valid_entry_id, visible_conversation_id, FeedEntry, FeedPage, UiPush, MAX_PUSH_ENTRIES,
 };
@@ -556,6 +556,10 @@ pub enum AgentError {
     /// `config/mcp.json` could not be read (another version, say).
     #[error(transparent)]
     Mcp(#[from] crate::mcp::McpError),
+    /// A submission's prompt template was refused (plan 2f Task 2): a name that is no template
+    /// name, one the runtime did not find, or an expansion over 256 KiB.
+    #[error(transparent)]
+    Templates(#[from] crate::templates::TemplatesError),
 }
 
 impl From<DataDirError> for AgentError {
@@ -1332,6 +1336,14 @@ impl Agent {
         }
     }
 
+    /// The prompt templates in `/files/prompts` for the composer (plan 2f Task 2): the
+    /// `prompt-templates` built-in's cached list (`promptTemplates`), capped and cleaned by
+    /// [`crate::templates::cap_templates`] (untrusted display text).
+    pub async fn prompt_templates(&self) -> Result<Vec<UiTemplate>, AgentError> {
+        let v = self.call("promptTemplates", json!([])).await?;
+        crate::templates::cap_templates(&v).map_err(AgentError::BadResult)
+    }
+
     /// Tells the `mcp-http` built-in that Settings changed the configured MCP servers: it reads
     /// `mcp_config` again, closes and uninstalls the servers removed or changed, and starts the
     /// new ones (`mcpChanged`). Best effort: a failure is logged, and the next runtime reads the
@@ -1545,25 +1557,37 @@ impl Agent {
         conversation: Option<&str>,
         attachments: &[String],
     ) -> Result<SubmitOutcome, AgentError> {
-        self.submit_skill(text, request_id, conversation, attachments, None)
+        self.submit_input(text, request_id, conversation, attachments, None, None)
             .await
     }
 
     /// [`Agent::submit_with`] with `skill`, a skill chosen in the composer (plan 2d Task 4,
-    /// owner answer 6): Rust refuses it first unless it is on now
+    /// owner answer 6), and `template`, a prompt template picked there (plan 2f Task 2).
+    ///
+    /// A skill is refused first unless it is on now
     /// ([`crate::skills::Skills::check_invocable`]: a built-in, or a user skill approved with
     /// its current files and on; [`crate::skills::SkillsError::NotOn`] or
-    /// [`crate::skills::SkillsError::InvokeTooLarge`]), and then the runtime admits upstream's
-    /// skill block, built from the `SKILL.md` text Rust hashed, followed by `text`.
-    pub async fn submit_skill(
+    /// [`crate::skills::SkillsError::InvokeTooLarge`]); a template name that is no template name
+    /// ([`crate::templates::is_template_name`]) is refused before any runtime call with
+    /// [`crate::templates::TemplatesError::NotFound`]. The runtime then reads the template now
+    /// and expands it with `text` (its own `NotFound: no prompt named <name>` and `LimitExceeded:
+    /// the prompt expands to …` become [`AgentError::Templates`]), and admits upstream's skill
+    /// block, built from the `SKILL.md` text Rust hashed, followed by the expansion (or `text`).
+    pub async fn submit_input(
         &self,
         text: &str,
         request_id: &str,
         conversation: Option<&str>,
         attachments: &[String],
         skill: Option<&str>,
+        template: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
+        if let Some(name) = template {
+            if !crate::templates::is_template_name(name) {
+                return Err(crate::templates::TemplatesError::NotFound(name.to_owned()).into());
+            }
+        }
         if let Some(name) = skill {
             let skills = self.settings.skills.clone();
             let name = name.to_owned();
@@ -1574,9 +1598,18 @@ impl Agent {
         let v = self
             .call(
                 "submit",
-                json!([text, request_id, conversation, attachments, skill]),
+                json!([text, request_id, conversation, attachments, skill, template]),
             )
-            .await?;
+            .await
+            .map_err(|e| match e {
+                AgentError::Runtime(RuntimeError::Js(m)) => {
+                    match crate::templates::runtime_refusal(&m) {
+                        Some(refusal) => refusal.into(),
+                        None => AgentError::Runtime(RuntimeError::Js(m)),
+                    }
+                }
+                e => e,
+            })?;
         match v["status"].as_str() {
             Some("answered") => Ok(SubmitOutcome::Answered),
             Some("parked") => Ok(SubmitOutcome::Parked),

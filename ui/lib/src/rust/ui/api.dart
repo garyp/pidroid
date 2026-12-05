@@ -101,19 +101,29 @@ Future<void> setConversationMeta({
 Future<bool> loadEarlier() => RustLib.instance.api.crateUiApiLoadEarlier();
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
-/// most 8) and `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`), and
-/// waits until it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no
-/// skill named <name> is on`), one over 128 KiB `limit`; nothing is admitted then.
-/// An admitted input whose run fails is `Failed` (with the reason), not an error.
+/// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
+/// `template` (a prompt template the picker offered: a [`UiTemplate`]'s name), and waits until
+/// it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no skill named
+/// <name> is on`), one over 128 KiB `limit`; a template that is not there now is `invalid`
+/// (`NotFound: no prompt named <name>`), an expansion over 256 KiB `limit`; nothing is admitted
+/// then. An admitted input whose run fails is `Failed` (with the reason), not an error.
 Future<UiSubmitResult> submit({
   required String text,
   required List<String> attachments,
   String? skill,
+  String? template,
 }) => RustLib.instance.api.crateUiApiSubmit(
   text: text,
   attachments: attachments,
   skill: skill,
+  template: template,
 );
+
+/// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
+/// (untrusted text, capped and cleaned: show it inside `AgentContentFrame`). `not_running`
+/// while PiDroid starts.
+Future<List<UiTemplate>> promptTemplates() =>
+    RustLib.instance.api.crateUiApiPromptTemplates();
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's
 /// `ActionMessage`/`ErrorMessage` JSON and the host context) to the agent as a turn, and waits

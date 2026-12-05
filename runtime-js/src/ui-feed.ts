@@ -48,7 +48,15 @@ export type FeedToolCall = { id: string; name: string; args?: unknown };
  * `thinking` is its shown reasoning ({@link joinThinking}); `thinkingRedacted` is set when the provider redacted some.
  */
 export type FeedEntry =
-  | { id: string; role: "user"; text: string; origin?: "action" | "error"; skill?: string; truncatedBytes?: number }
+  | {
+      id: string;
+      role: "user";
+      text: string;
+      origin?: "action" | "error";
+      skill?: string;
+      template?: string;
+      truncatedBytes?: number;
+    }
   | {
       id: string;
       role: "assistant";
@@ -105,6 +113,8 @@ const USER = "pi.user";
  * `data.attachments`; its model message is the user message (text with the attachments' path lines and notes, then the
  * fitted images), shown as a user entry. With `data.skill` (plan 2d Task 4, a skill invoked from the composer) the
  * message starts with the skill's block, which is not shown: the entry carries `skill` and the text after the block.
+ * With `data.template` (plan 2f Task 2, a prompt template picked in the composer) the message is the template's
+ * expansion (after the skill block when both), shown as the text: the entry carries `template` too.
  */
 const USER_INPUT = "pidroid.user-input";
 
@@ -125,6 +135,12 @@ function afterSkillBlock(text: string): string {
 /** The skill name of a `pidroid.user-input` entry's `data.skill`, if any. */
 function skillOf(e: EntryRecord): string | undefined {
   const name = (e.data as { skill?: { name?: unknown } } | null | undefined)?.skill?.name;
+  return typeof name === "string" ? name : undefined;
+}
+
+/** The template name of a `pidroid.user-input` entry's `data.template`, if any. */
+function templateOf(e: EntryRecord): string | undefined {
+  const name = (e.data as { template?: { name?: unknown } } | null | undefined)?.template?.name;
   return typeof name === "string" ? name : undefined;
 }
 
@@ -362,12 +378,14 @@ function shapeEntry(e: EntryRecord): FeedEntry | undefined {
     // With attachments, the text's path lines name every image, so the image blocks are not marked again.
     const joined = joinText(m.content, e.kind === USER);
     const skill = e.kind === USER_INPUT ? skillOf(e) : undefined;
+    const name = e.kind === USER_INPUT ? templateOf(e) : undefined;
+    const template = name === undefined ? {} : { template: cut.id(name) };
     if (skill !== undefined) {
       const text = cut.text(afterSkillBlock(joined));
-      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...cut.field };
+      return { id: String(e.id), role: "user", text, skill: cut.id(skill), ...template, ...cut.field };
     }
     const text = cut.text(joined);
-    return { id: String(e.id), role: "user", text, ...cut.field };
+    return { id: String(e.id), role: "user", text, ...template, ...cut.field };
   }
   if (e.kind === ASSISTANT && m.role === "assistant") {
     const text = cut.text(joinText(m.content as readonly Block[], false));

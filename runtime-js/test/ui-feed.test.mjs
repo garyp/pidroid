@@ -579,3 +579,26 @@ test("agent_context_matches_durable_estimate_context", () => {
 test("agent_stats_absent_without_model", () => {
   assert.equal(shapeAgent({ docs: {}, entries: [] }, describe), undefined);
 });
+
+/** Plan 2f Task 2: a turn from a prompt template shows the expansion as its text and the template's name. */
+test("user_entry_carries_template", () => {
+  const input = (id, data, text) => ({
+    id,
+    conversationId: "c",
+    kind: "pidroid.user-input",
+    data,
+    model: [{ role: "user", timestamp: 1, content: [{ type: "text", text }] }],
+  });
+  const block = '<skill name="notes" location="/files/skills/notes/SKILL.md">\nReferences are relative to /files/skills/notes.\n\nBODY\n</skill>';
+  const [t, both, odd] = shapeEntries([
+    input("1", { attachments: [], template: { name: "t" } }, "Do x then y"),
+    input("2", { attachments: [], skill: { name: "notes" }, template: { name: "t" } }, `${block}\n\nDo x then y`),
+    input("3", { attachments: [], template: { name: "n".repeat(MAX_UI_ID + 10) } }, "z"),
+  ]);
+  assert.deepEqual(t, { id: "1", role: "user", text: "Do x then y", template: "t" });
+  assert.deepEqual(both, { id: "2", role: "user", text: "Do x then y", skill: "notes", template: "t" });
+  assert.equal(odd.template.length, MAX_UI_ID);
+  // A template name that is not a string is not shown.
+  const [bad] = shapeEntries([input("4", { attachments: [], template: { name: 7 } }, "z")]);
+  assert.deepEqual(bad, { id: "4", role: "user", text: "z" });
+});

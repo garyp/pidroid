@@ -26,11 +26,12 @@ use crate::frb_generated::StreamSink;
 use crate::mcp::McpError;
 use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
+use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExtension, UiGrant,
     UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink,
     UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
-    UiToolView,
+    UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -142,10 +143,12 @@ impl From<AppError> for UiError {
                 | SkillsError::NotFound(_)
                 | SkillsError::NotASkill(_)
                 | SkillsError::ChangedWhileReviewing,
-            )) => "invalid",
+            ))
+            | AppError::Agent(AgentError::Templates(TemplatesError::NotFound(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
             | AppError::LimitExceeded(_)
-            | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. })) => "limit",
+            | AppError::Agent(AgentError::Skills(SkillsError::InvokeTooLarge { .. }))
+            | AppError::Agent(AgentError::Templates(TemplatesError::TooLarge(_))) => "limit",
             AppError::ProviderKey(_) => "provider_key",
             AppError::Refused(_) => "refused",
             AppError::ModelUnavailable { .. } => "model_unavailable",
@@ -445,17 +448,32 @@ pub async fn load_earlier() -> Result<bool, UiError> {
 }
 
 /// Submits composer text with `attachments` (the VFS paths [`import_attachment`] returned, at
-/// most 8) and `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`), and
-/// waits until it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no
-/// skill named <name> is on`), one over 128 KiB `limit`; nothing is admitted then.
-/// An admitted input whose run fails is `Failed` (with the reason), not an error.
+/// most 8), `skill` (a skill the picker offered: [`UiSkill`]s whose state is `on`) and
+/// `template` (a prompt template the picker offered: a [`UiTemplate`]'s name), and waits until
+/// it is answered or parks. A skill that is not on now is `invalid` (`NotFound: no skill named
+/// <name> is on`), one over 128 KiB `limit`; a template that is not there now is `invalid`
+/// (`NotFound: no prompt named <name>`), an expansion over 256 KiB `limit`; nothing is admitted
+/// then. An admitted input whose run fails is `Failed` (with the reason), not an error.
 pub async fn submit(
     text: String,
     attachments: Vec<String>,
     skill: Option<String>,
+    template: Option<String>,
 ) -> Result<UiSubmitResult, UiError> {
-    run(|app| async move { submit_result(app.submit_composer(&text, attachments, skill).await) })
-        .await
+    run(|app| async move {
+        submit_result(
+            app.submit_composer(&text, attachments, skill, template)
+                .await,
+        )
+    })
+    .await
+}
+
+/// The prompt templates in `/files/prompts` for the composer's Prompts section, by name
+/// (untrusted text, capped and cleaned: show it inside `AgentContentFrame`). `not_running`
+/// while PiDroid starts.
+pub async fn prompt_templates() -> Result<Vec<UiTemplate>, UiError> {
+    run(|app| async move { app.prompt_templates().await }).await
 }
 
 /// Sends a surface's action or renderer error ([`UiRendererMessage`]: a2ui_core's

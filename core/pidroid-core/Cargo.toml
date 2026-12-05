@@ -333,3 +333,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "ext_edit"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "templates"
+required-features = ["test-hooks"]

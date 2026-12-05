@@ -683,12 +683,13 @@ impl App {
     /// [`App::open_conversation`] asked for; before any push, the one the agent shows; never
     /// root) and waits until it is answered or that conversation parks.
     pub async fn submit(&self, text: &str, request_id: &str) -> Result<SubmitOutcome, AppError> {
-        self.submit_with(text, request_id, &[], None).await
+        self.submit_with(text, request_id, &[], None, None).await
     }
 
     /// [`App::submit`] with `attachments`, which must be in the target conversation's own
-    /// directory ([`crate::ui::attachments::check_attachments`]), and `skill`, a skill chosen in
-    /// the composer ([`crate::agent::Agent::submit_skill`]). The target is read once
+    /// directory ([`crate::ui::attachments::check_attachments`]), `skill`, a skill chosen in
+    /// the composer, and `template`, a prompt template picked there
+    /// ([`crate::agent::Agent::submit_input`]). The target is read once
     /// ([`App::resolve_target`], preflight P1): the check and the submission name the same one.
     pub(crate) async fn submit_with(
         &self,
@@ -696,6 +697,7 @@ impl App {
         request_id: &str,
         attachments: &[String],
         skill: Option<&str>,
+        template: Option<&str>,
     ) -> Result<SubmitOutcome, AppError> {
         // New input reopens an agent closed while it waited on the user.
         let (slot, reopened) = self.slot_reopened().await;
@@ -708,7 +710,7 @@ impl App {
         let target = self.resolve_target(agent)?;
         crate::ui::attachments::check_attachments(&self.vfs_root(), &target, attachments)?;
         agent
-            .submit_skill(text, request_id, Some(&target), attachments, skill)
+            .submit_input(text, request_id, Some(&target), attachments, skill, template)
             .await
             .map_err(|e| model_unavailable(e, false))
     }

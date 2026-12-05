@@ -931,7 +931,7 @@ async fn extension_skill_invocable_when_on() {
     .await;
     within(
         "invoke",
-        agent.submit_skill("go", "r2", None, &[], Some("ok")),
+        agent.submit_input("go", "r2", None, &[], Some("ok"), None),
     )
     .await
     .unwrap();
@@ -943,7 +943,7 @@ async fn extension_skill_invocable_when_on() {
         "{body}"
     );
     let err = agent
-        .submit_skill("go", "r3", None, &[], Some("cut"))
+        .submit_input("go", "r3", None, &[], Some("cut"), None)
         .await
         .unwrap_err();
     assert!(

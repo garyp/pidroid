@@ -57,6 +57,8 @@ export {
 export { installExtension, uninstallExtension } from "./extensions.ts";
 // Rust calls it when Settings → Skills changes the review record (`Agent::skills_changed`).
 export { skillsChanged } from "./builtins/skills/index.ts";
+// Rust lists the composer's prompt templates (`Agent::prompt_templates`, plan 2f Task 2).
+export { promptTemplates } from "./builtins/prompt-templates/index.ts";
 // Rust calls them when Settings changes the MCP servers or reconnects one (`Agent::mcp_changed`, `Agent::mcp_reconnect`).
 export { mcpChanged, mcpReconnect } from "./builtins/mcp-http/index.ts";
 export { testModules, pidroidMock, runTests } from "./ext-test.ts";

@@ -26,7 +26,7 @@ use crate::ui::api::types::{
     UiCapabilityChange, UiExtension, UiExtensionFile, UiExtensionProposal, UiExtensionSkill, UiExtensionVersion,
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
-    UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiToolView,
+    UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
@@ -595,7 +595,7 @@ impl App {
         text: &str,
         attachments: Vec<String>,
     ) -> Result<SubmitOutcome, AppError> {
-        self.submit_composer(text, attachments, None).await
+        self.submit_composer(text, attachments, None, None).await
     }
 
     /// [`App::submit_text`] with `skill`, the skill chosen in the composer's picker (plan 2d
@@ -604,15 +604,33 @@ impl App {
     /// before anything is admitted. The turn's user message is upstream's skill block followed
     /// by the text; the transcript shows a `Skill: <name>` chip and the text only
     /// ([`crate::ui::api::types::UiItem::skill`]).
+    ///
+    /// With `template`, a prompt template picked in the composer (plan 2f Task 2), the text is
+    /// first expanded by `/files/prompts/<template>.md` as it is now; one that is not there is
+    /// `NotFound: no prompt named <name>` (code `invalid`), an expansion over 256 KiB
+    /// `LimitExceeded: the prompt expands to <n> bytes; at most 262144` (code `limit`), and
+    /// nothing is admitted then. With a skill too, the expansion follows the skill block. The
+    /// transcript shows the expansion and a `Prompt: <name>` label
+    /// ([`crate::ui::api::types::UiItem::template`]).
     pub async fn submit_composer(
         &self,
         text: &str,
         attachments: Vec<String>,
         skill: Option<String>,
+        template: Option<String>,
     ) -> Result<SubmitOutcome, AppError> {
         let id = request_id()?;
-        self.submit_with(text, &id, &attachments, skill.as_deref())
+        self.submit_with(text, &id, &attachments, skill.as_deref(), template.as_deref())
             .await
+    }
+
+    /// The prompt templates for the composer's Prompts section
+    /// ([`crate::agent::Agent::prompt_templates`]: capped and cleaned untrusted text).
+    /// [`AppError::NotRunning`] while the runtime is not running (plan 2f Decision 4: the list
+    /// is the runtime's, and an empty one would claim there are none).
+    pub async fn prompt_templates(&self) -> Result<Vec<UiTemplate>, AppError> {
+        let slot = self.slot().await;
+        Ok(self.running(&slot)?.prompt_templates().await?)
     }
 
     /// Sends a surface's renderer message to the agent as a turn (plan 1d Task 16: upstream's

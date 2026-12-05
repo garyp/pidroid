@@ -92,6 +92,10 @@ pub enum FeedEntry {
         /// only. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
         #[serde(default)]
         skill: Option<String>,
+        /// The prompt template a composer turn was made from (plan 2f Task 2); `text` is its
+        /// expansion. Cleaned and cut to 64 characters by [`FeedEntry::cap`].
+        #[serde(default)]
+        template: Option<String>,
         /// Bytes cut or dropped by the caps (the runtime's, then Rust's).
         #[serde(default, deserialize_with = "truncated")]
         truncated_bytes: u64,
@@ -578,6 +582,7 @@ impl FeedEntry {
                 text,
                 origin,
                 skill,
+                template,
                 truncated_bytes: cut,
                 ..
             } => {
@@ -586,6 +591,9 @@ impl FeedEntry {
                     *origin = None;
                 }
                 if let Some(name) = skill {
+                    *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
+                }
+                if let Some(name) = template {
                     *name = crate::skills::clean(name, crate::skills::MAX_NAME_CHARS);
                 }
             }
@@ -1027,6 +1035,7 @@ impl ConvHolder {
                     text,
                     origin,
                     skill,
+                    template,
                     ..
                 } => items.push(UiItem {
                     key: id.clone(),
@@ -1036,6 +1045,7 @@ impl ConvHolder {
                     tool: None,
                     origin: origin.clone(),
                     skill: skill.clone(),
+                    template: template.clone(),
                     redacted: false,
                     truncated_bytes: to_i64(e.truncated()),
                 }),
@@ -1057,6 +1067,7 @@ impl ConvHolder {
                             tool: None,
                             origin: None,
                             skill: None,
+                            template: None,
                             redacted: *thinking_redacted,
                             truncated_bytes: 0,
                         });
@@ -1071,6 +1082,7 @@ impl ConvHolder {
                             tool: None,
                             origin: None,
                             skill: None,
+                            template: None,
                             redacted: false,
                             truncated_bytes: to_i64(own),
                         });
@@ -1162,6 +1174,7 @@ fn tool_item(
         }),
         origin: None,
         skill: None,
+        template: None,
         redacted: false,
         truncated_bytes: to_i64(cut),
     }
@@ -1192,6 +1205,7 @@ mod tests {
             text: text.into(),
             origin: None,
             skill: None,
+            template: None,
             truncated_bytes: 0,
         }
     }
@@ -1744,6 +1758,34 @@ mod tests {
         assert_eq!(odd.chars().count(), 64);
         assert!(odd.starts_with("a\u{FFFD}b "), "{odd:?}");
         assert_eq!(items[2].skill, None);
+    }
+
+    /// Plan 2f Task 2: a turn made from a prompt template shows its name (cleaned, at most 64
+    /// characters), with or without a skill; other items have none.
+    #[test]
+    fn user_item_carries_template() {
+        let long = "n".repeat(70);
+        let push = json!({
+            "conversationId": "1",
+            "before": null,
+            "entries": [
+                {"id": "1", "role": "user", "text": "Do it", "template": "t"},
+                {"id": "2", "role": "user", "text": "Do it", "skill": "notes", "template": format!("a\u{202e}b\n{long}")},
+                {"id": "3", "role": "user", "text": "plain"},
+            ],
+            "live": {"busy": false, "slots": []},
+        });
+        let p = UiPush::parse(&push.to_string()).unwrap();
+        let mut h = ConvHolder::default();
+        h.merge_window(None, p.entries.unwrap().to_vec());
+        let items = h.snapshot().items;
+        assert_eq!(items[0].template.as_deref(), Some("t"));
+        assert_eq!(items[0].skill, None);
+        assert_eq!(items[1].skill.as_deref(), Some("notes"));
+        let odd = items[1].template.clone().unwrap();
+        assert_eq!(odd.chars().count(), 64);
+        assert!(odd.starts_with("a\u{FFFD}b "), "{odd:?}");
+        assert_eq!(items[2].template, None);
     }
 
     #[test]
