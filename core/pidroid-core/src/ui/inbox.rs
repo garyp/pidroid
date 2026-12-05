@@ -126,6 +126,16 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 ),
             )
         }
+        // `mcp_status` stored a configured server's name; the reason is the runtime's text,
+        // cut and cleaned again here (plan 2e Copy, "Inbox notice").
+        NoticeKind::McpUnreachable => {
+            let server = n.detail["server"].as_str().unwrap_or("?");
+            let reason = crate::mcp::shown_reason(n.detail["reason"].as_str().unwrap_or(""));
+            (
+                "MCP server not reachable".into(),
+                format!("MCP server {server} is not reachable: {reason}"),
+            )
+        }
         NoticeKind::AwakePaused => (
             "Background work paused".into(),
             "PiDroid paused background work after an hour without the app open, to save \
@@ -642,6 +652,31 @@ mod tests {
             notice_view(&notice(NoticeKind::BudgetCap, json!({}))).capability,
             None
         );
+    }
+
+    #[test]
+    fn mcp_unreachable_notice_text() {
+        let n = notice(
+            NoticeKind::McpUnreachable,
+            json!({"server": "docs", "reason": "HTTP 503"}),
+        );
+        assert_eq!(
+            notice_text(&n),
+            (
+                "MCP server not reachable".to_string(),
+                "MCP server docs is not reachable: HTTP 503".to_string()
+            )
+        );
+        // The reason is cut at 300 characters and cleaned of card-unsafe characters.
+        let long = format!("a\u{202e}b{}", "x".repeat(400));
+        let (_, body) = notice_text(&notice(
+            NoticeKind::McpUnreachable,
+            json!({"server": "docs", "reason": long}),
+        ));
+        let reason = body.strip_prefix("MCP server docs is not reachable: ").unwrap();
+        assert_eq!(reason.chars().count(), 300);
+        assert!(reason.starts_with("a\u{FFFD}b"), "{reason}");
+        assert_eq!(notice_view(&n).kind, "McpUnreachable");
     }
 
     #[test]

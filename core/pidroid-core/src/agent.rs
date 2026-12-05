@@ -746,6 +746,8 @@ impl Drop for Agent {
         self.recovery.abort();
         self.retests.abort();
         self.waiting.abort();
+        // Settings no longer shows this agent's MCP connections.
+        self.settings.mcp.detach_broker(&self.settings.broker);
     }
 }
 
@@ -1315,6 +1317,35 @@ impl Agent {
             .await;
         if let Err(e) = res {
             log::warn!(target: "pidroid::agent", "refreshing Settings' skills: {e}");
+        }
+    }
+
+    /// Tells the `mcp-http` built-in that Settings changed the configured MCP servers: it reads
+    /// `mcp_config` again, closes and uninstalls the servers removed or changed, and starts the
+    /// new ones (`mcpChanged`). Best effort: a failure is logged, and the next runtime reads the
+    /// configuration at boot anyway.
+    pub async fn mcp_changed(&self) {
+        let res = self
+            .with_runtime(|rt| async move {
+                rt.call(MODULE, "mcpChanged", Message::json("[]"))
+                    .await
+                    .map(|_| ())
+            })
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "telling the runtime MCP servers changed: {e}");
+        }
+    }
+
+    /// Settings' Reconnect: the `mcp-http` built-in connects to server `name` again
+    /// (`mcpReconnect`). Best effort, as [`Agent::mcp_changed`].
+    pub async fn mcp_reconnect(&self, name: &str) {
+        let args = Message::json(json!([name]).to_string());
+        let res = self
+            .with_runtime(|rt| async move { rt.call(MODULE, "mcpReconnect", args).await.map(|_| ()) })
+            .await;
+        if let Err(e) = res {
+            log::warn!(target: "pidroid::agent", "reconnecting an MCP server: {e}");
         }
     }
 
@@ -2188,6 +2219,8 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings
         .boots
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // The new runtime reports each MCP server's connection afresh.
+    settings.mcp.runtime_started();
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: settings.egress_secrets.clone(),
         model_origin: Some(settings.provider.origin.clone()),
@@ -2295,6 +2328,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             settings.clock.clone(),
         ),
     );
+    // `mcp_config` and `mcp_status`: the `mcp-http` built-in's only (plan 2e Task 6).
+    host.extend(crate::mcp::host::host_fns(crate::mcp::host::McpHost {
+        state: settings.mcp.clone(),
+        policy: settings.policy.clone(),
+        secrets: settings.egress_secrets.clone(),
+        config_dir: settings.data_dir.config_dir(),
+        known: settings.known.clone(),
+    }));
     host.insert(
         "surface_apply".into(),
         surface_apply_fn(

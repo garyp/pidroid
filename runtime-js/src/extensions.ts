@@ -19,11 +19,15 @@ let stamp: Extension | undefined;
 const MCP_TOOL_PREFIX = "mcp__";
 /** The installed extensions' names (not the built-ins'). */
 const installed = new Set<string>();
+/** The extensions the runtime installs while it runs (`installRuntimeExtension`): MCP servers' and `tool-search`. */
+const runtimeInstalled = new Set<string>();
 
 /** Called by `boot`: the registry extensions go into, and the `stamp` extension kept last in it. */
 export function bindRegistry(r: Registry, last: Extension): void {
   registry = r;
   stamp = last;
+  // A new registry holds none of the runtime's own extensions yet.
+  runtimeInstalled.clear();
 }
 
 function booted(): { registry: Registry; stamp: Extension } {
@@ -105,6 +109,30 @@ export function installExtension(
   r.uninstall(last);
   r.install(last);
   return { tools };
+}
+
+/**
+ * Installs `ext`, replacing the one of its name this function installed before, in place, and keeps `stamp` last, as
+ * `installExtension` does. For extensions the runtime itself makes while it runs (the `mcp-http` built-in's, plan 2e
+ * Task 6): their tools are stamped and declared by the caller. Refuses the name of a built-in or installed extension.
+ */
+export function installRuntimeExtension(ext: Extension): void {
+  const { registry: r, stamp: last } = booted();
+  if (r.snapshot().extension(ext.name) !== undefined && !runtimeInstalled.has(ext.name)) {
+    throw new Error(`${ext.name} is the name of another extension`);
+  }
+  r.install(ext);
+  runtimeInstalled.add(ext.name);
+  r.uninstall(last);
+  r.install(last);
+}
+
+/** Uninstalls extension `name`, which `installRuntimeExtension` installed; nothing when it is not installed. */
+export function uninstallRuntimeExtension(name: string): void {
+  const { registry: r } = booted();
+  if (!runtimeInstalled.has(name)) return;
+  r.uninstall({ name });
+  runtimeInstalled.delete(name);
 }
 
 /** Whether `name` is an installed extension (not a built-in). */

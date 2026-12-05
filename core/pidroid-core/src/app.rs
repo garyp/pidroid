@@ -124,7 +124,7 @@ use crate::egress::SecretBinding;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::PolicyStore;
 use crate::secrets::SecretStore;
-use crate::ui::api::types::UiMcpServerInput;
+use crate::ui::api::types::{UiMcpServerInput, UiMcpTool};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
 use crate::ui::api::types::{
@@ -514,6 +514,7 @@ impl App {
         self.reload_home();
         if self.rt.set(tokio::runtime::Handle::current()).is_ok() {
             self.spawn_waker();
+            self.spawn_mcp_states();
         }
         self.paused.store(paused, Ordering::SeqCst);
         if paused {
@@ -1674,7 +1675,7 @@ impl App {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
         }
-        self.mcp_changed(slot.as_ref());
+        self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&store, &keys)?;
         Ok(())
     }
@@ -1692,7 +1693,7 @@ impl App {
             .replace_endpoints(mcp::endpoints(&store.servers()));
         keys.revoke_grants(&gone.name)?;
         self.mcp_state.forget(&gone.name);
-        self.mcp_changed(slot.as_ref());
+        self.mcp_changed(slot.as_ref()).await;
         self.publish_mcp(&store, &keys)?;
         Ok(())
     }
@@ -1705,22 +1706,51 @@ impl App {
             let shown = mcp::config::shown(name);
             return Err(McpError::Invalid(format!("No server is named {shown}")).into());
         }
-        let slot = self.agent.read().await;
-        self.mcp_reconnect(slot.as_ref(), name);
+        if let Some(agent) = self.agent.read().await.as_ref() {
+            agent.mcp_reconnect(name).await;
+        }
         Ok(())
     }
 
     /// Tells a running agent that the configured servers changed, so its runtime connects,
-    /// disconnects and re-registers tools. The runtime has no MCP client yet (plan 2e Task 6),
-    /// so there is nothing to tell.
-    fn mcp_changed(&self, agent: Option<&Agent>) {
-        let _ = agent;
+    /// disconnects and re-registers tools ([`Agent::mcp_changed`]).
+    async fn mcp_changed(&self, agent: Option<&Agent>) {
+        if let Some(agent) = agent {
+            agent.mcp_changed().await;
+        }
     }
 
-    /// Asks a running agent to connect to server `name` again. The runtime has no MCP client
-    /// yet (plan 2e Task 6), so there is nothing to ask.
-    fn mcp_reconnect(&self, agent: Option<&Agent>, name: &str) {
-        let _ = (agent, name);
+    /// Spawns the task that follows [`McpState::changes`] (a runtime's status report, an agent
+    /// starting or stopping, a configuration change) into [`App::watch_mcp_servers`]: the
+    /// servers last published, each with its state, error, tools and skipped count read again.
+    /// It ends when the app is dropped.
+    fn spawn_mcp_states(&self) {
+        let app: Weak<Self> = self.me.clone();
+        let mut changes = self.mcp_state.changes();
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let Some(a) = app.upgrade() else { return };
+                let list: Vec<UiMcpServer> = a
+                    .mcp_servers
+                    .borrow()
+                    .iter()
+                    .map(|u| {
+                        let mut u = u.clone();
+                        let takes_token = u.auth_header.is_some();
+                        let view = McpView::of(&a.mcp_state, &u.name, u.on, u.ask_always);
+                        view.apply(&mut u, takes_token);
+                        u
+                    })
+                    .collect();
+                a.mcp_servers.send_if_modified(|cur| {
+                    let differs = **cur != list;
+                    if differs {
+                        *cur = Arc::new(list);
+                    }
+                    differs
+                });
+            }
+        });
     }
 
     fn config_dir(&self) -> std::path::PathBuf {
@@ -1741,7 +1771,7 @@ impl App {
             .map(|s| {
                 // Stored and bound to this server's origin and header, as `binding` gives it.
                 let bound = tokens.get(&mcp::secret_name(&s.name)) == mcp::binding(s).as_ref();
-                ui_mcp_server(s, bound && s.auth.is_some())
+                ui_mcp_server(s, bound && s.auth.is_some(), &self.mcp_state)
             })
             .collect();
         self.mcp_servers.send_replace(Arc::new(list.clone()));
@@ -1749,17 +1779,60 @@ impl App {
     }
 }
 
-/// Server `s` for Settings: `off`, `token-needed` (it takes a token and none is stored) or
-/// `stopped` (the runtime does not connect to MCP servers yet).
-fn ui_mcp_server(s: &McpServer, has_token: bool) -> UiMcpServer {
-    let state = if !s.on {
-        "off"
-    } else if s.auth.is_some() && !has_token {
-        "token-needed"
-    } else {
-        "stopped"
-    };
-    UiMcpServer {
+/// What Rust knows of a configured server's connection, for Settings: its tools as egress
+/// observed them, and the running runtime's last status.
+struct McpView {
+    status: Option<mcp::ServerStatus>,
+    running: bool,
+    tools: Vec<UiMcpTool>,
+    on: bool,
+}
+
+impl McpView {
+    fn of(state: &McpState, name: &str, on: bool, ask_always: bool) -> Self {
+        let (observed, _) = state.observed(name);
+        Self {
+            status: state.status(name),
+            running: state.running(),
+            tools: observed
+                .into_iter()
+                .map(|t| UiMcpTool {
+                    name: t.name,
+                    title: t.title.unwrap_or_default(),
+                    description: t.description.unwrap_or_default(),
+                    read_only: t.read_only && !ask_always,
+                })
+                .collect(),
+            on,
+        }
+    }
+
+    /// Sets `u`'s state, error, tools and skipped count: `off`; `token-needed` (it takes a
+    /// token and none is stored); `stopped` (no agent runs); else the runtime's last status
+    /// (`connecting`, `connected` or `failed`), `connecting` before its first.
+    fn apply(self, u: &mut UiMcpServer, takes_token: bool) {
+        let (state, error, skipped) = if !self.on {
+            ("off", None, 0)
+        } else if takes_token && !u.has_token {
+            ("token-needed", None, 0)
+        } else if !self.running {
+            ("stopped", None, 0)
+        } else {
+            match self.status {
+                Some(s) => (s.state, s.error, s.skipped),
+                None => ("connecting", None, 0),
+            }
+        };
+        u.state = state.into();
+        u.error = error;
+        u.skipped = skipped;
+        u.tools = self.tools;
+    }
+}
+
+/// Server `s` for Settings ([`McpView::apply`]).
+fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServer {
+    let mut u = UiMcpServer {
         name: s.name.clone(),
         url: s.url.clone(),
         description: s.description.clone(),
@@ -1768,11 +1841,13 @@ fn ui_mcp_server(s: &McpServer, has_token: bool) -> UiMcpServer {
         ask_always: s.ask_always,
         auth_header: s.auth.as_ref().map(|a| a.header.clone()),
         has_token,
-        state: state.into(),
+        state: String::new(),
         error: None,
         tools: Vec::new(),
         skipped: 0,
-    }
+    };
+    McpView::of(state, &s.name, s.on, s.ask_always).apply(&mut u, s.auth.is_some());
+    u
 }
 
 /// Where an MCP save changes tokens and grants: the running agent's stores, or, with no agent

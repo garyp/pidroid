@@ -1,0 +1,199 @@
+//! The `mcp-http` built-in's host functions (plan 2e Task 6): `mcp_config`, the servers it
+//! connects to, and `mcp_status`, how each connection is going, for Settings and the Inbox.
+//!
+//! The `ext: "mcp-http"` caller check is advisory, not a boundary (as for the skill host
+//! functions, `skills.rs`): `ext` is the name JS reports. Neither function grants anything:
+//! `mcp_config` returns no token, only its placeholder, and `mcp_status` is display only.
+//! Egress checks every request to a server ([`crate::egress`]).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+
+use super::{binding, secret_name, shown_reason, McpState, McpStore, Reported, ServerStatus};
+use crate::egress::EgressSecrets;
+use crate::ext::KnownExtensions;
+use crate::policy::{NoticeKind, PolicyStore};
+use crate::runtime::{json_host_fn, HostFn, HostTable};
+
+/// The built-in these functions answer.
+const MCP_EXT: &str = "mcp-http";
+
+/// What the host functions read and write.
+#[derive(Clone)]
+pub(crate) struct McpHost {
+    pub state: Arc<McpState>,
+    pub policy: Arc<PolicyStore>,
+    /// The secrets egress applies: a server's token is set when it is bound as the server is.
+    pub secrets: EgressSecrets,
+    /// The data directory's config directory, which holds `mcp.json`.
+    pub config_dir: PathBuf,
+    pub known: KnownExtensions,
+}
+
+/// `mcp_config` and `mcp_status`.
+pub(crate) fn host_fns(h: McpHost) -> HostTable {
+    let mut t = HostTable::new();
+    t.insert("mcp_config".into(), config_fn(h.clone()));
+    t.insert("mcp_status".into(), status_fn(h));
+    t
+}
+
+/// `ext` checked as the `mcp-http` built-in.
+fn check_ext(known: &KnownExtensions, ext: Option<&str>, name: &str) -> Result<(), String> {
+    if known.check(ext)? != MCP_EXT {
+        return Err(format!("CapabilityDenied: {name} is only for the mcp-http built-in"));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ConfigArgs {
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+}
+
+/// Host function `mcp_config` `{ext}` → `{servers: [{name, url, description, headers}]}`: the
+/// servers that are on and whose token, when they take one, is stored and bound as the server
+/// is (not `token-needed`). `headers` holds `{<header>: "<prefix>pidroid-secret:mcp-<name>"}`
+/// for a server with a token: egress puts the token in its place, at the server's endpoint
+/// only.
+fn config_fn(h: McpHost) -> HostFn {
+    json_host_fn(move |json: String| {
+        let h = h.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad mcp_config arguments: {e}"))?;
+            let args: ConfigArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad mcp_config arguments: {e}"))?;
+            check_ext(&h.known, args.ext.as_deref(), "mcp_config")?;
+            let dir = h.config_dir.clone();
+            let store = tokio::task::spawn_blocking(move || McpStore::open(&dir))
+                .await
+                .map_err(|e| format!("McpError: reading mcp.json panicked: {e}"))?
+                .map_err(|e| format!("McpError: {e}"))?;
+            let bound = h.secrets.bindings();
+            let mut servers = Vec::new();
+            for s in store.servers().iter().filter(|s| s.on) {
+                let mut headers = Map::new();
+                if let Some(auth) = &s.auth {
+                    let secret = secret_name(&s.name);
+                    let stored = bound.iter().find(|b| b.name == secret);
+                    match (stored, binding(s)) {
+                        (Some(b), Some(want)) if *b == want => {
+                            headers.insert(
+                                auth.header.clone(),
+                                json!(format!("{}{}", auth.prefix, want.placeholder())),
+                            );
+                        }
+                        // `token-needed`: not connected until a token is stored.
+                        _ => continue,
+                    }
+                }
+                servers.push(json!({
+                    "name": s.name,
+                    "url": s.url,
+                    "description": s.description,
+                    "headers": headers,
+                }));
+            }
+            Ok(json!({ "servers": servers }).to_string())
+        }
+    })
+}
+
+#[derive(Deserialize)]
+struct StatusArgs {
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    ext: Option<String>,
+    server: String,
+    state: String,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    error: Option<String>,
+    #[serde(default, deserialize_with = "crate::host_args::lenient")]
+    skipped: Option<u32>,
+}
+
+/// Host function `mcp_status` `{ext, server, state, error?, tools, skipped?}` → `{}`: server
+/// `server`'s connection is `connecting`, `connected` or `failed` (with why). Display only:
+/// Settings shows it ([`crate::app::App::mcp_servers`]), and Rust's own observation of the
+/// server's `tools/list` answer, not `tools`, lists its tools. The first `failed` after the
+/// runtime started, after the server connected or after its configuration changed files one
+/// `McpUnreachable` notice, unless one is open for it; `connected` dismisses the open ones.
+/// A server that is not configured and on is `BadHandle`.
+fn status_fn(h: McpHost) -> HostFn {
+    json_host_fn(move |json: String| {
+        let h = h.clone();
+        async move {
+            let v: Value = serde_json::from_str(&json)
+                .map_err(|e| format!("BadHandle: bad mcp_status arguments: {e}"))?;
+            let args: StatusArgs = crate::host_args::parse(&v)
+                .map_err(|e| format!("BadHandle: bad mcp_status arguments: {e}"))?;
+            check_ext(&h.known, args.ext.as_deref(), "mcp_status")?;
+            let state = match args.state.as_str() {
+                "connecting" => "connecting",
+                "connected" => "connected",
+                "failed" => "failed",
+                _ => return Err("BadHandle: bad mcp_status state".into()),
+            };
+            let error = (state == "failed").then(|| {
+                let e = shown_reason(args.error.as_deref().unwrap_or("").trim());
+                if e.is_empty() {
+                    "unknown error".to_string()
+                } else {
+                    e
+                }
+            });
+            let status = ServerStatus {
+                state,
+                error,
+                skipped: args.skipped.unwrap_or(0),
+            };
+            let reported = h
+                .state
+                .report(&args.server, status)
+                .ok_or_else(|| "BadHandle: no MCP server by that name is on".to_string())?;
+            let server = args.server;
+            let policy = h.policy.clone();
+            tokio::task::spawn_blocking(move || notices(&policy, &server, reported))
+                .await
+                .map_err(|e| format!("SqlError: mcp_status panicked: {e}"))?
+                .map_err(|e| format!("SqlError: {e}"))?;
+            Ok("{}".to_string())
+        }
+    })
+}
+
+/// Files or dismisses server `server`'s `McpUnreachable` notice as `reported` asks.
+fn notices(
+    policy: &PolicyStore,
+    server: &str,
+    reported: Reported,
+) -> Result<(), crate::policy::PolicyError> {
+    let open: Vec<i64> = match reported {
+        Reported::Nothing => return Ok(()),
+        _ => policy
+            .notices()?
+            .into_iter()
+            .filter(|n| n.kind == NoticeKind::McpUnreachable && n.detail["server"] == server)
+            .map(|n| n.id)
+            .collect(),
+    };
+    match reported {
+        Reported::Unreachable(reason) if open.is_empty() => {
+            policy.add_notice(
+                NoticeKind::McpUnreachable,
+                json!({ "server": server, "reason": reason }),
+            )?;
+        }
+        Reported::Connected => {
+            for id in open {
+                policy.dismiss_notice(id)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

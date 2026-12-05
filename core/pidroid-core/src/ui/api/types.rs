@@ -670,11 +670,13 @@ pub struct UiMcpServer {
     pub auth_header: Option<String>,
     /// The token (secret `mcp-<name>`) is stored.
     pub has_token: bool,
-    /// `off`, `token-needed` or `stopped` (the runtime does not connect to MCP servers yet).
+    /// `off`, `token-needed`, `stopped` (no agent runs), or the running runtime's connection:
+    /// `connecting`, `connected` or `failed`.
     pub state: String,
-    /// Why the server is not reachable (untrusted plain text), for a later `unreachable` state.
+    /// Why the server is not reachable, while `failed` (the runtime's text: untrusted, cut at 300
+    /// characters and cleaned).
     pub error: Option<String>,
-    /// The tools the server listed (none until the runtime connects to it).
+    /// The tools the server listed, as Rust observed its last `tools/list` answer.
     pub tools: Vec<UiMcpTool>,
     /// Tools left out because their names are not supported.
     pub skipped: u32,

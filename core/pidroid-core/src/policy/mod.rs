@@ -82,10 +82,14 @@ pub enum NoticeKind {
     /// `missing_task`, plan 2a P21); one notice for all of them, whose action aborts them
     /// ([`crate::agent::Agent::stop_blocked_tasks`]). `{count}`.
     TasksBlocked,
+    /// A configured MCP server could not be connected to (plan 2e decision 5); one per failure
+    /// episode, dismissed when it connects. `{server, reason}`: a configured server's name, and
+    /// the runtime's reason, cut and cleaned (`mcp_status`, [`crate::mcp`]).
+    McpUnreachable,
 }
 
 impl NoticeKind {
-    const ALL: [NoticeKind; 10] = [
+    const ALL: [NoticeKind; 11] = [
         Self::CapabilityRequired,
         Self::CapabilityOverflow,
         Self::BudgetWarning,
@@ -96,6 +100,7 @@ impl NoticeKind {
         Self::ExtensionFailed,
         Self::ExtensionFaulted,
         Self::TasksBlocked,
+        Self::McpUnreachable,
     ];
 
     /// The stored name.
@@ -111,6 +116,7 @@ impl NoticeKind {
             Self::ExtensionFailed => "ExtensionFailed",
             Self::ExtensionFaulted => "ExtensionFaulted",
             Self::TasksBlocked => "TasksBlocked",
+            Self::McpUnreachable => "McpUnreachable",
         }
     }
 

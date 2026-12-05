@@ -29,6 +29,7 @@ await build({
       'export * from "./src/builtins/mcp-http/servers.ts";',
       'export * from "./src/builtins/mcp-http/tools.ts";',
       'export * from "./src/builtins/mcp-http/fetch.ts";',
+      'export * from "./src/builtins/mcp-http/section.ts";',
     ].join("\n"),
     resolveDir: ".",
     sourcefile: "mcp-http-entry.ts",
@@ -101,6 +102,7 @@ function mcpServer({ tools = [tool("echo")], session = true, instructions } = {}
       s.calls.push([name, args]);
       if (name === "echo") return json(result(rpc.id, { content: [{ type: "text", text: args.text }] }));
       if (name === "big") return json(result(rpc.id, { content: [{ type: "text", text: "x".repeat(args.bytes) }] }));
+      if (name === "garbage") return new Response("{not json", { status: 200, headers: { "content-type": "application/json" } });
       if (name === "fail") return json(result(rpc.id, { content: [{ type: "text", text: "the tool failed" }], isError: true }));
       if (name === "slow") {
         // One progress notification, then the result, as one SSE response.
@@ -465,4 +467,57 @@ test("not_connected_is_an_error_result", async () => {
     details: { server: "docs", tool: "echo" },
     isError: true,
   });
+});
+
+test("mcp_tool_execute_names_its_call_end_to_end", async () => {
+  // As the built-in builds it (index.ts `add`): the connection's fetch is the namer's, so `execute`'s `tools/call` is
+  // sent with a signal that follows the calling tool's signal, and nothing else is.
+  const server = mcpServer({ tools: [tool("echo"), tool("big"), tool("garbage")] });
+  const namer = m.createCallNamingFetch(server.fetch);
+  const { c } = connection(server, {}, namer.fetch);
+  await c.connect();
+  const reg = t => m.mcpTool({ server: "docs", tool: tool(t), name: `mcp__docs__${t}`, connection: c, namer, saveOutput: m.vfsOutputSaver(fakeEnv(), "docs") });
+  const ctl = new AbortController();
+  const { r } = await run(reg("echo"), { text: "named" }, ctl.signal);
+  assert.deepEqual(r.output, [{ type: "text", text: "named" }]);
+  const sent = server.requests.find(q => q.rpc?.method === "tools/call");
+  assert.equal(sent.signal.aborted, false);
+  ctl.abort();
+  assert.equal(sent.signal.aborted, true, "the tools/call names the calling tool's signal");
+  for (const q of server.requests.filter(q => q.rpc?.method !== "tools/call")) {
+    assert.equal(q.signal?.aborted ?? false, false, `${q.rpc?.method ?? q.method} names no call`);
+  }
+
+  // Review Focus 4: an answer that is not JSON, and one past MAX_MESSAGE_BYTES, fail the call (Durable makes a thrown
+  // error the call's error result) and leave the connection usable.
+  await assert.rejects(run(reg("garbage"), {}));
+  await assert.rejects(run(reg("big"), { bytes: m.MAX_MESSAGE_BYTES + 1024 }));
+  const after = await run(reg("echo"), { text: "still" });
+  assert.deepEqual(after.r.output, [{ type: "text", text: "still" }]);
+  await c.close();
+});
+
+// --- The `mcp_servers` section (pi-coding-agent 1.8.0 `index.js` L77–128) --------------------------------------------
+
+test("servers_section_matches_upstream", () => {
+  const intro = "MCP servers whose tools are not declared to you. Load the tools of `tool_search` servers with `tool_search`.";
+  assert.equal(m.renderServersSection([]), undefined);
+  // Sorted by name; the description's first line, else the instructions'; no summary, no colon.
+  assert.equal(
+    m.renderServersSection([
+      { name: "wiki", description: "", instructions: "Searches the wiki.\nMore." },
+      { name: "docs", description: "Notes and docs\nsecond line" },
+      { name: "bare", description: "" },
+    ]),
+    [intro, "- mcp__bare (tool_search)", "- mcp__docs (tool_search): Notes and docs", "- mcp__wiki (tool_search): Searches the wiki."].join("\n"),
+  );
+  // A long description is cut to 250 characters, ending in an ellipsis.
+  const long = m.renderServersSection([{ name: "docs", description: "d".repeat(400) }]);
+  assert.equal(long, `${intro}\n- mcp__docs (tool_search): ${"d".repeat(249)}…`);
+  // Past the cap, descriptions shrink, then the last servers are counted in a closing line.
+  const many = Array.from({ length: 200 }, (_, i) => ({ name: `server${String(i).padStart(3, "0")}`, description: "x".repeat(100) }));
+  const capped = m.renderServersSection(many);
+  assert.ok(capped.length <= m.MAX_SERVERS_SECTION_CHARS, `${capped.length}`);
+  assert.match(capped.split("\n").at(-1), /^- … \d+ more servers; find their tools with searchTools\(\)$/);
+  assert.equal(capped.split("\n")[1], "- mcp__server000 (tool_search)");
 });

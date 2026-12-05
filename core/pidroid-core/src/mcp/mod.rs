@@ -1,12 +1,15 @@
 //! MCP servers over HTTP (plan 2e): the server store ([`config`]), what Rust knows of each
-//! server while PiDroid runs ([`McpState`]) and the `tools/list` observer ([`observe`]).
+//! server while PiDroid runs ([`McpState`]), the `tools/list` observer ([`observe`]) and the
+//! `mcp-http` built-in's host functions ([`host`]).
 
 pub mod config;
+pub(crate) mod host;
 pub mod observe;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
+use tokio::sync::watch;
 use url::Url;
 
 pub use config::{
@@ -15,11 +18,46 @@ pub use config::{
 };
 pub use observe::{parse_tools_list, MAX_OBSERVED_BYTES};
 
-use crate::broker::capability::is_identifier;
+use crate::broker::capability::{card_unsafe, is_identifier};
 use crate::broker::Broker;
 
 /// Most tools Rust keeps per server (plan 2e "Caps and values", `MAX_MCP_TOOLS`).
 pub const MAX_MCP_TOOLS: usize = 256;
+/// Longest reason a server is not reachable, in characters, as Settings and the Inbox show it.
+pub const MAX_REASON_CHARS: usize = 300;
+
+/// `reason` (the runtime's text, untrusted) cut to [`MAX_REASON_CHARS`] characters, with
+/// card-unsafe characters replaced.
+pub fn shown_reason(reason: &str) -> String {
+    reason
+        .chars()
+        .take(MAX_REASON_CHARS)
+        .map(|c| if card_unsafe(c) { '\u{FFFD}' } else { c })
+        .collect()
+}
+
+/// A server's connection as the running runtime last reported it (`mcp_status`): display only
+/// (Settings' state line). Nothing is allowed or refused on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerStatus {
+    /// `connecting`, `connected` or `failed`.
+    pub state: &'static str,
+    /// Why it failed ([`shown_reason`]), while `failed`.
+    pub error: Option<String>,
+    /// Tools the runtime left out because their names are not supported.
+    pub skipped: u32,
+}
+
+/// What a status report asks of the caller ([`McpState::report`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reported {
+    /// Nothing more.
+    Nothing,
+    /// The first failure of an episode: file one `McpUnreachable` notice, unless one is open.
+    Unreachable(String),
+    /// Connected: the server's open `McpUnreachable` notices are dismissed.
+    Connected,
+}
 
 /// A configured server, as egress matches requests against it (plan 2e decisions 3 and 11).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,9 +125,20 @@ struct Observed {
 /// [`Self::forget`] and by a [`Self::replace_endpoints`] that changes the server: an observed
 /// `tools/list` answer is recorded only under the generation its request was sent in, so an
 /// answer from a server's old URL never lands on its new one.
-#[derive(Default)]
 pub struct McpState {
     inner: Mutex<Inner>,
+    /// Bumped on every status change, running or not, and endpoint change: Settings' state
+    /// lines follow it ([`crate::app::App`]).
+    changes: watch::Sender<u64>,
+}
+
+impl Default for McpState {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::default(),
+            changes: watch::Sender::new(0),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -100,6 +149,13 @@ struct Inner {
     /// The running agent's broker; weak, so a stopped agent's broker (and its data directory
     /// lock) is not kept alive by the app.
     broker: Weak<Broker>,
+    /// An agent is running ([`McpState::attach_broker`] until [`McpState::detach_broker`]).
+    running: bool,
+    /// Each server's last status from the current runtime.
+    status: HashMap<String, ServerStatus>,
+    /// Servers in a failure episode: one that failed since it last connected, since the runtime
+    /// started, or since its configuration changed. Its notice was filed (or one was open).
+    failing: HashSet<String>,
 }
 
 impl Inner {
@@ -162,12 +218,81 @@ impl McpState {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// Makes `broker` (a starting agent's) the one whose read-only defaults follow this state,
-    /// and gives it the read-only tools observed so far.
+    /// and gives it the read-only tools observed so far. An agent runs from now on.
     pub fn attach_broker(&self, broker: &Arc<Broker>) {
         let mut inner = self.lock();
         inner.broker = Arc::downgrade(broker);
+        inner.running = true;
         inner.apply_all();
+        drop(inner);
+        self.changed();
+    }
+
+    /// The agent of `broker` stopped: no agent runs, and no status is known. Does nothing when
+    /// another agent's broker is attached.
+    pub fn detach_broker(&self, broker: &Arc<Broker>) {
+        let mut inner = self.lock();
+        if !std::ptr::eq(inner.broker.as_ptr(), Arc::as_ptr(broker)) {
+            return;
+        }
+        inner.broker = Weak::new();
+        inner.running = false;
+        inner.status.clear();
+        inner.failing.clear();
+        drop(inner);
+        self.changed();
+    }
+
+    /// A new runtime starts: the old one's statuses and failure episodes end.
+    pub(crate) fn runtime_started(&self) {
+        let mut inner = self.lock();
+        inner.status.clear();
+        inner.failing.clear();
+        drop(inner);
+        self.changed();
+    }
+
+    /// Whether an agent runs.
+    pub fn running(&self) -> bool {
+        self.lock().running
+    }
+
+    /// Server `server`'s last status from the running runtime, if any.
+    pub fn status(&self, server: &str) -> Option<ServerStatus> {
+        self.lock().status.get(server).cloned()
+    }
+
+    /// Bumped on every status or endpoint change.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Records the runtime's status of `server`, a configured server that is on (else `None`):
+    /// connected ends its failure episode; the first failure of an episode asks for a notice.
+    pub(crate) fn report(&self, server: &str, status: ServerStatus) -> Option<Reported> {
+        let mut inner = self.lock();
+        if !inner.endpoints.iter().any(|e| e.server == server && e.on) {
+            return None;
+        }
+        let out = match status.state {
+            "connected" => {
+                inner.failing.remove(server);
+                Reported::Connected
+            }
+            "failed" if inner.failing.insert(server.to_owned()) => {
+                Reported::Unreachable(status.error.clone().unwrap_or_default())
+            }
+            _ => Reported::Nothing,
+        };
+        inner.status.insert(server.to_owned(), status);
+        drop(inner);
+        self.changed();
+        Some(out)
     }
 
     /// Replaces the configured servers' endpoints. A server whose endpoint changed (URL, on,
@@ -189,9 +314,14 @@ impl McpState {
         }
         for s in &changed {
             inner.bump(s);
+            // A configuration change starts afresh: the runtime reports the server again.
+            inner.status.remove(s);
+            inner.failing.remove(s);
         }
         inner.endpoints = endpoints;
         inner.apply_all();
+        drop(inner);
+        self.changed();
     }
 
     /// The endpoint, of a server that is on, whose URL is exactly `url` (normalized, with its
@@ -247,9 +377,13 @@ impl McpState {
         let mut inner = self.lock();
         inner.bump(server);
         inner.observed.remove(server);
+        inner.status.remove(server);
+        inner.failing.remove(server);
         if let Some(broker) = inner.broker.upgrade() {
             broker.forget_mcp(server);
         }
+        drop(inner);
+        self.changed();
     }
 
     /// Records one page of `server`'s `tools/list` answer under its current generation

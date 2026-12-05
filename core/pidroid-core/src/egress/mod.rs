@@ -317,6 +317,11 @@ impl EgressSecrets {
     fn current(&self) -> Arc<SecretSet> {
         self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    /// The bindings egress applies, without their values.
+    pub(crate) fn bindings(&self) -> Vec<SecretBinding> {
+        self.current().bindings.iter().map(|(b, _)| b.clone()).collect()
+    }
 }
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so

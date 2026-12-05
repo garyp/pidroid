@@ -1,7 +1,7 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
 // configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
-// `device`, `conversation-meta`, `attachments` and `extension-install` built-ins (installed with `installBuiltin`, which stamps their tool results),
+// `device`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
 // follows one selected conversation (`selectConversation`); the conversation list is conversation-meta's session
 // document (plan 1d Task 10).
@@ -93,6 +93,8 @@ import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
+import { McpHttp, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
+import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
 import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
 import { bindRegistry, isInstalledExtension } from "./extensions.ts";
@@ -400,6 +402,9 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   installBuiltin(registry, "conversation-meta", conversationMetaPkg, ConversationMetaExtension);
   installBuiltin(registry, "attachments", attachmentsPkg, Attachments);
   installBuiltin(registry, "extension-install", extensionInstallPkg, ExtensionInstall);
+  // The MCP servers' section and the wait of `tool_search` and `codemode` for servers not connected (plan 2e Task 6);
+  // each server's extension and `tool-search` are installed while the runtime runs (`startMcp`).
+  installBuiltin(registry, "mcp-http", mcpHttpPkg, McpHttp);
   if (cfg.debugTools === true) registry.install(DebugTools);
   // Last: its `afterTool` runs after every other (hooks run in install order; `fit-images` and `image-budget` change
   // only `output`), stamping the built-ins' results the Harness writes itself (Task 13).
@@ -488,6 +493,8 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     await watchConversations(h);
     // Settings lists the skills from the start, not only after the first request (plan 2d Task 3); in the background.
     primeSkills();
+    // Lists the configured MCP servers and connects them in the background: a server that is down blocks nothing.
+    await startMcp().catch(() => {});
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);
@@ -495,6 +502,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     await stopUiFeed().catch(() => {});
     await unwatchConversations().catch(() => {});
     await stopSkills().catch(() => {});
+    await stopMcp().catch(() => {});
     harness = undefined;
     bindHarness(undefined);
     onGatePark(undefined);
@@ -1214,6 +1222,7 @@ export async function close(): Promise<void> {
   await stopUiFeed().catch(() => {});
   await unwatchConversations().catch(() => {});
   await stopSkills().catch(() => {});
+  await stopMcp().catch(() => {});
   const h = harness;
   harness = undefined;
   agentOptions = undefined;

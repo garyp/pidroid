@@ -194,7 +194,9 @@ async fn blocked_row_carries_stamp() {
 
 /// Plan 2a P13: every extension the runtime installs (debug tools included) is in
 /// `dist/builtins.json`, with the same tools, so an installed extension can take neither its
-/// name nor its tools.
+/// name nor its tools. With an MCP server configured (plan 2e Task 6), so `tool-search` is
+/// installed too; the servers' own `mcp__<server>` extensions are reserved by their prefix
+/// instead (`ext/manifest.rs` `mcp_reserved`).
 #[tokio::test]
 async fn registry_names_are_reserved() {
     let dir = tempfile::tempdir().unwrap();
@@ -203,10 +205,29 @@ async fn registry_names_are_reserved() {
     agent.debug_tools = true;
     let app = App::new(AppConfig::new(agent, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    let installed = app
+    within(
+        "save",
+        app.save_mcp_server(pidroid_core::ui::api::types::UiMcpServerInput {
+            original_name: None,
+            name: "docs".into(),
+            url: "https://docs.test/mcp".into(),
+            description: String::new(),
+            on: true,
+            local_network: false,
+            ask_always: false,
+            auth_header: None,
+            token: None,
+            clear_token: false,
+        }),
+    )
+    .await
+    .unwrap();
+    let mut installed = app
         .with_agent(async |a| a.debug_extensions().await.unwrap())
         .await
         .unwrap();
+    assert!(installed.contains_key("mcp__docs"), "{installed:?}");
+    installed.retain(|name, _| !name.starts_with("mcp__"));
     assert_eq!(&installed, pidroid_core::ext::builtin_extensions());
     within("shutdown", app.shutdown()).await.unwrap();
 }

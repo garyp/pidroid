@@ -21,8 +21,8 @@ const PROTOCOL: &str = "2025-11-25";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpTestConfig {
-    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `big` and `fail` are callable whether or
-    /// not they are listed.
+    /// The `tools` of `tools/list`, as MCP `Tool` objects. The tools `echo`, `note`, `big`, `fail` and `garbage` are
+    /// callable whether or not they are listed: `note` answers `noted <text>`, `garbage` a body that is not JSON.
     pub tools: Vec<Value>,
     /// `tools/list` answers as one `text/event-stream` event instead of JSON.
     pub list_as_sse: bool,
@@ -46,6 +46,8 @@ struct Shared {
     session: Mutex<Option<String>>,
     sessions_issued: Mutex<u64>,
     status: Mutex<Option<u16>>,
+    /// While `true`, a `tools/call` is recorded and then waits before it is answered.
+    hold: tokio::sync::watch::Sender<bool>,
 }
 
 pub struct McpTestServer {
@@ -65,6 +67,7 @@ impl McpTestServer {
             session: Mutex::new(None),
             sessions_issued: Mutex::new(0),
             status: Mutex::new(None),
+            hold: tokio::sync::watch::Sender::new(false),
         });
         let sh = shared.clone();
         let accept = tokio::spawn(async move {
@@ -116,6 +119,11 @@ impl McpTestServer {
     /// The live session ends: the next request carrying its id gets 404, and the next `initialize` starts a new one.
     pub fn expire_session(&self) {
         *self.shared.session.lock().unwrap() = None;
+    }
+
+    /// While `held`, each `tools/call` is recorded (in [`Self::calls`]) and then not answered until the hold ends.
+    pub fn hold_calls(&self, held: bool) {
+        self.shared.hold.send_replace(held);
     }
 
     /// Every request answers `status` (an empty body) until called with `None`.
@@ -237,7 +245,10 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
             }),
         );
         if sh.cfg.instructions.is_none() {
-            out["result"].as_object_mut().unwrap().remove("instructions");
+            out["result"]
+                .as_object_mut()
+                .unwrap()
+                .remove("instructions");
         }
         let mut r = message(false, out);
         if sh.cfg.session {
@@ -282,11 +293,21 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
                 .lock()
                 .unwrap()
                 .push((name.to_string(), args.clone()));
+            let mut hold = sh.hold.subscribe();
+            let _ = hold.wait_for(|held| !held).await;
             let out = match name {
                 "echo" => {
                     let text = args["text"].as_str().unwrap_or_default();
                     result(&id, json!({"content": [{"type": "text", "text": text}]}))
                 }
+                "note" => {
+                    let text = args["text"].as_str().unwrap_or_default();
+                    result(
+                        &id,
+                        json!({"content": [{"type": "text", "text": format!("noted {text}")}]}),
+                    )
+                }
+                "garbage" => return reply(200, Some("application/json"), "{not json".into()),
                 "big" => {
                     let n = args["bytes"].as_u64().unwrap_or(0) as usize;
                     result(
@@ -302,7 +323,10 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
             };
             message(sh.cfg.call_as_sse, out)
         }
-        other => message(false, error(&id, -32601, &format!("method not found: {other}"))),
+        other => message(
+            false,
+            error(&id, -32601, &format!("method not found: {other}")),
+        ),
     }
 }
 
@@ -345,25 +369,62 @@ mod tests {
         })
         .await;
         let init = exchange(&server, "POST", "", &rpc(1, "initialize", json!({}))).await;
-        assert!(init.contains("200") && init.contains("2025-11-25"), "{init}");
-        assert!(init.to_lowercase().contains("mcp-session-id: test-session-1"));
+        assert!(
+            init.contains("200") && init.contains("2025-11-25"),
+            "{init}"
+        );
+        assert!(init
+            .to_lowercase()
+            .contains("mcp-session-id: test-session-1"));
         let sid = "mcp-session-id: test-session-1\r\n";
         let p1 = exchange(&server, "POST", sid, &rpc(2, "tools/list", json!({}))).await;
-        assert!(p1.contains("text/event-stream") && p1.contains(r#""nextCursor":"2""#), "{p1}");
-        let p2 = exchange(&server, "POST", sid, &rpc(3, "tools/list", json!({"cursor": "2"}))).await;
-        assert!(p2.contains(r#""name":"c""#) && !p2.contains("nextCursor"), "{p2}");
+        assert!(
+            p1.contains("text/event-stream") && p1.contains(r#""nextCursor":"2""#),
+            "{p1}"
+        );
+        let p2 = exchange(
+            &server,
+            "POST",
+            sid,
+            &rpc(3, "tools/list", json!({"cursor": "2"})),
+        )
+        .await;
+        assert!(
+            p2.contains(r#""name":"c""#) && !p2.contains("nextCursor"),
+            "{p2}"
+        );
         let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         assert!(exchange(&server, "POST", sid, note).await.contains("202"));
-        let hi = rpc(4, "tools/call", json!({"name": "echo", "arguments": {"text": "hi"}}));
-        assert!(exchange(&server, "POST", sid, &hi).await.contains(r#""text":"hi""#));
-        assert_eq!(server.calls(), vec![("echo".to_string(), json!({"text": "hi"}))]);
+        let hi = rpc(
+            4,
+            "tools/call",
+            json!({"name": "echo", "arguments": {"text": "hi"}}),
+        );
+        assert!(exchange(&server, "POST", sid, &hi)
+            .await
+            .contains(r#""text":"hi""#));
+        assert_eq!(
+            server.calls(),
+            vec![("echo".to_string(), json!({"text": "hi"}))]
+        );
         server.expire_session();
-        assert!(exchange(&server, "POST", sid, &rpc(5, "ping", json!({}))).await.contains("404"));
+        assert!(exchange(&server, "POST", sid, &rpc(5, "ping", json!({})))
+            .await
+            .contains("404"));
         server.set_status(Some(503));
-        assert!(exchange(&server, "POST", "", &rpc(6, "initialize", json!({}))).await.contains("503"));
+        assert!(
+            exchange(&server, "POST", "", &rpc(6, "initialize", json!({})))
+                .await
+                .contains("503")
+        );
         server.set_status(None);
         let again = exchange(&server, "POST", "", &rpc(7, "initialize", json!({}))).await;
-        assert!(again.to_lowercase().contains("mcp-session-id: test-session-2"), "{again}");
+        assert!(
+            again
+                .to_lowercase()
+                .contains("mcp-session-id: test-session-2"),
+            "{again}"
+        );
         assert_eq!(server.requests().len(), 8);
     }
 
@@ -374,12 +435,20 @@ mod tests {
             ..Default::default()
         })
         .await;
-        let big = rpc(1, "tools/call", json!({"name": "big", "arguments": {"bytes": 5}}));
+        let big = rpc(
+            1,
+            "tools/call",
+            json!({"name": "big", "arguments": {"bytes": 5}}),
+        );
         assert!(exchange(&server, "POST", "", &big).await.contains("401"));
         let auth = "authorization: Bearer tok\r\n";
-        assert!(exchange(&server, "POST", auth, &big).await.contains(r#""text":"xxxxx""#));
+        assert!(exchange(&server, "POST", auth, &big)
+            .await
+            .contains(r#""text":"xxxxx""#));
         let fail = rpc(2, "tools/call", json!({"name": "fail", "arguments": {}}));
-        assert!(exchange(&server, "POST", auth, &fail).await.contains(r#""isError":true"#));
+        assert!(exchange(&server, "POST", auth, &fail)
+            .await
+            .contains(r#""isError":true"#));
         assert!(exchange(&server, "GET", auth, "").await.contains("405"));
     }
 }

@@ -151,6 +151,10 @@ name = "mcp_egress"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "mcp_http"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "mcp_conformance"
 required-features = ["test-hooks"]
 

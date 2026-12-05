@@ -95,6 +95,9 @@ const builtinTools = await checkBuiltins("src/builtins");
 const OTHER_EXTENSIONS = {
   "fit-images": [],
   "image-budget": [],
+  // Durable's `tool_search` (`@earendil-works/pi-durable/tool-search`), installed by the `mcp-http` built-in while any MCP
+  // server is listed (plan 2e Task 6).
+  "tool-search": ["tool_search"],
   // Installed only in test builds (`BootConfig.debugTools`).
   "debug-tools": ["debug_image", "debug_count"],
 };
@@ -196,4 +199,12 @@ if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) 
     .filter(([p, i]) => i.bytesInOutput > 0 && (p.includes("pi-mcp/dist/transports/stdio.js") || p.includes("cross-spawn") || p.includes("pi-mcp/dist/oauth/")))
     .map(([p]) => p);
   if (banned.length > 0) throw new Error(`dist/${name}.mjs bundles pi-mcp's stdio or OAuth code: ${banned.join(", ")}`);
+  // And the client the `mcp-http` built-in uses must be in (plan 2e Task 6): `sideEffects: false` would silently drop
+  // it if nothing reached it.
+  const reached = p =>
+    Object.values(result.metafile.outputs).some(o =>
+      Object.entries(o.inputs).some(([q, i]) => i.bytesInOutput > 0 && q.replaceAll("\\", "/").endsWith(p)),
+    );
+  const missing = ["pi-mcp/dist/client.js", "pi-mcp/dist/transports/streamable-http.js"].filter(p => !reached(p));
+  if (missing.length > 0) throw new Error(`dist/${name}.mjs does not bundle pi-mcp's client: ${missing.join(", ")} missing`);
 }
