@@ -52,6 +52,8 @@ fn configure(dir: &Path, server: McpServer) {
 async fn agent_with(dir: &Path, server: McpServer, edit: impl FnOnce(&mut AgentConfig)) -> Agent {
     configure(dir, server);
     let mut cfg = test_config(dir, NO_SERVER);
+    // These tests drive egress alone: the `mcp-http` built-in's own connection would add requests.
+    cfg.debug_mcp_off = true;
     edit(&mut cfg);
     within("start", Agent::start(cfg)).await.unwrap()
 }

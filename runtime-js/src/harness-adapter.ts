@@ -129,6 +129,8 @@ export type BootConfig = {
    * `debugModelProvider`.
    */
   debugTools?: boolean;
+  /** Test-only (Rust `AgentConfig::debug_mcp_off`): the `mcp-http` built-in connects to no server (`startMcp` is skipped). */
+  mcpOff?: boolean;
   /** Boots with the awake cap's pause on (`setPaused`). */
   paused?: boolean;
   /** Test-only (Rust `AgentConfig::debug_wake_recheck_ms`): the waiting re-check period instead of `WAKE_RECHECK_MS`. */
@@ -494,7 +496,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
     // Settings lists the skills from the start, not only after the first request (plan 2d Task 3); in the background.
     primeSkills();
     // Lists the configured MCP servers and connects them in the background: a server that is down blocks nothing.
-    await startMcp().catch(() => {});
+    if (cfg.mcpOff !== true) await startMcp().catch(() => {});
     if (!selected) return null;
     await startUiFeed(selected, feedWindow);
     return String(selected.id);

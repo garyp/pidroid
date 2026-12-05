@@ -328,6 +328,10 @@ pub struct AgentConfig {
     /// a line to `/workspace/debug-count.txt` and returns its line count, for codemode's tests).
     #[cfg(feature = "test-hooks")]
     pub debug_tools: bool,
+    /// Test-only: the `mcp-http` built-in connects to no configured MCP server (`startMcp` is
+    /// not called), so a test of egress alone sees only its own requests.
+    #[cfg(feature = "test-hooks")]
+    pub debug_mcp_off: bool,
     /// Test-only: codemode's interrupt budget instead of [`wire::CODEMODE_INTERRUPT_BUDGET`].
     /// The VM's fingerprint names it, so a script started under another budget cannot resume.
     #[cfg(feature = "test-hooks")]
@@ -407,6 +411,8 @@ impl AgentConfig {
             debug_wake_recheck_ms: None,
             #[cfg(feature = "test-hooks")]
             debug_tools: false,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_off: false,
             #[cfg(feature = "test-hooks")]
             codemode_budget: None,
             #[cfg(feature = "test-hooks")]
@@ -619,6 +625,8 @@ struct Settings {
     wake_recheck_ms: Option<u32>,
     /// Test-only ([`AgentConfig::debug_tools`]): the runtime installs its debug tools.
     debug_tools: bool,
+    /// Test-only ([`AgentConfig::debug_mcp_off`]): the runtime connects to no MCP server.
+    debug_mcp_off: bool,
     /// The latest `ui_conversations` push (the conversation list), parsed, cleaned and sorted
     /// ([`Agent::watch_conversations`]). From the untrusted runtime: display data only.
     conversations: Arc<watch::Sender<Option<Arc<Vec<UiConversationMeta>>>>>,
@@ -879,6 +887,10 @@ impl Agent {
             debug_tools: cfg.debug_tools,
             #[cfg(not(feature = "test-hooks"))]
             debug_tools: false,
+            #[cfg(feature = "test-hooks")]
+            debug_mcp_off: cfg.debug_mcp_off,
+            #[cfg(not(feature = "test-hooks"))]
+            debug_mcp_off: false,
             shared: cfg.shared,
             converter: cfg.converter,
             codemode_spawner: cfg.codemode_spawner,
@@ -2361,6 +2373,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let ui_window_min = settings.ui_window_min;
     let wake_recheck_ms = settings.wake_recheck_ms;
     let debug_tools = settings.debug_tools;
+    let debug_mcp_off = settings.debug_mcp_off;
     #[cfg(feature = "test-hooks")]
     {
         let gate = settings.debug_hold_boot.lock().unwrap().clone();
@@ -2446,6 +2459,9 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         }
         if debug_tools {
             cfg["debugTools"] = json!(true);
+        }
+        if debug_mcp_off {
+            cfg["mcpOff"] = json!(true);
         }
         // Always paused at boot: nothing resumes before the extensions load (finish_parts).
         cfg["paused"] = json!(true);

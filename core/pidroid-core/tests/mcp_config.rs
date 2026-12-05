@@ -206,7 +206,11 @@ async fn token_binding_origin_and_header() {
     let saved = one(&app, "docs").await;
     assert!(saved.has_token);
     assert_eq!(saved.auth_header.as_deref(), Some("authorization"));
-    assert_eq!(saved.state, "stopped");
+    // Not `token-needed`: the running agent connects to it (it is not reachable here).
+    assert!(
+        ["connecting", "failed"].contains(&saved.state.as_str()),
+        "{saved:?}"
+    );
     assert_eq!(
         mcp::binding(
             &McpStore::open(&dir.path().join("config"))
@@ -258,7 +262,10 @@ async fn token_binding_origin_and_header() {
     let cleared = one(&app, "docs").await;
     assert!(!cleared.has_token);
     assert_eq!(cleared.auth_header, None);
-    assert_eq!(cleared.state, "stopped");
+    assert!(
+        ["connecting", "failed"].contains(&cleared.state.as_str()),
+        "{cleared:?}"
+    );
     assert!(mcp_secrets(&app).await.is_empty());
 
     // The token never reaches the UI's view.
