@@ -589,4 +589,43 @@ void main() {
     expect(find.text('Starting…'), findsNothing);
     expect(find.byType(ConversationPage), findsOneWidget);
   });
+
+  // Plan 2f Task 3: a turn sent with a prompt template shows `Prompt: <name>` above its
+  // (expanded) text, beside the skill chip, inside the bubble's agent box.
+  testWidgets('prompt_label_above_user_text', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([
+        userItem('u1', 'Review src/a.rs', template: 'review'),
+        userItem('u2', 'Fix it', template: 'fix', skill: 'notes'),
+        userItem('u3', 'plain'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    final label = find.byKey(const ValueKey('template'));
+    expect(label, findsNWidgets(2));
+    expect(
+      find.descendant(of: label, matching: find.text('Prompt: review')),
+      findsOneWidget,
+    );
+    expect(find.text('Prompt: fix'), findsOneWidget);
+    expect(find.text('Skill: notes'), findsOneWidget);
+    expect(find.textContaining('Prompt:'), findsNWidgets(2));
+    final text = find.textContaining('Review src/a.rs', findRichText: true);
+    expect(text, findsOneWidget);
+    expect(
+      tester.getBottomLeft(find.text('Prompt: review')).dy,
+      lessThanOrEqualTo(tester.getTopLeft(text).dy),
+    );
+    for (final t in ['Prompt: review', 'Prompt: fix']) {
+      expect(
+        find.ancestor(
+          of: find.text(t),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsOneWidget,
+      );
+    }
+  });
 }

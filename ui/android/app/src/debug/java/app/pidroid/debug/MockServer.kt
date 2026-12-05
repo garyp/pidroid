@@ -45,9 +45,10 @@ import org.json.JSONObject
  *   holds `<needle>` (the rest of the line) outside its last message (in the system prompt, or
  *   an earlier message), else `Probe missing`. The request is searched as Android's org.json
  *   writes it, with each `\/` read back as `/`, so a needle may hold a path (journey J31).
- * - `pidroid-probe-user:<needle>` ([PROBE_USER_MARKER]): the same answer when the last message
- *   holds `<needle>` outside the marker's own line(s) (everything the turn added to what the user
- *   typed, such as an invoked skill's block: journey J28).
+ * - `pidroid-probe-user:<needle>` ([PROBE_USER_MARKER]; the needle ends at the first whitespace):
+ *   the same answer when the last message holds `<needle>` outside the marker and its needle
+ *   (everything the turn added to what the user typed, such as an invoked skill's block, journey
+ *   J28, or a prompt template's text, J34).
  * - `pidroid-attach-echo` ([ATTACH_ECHO_MARKER]): the answer lists the message's images (type and
  *   size from their bytes) and the `/inbox/attachments/` paths its text names.
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
@@ -456,7 +457,9 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             val written = request.toString().replace("\\/", "/")
             return textSse(if (written.contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
         }
-        Regex(Regex.escape(PROBE_USER_MARKER) + "([^\\n]+)").find(text)?.let { m ->
+        // The needle ends at the first whitespace, so text the turn added after it on the same
+        // line (a prompt template's `$1 (MARKER)`, J34) stays outside it.
+        Regex(Regex.escape(PROBE_USER_MARKER) + "(\\S+)").find(text)?.let { m ->
             // The user message without every occurrence of the marker and its needle (what the
             // user typed), so only what the turn added around it can hold the needle.
             val needle = m.groupValues[1].trim()

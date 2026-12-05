@@ -61,7 +61,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 41;
+const _expected = 42;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -165,12 +165,20 @@ Future<String> waitAnswer(
   String text, {
   Duration timeout = const Duration(seconds: 30),
 }) async {
-  await waitUntil(
-    tester,
-    () => _answers().length > before && _answers().last.contains(text),
-    'an answer holding "$text" (answers now: ${_answers().skip(before).toList()})',
-    timeout: timeout,
-  );
+  try {
+    await waitUntil(
+      tester,
+      () => _answers().length > before && _answers().last.contains(text),
+      'an answer holding "$text"',
+      timeout: timeout,
+    );
+  } on TimeoutException catch (e) {
+    // The answers at the timeout (a message built before the wait would always show none).
+    throw TimeoutException(
+      '${e.message} (answers now: ${_answers().skip(before).toList()})',
+      e.duration,
+    );
+  }
   await waitFor(tester, anyText(text), timeout: const Duration(seconds: 5));
   return _answers().last;
 }
@@ -1194,8 +1202,8 @@ void journeys() {
   });
 
   pidroidTest('skill_invoke_from_composer', (tester) async {
-    // J28 (plan 2d Task 4, owner answer 6): a reviewed skill chosen with the composer's Skills
-    // button reaches the model as upstream's skill block before the typed text; the
+    // J28 (plan 2d Task 4, owner answer 6): a reviewed skill chosen in the composer's `/` sheet
+    // (Prompts and skills; plan 2f Task 3) reaches the model as upstream's skill block before the typed text; the
     // transcript shows a `Skill: <name>` chip and the typed text, never the body. The skill is
     // seeded through the debug channel (written to /files/skills and approved as the review
     // screen will), and the mock's `pidroid-probe-user:` looks for the body's marker in the
@@ -1216,8 +1224,8 @@ void journeys() {
     if (out == null || out.contains('"error"')) {
       throw StateError('seedSkill: $out');
     }
-    await tap(tester, find.byTooltip('Skills'));
-    await waitFor(tester, inSheet(find.text('Use a skill')));
+    await tap(tester, find.byTooltip('Prompts and skills'));
+    await waitFor(tester, inSheet(find.text('Skills')));
     await tap(tester, inSheet(find.text(name)));
     await waitFor(
       tester,
@@ -2664,6 +2672,64 @@ void journeys() {
     await waitFor(tester, find.text('Nothing needs you.'));
     if (find.text(notice).evaluate().isNotEmpty) {
       throw StateError('the notice of a deleted server is still in the Inbox');
+    }
+  });
+
+  pidroidTest('prompt_template_use', (tester) async {
+    // J34 (plan 2f Task 3): a prompt template the agent writes to /files/prompts shows in the
+    // composer's `/` sheet; picked, it is a `Prompt: <name>` chip, and Send expands it with the
+    // typed text as `$1`. The mock's `pidroid-probe-user:` finds the marker the template added
+    // outside the typed marker; the transcript shows the label and the expansion.
+    await startApp(tester);
+    await openNewConversation(tester);
+    const path = '/files/prompts/j34.md';
+    final wrote = await callTool(tester, 'write', {
+      'path': path,
+      'content':
+          '---\ndescription: Journey 34 prompt\nargument-hint: <marker>\n---\n'
+          '\$1 (J34-EXPANDED)\n',
+    });
+    await answerCard(
+      tester,
+      await cardWith(tester, path),
+      'Allow',
+      scope: 'Once',
+    );
+    await waitAnswer(tester, wrote, 'Tool result:');
+    await tap(tester, find.byTooltip('Prompts and skills'));
+    await waitFor(tester, inSheet(find.text('Prompts')));
+    await waitFor(
+      tester,
+      inSheet(find.text('Journey 34 prompt')),
+      timeout: const Duration(seconds: 5),
+    );
+    await tap(tester, inSheet(find.text('j34')));
+    await waitFor(
+      tester,
+      find.widgetWithText(InputChip, 'Prompt: j34'),
+      timeout: const Duration(seconds: 5),
+    );
+    const typed = 'pidroid-probe-user:J34-EXPANDED';
+    const expanded = '$typed (J34-EXPANDED)';
+    final before = _answers().length;
+    await send(tester, typed);
+    await waitAnswer(tester, before, 'Probe found');
+    await waitFor(
+      tester,
+      find.widgetWithText(Chip, 'Prompt: j34'),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitFor(
+      tester,
+      anyText(expanded),
+      timeout: const Duration(seconds: 5),
+    );
+    final user = _conv!.items.lastWhere((i) => i.kind == UiItemKind.user);
+    if (user.template != 'j34' || !user.text.contains(expanded)) {
+      throw StateError('the user row is ${user.template}: ${user.text}');
+    }
+    if (find.widgetWithText(InputChip, 'Prompt: j34').evaluate().isNotEmpty) {
+      throw StateError('the composer still holds the prompt');
     }
   });
 

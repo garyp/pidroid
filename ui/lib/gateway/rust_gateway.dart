@@ -68,14 +68,16 @@ class RustGateway implements Gateway {
     String text, {
     List<String> attachments = const [],
     String? skill,
-  }) =>
-      // Task 3 (plan 2f) passes the composer's prompt template here.
-      api.submit(
-        text: text,
-        attachments: attachments,
-        skill: skill,
-        template: null,
-      );
+    String? template,
+  }) => api.submit(
+    text: text,
+    attachments: attachments,
+    skill: skill,
+    template: template,
+  );
+
+  @override
+  Future<List<UiTemplate>> promptTemplates() => api.promptTemplates();
 
   @override
   Future<List<UiSkill>> skills() => api.skills();

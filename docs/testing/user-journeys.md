@@ -458,8 +458,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 - **Preconditions:** the `files_search` journey's data dir; a reviewed skill `j28-notes` (body
   `Keep the notes short. J28-BODY-MARKER`) seeded through the debug channel (`seedSkill`).
-- **Steps:** the composer's **Skills** button → `Use a skill` → `j28-notes`; type
-  `pidroid-probe-user:J28-BODY-MARKER`; Send.
+- **Steps:** the composer's `/` button (**Prompts and skills**) → the sheet's `Skills` section →
+  `j28-notes`; type `pidroid-probe-user:J28-BODY-MARKER`; Send.
 - **Expected:** the composer shows the chip `Skill: j28-notes` until Send; the transcript's user
   row shows the chip `Skill: j28-notes` and the typed text, and not the body; the mock answers
   `Probe found` (the body's marker is in the request's user message outside the typed text:
@@ -567,13 +567,36 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (`failed`, the `McpUnreachable` notice) → frb watches (Settings, Inbox) → UI; the agent's turn
   with a failed server; frb `remove_mcp_server`.
 
+### J34. Make a prompt and use it
+
+- **Preconditions:** the J33 data dir.
+- **Steps:** a new conversation; `pidroid-call:write {"path":"/files/prompts/j34.md","content":
+  "---\ndescription: Journey 34 prompt\nargument-hint: <marker>\n---\n$1 (J34-EXPANDED)\n"}`; the
+  write card, **Allow** Once. The composer's `/` button (**Prompts and skills**) → the sheet's
+  `Prompts` section lists `j34` with `Journey 34 prompt` → `j34`; type
+  `pidroid-probe-user:J34-EXPANDED`; Send.
+- **Expected:** the answer `Tool result:` for the write; the composer shows the chip `Prompt: j34`
+  until Send; the mock answers `Probe found` (the template's `(J34-EXPANDED)` is in the user
+  message outside the typed marker); the user row shows the label `Prompt: j34` and
+  `pidroid-probe-user:J34-EXPANDED (J34-EXPANDED)`.
+- **Crosses:** JS (upstream `write`, the card) → core VFS (`/files/prompts`) → frb
+  `prompt_templates` (the `prompt-templates` built-in, capped and cleaned) → UI (the `/` sheet's
+  Prompts section in an agent frame, the chip) → frb `submit(…, template)` → JS (the template
+  expanded, upstream's `$1`, the `pidroid.user-input` entry with `template`) → mock → core
+  conversation watch → UI (the user row's label).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-05, run.cloud API 36, plan 2e Task 10, after the final fix wave): `ui` 41 of 41
+Last runs (2026-12-05, run.cloud API 36, plan 2f Task 3): `ui` 42 of 42 (failed=0, expected=42),
+J28 and J34 (`skill_invoke_from_composer`, `prompt_template_use`) pass. Earlier runs of the task: one
+ended at J9's flaky `plan.txt` pick (DRIVE 14) and run.cloud then ended the idle session; one got
+41 of 42, J34 answered `Probe missing` because the mock's `pidroid-probe-user:` needle ran to the end
+of the line and so held the template's added `(J34-EXPANDED)` (the needle now ends at the first
+whitespace). Before (2026-12-05, run.cloud API 36, plan 2e Task 10, after the final fix wave): `ui` 41 of 41
 (failed=0, expected=41) in one run of 11m26s, all drives OK, J32 and J33 pass (J33 now checks that
 Delete clears the unreachable notice); `all` 44 of 44 (failed=0) in 4m34s; no infra reruns.
 Before (2026-12-05, plan 2e Task 8): `ui` 41 of 41 (failed=0, expected=41) in
@@ -663,6 +686,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` |
 | J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call` |
 | J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_unreachable` |
+| J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |
 
 ### Run notes
 

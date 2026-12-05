@@ -285,7 +285,7 @@ class _PidroidShellState extends State<PidroidShell> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// Submits [text], [files] and [skill] (chosen in the composer) to the conversation Rust shows. The turn may run for a long
+  /// Submits [text], [files], [skill] and [template] (chosen in the composer) to the conversation Rust shows. The turn may run for a long
   /// time; the conversation feed shows it. A refusal (nothing admitted) is reported here and
   /// rethrown, so the composer puts the text and files back. A run that failed after its
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
@@ -296,6 +296,7 @@ class _PidroidShellState extends State<PidroidShell> {
     String text,
     List<StagedAttachment> files,
     String? skill,
+    String? template,
   ) async {
     setState(() => _tab = ShellTab.chat);
     final shown = _shown;
@@ -303,6 +304,7 @@ class _PidroidShellState extends State<PidroidShell> {
       text,
       attachments: [for (final f in files) f.vfsPath],
       skill: skill,
+      template: template,
     );
     final UiSubmitResult result;
     try {
@@ -455,6 +457,7 @@ class _PidroidShellState extends State<PidroidShell> {
                 onSend: _send,
                 onAttach: _attach,
                 skills: _gateway.skills,
+                templates: _gateway.promptTemplates,
               ),
           ],
         ),

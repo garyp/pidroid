@@ -1,14 +1,16 @@
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
 /// Shared values for the conversation, overlay and Inbox tests.
-UiItem userItem(String key, String text, {String? skill}) => UiItem(
-  key: key,
-  kind: UiItemKind.user,
-  text: text,
-  skill: skill,
-  redacted: false,
-  truncatedBytes: 0,
-);
+UiItem userItem(String key, String text, {String? skill, String? template}) =>
+    UiItem(
+      key: key,
+      kind: UiItemKind.user,
+      text: text,
+      skill: skill,
+      template: template,
+      redacted: false,
+      truncatedBytes: 0,
+    );
 
 /// The thinking item of assistant entry [entry] (`thinking:<entry>`).
 UiItem thinkingItem(String entry, String text, {bool redacted = false}) =>

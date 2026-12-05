@@ -134,10 +134,18 @@ class FakeGateway implements Gateway {
     String text, {
     List<String> attachments = const [],
     String? skill,
+    String? template,
   }) => _call(
-    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill'].join(', ')})',
+    'submit(${[text, ...attachments, if (skill != null) 'skill: $skill', if (template != null) 'template: $template'].join(', ')})',
     nextSubmit,
   );
+
+  /// What [promptTemplates] answers.
+  List<UiTemplate> nextTemplates = const [];
+
+  @override
+  Future<List<UiTemplate>> promptTemplates() =>
+      _call('promptTemplates', nextTemplates);
 
   @override
   Future<List<UiSkill>> skills() => _call('skills', nextSkills);

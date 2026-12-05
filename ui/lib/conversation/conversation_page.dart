@@ -195,6 +195,7 @@ class _ConversationPageState extends State<ConversationPage> {
         text: item.text,
         origin: item.origin,
         skill: item.skill,
+        template: item.template,
       );
     }
     if (item != null && item.kind == UiItemKind.thinking) {
@@ -405,7 +406,13 @@ class _Surfaces extends StatelessWidget {
 }
 
 class _UserBubble extends StatelessWidget {
-  const _UserBubble({super.key, required this.text, this.origin, this.skill});
+  const _UserBubble({
+    super.key,
+    required this.text,
+    this.origin,
+    this.skill,
+    this.template,
+  });
 
   final String text;
 
@@ -417,6 +424,10 @@ class _UserBubble extends StatelessWidget {
   /// above the typed text; the skill's body is never in [text]. Runtime-reported, so the chip
   /// sits inside the agent box with the text.
   final String? skill;
+
+  /// The prompt template the turn was sent with (plan 2f Task 3): a `Prompt: <name>` label
+  /// above [text], which is the template's expansion; inside the agent box like the skill chip.
+  final String? template;
 
   @override
   Widget build(BuildContext context) {
@@ -469,24 +480,45 @@ class _UserBubble extends StatelessWidget {
                     horizontal: 12,
                     vertical: 8,
                   ),
-                  child: skill == null
+                  child: skill == null && template == null
                       ? SafeMarkdown(text)
                       : Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Chip(
-                              key: const ValueKey('skill'),
-                              avatar: const Icon(
-                                Icons.auto_awesome_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                'Skill: $skill',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              visualDensity: VisualDensity.compact,
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: [
+                                if (template case final template?)
+                                  Chip(
+                                    key: const ValueKey('template'),
+                                    avatar: const Icon(
+                                      Icons.short_text,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Prompt: $template',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (skill case final skill?)
+                                  Chip(
+                                    key: const ValueKey('skill'),
+                                    avatar: const Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Skill: $skill',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ],
                             ),
                             if (text.isNotEmpty) ...[
                               const SizedBox(height: 4),

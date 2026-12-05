@@ -69,11 +69,23 @@ abstract interface class Gateway {
   /// starts with that skill's instructions and the transcript shows a `Skill: <name>` chip
   /// with the text. Throws `invalid` (`NotFound: no skill named <name> is on`) or `limit`
   /// (its `SKILL.md` is over 128 KiB) and admits nothing then.
+  ///
+  /// [template] is a prompt template chosen in the composer (a [promptTemplates] name, plan
+  /// 2f): the runtime expands it with [text] as its arguments and sends the expansion as the
+  /// user's message; the transcript shows a `Prompt: <name>` label. Throws `invalid`
+  /// (`NotFound: no prompt named <name>`) or `limit`
+  /// (`LimitExceeded: the prompt expands to <n> bytes; at most 262144`) and admits nothing then. [skill] and [template] may both be set.
   Future<UiSubmitResult> submit(
     String text, {
     List<String> attachments = const [],
     String? skill,
+    String? template,
   });
+
+  /// The prompt templates in `/files/prompts`, by name, for the composer's `/` sheet (plan 2f).
+  /// Names, descriptions and hints are untrusted text Rust capped and cleaned: show them inside
+  /// `AgentContentFrame`. Throws [UiError] (`not_running` while PiDroid starts).
+  Future<List<UiTemplate>> promptTemplates();
 
   /// The skills as Settings → Skills lists them (plan 2d): name, description, source and
   /// state. The composer's picker offers those whose state is `on`. Names and descriptions are

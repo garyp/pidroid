@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/composer.dart';
 import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/host.dart' show StagedFile;
 import 'package:pidroid/shell.dart';
@@ -46,6 +47,27 @@ UiSkill skill(String name, {String state = 'on', String source = 'user'}) =>
 /// The composer's skill chip, if shown.
 Finder skillChip(String name) => find.widgetWithText(InputChip, 'Skill: $name');
 
+/// A prompt template row as `promptTemplates()` lists it.
+UiTemplate template(String name, {String? hint}) => UiTemplate(
+  name: name,
+  description: 'About the $name prompt.',
+  argumentHint: hint,
+);
+
+/// The composer's prompt chip, if shown.
+Finder promptChip(String name) =>
+    find.widgetWithText(InputChip, 'Prompt: $name');
+
+/// The composer field's hint text.
+String? fieldHint(WidgetTester tester) =>
+    tester.widget<TextField>(find.byType(TextField)).decoration!.hintText;
+
+/// Opens the composer's `/` sheet and lets it load.
+Future<void> openSlashSheet(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Prompts and skills'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   // Plan 2d Task 4 (owner answer 6): the Skills button opens a picker of the skills that are
   // on; the chosen one is a chip above the text, sent with it and cleared with it.
@@ -58,10 +80,10 @@ void main() {
         skill('old', state: 'off'),
       ];
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    await tester.tap(find.byTooltip('Skills'));
+    await tester.tap(find.byTooltip('Prompts and skills'));
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('skills'));
-    expect(find.text('Use a skill'), findsOneWidget);
+    expect(find.text('Prompts and skills'), findsOneWidget);
     // Only skills that are on, built-ins included.
     expect(find.text('a2ui'), findsOneWidget);
     expect(find.text('notes'), findsOneWidget);
@@ -79,7 +101,7 @@ void main() {
     );
     await tester.pump();
     expect(skillChip('notes'), findsNothing);
-    await tester.tap(find.byTooltip('Skills'));
+    await tester.tap(find.byTooltip('Prompts and skills'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('notes'));
     await tester.pumpAndSettle();
@@ -90,7 +112,7 @@ void main() {
     expect(skillChip('notes'), findsNothing);
     expect(composerText(tester).text, isEmpty);
     // A skill alone can be sent.
-    await tester.tap(find.byTooltip('Skills'));
+    await tester.tap(find.byTooltip('Prompts and skills'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('a2ui'));
     await tester.pumpAndSettle();
@@ -107,7 +129,7 @@ void main() {
         message: 'NotFound: no skill named notes is on',
       );
     await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
-    await tester.tap(find.byTooltip('Skills'));
+    await tester.tap(find.byTooltip('Prompts and skills'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('notes'));
     await tester.pumpAndSettle();
@@ -125,7 +147,7 @@ void main() {
     // `/` first in an empty field opens the picker; choosing takes the `/` away.
     await tester.enterText(find.byType(TextField), '/');
     await tester.pumpAndSettle();
-    expect(find.text('Use a skill'), findsOneWidget);
+    expect(find.text('Prompts and skills'), findsOneWidget);
     await tester.tap(find.text('notes'));
     await tester.pumpAndSettle();
     expect(skillChip('notes'), findsOneWidget);
@@ -133,17 +155,17 @@ void main() {
     // Dismissed: the `/` stays as typed.
     await tester.enterText(find.byType(TextField), '/');
     await tester.pumpAndSettle();
-    expect(find.text('Use a skill'), findsOneWidget);
+    expect(find.text('Prompts and skills'), findsOneWidget);
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
-    expect(find.text('Use a skill'), findsNothing);
+    expect(find.text('Prompts and skills'), findsNothing);
     expect(composerText(tester).text, '/');
     // Not when the field holds text.
     await tester.enterText(find.byType(TextField), 'a/');
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'see /b');
     await tester.pumpAndSettle();
-    expect(find.text('Use a skill'), findsNothing);
+    expect(find.text('Prompts and skills'), findsNothing);
     expect(gateway.calls.where((c) => c == 'skills').length, 2);
   });
 
@@ -495,5 +517,204 @@ void main() {
     host.routeController.add('chat:7');
     await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsOneWidget);
+  });
+
+  // Plan 2f Task 3: one `/` sheet lists the prompt templates, then the skills that are on.
+  testWidgets('slash_sheet_lists_prompts_then_skills', (tester) async {
+    final gateway = FakeGateway()
+      ..nextTemplates = [template('review', hint: '<file> [focus]')]
+      ..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    expect(gateway.calls, containsAll(['promptTemplates', 'skills']));
+    expect(find.text('Prompts and skills'), findsOneWidget);
+    final prompts = find.text('Prompts');
+    final skills = find.text('Skills');
+    expect(prompts, findsOneWidget);
+    expect(skills, findsOneWidget);
+    expect(
+      tester.getTopLeft(prompts).dy,
+      lessThan(tester.getTopLeft(skills).dy),
+    );
+    expect(find.text('review'), findsOneWidget);
+    expect(find.text('About the review prompt.'), findsOneWidget);
+    expect(find.text('<file> [focus]'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('review')).dy,
+      lessThan(tester.getTopLeft(skills).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('notes')).dy,
+      greaterThan(tester.getTopLeft(skills).dy),
+    );
+  });
+
+  testWidgets('empty_prompts_text', (tester) async {
+    final gateway = FakeGateway()..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    expect(
+      find.text(
+        'No prompts yet. Ask the agent to make one, or add a .md file to /files/prompts.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('notes'), findsOneWidget);
+    expect(find.text('Starting…'), findsNothing);
+  });
+
+  testWidgets('prompts_starting_when_not_running', (tester) async {
+    final gateway = FakeGateway()
+      ..failOn['promptTemplates'] = const UiError(
+        code: 'not_running',
+        message: 'not running',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    expect(find.text('Starting…'), findsOneWidget);
+    expect(find.textContaining('No prompts yet'), findsNothing);
+    expect(
+      find.text('No skills are on. Review them in Settings → Skills.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('prompt_chip_and_hint', (tester) async {
+    final gateway = FakeGateway()
+      ..nextTemplates = [template('review', hint: '<file> [focus]')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    expect(fieldHint(tester), 'Message PiDroid');
+    await openSlashSheet(tester);
+    await tester.tap(find.text('review'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(promptChip('review'), findsOneWidget);
+    expect(fieldHint(tester), '<file> [focus]');
+    await tester.tap(
+      find.descendant(
+        of: promptChip('review'),
+        matching: find.byTooltip('Remove prompt'),
+      ),
+    );
+    await tester.pump();
+    expect(promptChip('review'), findsNothing);
+    expect(fieldHint(tester), 'Message PiDroid');
+    // `/` typed first picks a prompt too, and the `/` goes.
+    await tester.enterText(find.byType(TextField), '/');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('review'));
+    await tester.pumpAndSettle();
+    expect(promptChip('review'), findsOneWidget);
+    expect(composerText(tester).text, isEmpty);
+  });
+
+  testWidgets('both_chips_sent', (tester) async {
+    final state = ComposerState();
+    addTearDown(state.dispose);
+    final sent = <List<Object?>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: Composer(
+              state: state,
+              onSend: (text, files, skill, template) async =>
+                  sent.add([text, files, skill, template]),
+              onAttach: ({required media}) async {},
+              skills: () async => [skill('notes')],
+              templates: () async => [template('review')],
+            ),
+          ),
+        ),
+      ),
+    );
+    await openSlashSheet(tester);
+    await tester.tap(find.text('review'));
+    await tester.pumpAndSettle();
+    await openSlashSheet(tester);
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    expect(promptChip('review'), findsOneWidget);
+    expect(skillChip('notes'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'src/a.rs');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(sent, [
+      ['src/a.rs', <StagedAttachment>[], 'notes', 'review'],
+    ]);
+    expect(promptChip('review'), findsNothing);
+    expect(skillChip('notes'), findsNothing);
+    expect(state.template.value, isNull);
+    expect(state.templateHint.value, isNull);
+  });
+
+  testWidgets('send_failure_restores_prompt_chip_and_text', (tester) async {
+    final gateway = FakeGateway()
+      ..nextTemplates = [template('review', hint: '<file> [focus]')]
+      ..nextSkills = [skill('notes')]
+      ..failOn['submit'] = const UiError(
+        code: 'invalid',
+        message: 'NotFound: no prompt named review',
+      );
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    await tester.tap(find.text('review'));
+    await tester.pumpAndSettle();
+    await openSlashSheet(tester);
+    await tester.tap(find.text('notes'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'src/a.rs');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pump();
+    expect(
+      gateway.calls,
+      contains('submit(src/a.rs, skill: notes, template: review)'),
+    );
+    expect(find.text('NotFound: no prompt named review'), findsOneWidget);
+    expect(promptChip('review'), findsOneWidget);
+    expect(skillChip('notes'), findsOneWidget);
+    expect(fieldHint(tester), '<file> [focus]');
+    expect(composerText(tester).text, 'src/a.rs');
+  });
+
+  testWidgets('prompt_rows_inside_agent_frame', (tester) async {
+    final gateway = FakeGateway()
+      ..nextTemplates = [
+        template('review', hint: '<file> [focus]'),
+        template('fix'),
+      ]
+      ..nextSkills = [skill('notes')];
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openSlashSheet(tester);
+    for (final text in [
+      'review',
+      'About the review prompt.',
+      '<file> [focus]',
+      'fix',
+      'About the fix prompt.',
+      'notes',
+      'About notes.',
+    ]) {
+      expect(
+        find.ancestor(
+          of: find.text(text),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsOneWidget,
+        reason: text,
+      );
+    }
+    // PiDroid's own labels sit outside the frames.
+    for (final label in ['Prompts and skills', 'Prompts', 'Skills']) {
+      expect(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byType(AgentContentFrame),
+        ),
+        findsNothing,
+        reason: label,
+      );
+    }
   });
 }
