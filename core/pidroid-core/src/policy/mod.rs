@@ -83,8 +83,8 @@ pub enum NoticeKind {
     /// ([`crate::agent::Agent::stop_blocked_tasks`]). `{count}`.
     TasksBlocked,
     /// A configured MCP server could not be connected to (plan 2e decision 5); one per failure
-    /// episode, dismissed when it connects. `{server, reason}`: a configured server's name, and
-    /// the runtime's reason, cut and cleaned (`mcp_status`, [`crate::mcp`]).
+    /// episode, dismissed when it connects. `{server}`: a configured server's name only; why it is
+    /// not reachable is the runtime's text, which stays in Settings (`mcp_status`, [`crate::mcp`]).
     McpUnreachable,
 }
 

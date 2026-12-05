@@ -93,7 +93,7 @@ import devicePkg from "./builtins/device/package.json";
 import conversationMetaPkg from "./builtins/conversation-meta/package.json";
 import { ExtensionInstall } from "./builtins/extension-install/index.ts";
 import extensionInstallPkg from "./builtins/extension-install/package.json";
-import { McpHttp, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
+import { McpHttp, rerunningCalls, startMcp, stopMcp } from "./builtins/mcp-http/index.ts";
 import mcpHttpPkg from "./builtins/mcp-http/package.json";
 import { bindHarness, deliverApproval as deliverSignal, onGatePark } from "./approvals.ts";
 import { GRACE_MS, PARK_SETTLE_MS, WAKE_RECHECK_MS, holdsUnsafeCall, isWaitingOnUser, parkSettled, reportedWake } from "./wake.ts";
@@ -862,13 +862,13 @@ async function outcomeOf(conversation: Conversation, submission: Submission): Pr
       parked = () => resolve({ parked: true });
     });
     if (live) {
-      if (isParked(live.value as Readonly<LiveState>, waitingTasks)) {
+      if (isParked(live.value as Readonly<LiveState>, waitingTasks, rerunningCalls())) {
         const { status } = await submission.status(BACKGROUND_CONTEXT);
         if (status !== "done" && status !== "unanswered") return { status: "parked" };
       }
       let latest = live.value as Readonly<LiveState>;
       const check = () => {
-        if (isParked(latest, waitingTasks)) parked();
+        if (isParked(latest, waitingTasks, rerunningCalls())) parked();
       };
       waitingListeners.add(check);
       stopChecks = () => waitingListeners.delete(check);

@@ -30,6 +30,7 @@ await build({
       'export * from "./src/builtins/mcp-http/tools.ts";',
       'export * from "./src/builtins/mcp-http/fetch.ts";',
       'export * from "./src/builtins/mcp-http/section.ts";',
+      'export * from "./src/builtins/mcp-http/wait.ts";',
     ].join("\n"),
     resolveDir: ".",
     sourcefile: "mcp-http-entry.ts",
@@ -520,4 +521,93 @@ test("servers_section_matches_upstream", () => {
   assert.ok(capped.length <= m.MAX_SERVERS_SECTION_CHARS, `${capped.length}`);
   assert.match(capped.split("\n").at(-1), /^- … \d+ more servers; find their tools with searchTools\(\)$/);
   assert.equal(capped.split("\n")[1], "- mcp__server000 (tool_search)");
+});
+
+// --- The wait of `tool_search` and `codemode`, and the background reconnect (decision 5; wait.ts) ------------------
+
+/** Lets pending promise callbacks run (`setImmediate` is not faked). */
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+/** A server for the wait: `attempt` is counted and ends when `end` is called (never, unless it is). */
+function waitTarget(state, over = {}) {
+  const t = { state, lastAttempt: 0, lastWait: 0, attempts: 0, ...over };
+  t.attempt = () => {
+    t.attempts++;
+    return new Promise((resolve, reject) => {
+      t.end = resolve;
+      t.fail = reject;
+    });
+  };
+  return t;
+}
+
+/** Whether `p` has settled, after pending callbacks ran. */
+async function isSettled(p) {
+  let done = false;
+  p.then(() => (done = true), () => (done = true));
+  await flush();
+  return done;
+}
+
+test("wait_is_capped_at_mcp_wait_ms", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  assert.equal(m.MCP_WAIT_MS, 10_000);
+  const hung = waitTarget("failed");
+  const wait = m.waitForServers([hung, waitTarget("connected")], undefined);
+  assert.equal(hung.attempts, 1, "one more attempt");
+  assert.equal(hung.lastWait, 1_000_000);
+  t.mock.timers.tick(m.MCP_WAIT_MS - 1);
+  assert.equal(await isSettled(wait), false, "still waiting just before the cap");
+  t.mock.timers.tick(1);
+  assert.equal(await isSettled(wait), true, "a server that hangs does not delay the call past MCP_WAIT_MS");
+});
+
+test("wait_ends_with_the_attempt_or_the_abort", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const a = waitTarget("connecting");
+  const b = waitTarget("failed");
+  const both = m.waitForServers([a, b], undefined);
+  a.end();
+  assert.equal(await isSettled(both), false, "waits for every server");
+  b.fail(new Error("down"));
+  assert.equal(await isSettled(both), true, "a failed attempt ends the wait too");
+
+  t.mock.timers.tick(m.MCP_RETRY_GAP_MS);
+  const ctl = new AbortController();
+  const aborted = m.waitForServers([waitTarget("failed")], ctl.signal);
+  ctl.abort();
+  assert.equal(await isSettled(aborted), true, "the call's abort ends the wait");
+  // Nothing to wait for: no attempt, no wait.
+  assert.equal(await isSettled(m.waitForServers([waitTarget("connected")], undefined)), true);
+});
+
+test("wait_is_throttled_per_server", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const down = waitTarget("failed");
+  const first = m.waitForServers([down], undefined);
+  down.fail(new Error("down"));
+  await first;
+  assert.equal(down.attempts, 1);
+  t.mock.timers.tick(m.MCP_RETRY_GAP_MS - 1);
+  assert.equal(await isSettled(m.waitForServers([down], undefined)), true, "no wait inside the gap");
+  assert.equal(down.attempts, 1, "no attempt inside the gap");
+  // Another server is not throttled by the first.
+  const other = waitTarget("failed");
+  void m.waitForServers([down, other], undefined);
+  assert.deepEqual([down.attempts, other.attempts], [1, 1]);
+  t.mock.timers.tick(1);
+  void m.waitForServers([down], undefined);
+  assert.equal(down.attempts, 2, "waited for again once the gap passed");
+  t.mock.timers.tick(m.MCP_WAIT_MS);
+});
+
+test("section_render_reconnects_long_failed_servers", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const gap = m.MCP_RETRY_GAP_MS;
+  const recent = waitTarget("failed", { lastAttempt: 1_000_000 - gap + 1 });
+  const old = waitTarget("failed", { lastAttempt: 1_000_000 - gap });
+  const connecting = waitTarget("connecting", { lastAttempt: 0 });
+  const connected = waitTarget("connected", { lastAttempt: 0 });
+  m.reconnectFailed([recent, old, connecting, connected]);
+  assert.deepEqual([recent, old, connecting, connected].map(s => s.attempts), [0, 1, 0, 0]);
 });

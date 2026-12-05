@@ -23,7 +23,7 @@ use crate::broker::Broker;
 
 /// Most tools Rust keeps per server (plan 2e "Caps and values", `MAX_MCP_TOOLS`).
 pub const MAX_MCP_TOOLS: usize = 256;
-/// Longest reason a server is not reachable, in characters, as Settings and the Inbox show it.
+/// Longest reason a server is not reachable, in characters, as Settings shows it.
 pub const MAX_REASON_CHARS: usize = 300;
 
 /// `reason` (the runtime's text, untrusted) cut to [`MAX_REASON_CHARS`] characters, with
@@ -54,7 +54,8 @@ pub(crate) enum Reported {
     /// Nothing more.
     Nothing,
     /// The first failure of an episode: file one `McpUnreachable` notice, unless one is open.
-    Unreachable(String),
+    /// The notice names only the server: the reason, the runtime's text, stays in Settings.
+    Unreachable,
     /// Connected: the server's open `McpUnreachable` notices are dismissed.
     Connected,
 }
@@ -284,9 +285,7 @@ impl McpState {
                 inner.failing.remove(server);
                 Reported::Connected
             }
-            "failed" if inner.failing.insert(server.to_owned()) => {
-                Reported::Unreachable(status.error.clone().unwrap_or_default())
-            }
+            "failed" if inner.failing.insert(server.to_owned()) => Reported::Unreachable,
             _ => Reported::Nothing,
         };
         inner.status.insert(server.to_owned(), status);
@@ -433,4 +432,18 @@ pub(crate) fn without_fragment(url: &Url) -> Url {
     let mut url = url.clone();
     url.set_fragment(None);
     url
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    /// The runtime's reason is cut at 300 characters and cleaned of card-unsafe characters.
+    #[test]
+    fn shown_reason_cut_and_cleaned() {
+        let long = format!("a\u{202e}b{}", "x".repeat(400));
+        let shown = shown_reason(&long);
+        assert_eq!(shown.chars().count(), MAX_REASON_CHARS);
+        assert!(shown.starts_with("a\u{FFFD}b"), "{shown}");
+    }
 }

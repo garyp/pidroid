@@ -571,13 +571,12 @@ async fn unreachable_server_does_not_block_conversation() {
         .filter(|n| n.kind == "McpUnreachable")
         .collect();
     assert_eq!(shown.len(), 1, "{inbox:?}");
-    assert!(
-        shown[0]
-            .body
-            .starts_with("MCP server down is not reachable: "),
-        "{}",
-        shown[0].body
+    // No runtime or server text on the card: the reason is in Settings only.
+    assert_eq!(
+        shown[0].body,
+        "MCP server down is not reachable. See Settings › MCP servers."
     );
+    assert_eq!(notices[0].detail, json!({"server": "down"}));
 
     down.set_status(None);
     within("reconnect", app.reconnect_mcp_server("down"))
@@ -586,6 +585,64 @@ async fn unreachable_server_does_not_block_conversation() {
     let back = in_state(&app, "down", "connected").await;
     assert_eq!(back.error, None);
     assert_eq!(back.tools.len(), 4, "{back:?}");
+    // Connecting dismisses the notice.
+    let open = app
+        .with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::McpUnreachable)
+        .count();
+    assert_eq!(open, 0);
+    let inbox = app.watch_inbox().borrow().clone();
+    assert!(
+        !inbox.notices.iter().any(|n| n.kind == "McpUnreachable"),
+        "{inbox:?}"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Decision 5: `tool_search` gives a server that is not connected one more attempt before it
+/// searches. `docs` is down when it is added, then comes back; nothing reconnects it until the
+/// model calls `tool_search`, whose wait connects it, so the search loads its tools and the
+/// next request offers them.
+#[tokio::test]
+async fn tool_search_waits_for_a_server_that_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|_| {}).await;
+    docs.set_status(Some(503));
+    let model = model(&[search()]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add(&app, "docs", |_| {}).await;
+    in_state(&app, "docs", "failed").await;
+    docs.set_status(None);
+    let before = methods(&docs)
+        .iter()
+        .filter(|m| m.as_str() == "initialize")
+        .count();
+
+    assert_eq!(
+        submit(&app, "find docs tools").await,
+        SubmitOutcome::Answered
+    );
+    let first = offered(&model, 0);
+    assert!(!first.iter().any(|t| t.starts_with("mcp__")), "{first:?}");
+    let results = tool_results(&app).await;
+    assert!(
+        results[0].starts_with("Loaded 4 tools"),
+        "the search saw the reconnected server's tools: {results:?}"
+    );
+    let second = offered(&model, 1);
+    assert!(
+        second.contains(&"mcp__docs__echo".to_string()),
+        "{second:?}"
+    );
+    let initializes = methods(&docs)
+        .iter()
+        .filter(|m| m.as_str() == "initialize")
+        .count();
+    assert_eq!(initializes, before + 1, "{:?}", methods(&docs));
+    assert_eq!(one(&app, "docs").await.state, "connected");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

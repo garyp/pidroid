@@ -182,11 +182,10 @@ fn notices(
             .collect(),
     };
     match reported {
-        Reported::Unreachable(reason) if open.is_empty() => {
-            policy.add_notice(
-                NoticeKind::McpUnreachable,
-                json!({ "server": server, "reason": reason }),
-            )?;
+        // Only the server's name, a configured one (`report` refused any other): the reason
+        // is the runtime's text, which no Inbox card shows (it stays in Settings' `error`).
+        Reported::Unreachable if open.is_empty() => {
+            policy.add_notice(NoticeKind::McpUnreachable, json!({ "server": server }))?;
         }
         Reported::Connected => {
             for id in open {

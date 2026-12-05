@@ -587,9 +587,14 @@ function nestedChildren(live: Readonly<LiveState>): (taskId: string) => readonly
  * nested call, or `running` but waiting on a card or on parked nested calls), and at least one is not `done`
  * (pi-durable `dist/harness/live.d.ts`: a parked slot; a call parked at its `beforeTool` gate is `sleeping`, README
  * "Gates before a tool runs"; a call awaiting a parked nested call keeps running, README "Parallel children"). Nothing
- * in it can go on until a signal (an approval answer) or its sleep comes due.
+ * in it can go on until a signal (an approval answer) or its sleep comes due. A slot in `rerunning` sleeps only to run
+ * its call phase again at once (the `mcp-http` built-in's gate, plan 2e Task 6), so it is not parked.
  */
-export function isParked(live: Readonly<LiveState> | undefined, blocked: ReadonlySet<string> = new Set()): boolean {
+export function isParked(
+  live: Readonly<LiveState> | undefined,
+  blocked: ReadonlySet<string> = new Set(),
+  rerunning: ReadonlySet<string> = new Set(),
+): boolean {
   if (live?.run === undefined || live.generation !== undefined) return false;
   const children = nestedChildren(live);
   let parked = false;
@@ -597,6 +602,7 @@ export function isParked(live: Readonly<LiveState> | undefined, blocked: Readonl
     if (s.status === "done") continue;
     // A slot with no task yet (`ToolSlot.taskId` absent before it starts) has no nested calls and no card.
     const taskId = s.taskId === undefined ? "" : String(s.taskId);
+    if (rerunning.has(taskId)) return false;
     if (!waitsOnUser({ taskId, status: s.status }, children, blocked)) return false;
     parked = true;
   }

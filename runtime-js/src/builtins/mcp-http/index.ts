@@ -28,14 +28,12 @@ import { createCallNamingFetch } from "./fetch.ts";
 import { MCP_SERVERS_SECTION, renderServersSection } from "./section.ts";
 import { McpConnection, type McpServerEntry } from "./servers.ts";
 import { assignToolNames, isSupportedToolName, mcpTool, vfsOutputSaver } from "./tools.ts";
+import { reconnectFailed, waitForServers, type WaitTarget } from "./wait.ts";
 import pkg from "./package.json";
 
 /** The built-in's name: its tools' stamp and the `ext` of its host calls. */
 const MCP_EXT = "mcp-http";
-/** How long `tool_search` or `codemode` waits for a server that is not connected (upstream `DEFAULT_STARTUP_WAIT_MS`). */
-export const MCP_WAIT_MS = 10_000;
-/** Least time between two waits for one server, and between background reconnects of a failed one. */
-export const MCP_RETRY_GAP_MS = 30_000;
+export { MCP_RETRY_GAP_MS, MCP_WAIT_MS } from "./wait.ts";
 /** Bytes of a server's instructions kept as its namespace's instructions. */
 const MAX_INSTRUCTIONS_BYTES = 8 * 1024;
 /** The tools that reach MCP tools: they wait for servers that are not connected (upstream `reachesTools`). */
@@ -73,6 +71,16 @@ let toolSearchInstalled = false;
 /** Bumped by `startMcp` and `stopMcp`: work of an older run does nothing. */
 let generation = 0;
 let running = false;
+/** The tool calls parked at the gate only to run their call phase again (`beforeTool` below), by task ID. */
+const rerunning = new Set<string>();
+
+/** Tool calls that sleep at the gate only to run again at once: not parked on anything (`isParked`). */
+export function rerunningCalls(): ReadonlySet<string> {
+  return rerunning;
+}
+
+/** Counts the built-in's registry changes: a wait that saw one makes its call run against the new registry. */
+let registryChanges = 0;
 /** Configuration reads, one at a time, in order. */
 let applying: Promise<void> = Promise.resolve();
 
@@ -142,6 +150,7 @@ function install(s: Server): void {
     tools: registrations.map(r => stampTool(r, MCP_EXT, pkg.version)),
   };
   installRuntimeExtension(ext);
+  registryChanges++;
   s.installed = key;
 }
 
@@ -191,6 +200,8 @@ function add(entry: McpServerEntry, gen: number): void {
   s.connection = new McpConnection(entry, namer.fetch, () => changed(s, gen));
   servers.set(entry.name, s);
   install(s);
+  // A new connection is already `connecting` before its first attempt, which `attempt` would not record.
+  s.lastAttempt = Date.now();
   void attempt(s);
 }
 
@@ -200,6 +211,7 @@ function remove(s: Server): void {
   forgetTools(s);
   s.tools = [];
   uninstallRuntimeExtension(mcpNamespace(s.entry.name));
+  registryChanges++;
   void s.connection.close().catch(() => {});
 }
 
@@ -292,47 +304,37 @@ export async function stopMcp(): Promise<void> {
   ]);
 }
 
-/**
- * Before `tool_search` or `codemode` runs, each server that is not connected, and was not waited for in the last
- * `MCP_RETRY_GAP_MS`, gets one more attempt, waited for at most `MCP_WAIT_MS` (upstream's `tool_call` wait), so the
- * search or script sees its tools. A server that stays down does not block the call.
- */
-async function waitForServers(signal: AbortSignal | undefined): Promise<void> {
-  const now = Date.now();
-  const attempts: Promise<void>[] = [];
-  for (const s of servers.values()) {
-    if (s.connection.state === "connected" || now - s.lastWait < MCP_RETRY_GAP_MS) continue;
-    s.lastWait = now;
-    attempts.push(attempt(s).catch(() => {}));
-  }
-  if (attempts.length === 0 || signal?.aborted) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  await Promise.race([
-    Promise.all(attempts),
-    new Promise<void>(resolve => {
-      timer = setTimeout(resolve, MCP_WAIT_MS);
-    }),
-    new Promise<void>(resolve => {
-      onAbort = resolve;
-      signal?.addEventListener("abort", onAbort, { once: true });
-    }),
-  ]);
-  clearTimeout(timer);
-  if (onAbort) signal?.removeEventListener("abort", onAbort);
+/** Server `s` as the wait sees it (wait.ts). */
+function target(s: Server): WaitTarget {
+  return {
+    get state() {
+      return s.connection.state;
+    },
+    get lastAttempt() {
+      return s.lastAttempt;
+    },
+    set lastAttempt(at: number) {
+      s.lastAttempt = at;
+    },
+    get lastWait() {
+      return s.lastWait;
+    },
+    set lastWait(at: number) {
+      s.lastWait = at;
+    },
+    attempt: () => attempt(s),
+  };
 }
 
-/** Servers that failed more than `MCP_RETRY_GAP_MS` ago try again in the background. */
-function reconnectFailed(): void {
-  const now = Date.now();
-  for (const s of servers.values()) {
-    if (s.connection.state === "failed" && now - s.lastAttempt >= MCP_RETRY_GAP_MS) void attempt(s);
-  }
+/** The listed servers as the wait sees them. */
+function targets(): WaitTarget[] {
+  return [...servers.values()].map(target);
 }
 
 /** The section's input: every listed server, connected or not. */
 function render(): string | undefined {
-  reconnectFailed();
+  // Servers that failed more than `MCP_RETRY_GAP_MS` ago try again in the background.
+  reconnectFailed(targets());
   return renderServersSection(
     [...servers.values()].map(s => ({
       name: s.entry.name,
@@ -347,9 +349,23 @@ export const McpHttp = defineExtension({
   sections: [section(MCP_SERVERS_SECTION, render)],
   hooks: [
     hook(ToolTask, {
-      beforeTool: async (call, _api, context) => {
-        if (REACHING_TOOLS.has(call.name)) await waitForServers(context.abortSignal);
-        return undefined;
+      beforeTool: async (call, api, context) => {
+        // Each server not connected gets one more attempt, waited for at most `MCP_WAIT_MS`, at most once per
+        // `MCP_RETRY_GAP_MS` (wait.ts), so the search or script sees its tools.
+        if (!REACHING_TOOLS.has(call.name)) return undefined;
+        const taskId = String(api.taskId);
+        // The rerun (below) goes on.
+        if (rerunning.delete(taskId)) return undefined;
+        const before = registryChanges;
+        await waitForServers(targets(), context.abortSignal);
+        if (registryChanges === before) return undefined;
+        // A server connected (or changed) while the call waited. Durable resolves a call's agent, and with it the
+        // deferred tools `tool_search` searches, once per phase (`scheduler.js` `#runtime`: "Resolved at most once
+        // per phase handler ... fixed for the phase"), so this phase would not see the new tools. A park at the gate
+        // runs the whole call phase again on its wake (`ToolHooks.beforeTool`, `dist/harness/types.d.ts`
+        // L1101–1105), against the registry as it is then; the rerun's wait is throttled (wait.ts), so it goes on.
+        rerunning.add(taskId);
+        return { sleep: { until: Date.now() + 1 } };
       },
     }),
   ],

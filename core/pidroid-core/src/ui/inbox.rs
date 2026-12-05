@@ -126,14 +126,14 @@ pub(crate) fn notice_text(n: &Notice) -> (String, String) {
                 ),
             )
         }
-        // `mcp_status` stored a configured server's name; the reason is the runtime's text,
-        // cut and cleaned again here (plan 2e Copy, "Inbox notice").
+        // `mcp_status` stored a configured server's name, which the user set. No runtime or
+        // server text on the card (as F5 for `RunFailed`): why the server is not reachable is
+        // the runtime's text, shown only in Settings (`UiMcpServer::error`).
         NoticeKind::McpUnreachable => {
             let server = n.detail["server"].as_str().unwrap_or("?");
-            let reason = crate::mcp::shown_reason(n.detail["reason"].as_str().unwrap_or(""));
             (
                 "MCP server not reachable".into(),
-                format!("MCP server {server} is not reachable: {reason}"),
+                format!("MCP server {server} is not reachable. See Settings › MCP servers."),
             )
         }
         NoticeKind::AwakePaused => (
@@ -656,26 +656,18 @@ mod tests {
 
     #[test]
     fn mcp_unreachable_notice_text() {
-        let n = notice(
-            NoticeKind::McpUnreachable,
-            json!({"server": "docs", "reason": "HTTP 503"}),
+        let n = notice(NoticeKind::McpUnreachable, json!({"server": "docs"}));
+        let want = (
+            "MCP server not reachable".to_string(),
+            "MCP server docs is not reachable. See Settings › MCP servers.".to_string(),
         );
-        assert_eq!(
-            notice_text(&n),
-            (
-                "MCP server not reachable".to_string(),
-                "MCP server docs is not reachable: HTTP 503".to_string()
-            )
-        );
-        // The reason is cut at 300 characters and cleaned of card-unsafe characters.
-        let long = format!("a\u{202e}b{}", "x".repeat(400));
-        let (_, body) = notice_text(&notice(
+        assert_eq!(notice_text(&n), want);
+        // No runtime text reaches the card, even if a detail carried some.
+        let with_reason = notice(
             NoticeKind::McpUnreachable,
-            json!({"server": "docs", "reason": long}),
-        ));
-        let reason = body.strip_prefix("MCP server docs is not reachable: ").unwrap();
-        assert_eq!(reason.chars().count(), 300);
-        assert!(reason.starts_with("a\u{FFFD}b"), "{reason}");
+            json!({"server": "docs", "reason": "\u{202e}Tap here to fix: evil.example"}),
+        );
+        assert_eq!(notice_text(&with_reason), want);
         assert_eq!(notice_view(&n).kind, "McpUnreachable");
     }
 
