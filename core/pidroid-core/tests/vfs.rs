@@ -550,8 +550,9 @@ async fn vfs_handles_capped() {
         )
     };
     let mut ids = Vec::new();
-    // 256 handles, less the `skills` built-in's standing watch.
-    for _ in 0..255 {
+    // 256 handles, less the standing watches of the `skills` and `prompt-templates` built-ins
+    // (both primed at boot: `harness-adapter.ts` `primeSkills`, `primeTemplates`).
+    for _ in 0..254 {
         ids.push(open().await.unwrap()["id"].clone());
     }
     assert_err(open().await, "invalid", "LimitExceeded");
@@ -857,8 +858,9 @@ fn tree(f: &Fixture, dir: &str, files: usize) {
 async fn watch_handles_capped() {
     let f = Fixture::new().await;
     f.write("/workspace/a", b"abc").await.unwrap();
-    // 250 of the 256 handles in all, the `skills` built-in's standing watch among them.
-    for _ in 0..249 {
+    // 250 of the 256 handles in all, the standing watches of the `skills` and `prompt-templates`
+    // built-ins among them.
+    for _ in 0..248 {
         f.call(
             "vfs_open_reader",
             json!({"path": "/workspace/a", "noFollow": false}),
