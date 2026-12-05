@@ -258,4 +258,79 @@ void main() {
     await tester.pumpAndSettle();
     expect(gateway.calls, contains('removeMcpServer(ok)'));
   });
+
+  testWidgets('save_shows_an_unexpected_error', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, gateway);
+    await tester.tap(find.text('Add server'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'weather');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Server URL'),
+      'https://w.example/mcp',
+    );
+    gateway.failOnce['saveMcpServer'] = StateError('the bridge broke');
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bad state: the bridge broke'), findsOneWidget);
+    expect(find.text('Add MCP server'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('reconnect_and_delete_show_an_unexpected_error', (tester) async {
+    final gateway = FakeGateway()..nextMcpServers = [server('ok')];
+    await pumpPage(tester, gateway);
+    await tester.tap(find.text('ok'));
+    await tester.pumpAndSettle();
+    gateway.failOnce['reconnectMcpServer'] = StateError('reconnect broke');
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bad state: reconnect broke'), findsOneWidget);
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Reconnect'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+
+    gateway.failOnce['removeMcpServer'] = StateError('delete broke');
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bad state: delete broke'), findsOneWidget);
+    expect(find.text('Bad state: reconnect broke'), findsNothing);
+  });
+
+  testWidgets('load_error_cleared_by_a_later_event', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, gateway);
+    gateway.mcpServersController.addError(
+      const UiError(code: 'io', message: 'mcp.json is unreadable'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('mcp.json is unreadable'), findsOneWidget);
+    gateway.mcpServersController.add([server('ok')]);
+    await tester.pumpAndSettle();
+    expect(find.text('mcp.json is unreadable'), findsNothing);
+    expect(find.text('ok'), findsOneWidget);
+  });
+
+  testWidgets('events_after_the_page_closes_are_ignored', (tester) async {
+    final gateway = FakeGateway()..nextMcpServers = [server('ok')];
+    await pumpPage(tester, gateway);
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    gateway.mcpServersController.add([server('later')]);
+    gateway.mcpServersController.addError(StateError('late'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }

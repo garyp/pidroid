@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
-import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'mcp_server_sheet.dart';
 import 'settings_page.dart';
@@ -32,14 +31,28 @@ mixin _McpServersLive<T extends StatefulWidget> on State<T> {
   String? loadError;
   StreamSubscription<List<UiMcpServer>>? _sub;
 
+  /// A later list clears an earlier load error; nothing changes once the page is gone.
   void startWatching() {
     _sub = gateway.watchMcpServers().listen(
-      (l) => setState(() => servers = l),
-      onError: (Object e) => setState(() => loadError = errorText(e)),
+      (l) {
+        if (!mounted) return;
+        setState(() {
+          servers = l;
+          loadError = null;
+        });
+      },
+      onError: (Object e) {
+        if (mounted) setState(() => loadError = errorText(e));
+      },
     );
     gateway.mcpServers().then(
       (l) {
-        if (mounted && servers == null) setState(() => servers = l);
+        if (mounted && servers == null) {
+          setState(() {
+            servers = l;
+            loadError = null;
+          });
+        }
       },
       onError: (Object e) {
         if (mounted) setState(() => loadError = errorText(e));
@@ -194,8 +207,9 @@ class _McpServerViewState extends State<McpServerView>
     });
     try {
       await action();
-    } on UiError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      // A refusal is Rust's text; anything else (a bridge failure) is shown too.
+      if (mounted) setState(() => _error = errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -63,8 +63,9 @@ class FakeGateway implements Gateway {
   /// Per method (by name, e.g. `secrets`): that method throws the error.
   final failOn = <String, UiError>{};
 
-  /// Per method (by name): the next call of that method throws the error, later ones do not.
-  final failOnce = <String, UiError>{};
+  /// Per method (by name): the next call of that method throws the error (a [UiError] or any
+  /// other object), later ones do not.
+  final failOnce = <String, Object>{};
 
   /// When set, every Future method waits for it after recording the call.
   Completer<void>? hold;

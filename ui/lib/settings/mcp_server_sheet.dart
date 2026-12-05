@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
-import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
 import 'settings_page.dart';
 
@@ -82,8 +81,9 @@ class _McpServerSheetState extends State<McpServerSheet> {
         ),
       );
       if (mounted) Navigator.of(context).pop();
-    } on UiError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      // A refusal is Rust's text; anything else (a bridge failure) is shown too.
+      if (mounted) setState(() => _error = errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

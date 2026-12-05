@@ -54,7 +54,6 @@ import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/extension_card.dart';
-import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
@@ -2615,7 +2614,7 @@ void journeys() {
 
   pidroidTest('mcp_server_unreachable', (tester) async {
     // J33: a server that answers 503 shows as not reachable in Settings and files one Inbox
-    // notice (no reason on it); turns still run; Delete removes it.
+    // notice (no reason on it); turns still run; Delete removes it and dismisses the notice.
     const notice =
         'MCP server down is not reachable. See Settings › MCP servers.';
     await startApp(tester);
@@ -2660,19 +2659,12 @@ void journeys() {
     );
     await waitFor(tester, mcpTile('mocktest'));
     await settledBack(tester);
-    // Deleting does not answer the notice: dismiss it, so the Inbox is empty again.
+    // Deleting the server dismisses its notice, so the Inbox is empty again.
     await goTo(tester, 'Inbox');
-    await tap(
-      tester,
-      find.descendant(
-        of: find.ancestor(
-          of: find.text(notice),
-          matching: find.byType(NoticeCard),
-        ),
-        matching: find.widgetWithText(TextButton, 'Dismiss'),
-      ),
-    );
     await waitFor(tester, find.text('Nothing needs you.'));
+    if (find.text(notice).evaluate().isNotEmpty) {
+      throw StateError('the notice of a deleted server is still in the Inbox');
+    }
   });
 
   pidroidTest('budget_counts_requests', (tester) async {
