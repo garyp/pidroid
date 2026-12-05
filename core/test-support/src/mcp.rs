@@ -18,6 +18,8 @@ use tokio::task::JoinSet;
 
 /// The protocol revision the server answers `initialize` with.
 const PROTOCOL: &str = "2025-11-25";
+/// The stateless revision ([`McpTestConfig::stateless`]).
+const STATELESS: &str = "2026-07-28";
 
 #[derive(Clone, Debug, Default)]
 pub struct McpTestConfig {
@@ -36,6 +38,10 @@ pub struct McpTestConfig {
     pub page_size: Option<usize>,
     /// The `instructions` of the `initialize` result.
     pub instructions: Option<String>,
+    /// Speak the stateless revision (MCP 2026-07-28): `initialize` answers with it, so pi-mcp asks
+    /// `server/discover` and then sends `Mcp-Method` / `Mcp-Name` / `Mcp-Param-*` headers; a request whose
+    /// `Mcp-Method` is not its method gets a 400 header-mismatch error (-32020).
+    pub stateless: bool,
 }
 
 struct Shared {
@@ -234,11 +240,32 @@ async fn handle(sh: &Shared, req: Request<Incoming>) -> Response<Full<Bytes>> {
         }
         return reply(202, None, String::new());
     };
+    if sh.cfg.stateless && method != "initialize" && header("mcp-method").as_deref() != Some(method)
+    {
+        return reply(
+            400,
+            Some("application/json"),
+            error(&id, -32020, "Mcp-Method does not match the body").to_string(),
+        );
+    }
+    if sh.cfg.stateless && method == "server/discover" {
+        return message(
+            false,
+            result(
+                &id,
+                json!({
+                    "supportedVersions": [STATELESS],
+                    "capabilities": {"tools": {}},
+                    "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "pidroid-test-mcp", "version": "1.0.0"}},
+                }),
+            ),
+        );
+    }
     if method == "initialize" {
         let mut out = result(
             &id,
             json!({
-                "protocolVersion": PROTOCOL,
+                "protocolVersion": if sh.cfg.stateless { STATELESS } else { PROTOCOL },
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "pidroid-test-mcp", "version": "1.0.0"},
                 "instructions": sh.cfg.instructions,

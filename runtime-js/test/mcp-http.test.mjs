@@ -140,7 +140,15 @@ function fakeEnv() {
   };
 }
 
-const entry = (over = {}) => ({ name: "docs", url: "https://mcp.example/mcp", description: "", headers: {}, ...over });
+const entry = (over = {}) => ({
+  name: "docs",
+  url: "https://mcp.example/mcp",
+  description: "",
+  headers: {},
+  askAlways: false,
+  localNetwork: false,
+  ...over,
+});
 
 /** A connection to `server`, with every state it passed through. */
 function connection(server, over = {}, fetch = server.fetch) {
@@ -430,6 +438,18 @@ test("mcp_tool_registration_and_execute", async () => {
   assert.equal(reg(tool("x"), "n").description, "MCP tool x from server docs");
   assert.equal(reg(tool("x", { annotations: { readOnlyHint: "yes" } }), "n").replay, "unsafe");
   assert.equal(reg(tool("x", { annotations: { readOnlyHint: false } }), "n").replay, "unsafe");
+  // "Ask before every tool": a read-only tool is not replayed either (Review Focus 5), so an Allow Once lease and a
+  // process death mid-call never send its tools/call twice.
+  const askConn = connection(server, { askAlways: true }).c;
+  const asking = m.mcpTool({
+    server: "docs",
+    tool: tool("echo", { annotations: { readOnlyHint: true } }),
+    name: "mcp__docs__echo",
+    connection: askConn,
+    namer,
+    saveOutput: m.vfsOutputSaver(env, "docs"),
+  });
+  assert.equal(asking.replay, "unsafe");
 
   const { r } = await run(ro, { text: "hi" });
   assert.deepEqual(r.output, [{ type: "text", text: "hi" }]);

@@ -495,6 +495,7 @@ async fn token_reaches_server_never_js() {
         json!({"servers": [{
             "name": "docs", "url": "https://docs.test/mcp", "description": "",
             "headers": {"authorization": "Bearer pidroid-secret:mcp-docs"},
+            "askAlways": false, "localNetwork": false,
         }]})
     );
     let results = tool_results(&app).await;
@@ -743,7 +744,7 @@ async fn large_result_cut_and_saved() {
 #[tokio::test]
 async fn garbage_or_oversize_answer_is_an_error_result() {
     let dir = tempfile::tempdir().unwrap();
-    let docs = docs_server(|_| {}).await;
+    let docs = docs_server(|c| c.tools.push(tool("bad name!", "A badly named tool", true))).await;
     let model = model(&[
         search(),
         call("mcp__docs__garbage", json!({})),
@@ -753,6 +754,10 @@ async fn garbage_or_oversize_answer_is_an_error_result() {
     .await;
     let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
     add_docs(&app, |_| {}).await;
+    // The badly named tool is left out, and Settings counts it.
+    let shown = one(&app, "docs").await;
+    assert_eq!(shown.skipped, 1, "{shown:?}");
+    assert_eq!(shown.tools.len(), 4, "{shown:?}");
     assert_eq!(submit(&app, "try them").await, SubmitOutcome::Answered);
     answered(&app, 1).await;
     let results = tool_results(&app).await;
@@ -765,6 +770,11 @@ async fn garbage_or_oversize_answer_is_an_error_result() {
         );
     }
     assert_eq!(results[3], "still");
+    let errors = app
+        .with_agent(async |a| common::tool_errors(a).await)
+        .await
+        .unwrap();
+    assert_eq!(errors, [false, true, true, false], "{results:?}");
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -849,5 +859,203 @@ async fn restart_does_not_repeat_tool_call() {
     );
     docs.hold_calls(false);
     assert_eq!(calls_of(&docs, "note"), vec![json!({"text": "r"})]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A runtime killed while a `tools/call` of a read-only tool, on a server that asks before
+/// every tool, waits for its answer does not call it again (Review Focus 5): the user allowed
+/// that one call, so the tool is not replayed as a read-only one would be.
+#[tokio::test]
+async fn restart_does_not_repeat_ask_always_read_only_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|_| {}).await;
+    let model = model(&[search(), call("mcp__docs__echo", json!({"text": "r"}))]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add_docs(&app, |i| i.ask_always = true).await;
+    docs.hold_calls(true);
+    assert_eq!(submit(&app, "echo r").await, SubmitOutcome::Parked);
+    let cards = pending(&app).await;
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    within(
+        "answer",
+        app.answer_approval(&cards[0].id.0, ApprovalAnswer::Allow(GrantScope::Once)),
+    )
+    .await
+    .unwrap();
+    within("the call reaches the server", async {
+        while calls_of(&docs, "echo").is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    app.with_agent(async |a| a.debug_poison_runtime().await)
+        .await
+        .unwrap()
+        .unwrap();
+    // A rerun would now be answered at once.
+    docs.hold_calls(false);
+    app.alarm();
+    answered(&app, 1).await;
+    let results = tool_results(&app).await;
+    assert!(
+        results
+            .iter()
+            .any(|t| t.contains("Tool mcp__docs__echo was interrupted")),
+        "{results:?}"
+    );
+    assert_eq!(calls_of(&docs, "echo"), vec![json!({"text": "r"})]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Server `docs` saved again from Settings with `edit` applied to its current settings.
+async fn edit_docs(app: &App, edit: impl FnOnce(&mut UiMcpServerInput)) {
+    let mut i = input("docs");
+    i.original_name = Some("docs".into());
+    edit(&mut i);
+    within("save", app.save_mcp_server(i)).await.unwrap();
+}
+
+/// Final review I1: turning "Ask before every tool" or "On my local network" on or off
+/// reconnects the server, and Settings follows it back to connected, with its tools (none
+/// read-only while it asks before every tool).
+#[tokio::test]
+async fn toggling_ask_always_or_local_network_stays_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|_| {}).await;
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add_docs(&app, |_| {}).await;
+    edit_docs(&app, |i| i.ask_always = true).await;
+    let s = in_state(&app, "docs", "connected").await;
+    assert_eq!(s.tools.len(), 4, "{s:?}");
+    assert!(s.tools.iter().all(|t| !t.read_only), "{s:?}");
+    edit_docs(&app, |i| i.local_network = true).await;
+    let s = in_state(&app, "docs", "connected").await;
+    assert_eq!(s.tools.len(), 4, "{s:?}");
+    assert!(s.tools.iter().any(|t| t.read_only), "{s:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Final review M4: a token saved for a server that failed on the old one connects it again.
+#[tokio::test]
+async fn new_token_reconnects_a_failed_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let docs = docs_server(|c| c.require_bearer = Some(TOKEN.into())).await;
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add(&app, "docs", |i| i.token = Some("not-the-token".into())).await;
+    in_state(&app, "docs", "failed").await;
+    edit_docs(&app, |i| i.token = Some(TOKEN.into())).await;
+    let s = in_state(&app, "docs", "connected").await;
+    assert_eq!(s.tools.len(), 4, "{s:?}");
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// The open `McpUnreachable` notices of server `name`.
+async fn unreachable_notices(app: &App, name: &str) -> usize {
+    app.with_agent(async |a| a.notices().unwrap())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|n| n.kind == NoticeKind::McpUnreachable && n.detail["server"] == name)
+        .count()
+}
+
+/// Waits until the Inbox shows no `McpUnreachable` card.
+async fn no_unreachable_card(app: &App) {
+    let mut inbox = app.watch_inbox();
+    within(
+        "the Inbox drops the card",
+        inbox.wait_for(|i| !i.notices.iter().any(|n| n.kind == "McpUnreachable")),
+    )
+    .await
+    .unwrap();
+}
+
+/// Controller ruling: turning a server off, or removing it, dismisses its open
+/// `McpUnreachable` notice; turned on again and still failing, it gets a new one.
+#[tokio::test]
+async fn turning_off_or_removing_dismisses_unreachable_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let down = docs_server(|_| {}).await;
+    down.set_status(Some(503));
+    let model = model(&[]).await;
+    let app = app_with(dir.path(), &model, &[("docs", &down)]).await;
+    add(&app, "docs", |_| {}).await;
+    in_state(&app, "docs", "failed").await;
+    assert_eq!(unreachable_notices(&app, "docs").await, 1);
+
+    edit_docs(&app, |i| i.on = false).await;
+    assert_eq!(unreachable_notices(&app, "docs").await, 0);
+    no_unreachable_card(&app).await;
+
+    edit_docs(&app, |_| {}).await;
+    in_state(&app, "docs", "failed").await;
+    within("a new notice", async {
+        while unreachable_notices(&app, "docs").await != 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    within("remove", app.remove_mcp_server("docs"))
+        .await
+        .unwrap();
+    assert_eq!(unreachable_notices(&app, "docs").await, 0);
+    no_unreachable_card(&app).await;
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Final review I3: against a server on the stateless revision (MCP 2026-07-28) pi-mcp mirrors
+/// each request's method, tool name and `x-mcp-header` arguments into `Mcp-*` headers; they
+/// match the body, so egress lets them through and the read-only tool runs.
+#[tokio::test]
+async fn stateless_server_gets_matching_mirror_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut echo = tool("echo", "Echo text back from the docs server", true);
+    echo["inputSchema"]["properties"]["region"] =
+        json!({"type": "string", "x-mcp-header": "Region"});
+    let docs = docs_server(|c| {
+        c.tools = vec![echo];
+        c.session = false;
+        c.stateless = true;
+    })
+    .await;
+    let model = model(&[
+        search(),
+        call(
+            "mcp__docs__echo",
+            json!({"text": "hi", "region": "eu west"}),
+        ),
+    ])
+    .await;
+    let app = app_with(dir.path(), &model, &[("docs", &docs)]).await;
+    add_docs(&app, |_| {}).await;
+    assert_eq!(submit(&app, "echo hi").await, SubmitOutcome::Answered);
+    answered(&app, 1).await;
+    assert_eq!(
+        calls_of(&docs, "echo"),
+        vec![json!({"text": "hi", "region": "eu west"})]
+    );
+    let call = docs
+        .requests()
+        .into_iter()
+        .find(|r| {
+            serde_json::from_slice::<Value>(&r.body).is_ok_and(|m| m["method"] == "tools/call")
+        })
+        .expect("the tools/call");
+    let header = |n: &str| {
+        call.headers
+            .iter()
+            .find(|(k, _)| k == n)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(header("mcp-method"), Some("tools/call"));
+    assert_eq!(header("mcp-name"), Some("echo"));
+    assert_eq!(header("mcp-param-region"), Some("eu west"));
+    assert_eq!(
+        tool_results(&app).await.last().map(String::as_str),
+        Some("hi")
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }

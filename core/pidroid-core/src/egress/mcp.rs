@@ -21,6 +21,11 @@
 //!   read-only mark allows it; otherwise it asks on the call's card, or is refused when the
 //!   fetch names no call.
 //! - Every other method is refused `McpRefused`.
+//! - The headers MCP 2026-07-28 (the stateless revision) mirrors from the body must mirror it
+//!   ([`check_mirrors`]): `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*`, in any letter case, each
+//!   at most once, exactly as pi-mcp 1.8.0 encodes the body's values
+//!   (`dist/protocol/http-headers.js`), so a gateway or server that routes or reads on them
+//!   sees the message egress checked.
 //!
 //! **Elsewhere on a configured server's origin** (fix round 1: another path or query, a server
 //! that is off, or a redirect hop pinned to an address, even onto the endpoint URL) the
@@ -37,9 +42,14 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+
 use super::EgressError;
 use crate::broker::capability::{is_identifier, Capability, CapabilityRequest, Params};
-use crate::mcp::{parse_tools_list, without_fragment, Endpoint, McpState, MAX_OBSERVED_BYTES};
+use crate::mcp::{
+    parse_tools_list, without_fragment, Endpoint, HeaderBinding, McpState, MAX_OBSERVED_BYTES,
+};
 
 /// The JSON-RPC methods sent as they are (decision 3); `tools/list` is observed, `tools/call`
 /// checked.
@@ -54,6 +64,8 @@ const ALLOWED: &[&str] = &[
 const NOT_ONE_MESSAGE: &str = "an MCP request body must be one JSON-RPC message";
 const ENCODED: &str = "PiDroid does not send an encoded request body to MCP servers";
 const ONLY_UTF8: &str = "PiDroid sends MCP servers only UTF-8 JSON";
+const MIRRORS: &str = "an MCP request's Mcp-Method, Mcp-Name and Mcp-Param-* headers must mirror \
+                       its body";
 /// Longest method or tool name repeated in a refusal, in characters.
 const MAX_SHOWN: usize = 128;
 
@@ -130,8 +142,10 @@ pub fn classify_hop(
         check_content_type(headers, found.is_some())?;
     }
     match found {
-        Some((endpoint, generation)) => at_endpoint(endpoint, generation, method, body),
-        None => on_origin(state, url, body),
+        Some((endpoint, generation)) => {
+            at_endpoint(state, endpoint, generation, method, body, headers)
+        }
+        None => on_origin(state, url, body, headers),
     }
 }
 
@@ -195,16 +209,19 @@ pub fn is_encoded<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>) -> 
 /// A hop to `endpoint`'s exact URL, of a server that is on; `generation` is the server's, read
 /// with the endpoint.
 fn at_endpoint(
+    state: &McpState,
     endpoint: Endpoint,
     generation: u64,
     method: &Method,
     body: Option<&[u8]>,
+    headers: &[(&str, &str)],
 ) -> Result<McpHop, EgressError> {
     if *method == Method::GET || *method == Method::DELETE {
-        // Streamable HTTP's stream and session end carry no body.
+        // Streamable HTTP's stream and session end carry no body, and so nothing to mirror.
         if body.is_some() {
             return Err(EgressError::McpRefused(NOT_ONE_MESSAGE.into()));
         }
+        check_mirrors(state, None, None, headers)?;
         return Ok(McpHop::Plain(endpoint));
     }
     if *method != Method::POST {
@@ -221,6 +238,7 @@ fn at_endpoint(
     if msg.get("jsonrpc") != Some(&Value::String("2.0".into())) {
         return Err(refused());
     }
+    check_mirrors(state, Some(&endpoint.server), Some(&msg), headers)?;
     match rpc_method(&msg)? {
         // A response to a server's request.
         None => Ok(McpHop::Plain(endpoint)),
@@ -245,21 +263,38 @@ fn at_endpoint(
 /// repeated; every message in it that has a `method` is held to the endpoint's allowlist
 /// (`jsonrpc` or not: a lenient server may not need it), and its one `tools/call`, if any, is
 /// returned to be asked as `mcp:<server>/<tool>`. A body that does not look like JSON passes.
-fn on_origin(state: &McpState, url: &Url, body: Option<&[u8]>) -> Result<McpHop, EgressError> {
+fn on_origin(
+    state: &McpState,
+    url: &Url,
+    body: Option<&[u8]>,
+    headers: &[(&str, &str)],
+) -> Result<McpHop, EgressError> {
     let servers = state.on_origin(url);
     if servers.is_empty() {
         return Ok(McpHop::NotMcp);
     }
     let Some(body) = body.filter(|b| looks_like_json(b)) else {
+        // No message, so nothing for a mirror header to mirror.
+        check_mirrors(state, None, None, headers)?;
         return Ok(McpHop::OnOrigin(None));
     };
     let refused = || EgressError::McpRefused(NOT_ONE_MESSAGE.into());
-    let msgs = match parse_unique(body).ok_or_else(refused)? {
+    let parsed = parse_unique(body).ok_or_else(refused)?;
+    // The headers mirror one message: a batch, or a body that is not an object, has none.
+    let single = match &parsed {
+        Value::Object(msg) => Some(msg),
+        _ => None,
+    };
+    if single.is_none() {
+        check_mirrors(state, None, None, headers)?;
+    }
+    let mut single_server = None;
+    let msgs: &[Value] = match &parsed {
         Value::Array(items) => items,
-        v => vec![v],
+        v => std::slice::from_ref(v),
     };
     let mut call = None;
-    for msg in &msgs {
+    for msg in msgs {
         let Value::Object(msg) = msg else {
             continue;
         };
@@ -285,12 +320,139 @@ fn on_origin(state: &McpState, url: &Url, body: Option<&[u8]>) -> Result<McpHop,
                     }
                 };
                 let req = call_request(&endpoint, msg)?;
+                single_server = Some(endpoint.server.clone());
                 call = Some((endpoint, req));
             }
             Some(other) => return Err(not_sent(other)),
         }
     }
+    if let Some(msg) = single {
+        check_mirrors(state, single_server.as_deref(), Some(msg), headers)?;
+    }
     Ok(McpHop::OnOrigin(call))
+}
+
+/// Checks the headers that MCP 2026-07-28 mirrors from a request's body (pi-mcp 1.8.0
+/// `dist/protocol/http-headers.js`, sent by `transports/streamable-http.js` `send` on the
+/// stateless revision), against `msg`, the one JSON-RPC message of the body (`None`: no body
+/// or not one message, so no such header may be sent). In any letter case, each name at most
+/// once, and each value exactly as pi-mcp encodes it ([`encode_header_value`]):
+/// - `Mcp-Method`: the message's `method`, as is.
+/// - `Mcp-Name`: `params.name` of a `tools/call` or `prompts/get`, `params.uri` of a
+///   `resources/read`.
+/// - `Mcp-Param-<H>`: only on a `tools/call` to `server`, for a binding `H` of the called
+///   tool's observed input schema (`x-mcp-header`, [`crate::mcp::observe`]): the argument at
+///   its path, which must be a string, a boolean or an integer (pi-mcp `toolParamHeaders`).
+fn check_mirrors(
+    state: &McpState,
+    server: Option<&str>,
+    msg: Option<&Map<String, Value>>,
+    headers: &[(&str, &str)],
+) -> Result<(), EgressError> {
+    let refused = || EgressError::McpRefused(MIRRORS.into());
+    let mut seen: Vec<String> = Vec::new();
+    let mut params: Vec<(String, &str)> = Vec::new();
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        let param = lower.strip_prefix("mcp-param-");
+        if lower != "mcp-method" && lower != "mcp-name" && param.is_none() {
+            continue;
+        }
+        if seen.contains(&lower) {
+            return Err(refused());
+        }
+        seen.push(lower.clone());
+        let msg = msg.ok_or_else(refused)?;
+        let method = msg.get("method").and_then(Value::as_str);
+        if let Some(header) = param {
+            params.push((header.to_owned(), value));
+        } else if lower == "mcp-method" {
+            if method != Some(*value) {
+                return Err(refused());
+            }
+        } else {
+            let p = msg.get("params");
+            let mirrored = match method {
+                Some("tools/call" | "prompts/get") => p.and_then(|p| p.get("name")),
+                Some("resources/read") => p.and_then(|p| p.get("uri")),
+                _ => None,
+            };
+            match mirrored.and_then(Value::as_str) {
+                Some(v) if encode_header_value(v) == *value => {}
+                _ => return Err(refused()),
+            }
+        }
+    }
+    if params.is_empty() {
+        return Ok(());
+    }
+    let msg = msg.ok_or_else(refused)?;
+    let p = msg.get("params");
+    let tool = p.and_then(|p| p.get("name")).and_then(Value::as_str);
+    let (Some("tools/call"), Some(server), Some(tool)) =
+        (msg.get("method").and_then(Value::as_str), server, tool)
+    else {
+        return Err(refused());
+    };
+    let Some(Some(bindings)) = state.header_bindings(server, tool) else {
+        return Err(refused());
+    };
+    let empty = Value::Object(Map::new());
+    let args = p.and_then(|p| p.get("arguments")).unwrap_or(&empty);
+    for (header, value) in params {
+        let binding = bindings
+            .iter()
+            .find(|b| b.header.eq_ignore_ascii_case(&header))
+            .ok_or_else(refused)?;
+        match param_header_value(binding, args) {
+            Some(v) if v == value => {}
+            _ => return Err(refused()),
+        }
+    }
+    Ok(())
+}
+
+/// The `Mcp-Param-*` value pi-mcp sends for `binding` of a call with arguments `args`, or
+/// `None` when it sends none (upstream `toolParamHeaders` and `paramHeaderValue`): a string
+/// encoded, a boolean, or an integer as JavaScript's `String` writes it.
+fn param_header_value(binding: &HeaderBinding, args: &Value) -> Option<String> {
+    let mut value = args;
+    for key in &binding.path {
+        value = value.as_object()?.get(key)?;
+    }
+    match value {
+        Value::String(s) => Some(encode_header_value(s)),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(i.to_string())
+            } else if let Some(u) = n.as_u64() {
+                Some(u.to_string())
+            } else {
+                // An integral float JavaScript writes without an exponent (below 1e21); any
+                // other number gets no header.
+                let f = n.as_f64()?;
+                (f.is_finite() && f.fract() == 0.0 && f.abs() < 1e21)
+                    .then(|| format!("{}", if f == 0.0 { 0.0 } else { f }))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// pi-mcp 1.8.0 `encodeHeaderValue`: `value` as is when it is printable ASCII with no leading
+/// or trailing space and does not look like the encoded form, otherwise Base64 of its UTF-8 as
+/// `=?base64?…?=`.
+fn encode_header_value(value: &str) -> String {
+    let sentinel = value.len() >= 11 && value.starts_with("=?base64?") && value.ends_with("?=");
+    let plain = value.trim_matches(' ') == value
+        && !sentinel
+        && value.chars().all(|c| (' '..='~').contains(&c));
+    if plain {
+        value.to_owned()
+    } else {
+        format!("=?base64?{}?=", STANDARD.encode(value.as_bytes()))
+    }
 }
 
 /// Whether a server might read `body` as JSON: its first byte past whitespace (and a UTF-8
@@ -566,6 +728,127 @@ mod tests {
         only(at(&other, &two));
         // No body, nothing to check.
         assert!(classify_hop(&s, &Method::GET, &endpoint, None, false, &[]).is_ok());
+    }
+
+    /// Final review I3: the stateless revision's mirror headers (pi-mcp 1.8.0
+    /// `dist/protocol/http-headers.js`) must mirror the body, at the endpoint and elsewhere on
+    /// the origin; each at most once, in any letter case.
+    #[test]
+    fn mirror_header_rules() {
+        let s = state();
+        s.record_page(
+            "docs",
+            true,
+            vec![crate::mcp::ObservedTool {
+                name: "echo".into(),
+                title: None,
+                description: None,
+                read_only: false,
+                header_bindings: Some(vec![HeaderBinding {
+                    path: vec!["region".into()],
+                    header: "Region".into(),
+                }]),
+            }],
+        );
+        let endpoint = Url::parse("https://mcp.test/v1?x=1").unwrap();
+        let other = Url::parse("https://mcp.test/v1?x=2").unwrap();
+        let call = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"region":"eu","n":3}}}"#;
+        let ping = br#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#;
+        let at = |url: &Url, body: &[u8], extra: &[(&str, &str)]| {
+            let mut h = vec![("content-type", "application/json")];
+            h.extend_from_slice(extra);
+            classify_hop(&s, &Method::POST, url, Some(body), false, &h)
+        };
+        let mismatch = |r: Result<McpHop, EgressError>| {
+            assert!(
+                matches!(&r, Err(EgressError::McpRefused(m)) if m == MIRRORS),
+                "{r:?}"
+            )
+        };
+        for url in [&endpoint, &other] {
+            // What pi-mcp sends passes.
+            let sent = [
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "echo"),
+                ("Mcp-Param-Region", "eu"),
+            ];
+            assert!(at(url, call, &sent).is_ok(), "{url}");
+            assert!(at(url, call, &[("mcp-name", "echo")]).is_ok());
+            assert!(at(url, ping, &[("MCP-METHOD", "ping")]).is_ok());
+            assert!(at(url, call, &[]).is_ok());
+            // Mismatched, misplaced or repeated, refused.
+            mismatch(at(url, call, &[("Mcp-Name", "note")]));
+            mismatch(at(url, call, &[("mcp-name", "ECHO")]));
+            mismatch(at(url, call, &[("Mcp-Method", "tools/list")]));
+            mismatch(at(url, call, &[("Mcp-Method", " tools/call")]));
+            mismatch(at(url, ping, &[("Mcp-Name", "echo")]));
+            mismatch(at(
+                url,
+                call,
+                &[("Mcp-Name", "echo"), ("mcp-name", "echo")],
+            ));
+            mismatch(at(
+                url,
+                call,
+                &[("Mcp-Method", "tools/call"), ("MCP-Method", "tools/call")],
+            ));
+            mismatch(at(url, call, &[("Mcp-Param-Region", "us")]));
+            mismatch(at(url, call, &[("Mcp-Param-N", "3")]));
+            mismatch(at(url, ping, &[("Mcp-Param-Region", "eu")]));
+            mismatch(at(
+                url,
+                call,
+                &[("Mcp-Param-Region", "eu"), ("mcp-param-region", "eu")],
+            ));
+            // The encoded form only where pi-mcp encodes.
+            mismatch(at(url, call, &[("Mcp-Name", "=?base64?ZWNobw==?=")]));
+        }
+        // A batch, a body that is not JSON, or none, mirrors nothing.
+        let batch = format!(
+            "[{},{}]",
+            std::str::from_utf8(ping).unwrap(),
+            std::str::from_utf8(ping).unwrap()
+        );
+        mismatch(at(&other, batch.as_bytes(), &[("Mcp-Method", "ping")]));
+        mismatch(at(&other, b"text", &[("Mcp-Method", "ping")]));
+        mismatch(classify_hop(
+            &s,
+            &Method::GET,
+            &endpoint,
+            None,
+            false,
+            &[("Mcp-Method", "ping")],
+        ));
+        // Elsewhere, unconfigured origins are not MCP.
+        let elsewhere = Url::parse("https://other.test/").unwrap();
+        assert!(at(&elsewhere, call, &[("Mcp-Name", "note")]).is_ok());
+    }
+
+    /// pi-mcp's `encodeHeaderValue` and `toolParamHeaders` values.
+    #[test]
+    fn header_values_as_upstream_encodes_them() {
+        assert_eq!(encode_header_value("echo"), "echo");
+        // Node: Buffer.from(" x", "utf8").toString("base64") is "IHg=".
+        assert_eq!(encode_header_value(" x"), "=?base64?IHg=?=");
+        assert_eq!(encode_header_value("é"), "=?base64?w6k=?=");
+        assert_eq!(
+            encode_header_value("=?base64?x?="),
+            "=?base64?PT9iYXNlNjQ/eD89?="
+        );
+        assert_eq!(encode_header_value("=?base64?="), "=?base64?=");
+        let b = |path: &[&str]| HeaderBinding {
+            path: path.iter().map(|p| p.to_string()).collect(),
+            header: "H".into(),
+        };
+        let args = json!({"s": "a b", "t": true, "i": -4, "f": 3.0, "x": 2.5, "o": {"n": 1}, "z": null});
+        assert_eq!(param_header_value(&b(&["s"]), &args).as_deref(), Some("a b"));
+        assert_eq!(param_header_value(&b(&["t"]), &args).as_deref(), Some("true"));
+        assert_eq!(param_header_value(&b(&["i"]), &args).as_deref(), Some("-4"));
+        assert_eq!(param_header_value(&b(&["f"]), &args).as_deref(), Some("3"));
+        assert_eq!(param_header_value(&b(&["o", "n"]), &args).as_deref(), Some("1"));
+        for none in [&["x"][..], &["o"], &["z"], &["missing"], &["s", "deeper"]] {
+            assert_eq!(param_header_value(&b(none), &args), None, "{none:?}");
+        }
     }
 
     fn state() -> McpState {

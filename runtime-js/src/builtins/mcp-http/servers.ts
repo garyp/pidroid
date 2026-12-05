@@ -14,8 +14,19 @@ import {
 } from "@earendil-works/pi-mcp";
 import pkg from "./package.json";
 
-/** A configured server, as Rust hands it to the runtime; `headers` carry the token's placeholder, never the token. */
-export type McpServerEntry = { name: string; url: string; description: string; headers: Record<string, string> };
+/**
+ * A configured server, as Rust hands it to the runtime; `headers` carry the token's placeholder, never the token.
+ * `askAlways` ("Ask before every tool") and `localNetwork` are display and replay hints only: Rust's egress enforces
+ * both. Any change of the entry replaces the server's connection (index.ts `apply`).
+ */
+export type McpServerEntry = {
+  name: string;
+  url: string;
+  description: string;
+  headers: Record<string, string>;
+  askAlways: boolean;
+  localNetwork: boolean;
+};
 
 /** Timeout of each request (upstream `DEFAULT_TIMEOUT_SECONDS`, `runtime.js` L19). */
 export const REQUEST_TIMEOUT_MS = 60_000;

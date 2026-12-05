@@ -1596,11 +1596,14 @@ impl App {
     }
 
     /// Adds or edits an MCP server (trusted UI only; no host function reaches this). In
-    /// order: the input is checked and the store written ([`McpStore::save`]); the token is
-    /// stored, kept or removed; on a URL change (or for a newly added name) the server's
-    /// `mcp:<name>/*` grants are revoked and its read-only set forgotten, so nothing is
-    /// inherited (decision 12); a running agent is told. A token the input carries is held
-    /// zeroized and never leaves Rust.
+    /// order: the input is checked ([`McpStore::prepare`]); on a URL change (or for a newly
+    /// added name) the server's `mcp:<name>/*` grants are revoked and its read-only set
+    /// forgotten, so nothing is inherited (decision 12), and a token that goes is removed; only
+    /// then is the store written, so a save that fails part way never leaves the new URL with
+    /// the old URL's grants or token (final review T2); a new token is stored; a running agent
+    /// is told, and connects again to a server given a new token (final review M4). A token
+    /// the input carries is held zeroized and never leaves Rust. A server turned off has its
+    /// open `McpUnreachable` notices dismissed.
     ///
     /// A token is removed when `clear_token` is set, or, unless the input carries a new one,
     /// when the URL or the token header changes: it was bound to the old ones, and the server
@@ -1644,44 +1647,54 @@ impl App {
             ask_always,
             auth: takes_token.then(|| McpAuth::for_header(auth_header.as_deref())),
         };
-        let effect = store.save(server, original_name.as_deref())?;
-        let saved = store
-            .get(&name)
-            .cloned()
-            .expect("a saved server is in the store");
+        let prepared = store.prepare(server, original_name.as_deref())?;
+        let effect = prepared.effect;
+        let saved = prepared.server.clone();
         let secret = mcp::secret_name(&saved.name);
         let header_changed = old
             .as_ref()
             .and_then(|o| o.auth.as_ref())
             .is_some_and(|a| saved.auth.as_ref().is_some_and(|b| a != b));
         // A stored token not bound as the server was (a restore onto this data directory with
-        // another URL, a secret set by hand, a save that failed after writing the store) is
-        // not this server's: it goes, with the grants, as for a URL change.
+        // another URL, a secret set by hand) is not this server's: it goes, with the grants,
+        // as for a URL change.
         let stale = old.as_ref().is_some_and(|o| {
             keys.binding_of(&secret)
                 .is_some_and(|b| Some(&b) != mcp::binding(o).as_ref())
         });
         let fresh = old.is_none() || effect.url_changed || stale;
-        match (&token, mcp::binding(&saved)) {
-            (Some(t), Some(b)) => keys.set_token(b, t, saved.local_network)?,
-            _ if fresh || effect.removed_auth || header_changed => keys.remove_token(&secret)?,
-            _ => {}
-        }
-        // The new endpoints first, then forget: an answer observed in between belongs to the
-        // old generation either way, and is not recorded (fix round 1, I2).
-        self.mcp_state
-            .replace_endpoints(mcp::endpoints(&store.servers()));
+        // Before the store names the new URL (final review T2). An answer observed after
+        // `forget` and before the endpoints change is from the old URL under the new
+        // generation; `replace_endpoints` drops it with the URL change (final review M2).
         if fresh {
             keys.revoke_grants(&saved.name)?;
             self.mcp_state.forget(&saved.name);
         }
+        if token.is_none() && (fresh || effect.removed_auth || header_changed) {
+            keys.remove_token(&secret)?;
+        }
+        store.commit_prepared(prepared)?;
+        if let (Some(t), Some(b)) = (&token, mcp::binding(&saved)) {
+            keys.set_token(b, t, saved.local_network)?;
+        }
+        self.mcp_state
+            .replace_endpoints(mcp::endpoints(&store.servers()));
         self.mcp_changed(slot.as_ref()).await;
+        if let Some(agent) = slot.as_ref().filter(|_| token.is_some() && saved.on) {
+            // The entry the runtime reads is unchanged by a new token (the header holds its
+            // placeholder), so a server that failed on the old one is connected again.
+            agent.mcp_reconnect(&saved.name).await;
+        }
+        if !saved.on {
+            keys.dismiss_unreachable(&saved.name)?;
+        }
         self.publish_mcp(&store, &keys)?;
         Ok(())
     }
 
     /// Deletes MCP server `name` (trusted UI only): the store first, then its token, its
-    /// `mcp:<name>/*` grants and its read-only set (decision 12); a running agent is told.
+    /// `mcp:<name>/*` grants, its read-only set and its open `McpUnreachable` notices
+    /// (decision 12); a running agent is told.
     pub async fn remove_mcp_server(&self, name: &str) -> Result<(), AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
@@ -1694,6 +1707,7 @@ impl App {
         keys.revoke_grants(&gone.name)?;
         self.mcp_state.forget(&gone.name);
         self.mcp_changed(slot.as_ref()).await;
+        keys.dismiss_unreachable(&gone.name)?;
         self.publish_mcp(&store, &keys)?;
         Ok(())
     }
@@ -1858,6 +1872,7 @@ enum McpKeys<'a> {
     Offline {
         secrets: SecretStore,
         grants: GrantAdmin,
+        policy: Arc<PolicyStore>,
     },
 }
 
@@ -1869,8 +1884,12 @@ impl<'a> McpKeys<'a> {
         let dir = Arc::new(DataDir::open(cfg.data_dir.clone()).map_err(AgentError::from)?);
         let policy = PolicyStore::in_data_dir(dir.clone())?;
         let secrets = SecretStore::open(dir.secrets_file(), cfg.cipher.clone(), policy.clone());
-        let grants = Broker::new(policy, Defaults::default(), Arc::new(SystemClock)).admin();
-        Ok(Self::Offline { secrets, grants })
+        let grants = Broker::new(policy.clone(), Defaults::default(), Arc::new(SystemClock)).admin();
+        Ok(Self::Offline {
+            secrets,
+            grants,
+            policy,
+        })
     }
 
     /// The stored secrets' bindings, by name.
@@ -1908,6 +1927,26 @@ impl<'a> McpKeys<'a> {
             Self::Offline { secrets, .. } => secrets.remove(name),
         };
         Ok(removed.map_err(AgentError::from)?)
+    }
+
+    /// Dismisses server `server`'s open `McpUnreachable` notices (it was removed or turned
+    /// off: nothing more is reported of it).
+    fn dismiss_unreachable(&self, server: &str) -> Result<(), AppError> {
+        let notices = match self {
+            Self::Agent(a) => a.notices(),
+            Self::Offline { policy, .. } => policy.notices(),
+        }
+        .map_err(AgentError::from)?;
+        for n in notices {
+            if n.kind == NoticeKind::McpUnreachable && n.detail["server"] == server {
+                match self {
+                    Self::Agent(a) => a.dismiss_notice(n.id),
+                    Self::Offline { policy, .. } => policy.dismiss_notice(n.id),
+                }
+                .map_err(AgentError::from)?;
+            }
+        }
+        Ok(())
     }
 
     /// Revokes every `mcp:<server>/*` grant.

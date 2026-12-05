@@ -55,7 +55,8 @@ struct ConfigArgs {
     ext: Option<String>,
 }
 
-/// Host function `mcp_config` `{ext}` → `{servers: [{name, url, description, headers}]}`: the
+/// Host function `mcp_config` `{ext}` →
+/// `{servers: [{name, url, description, headers, askAlways, localNetwork}]}`: the
 /// servers that are on and whose token, when they take one, is stored and bound as the server
 /// is (not `token-needed`). `headers` holds `{<header>: "<prefix>pidroid-secret:mcp-<name>"}`
 /// for a server with a token: egress puts the token in its place, at the server's endpoint
@@ -97,6 +98,11 @@ fn config_fn(h: McpHost) -> HostFn {
                     "url": s.url,
                     "description": s.description,
                     "headers": headers,
+                    // Hints only (egress enforces both), and part of the entry so that toggling
+                    // either reconnects the server and it reports its state again (final
+                    // review I1); `askAlways` also stops a read-only tool's replay (I2).
+                    "askAlways": s.ask_always,
+                    "localNetwork": s.local_network,
                 }));
             }
             Ok(json!({ "servers": servers }).to_string())

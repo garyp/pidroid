@@ -29,6 +29,7 @@ export {
   close,
   debugToolResults,
   debugToolDetails,
+  debugToolErrors,
   debugAbort,
   debugHangClose,
   settingsForTest,

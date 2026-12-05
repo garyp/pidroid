@@ -135,7 +135,9 @@ export function mcpTool(o: {
     parameters: normalizeMcpInputSchema(tool.inputSchema),
     structuredOutputSchema: createMcpResultSchema(tool.outputSchema),
     deferred: true,
-    replay: tool.annotations?.readOnlyHint === true ? "safe" : "unsafe",
+    // A read-only tool may be run again after a crash, unless its server asks before every tool: then a lease granted
+    // for one call must not send it twice (Review Focus 5).
+    replay: !connection.entry.askAlways && tool.annotations?.readOnlyHint === true ? "safe" : "unsafe",
     async execute(args, api, context: Context) {
       const params = (args ?? {}) as Record<string, unknown>;
       const signal = context.abortSignal ?? new AbortController().signal;

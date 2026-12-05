@@ -13,7 +13,8 @@ use tokio::sync::watch;
 use url::Url;
 
 pub use config::{
-    binding, check_token, secret_name, McpAuth, McpError, McpServer, McpStore, SaveEffect,
+    binding, check_token, secret_name, McpAuth, McpError, McpServer, McpStore, PreparedSave,
+    SaveEffect,
     CONFIG_VERSION, MAX_MCP_SERVERS,
 };
 pub use observe::{parse_tools_list, MAX_OBSERVED_BYTES};
@@ -103,6 +104,19 @@ pub struct ObservedTool {
     pub description: Option<String>,
     /// The server marked it `annotations.readOnlyHint: true`.
     pub read_only: bool,
+    /// The arguments its input schema mirrors into `Mcp-Param-*` headers (`x-mcp-header`);
+    /// `None` when an annotation is invalid, so pi-mcp leaves the tool out.
+    pub header_bindings: Option<Vec<HeaderBinding>>,
+}
+
+/// An argument a tool mirrors into header `Mcp-Param-<header>` (pi-mcp 1.8.0
+/// `toolHeaderBindings`, `dist/protocol/http-headers.js`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderBinding {
+    /// The argument's path in `arguments`, through objects only.
+    pub path: Vec<String>,
+    /// The header name after `Mcp-Param-`, as the schema spells it.
+    pub header: String,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -298,22 +312,43 @@ impl McpState {
     /// local network, ask always) or went gets a new generation; then every server's
     /// read-only defaults are re-applied: one turned off, or now asking before every tool,
     /// has none.
+    ///
+    /// A server whose URL changed, or that went, also loses what was observed of it (final
+    /// review M2: the old URL's read-only marks never apply to the new one). Only a change of
+    /// URL or of on/off, or a server that went, ends its status and failure episode: the
+    /// runtime reports it again (final review I1). Toggling "Ask before every tool" or "On my
+    /// local network" keeps them.
     pub fn replace_endpoints(&self, endpoints: Vec<Endpoint>) {
         let mut inner = self.lock();
         let mut changed: Vec<String> = Vec::new();
+        let mut restarted: Vec<String> = Vec::new();
+        let mut moved: Vec<String> = Vec::new();
         for old in &inner.endpoints {
-            if !endpoints.contains(old) {
+            let new = endpoints.iter().find(|e| e.server == old.server);
+            if new != Some(old) {
                 changed.push(old.server.clone());
+            }
+            if new.is_none_or(|n| n.url != old.url) {
+                moved.push(old.server.clone());
+            }
+            if new.is_none_or(|n| n.url != old.url || n.on != old.on) {
+                restarted.push(old.server.clone());
             }
         }
         for new in &endpoints {
-            if !inner.endpoints.contains(new) {
+            if !inner.endpoints.iter().any(|e| e.server == new.server) {
                 changed.push(new.server.clone());
+                restarted.push(new.server.clone());
             }
         }
         for s in &changed {
             inner.bump(s);
-            // A configuration change starts afresh: the runtime reports the server again.
+        }
+        for s in &moved {
+            inner.observed.remove(s);
+        }
+        for s in &restarted {
+            // The runtime reports the server again.
             inner.status.remove(s);
             inner.failing.remove(s);
         }
@@ -367,6 +402,18 @@ impl McpState {
             .get(server)
             .map(|o| (o.tools.clone(), o.skipped))
             .unwrap_or_default()
+    }
+
+    /// The `Mcp-Param-*` bindings of tool `tool` of `server`, as observed: `None` when the tool
+    /// was not observed, `Some(None)` when its annotations are invalid.
+    pub fn header_bindings(&self, server: &str, tool: &str) -> Option<Option<Vec<HeaderBinding>>> {
+        self.lock()
+            .observed
+            .get(server)?
+            .tools
+            .iter()
+            .find(|t| t.name == tool)
+            .map(|t| t.header_bindings.clone())
     }
 
     /// Forgets what was observed of `server`, and the broker its read-only set, so a server

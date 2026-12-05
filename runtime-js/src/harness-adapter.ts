@@ -1110,6 +1110,24 @@ export async function debugToolResults(conversationId?: string): Promise<string[
   return out;
 }
 
+/** Test-only: whether each tool result in the conversation shown is marked an error (`isError`), oldest first. */
+export async function debugToolErrors(): Promise<boolean[]> {
+  const conversation = await conversationFor();
+  const out: boolean[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await conversation.entries({ order: "ascending" }, 100, cursor, BACKGROUND_CONTEXT);
+    for (const e of page.items) {
+      if (!ToolResultEntry.is(e)) continue;
+      for (const m of e.model ?? []) {
+        if (m.role === "toolResult") out.push(m.isError === true);
+      }
+    }
+    cursor = page.next;
+  } while (cursor);
+  return out;
+}
+
 /** Test-only: the `details` of every tool result in the conversation shown, oldest first (`null` when absent). */
 export async function debugToolDetails(): Promise<unknown[]> {
   const conversation = await conversationFor();

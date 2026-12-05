@@ -545,3 +545,76 @@ async fn hand_set_secret_with_another_binding_is_not_the_token() {
     assert_eq!(one(&app, "docs").await.state, "token-needed");
     app.shutdown().await.unwrap();
 }
+
+/// Makes directory `dir` unwritable (`chattr +i` for root, which ignores modes; mode 0555
+/// otherwise) until dropped. `None` when that does not stop a write here (no `chattr`, or a
+/// file system without the attribute).
+struct Unwritable(std::path::PathBuf, bool);
+
+impl Unwritable {
+    fn new(dir: &Path) -> Option<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let immutable = std::process::Command::new("chattr")
+            .arg("+i")
+            .arg(dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !immutable {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).ok()?;
+        }
+        let guard = Self(dir.to_path_buf(), immutable);
+        let probe = dir.join(".probe");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+impl Drop for Unwritable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        if self.1 {
+            let _ = std::process::Command::new("chattr")
+                .arg("-i")
+                .arg(&self.0)
+                .status();
+        }
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// Final review T2: a URL change whose store write fails has already revoked the server's
+/// grants and removed its token, so the server, still at its old URL, inherits nothing it
+/// should not: what stays behind is only less access.
+#[tokio::test]
+async fn failed_url_change_leaves_no_old_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let mut add = input("docs", "https://mcp.example.com/v1/mcp");
+    add.token = Some(TOKEN.into());
+    app.save_mcp_server(add.clone()).await.unwrap();
+    grant_search(&app, "docs").await;
+    assert_eq!(mcp_secrets(&app).await.len(), 1);
+
+    let config = dir.path().join("config");
+    let Some(guard) = Unwritable::new(&config) else {
+        eprintln!("skipped: cannot make {} unwritable here", config.display());
+        app.shutdown().await.unwrap();
+        return;
+    };
+    let mut edit = add.clone();
+    edit.original_name = Some("docs".into());
+    edit.token = None;
+    edit.url = "https://moved.example.com/mcp".into();
+    let r = app.save_mcp_server(edit).await;
+    drop(guard);
+    assert!(matches!(r, Err(AppError::Mcp(McpError::Io(_)))), "{r:?}");
+    assert!(mcp_grants(&app).await.is_empty());
+    assert!(mcp_secrets(&app).await.is_empty());
+    let kept = one(&app, "docs").await;
+    assert_eq!(kept.url, "https://mcp.example.com/v1/mcp");
+    assert_eq!(kept.state, "token-needed");
+    app.shutdown().await.unwrap();
+}

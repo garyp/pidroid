@@ -897,6 +897,116 @@ async fn list_from_old_url_not_recorded_after_change() {
     agent.close().await.unwrap();
 }
 
+/// Final review I3: on a configured server's origin, the stateless revision's `Mcp-Method`,
+/// `Mcp-Name` and `Mcp-Param-*` headers must mirror the body (pi-mcp 1.8.0
+/// `dist/protocol/http-headers.js`): a mismatched or repeated one is refused before anything is
+/// sent; matching ones, as pi-mcp sends them, pass.
+#[tokio::test]
+async fn mirror_headers_must_match_the_body() {
+    let mut echo = tool("echo", Some(true));
+    echo["inputSchema"] = json!({"type": "object", "properties": {
+        "text": {"type": "string"},
+        "region": {"type": "string", "x-mcp-header": "Region"},
+    }});
+    let server = McpTestServer::start(McpTestConfig {
+        tools: vec![echo],
+        ..Default::default()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = docs_agent(dir.path(), &server, |_| {}).await;
+    list_all(&agent).await;
+    let sent_before = server.requests().len();
+    let body = call_body(7, "echo", json!({"text": "hi", "region": "eu"}));
+    let with = |extra: &[(&str, &str)]| {
+        let mut h = json_headers();
+        for (k, v) in extra {
+            h.as_array_mut().unwrap().push(json!([k, v]));
+        }
+        h
+    };
+    for bad in [
+        vec![("Mcp-Name", "note")],
+        vec![("Mcp-Method", "tools/list")],
+        vec![("mcp-method", "tools/call"), ("Mcp-Method", "tools/call")],
+        vec![("Mcp-Name", "echo"), ("MCP-NAME", "echo")],
+        vec![("Mcp-Param-Region", "us")],
+        vec![("Mcp-Param-Other", "eu")],
+    ] {
+        let r = fetch(&agent, "POST", ENDPOINT, with(&bad), Some(&body), None).await;
+        let m = refused(r, "McpRefused");
+        assert!(m.contains("mirror its body"), "{bad:?}: {m}");
+    }
+    assert_eq!(
+        server.requests().len(),
+        sent_before,
+        "nothing refused was sent"
+    );
+    let good = [
+        ("Mcp-Method", "tools/call"),
+        ("Mcp-Name", "echo"),
+        ("Mcp-Param-Region", "eu"),
+    ];
+    let (status, text) = fetch(&agent, "POST", ENDPOINT, with(&good), Some(&body), None)
+        .await
+        .unwrap();
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(message(&text)["result"]["content"][0]["text"], "hi");
+    // Elsewhere on the origin too.
+    let r = fetch(
+        &agent,
+        "POST",
+        "https://docs.test/mcp/",
+        with(&[("Mcp-Name", "note")]),
+        Some(&body),
+        None,
+    )
+    .await;
+    refused(r, "McpRefused");
+    agent.close().await.unwrap();
+}
+
+/// Final review M2: once a server's URL changes, what was observed at the old URL is dropped
+/// with the endpoint change itself, so its read-only marks never apply to the new URL, not
+/// even until the store's `forget` runs.
+#[tokio::test]
+async fn url_change_drops_observed_read_only_set() {
+    let server = McpTestServer::start(McpTestConfig {
+        tools: vec![tool("echo", Some(true))],
+        ..Default::default()
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let so = server.origin();
+    let agent = agent_with(dir.path(), docs(ENDPOINT), |cfg| {
+        cfg.origin_rewrites.push((ORIGIN.into(), so.clone()));
+        cfg.origin_rewrites.push(("https://docs2.test".into(), so));
+    })
+    .await;
+    let list = rpc(1, "tools/list", json!({}));
+    fetch(&agent, "POST", ENDPOINT, json_headers(), Some(&list), None)
+        .await
+        .unwrap();
+    assert_eq!(agent.mcp().observed("docs").0.len(), 1);
+    let moved = "https://docs2.test/mcp";
+    agent
+        .mcp()
+        .replace_endpoints(vec![endpoint_of(moved, false)]);
+    assert!(agent.mcp().observed("docs").0.is_empty());
+    let echo = call_body(2, "echo", json!({"text": "hi"}));
+    let r = fetch(&agent, "POST", moved, json_headers(), Some(&echo), None).await;
+    refused(r, "CapabilityRequired");
+    // Toggling "Ask before every tool" keeps what was observed.
+    fetch(&agent, "POST", moved, json_headers(), Some(&list), None)
+        .await
+        .unwrap();
+    let mut asking = endpoint_of(moved, false);
+    asking.ask_always = true;
+    agent.mcp().replace_endpoints(vec![asking]);
+    assert_eq!(agent.mcp().observed("docs").0.len(), 1);
+    agent.close().await.unwrap();
+}
+
 /// Fix round 2, I1: a server may inflate a compressed body (`express.json()` does by default)
 /// into a message egress never read, so a body with a `Content-Encoding` is refused on the
 /// server's origin, the endpoint included.

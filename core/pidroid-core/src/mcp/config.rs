@@ -129,6 +129,15 @@ pub struct SaveEffect {
     pub removed_auth: bool,
 }
 
+/// A save [`McpStore::prepare`] checked, written by [`McpStore::commit_prepared`].
+#[derive(Debug, Clone)]
+pub struct PreparedSave {
+    /// The server as it will be stored (URL normalized, description trimmed).
+    pub server: McpServer,
+    pub effect: SaveEffect,
+    next: Vec<McpServer>,
+}
+
 /// The secret that holds server `server`'s token.
 pub fn secret_name(server: &str) -> String {
     format!("mcp-{server}")
@@ -200,23 +209,40 @@ impl McpStore {
     /// Adds server `s` (`original` is `None`) or replaces server `original`, whose name `s`
     /// must keep. The URL is stored normalized and the description trimmed.
     pub fn save(&mut self, s: McpServer, original: Option<&str>) -> Result<SaveEffect, McpError> {
+        let prepared = self.prepare(s, original)?;
+        let effect = prepared.effect;
+        self.commit_prepared(prepared)?;
+        Ok(effect)
+    }
+
+    /// Checks a [`Self::save`] of `s` without writing anything: the server as it would be
+    /// stored and what the save changes, so the caller can act on it before the store does.
+    pub fn prepare(&self, s: McpServer, original: Option<&str>) -> Result<PreparedSave, McpError> {
         let s = check(&self.servers, s, original)?;
         let mut next = self.servers.clone();
         let effect = match original.and_then(|o| next.iter().position(|x| x.name == o)) {
             Some(i) => {
-                let old = std::mem::replace(&mut next[i], s);
+                let old = std::mem::replace(&mut next[i], s.clone());
                 SaveEffect {
                     url_changed: old.url != next[i].url,
                     removed_auth: old.auth.is_some() && next[i].auth.is_none(),
                 }
             }
             None => {
-                next.push(s);
+                next.push(s.clone());
                 SaveEffect::default()
             }
         };
-        self.commit(next)?;
-        Ok(effect)
+        Ok(PreparedSave {
+            server: s,
+            effect,
+            next,
+        })
+    }
+
+    /// Writes the save [`Self::prepare`] checked.
+    pub fn commit_prepared(&mut self, prepared: PreparedSave) -> Result<(), McpError> {
+        self.commit(prepared.next)
     }
 
     /// Removes server `name` and returns it.

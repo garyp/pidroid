@@ -144,6 +144,17 @@ pub async fn tool_details(agent: &Agent) -> Vec<Value> {
     serde_json::from_str(&out).unwrap()
 }
 
+/// Whether each tool result is marked an error (`isError`), in order (the runtime's
+/// `debugToolErrors`).
+#[cfg(feature = "test-hooks")]
+pub async fn tool_errors(agent: &Agent) -> Vec<bool> {
+    let out = agent
+        .debug_call("agent", "debugToolErrors", "[]")
+        .await
+        .unwrap();
+    serde_json::from_str(&out).unwrap()
+}
+
 /// An extension `name` 1.0.0 whose one entry is `index_ts`.
 pub fn inline(name: &str, index_ts: &str) -> Snapshot {
     let pkg = json!({
