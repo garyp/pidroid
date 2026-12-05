@@ -573,7 +573,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-05, run.cloud API 36, plan 2e Task 8): `ui` 41 of 41 (failed=0, expected=41) in
+Last runs (2026-12-05, run.cloud API 36, plan 2e Task 10, after the final fix wave): `ui` 41 of 41
+(failed=0, expected=41) in one run of 11m26s, all drives OK, J32 and J33 pass (J33 now checks that
+Delete clears the unreachable notice); `all` 44 of 44 (failed=0) in 4m34s; no infra reruns.
+Before (2026-12-05, plan 2e Task 8): `ui` 41 of 41 (failed=0, expected=41) in
 one run of about 10 minutes, all 15 drives OK; J32 and J33 (`mcp_server_add_and_call`,
 `mcp_server_unreachable`) pass. Earlier runs of the task: one ended in J29's picker (a lost
 `Downloads` node, then run.cloud ended the idle session) after `set_key_boots` failed because the

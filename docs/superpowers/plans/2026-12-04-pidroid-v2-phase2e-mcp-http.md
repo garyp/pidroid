@@ -656,7 +656,10 @@ The owner asked for this phase to be planned and started without review (`CLAUDE
 
 ## Entry record
 
-- *(Task 10 fills this in.)*
+- 2026-12-05, at 2c81bd6 (after the final review's fix wave; the final review ran before Task 10 by a
+  controller ruling): `scripts/test.sh` all steps passed in 17m37s (core 183 + 1238 tests, 2 skipped;
+  runtime-js 244; Flutter 323; Android unit tests and release and debug APKs). Emulator (run.cloud,
+  API 36): `ui` 41 of 41 in 11m26s, J32 and J33 pass; `all` 44 of 44 in 4m34s.
 
 ---
 
