@@ -52,6 +52,8 @@ import org.json.JSONObject
  *   size from their bytes) and the `/inbox/attachments/` paths its text names.
  * - `pidroid-fail-runs:<token>` ([FAIL_MARKER]): the first [FAIL_ATTEMPTS] requests with that
  *   token are answered 500 (one run's first attempt and Durable's 3 retries), later ones normally.
+ * - `pidroid-mcp-count` ([MCP_COUNT_MARKER]): the answer is `MCP calls: <n>`, the `tools/call`
+ *   requests `/mcp` has answered so far.
  *
  * A surface's action turn is `<ui_action>{json}</ui_action>`: the A2UI action message as JSON, its
  * `<` escaped and the quotes of its strings escaped too, so a marker inside it would not read as
@@ -62,6 +64,10 @@ import org.json.JSONObject
  * Paths under `/page/` serve the test web pages ([PAGES]) and redirects ([REDIRECTS]); the debug core rewrites the origins
  * `http://page.test`, `http://example.com` and `http://www.example.com` to this server, so `web_fetch` reaches them
  * through Rust's egress.
+ *
+ * `/mcp` is an MCP server over Streamable HTTP for the MCP journeys (J32–J33), as the Rust
+ * `McpTestServer` (`core/test-support/src/mcp.rs`) answers ([serveMcp]); `/mcp-down` answers 503
+ * to everything. The debug core rewrites `http://mcp.test` to this server.
  */
 class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCloseable {
     companion object {
@@ -88,6 +94,30 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         const val FAIL_MARKER = "pidroid-fail-runs:"
         /** Requests a failing run makes: the first attempt and Durable's 3 retries. */
         const val FAIL_ATTEMPTS = 4
+        /** The answer counts the MCP tool calls (see the class doc). */
+        const val MCP_COUNT_MARKER = "pidroid-mcp-count"
+        /** The bearer token `/mcp` requires (journey J32). */
+        const val MCP_TOKEN = "j32-token"
+        /** The `tools` of `/mcp`'s `tools/list`: `echo` (read-only) and `add_note` (no hints). */
+        val MCP_TOOLS: JSONArray = JSONArray()
+            .put(
+                JSONObject()
+                    .put("name", "echo")
+                    .put("description", "Returns its text unchanged.")
+                    .put("inputSchema", textSchema())
+                    .put("annotations", JSONObject().put("readOnlyHint", true)),
+            )
+            .put(
+                JSONObject()
+                    .put("name", "add_note")
+                    .put("description", "Adds a note to the notebook.")
+                    .put("inputSchema", textSchema()),
+            )
+
+        private fun textSchema() = JSONObject()
+            .put("type", "object")
+            .put("properties", JSONObject().put("text", JSONObject().put("type", "string")))
+            .put("required", JSONArray().put("text"))
         /**
          * The codemode kill journey's text (plan 2c Task 11, `codemode_kill_replay`): the model
          * calls `codemode` with Task 9's kill script, which counts once (`debug_count`), then
@@ -275,6 +305,11 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
     private val calls = AtomicInteger()
     /** Failed requests so far per [FAIL_MARKER] token. */
     private val failures = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** `tools/call` requests `/mcp` has answered ([MCP_COUNT_MARKER]). */
+    private val mcpCalls = AtomicInteger()
+    /** `Mcp-Session-Id`s `/mcp` has issued (`j-<n>`), each live until a DELETE ends it. */
+    private val mcpSessions: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+    private val mcpSessionsIssued = AtomicInteger()
     /** Model requests served so far (`/v1/messages`). */
     val requests = AtomicInteger()
     private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
@@ -322,6 +357,10 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
                     val body = readBody(input, headers)
                     if (path.startsWith("/page/")) {
                         servePage(out, path.removePrefix("/page/"))
+                        continue
+                    }
+                    if (path == "/mcp" || path == "/mcp-down") {
+                        serveMcp(out, lines[0].substringBefore(' '), path, headers, body)
                         continue
                     }
                     if (path != "/v1/messages") {
@@ -424,6 +463,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             val rest = text.replace(PROBE_USER_MARKER + m.groupValues[1], "")
             return textSse(if (rest.contains(needle)) "Probe found" else "Probe missing")
         }
+        if (text.contains(MCP_COUNT_MARKER)) return textSse("MCP calls: ${mcpCalls.get()}")
         if (text.contains(ATTACH_ECHO_MARKER)) {
             val images = mutableListOf<String>()
             if (content is JSONArray) {
@@ -445,6 +485,93 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             )
         }
         return null
+    }
+
+    /**
+     * One request to `/mcp` or `/mcp-down`, answered as the Rust `McpTestServer` answers it with
+     * `require_bearer` ([MCP_TOKEN]), `session` and `list_as_sse`: 401 without the token; POST
+     * `initialize` as JSON with a new `Mcp-Session-Id: j-<n>`; later requests need a live session
+     * id (404 otherwise); a notification 202; `tools/list` as one SSE `message` event; `tools/call`
+     * as JSON (`echo` returns its `text`, `add_note` `Noted: <text>`). GET is 405 (no
+     * server-to-client stream), DELETE ends the session (200). `/mcp-down` is 503 always.
+     */
+    private fun serveMcp(out: OutputStream, method: String, path: String, headers: Map<String, String>, body: String) {
+        fun reply(status: String, type: String? = null, text: String = "", extra: String = "") {
+            val bytes = text.toByteArray()
+            out.write(
+                ("HTTP/1.1 $status\r\n" + (type?.let { "Content-Type: $it\r\n" } ?: "") + extra +
+                    "Content-Length: ${bytes.size}\r\n\r\n").toByteArray() + bytes,
+            )
+            out.flush()
+        }
+        fun json(msg: JSONObject, extra: String = "") = reply("200 OK", "application/json", msg.toString(), extra)
+        fun result(id: Any, result: JSONObject) = JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)
+        fun error(id: Any, code: Int, text: String) = JSONObject().put("jsonrpc", "2.0").put("id", id)
+            .put("error", JSONObject().put("code", code).put("message", text))
+
+        if (path == "/mcp-down") return reply("503 Service Unavailable")
+        if (headers["authorization"] != "Bearer $MCP_TOKEN") return reply("401 Unauthorized")
+        val sessionOk = headers["mcp-session-id"]?.let { it in mcpSessions } == true
+        when (method) {
+            "POST" -> {}
+            "DELETE" -> {
+                if (!sessionOk) return reply("404 Not Found")
+                mcpSessions.remove(headers["mcp-session-id"])
+                return reply("200 OK")
+            }
+            else -> return reply("405 Method Not Allowed")
+        }
+        if (headers["content-type"]?.startsWith("application/json") != true) {
+            return reply("415 Unsupported Media Type")
+        }
+        val msg = try {
+            JSONObject(body)
+        } catch (e: JSONException) {
+            return json(error(JSONObject.NULL, -32700, "parse error"))
+        }
+        val rpc = msg.optString("method")
+        val id = msg.opt("id")
+        if (id == null) {
+            // A notification (or a response): accepted.
+            if (!sessionOk && rpc != "notifications/initialized") return reply("404 Not Found")
+            return reply("202 Accepted")
+        }
+        if (rpc == "initialize") {
+            val sid = "j-${mcpSessionsIssued.incrementAndGet()}"
+            mcpSessions.add(sid)
+            log("mcp: initialize, session $sid")
+            val init = JSONObject()
+                .put("protocolVersion", "2025-11-25")
+                .put("capabilities", JSONObject().put("tools", JSONObject().put("listChanged", false)))
+                .put("serverInfo", JSONObject().put("name", "pidroid-mock-mcp").put("version", "1.0.0"))
+            return json(result(id, init), "Mcp-Session-Id: $sid\r\n")
+        }
+        if (!sessionOk) return reply("404 Not Found")
+        when (rpc) {
+            "ping" -> json(result(id, JSONObject()))
+            "tools/list" -> reply(
+                "200 OK",
+                "text/event-stream",
+                "event: message\ndata: ${result(id, JSONObject().put("tools", MCP_TOOLS))}\n\n",
+            )
+            "tools/call" -> {
+                val params = msg.optJSONObject("params")
+                val name = params?.optString("name") ?: ""
+                val text = params?.optJSONObject("arguments")?.optString("text") ?: ""
+                mcpCalls.incrementAndGet()
+                log("mcp: tools/call $name")
+                fun content(t: String) = JSONObject()
+                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", t)))
+                json(
+                    when (name) {
+                        "echo" -> result(id, content(text))
+                        "add_note" -> result(id, content("Noted: $text"))
+                        else -> error(id, -32602, "unknown tool: $name")
+                    },
+                )
+            }
+            else -> json(error(id, -32601, "method not found: $rpc"))
+        }
     }
 
     /** A test web page ([PAGES]), a redirect ([REDIRECTS]), or 404. */

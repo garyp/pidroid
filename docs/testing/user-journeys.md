@@ -531,13 +531,55 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (the prompt's `<available_skills>`); the agent's `read`/`write` → broker
   (`fs:/extensions:read` allow, `fs:/extensions:write` deny) → Settings → Skills.
 
+### J32. Add an MCP server and use its tools
+
+- **Preconditions:** the J31 data dir. The debug core rewrites `http://mcp.test` to the in-app
+  mock, whose `/mcp` answers as the Rust `McpTestServer` does (bearer `j32-token`, a session id,
+  `tools/list` as SSE): `echo` (read-only) and `add_note` (no hints).
+- **Steps:** Settings → MCP servers → **Add server**: `Name` `mocktest`, `Server URL`
+  `http://mcp.test/mcp`, `Token (optional)` `j32-token`, `On my local network` on; **Save**. Open
+  the server. In a new conversation `pidroid-call:tool_search {"query":"mocktest note"}`, then
+  `pidroid-call:mcp__mocktest__echo {"text":"J32-ECHO"}`, then
+  `pidroid-call:mcp__mocktest__add_note {"text":"J32-NOTE"}` (Allow once), then
+  `pidroid-mcp-count` and `pidroid-probe:j32-token`.
+- **Expected:** the tile shows `Connected · 2 tools`; the server view shows `echo` as `Runs without
+  asking (the server marks it read-only)` and `add_note` as `Asks first`. The echo is answered
+  with no card, `Tool result: J32-ECHO`; the note's card shows `mocktest`, `add_note` and
+  `{"text":"J32-NOTE"}`, and after Allow once `Tool result: Noted: J32-NOTE`. The mock answered 2
+  tool calls (`MCP calls: 2`); the token is nowhere in the app's screens or the model's request
+  (`Probe missing`); the Inbox stays empty.
+- **Crosses:** UI (Settings → MCP servers) → frb `save_mcp_server` (the token sealed) → JS
+  (pi-mcp, one extension per server) → egress (the configured endpoint, the bearer header added,
+  the `tools/list` observer) → mock `/mcp`; the agent's `tool_search` loads the deferred tools;
+  `tools/call` of a read-only tool runs, of another asks on the broker card → UI card → the call.
+
+### J33. An MCP server that is down
+
+- **Preconditions:** the J32 data dir.
+- **Steps:** Settings → MCP servers → **Add server**: `down` at `http://mcp.test/mcp-down` (the
+  mock answers 503), `On my local network` on; **Save**. Inbox. A plain turn in a new
+  conversation. Settings → MCP servers → `down` → **Delete** (confirm). Inbox → **Dismiss**.
+- **Expected:** the tile shows `Not reachable:` (the reason beneath it, in an agent frame); the
+  Inbox has `MCP server down is not reachable. See Settings › MCP servers.` (no reason on the
+  card); the turn is answered `Hello there.`; after Delete the tile is gone; after Dismiss the
+  Inbox is empty.
+- **Crosses:** UI → frb `save_mcp_server` → JS (pi-mcp's connect fails) → core `mcp_status`
+  (`failed`, the `McpUnreachable` notice) → frb watches (Settings, Inbox) → UI; the agent's turn
+  with a failed server; frb `remove_mcp_server`.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-04, run.cloud API 36, plan 2d Task 9): `ui` 39 of 39 (failed=0, expected=39) in
+Last runs (2026-12-05, run.cloud API 36, plan 2e Task 8): `ui` 41 of 41 (failed=0, expected=41) in
+one run of about 10 minutes, all 15 drives OK; J32 and J33 (`mcp_server_add_and_call`,
+`mcp_server_unreachable`) pass. Earlier runs of the task: one ended in J29's picker (a lost
+`Downloads` node, then run.cloud ended the idle session) after `set_key_boots` failed because the
+new `MCP servers` row pushed `Diagnostics` below the screen (the test now scrolls to it); one got
+39 of 41, J32 and J33 failing in a Back during a route transition (two Back buttons on screen;
+the MCP journeys now wait for each transition to end). Before (2026-12-04, plan 2d Task 9): `ui` 39 of 39 (failed=0, expected=39) in
 one run of 11m41s, all 16 drives OK, J28–J31 (`skill_invoke_from_composer`, `skill_import_review`,
 `skill_propose_add`, `extension_skill_install`) pass; `all` 44 of 44 (failed=0) in 4m42s, no infra
 reruns. Before (plan 2d Task 7): `ui` 39 of 39 in one run, no drive
@@ -616,6 +658,8 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J29 Import, review, on | not (new in plan 2d; desktop `skills_import.rs`, widget tests in `skills_page_test.dart`) | `ui:skill_import_review` |
 | J30 Agent proposes a skill, Add | not (new in plan 2d; desktop `skills_propose.rs`, widget tests in `skill_card_test.dart`) | `ui:skill_propose_add` |
 | J31 An extension brings a skill | not (new in plan 2d; desktop `ext_skills.rs`, widget tests in `extension_card_test.dart`) | `ui:extension_skill_install` |
+| J32 Add an MCP server and use its tools | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_add_and_call` |
+| J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_unreachable` |
 
 ### Run notes
 

@@ -104,6 +104,10 @@ fn no_core_json(error: Option<&str>) -> String {
 /// provider's (`MockServer` serves them under `/page/`).
 const MOCK_PAGE_ORIGIN: &str = "http://page.test";
 
+/// The test MCP server's origin in the debug build (journeys J32–J33): rewritten to the in-app
+/// mock too (`MockServer` serves `/mcp` and `/mcp-down`).
+const MOCK_MCP_ORIGIN: &str = "http://mcp.test";
+
 /// A site and its subdomain, rewritten to the mock too, for the "site and subdomains" journey
 /// (`MockServer` redirects `example.com`'s `/page/sub.html` to `www.example.com`): unlike
 /// `.test`, `example.com` is a registrable domain under the Public Suffix List.
@@ -189,10 +193,12 @@ fn init(
     if let Some(to) = cfg.mock_origin.clone() {
         // Only a test-hooks build honours a rewrite; any other build fails at start. The test
         // web pages' origins go to the mock too (it serves them under `/page/`), so the debug
-        // build's `web_fetch` journeys run through the real egress without the network.
+        // build's `web_fetch` journeys run through the real egress without the network, and so
+        // does the test MCP server's (`/mcp`, the MCP journeys).
         agent.origin_rewrites = vec![
             (agent.provider.origin.clone(), to.clone()),
             (MOCK_PAGE_ORIGIN.to_string(), to.clone()),
+            (MOCK_MCP_ORIGIN.to_string(), to.clone()),
         ];
         agent.origin_rewrites.extend(
             MOCK_SUBDOMAIN_ORIGINS

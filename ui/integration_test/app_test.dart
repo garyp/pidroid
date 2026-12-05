@@ -9,8 +9,9 @@
 // `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
 // (docs/testing/user-journeys.md) `pidroid-call:<tool> <json>` (any tool call; the answer echoes
 // its result), `pidroid-probe:<needle>`, `pidroid-probe-user:<needle>`, `pidroid-attach-echo`
-// and `pidroid-fail-runs:<token>`;
-// every other turn answers `Hello there.`.
+// and `pidroid-fail-runs:<token>`; `pidroid-mcp-count` (the tool calls its `/mcp` answered);
+// every other turn answers `Hello there.`. The debug core sends `http://mcp.test` to the mock,
+// whose `/mcp` is a test MCP server (J32–J33).
 //
 // Journeys that need the device's own UI (the system pickers, the notification shade, Home,
 // Back, typing) ask the run's driver, scripts/emulator-selftest.sh, for it with a `DRIVE` line
@@ -53,6 +54,7 @@ import 'package:pidroid/src/rust/frb_generated.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 import 'package:pidroid/trusted/approval_card.dart';
 import 'package:pidroid/trusted/extension_card.dart';
+import 'package:pidroid/trusted/notice_card.dart';
 import 'package:pidroid/trusted/skill_card.dart';
 
 import 'live_binding.dart';
@@ -60,7 +62,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 39;
+const _expected = 41;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -545,6 +547,83 @@ Future<void> tapAway(WidgetTester tester, Finder finder) async {
   await tester.tap(finder.first);
 }
 
+/// In Settings → MCP servers: **Add server**, fills the sheet ([token] when given, `On my
+/// local network` on) and saves; the sheet closes.
+Future<void> addMcpServer(
+  WidgetTester tester,
+  String name,
+  String url, {
+  String? token,
+}) async {
+  await tap(tester, find.widgetWithText(FloatingActionButton, 'Add server'));
+  await waitFor(tester, inSheet(find.text('Add MCP server')));
+  setText(tester, inSheet(find.widgetWithText(TextField, 'Name')), name);
+  setText(tester, inSheet(find.widgetWithText(TextField, 'Server URL')), url);
+  if (token != null) {
+    setText(
+      tester,
+      inSheet(find.widgetWithText(TextField, 'Token (optional)')),
+      token,
+    );
+  }
+  final local = inSheet(
+    find.widgetWithText(SwitchListTile, 'On my local network'),
+  );
+  await tap(tester, local);
+  await waitUntil(
+    tester,
+    () => tester.widget<SwitchListTile>(local.first).value,
+    'On my local network on',
+  );
+  await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Save')));
+  await waitUntil(
+    tester,
+    () => find.byType(BottomSheet).evaluate().isEmpty,
+    'the MCP server sheet closed',
+    timeout: const Duration(seconds: 10),
+  );
+}
+
+/// Waits until the route transitions have ended (one Back button on screen: the pushed route
+/// has covered the one below it), then goes back and waits for that transition to end too.
+/// Settings, a section and an MCP server's view each have a Back button, so a Back during a
+/// transition finds two.
+Future<void> settledBack(WidgetTester tester) async {
+  final backs = find.byTooltip('Back');
+  await waitUntil(
+    tester,
+    () => backs.evaluate().length == 1,
+    'one Back button on screen (found ${backs.evaluate().length})',
+  );
+  final before = tester.allWidgets.whereType<AppBar>().length;
+  await back(tester);
+  await waitUntil(
+    tester,
+    () =>
+        backs.evaluate().length <= 1 &&
+        tester.allWidgets.whereType<AppBar>().length < before,
+    'the Back transition ended',
+  );
+}
+
+/// The tile of MCP server [name] in Settings → MCP servers.
+Finder mcpTile(String name) =>
+    find.ancestor(of: find.text(name), matching: find.byType(Card));
+
+/// Taps Allow on an MCP tool's [card] for this call only: `Allow once` on a local-network card
+/// (it has no duration), else `Once`, then `Allow`.
+Future<void> allowOnce(WidgetTester tester, Finder card) async {
+  final once = find.descendant(
+    of: card,
+    matching: find.widgetWithText(FilledButton, 'Allow once'),
+  );
+  if (once.evaluate().isNotEmpty) {
+    await tap(tester, once);
+  } else {
+    await answerCard(tester, card, 'Allow', scope: 'Once');
+  }
+}
+
 /// Opens a Settings section from the drawer's Settings.
 Future<void> openSettings(WidgetTester tester, String section) async {
   await goTo(tester, 'Settings');
@@ -769,6 +848,8 @@ void main() {
     await tap(tester, find.widgetWithText(FilledButton, 'Save'));
     await waitFor(tester, find.text('Key saved.'));
     await back(tester);
+    // The list builds only the rows on screen (MCP servers pushed Diagnostics below them).
+    await scrollTo(tester, find.text('Diagnostics'), find.byType(SettingsPage));
     await tap(tester, find.text('Diagnostics'));
     await waitFor(tester, find.text('running'));
   });
@@ -2458,6 +2539,140 @@ void journeys() {
     if (composer.attachments.value.isNotEmpty) {
       throw StateError('chips left after Send');
     }
+  });
+
+  pidroidTest('mcp_server_add_and_call', (tester) async {
+    // J32: an MCP server added in Settings (the mock's `/mcp`, behind `http://mcp.test`, with a
+    // bearer token): its read-only `echo` runs without asking, `add_note` asks on the card.
+    const token = 'j32-token';
+    await startApp(tester);
+    await openSettings(tester, 'MCP servers');
+    await addMcpServer(tester, 'mocktest', 'http://mcp.test/mcp', token: token);
+    final tile = mcpTile('mocktest');
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('Connected · 2 tools')),
+      timeout: const Duration(seconds: 60),
+    );
+    if (anyText(token).evaluate().isNotEmpty) {
+      throw StateError('the token shows on the MCP servers page');
+    }
+    await tap(tester, tile);
+    await tester.pump(
+      const Duration(milliseconds: 400),
+    ); // the route transition
+    for (final (tool, line) in [
+      ('echo', 'Runs without asking (the server marks it read-only)'),
+      ('add_note', 'Asks first'),
+    ]) {
+      await waitFor(
+        tester,
+        find.descendant(
+          of: find.byKey(ValueKey('tool:$tool')),
+          matching: find.text(line),
+        ),
+      );
+    }
+    if (anyText(token).evaluate().isNotEmpty) {
+      throw StateError('the token shows in the server view');
+    }
+    await settledBack(tester);
+    await settledBack(tester);
+
+    await openNewConversation(tester);
+    var before = await callTool(tester, 'tool_search', {
+      'query': 'mocktest note',
+    });
+    await answerWithoutCard(tester, before, 'Tool result');
+    before = await callTool(tester, 'mcp__mocktest__echo', {
+      'text': 'J32-ECHO',
+    });
+    await answerWithoutCard(tester, before, 'Tool result: J32-ECHO');
+    before = await callTool(tester, 'mcp__mocktest__add_note', {
+      'text': 'J32-NOTE',
+    });
+    final card = await cardWith(tester, 'add_note');
+    for (final want in ['mocktest', '{"text":"J32-NOTE"}']) {
+      await waitFor(
+        tester,
+        find.descendant(of: card, matching: anyText(want)),
+        timeout: const Duration(seconds: 5),
+      );
+    }
+    await allowOnce(tester, card);
+    await waitAnswer(tester, before, 'Tool result: Noted: J32-NOTE');
+    // Both calls reached the server, once each.
+    before = _answers().length;
+    await send(tester, 'pidroid-mcp-count');
+    await waitAnswer(tester, before, 'MCP calls: 2');
+    // The token is not in the model's request either.
+    before = _answers().length;
+    await send(tester, 'pidroid-probe:$token');
+    await waitAnswer(tester, before, 'Probe missing');
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text('Nothing needs you.'));
+  });
+
+  pidroidTest('mcp_server_unreachable', (tester) async {
+    // J33: a server that answers 503 shows as not reachable in Settings and files one Inbox
+    // notice (no reason on it); turns still run; Delete removes it.
+    const notice =
+        'MCP server down is not reachable. See Settings › MCP servers.';
+    await startApp(tester);
+    await openSettings(tester, 'MCP servers');
+    await addMcpServer(tester, 'down', 'http://mcp.test/mcp-down');
+    await waitFor(
+      tester,
+      find.descendant(
+        of: mcpTile('down'),
+        matching: find.text('Not reachable:'),
+      ),
+      timeout: const Duration(seconds: 60),
+    );
+    await settledBack(tester);
+    await goTo(tester, 'Inbox');
+    await waitFor(tester, find.text(notice));
+
+    await openNewConversation(tester);
+    final before = _answers().length;
+    await send(tester, 'Are you there?');
+    await waitAnswer(tester, before, 'Hello there.');
+
+    await openSettings(tester, 'MCP servers');
+    await tap(tester, mcpTile('down'));
+    await tester.pump(
+      const Duration(milliseconds: 400),
+    ); // the route transition
+    await tap(tester, find.widgetWithText(OutlinedButton, 'Delete'));
+    await tap(
+      tester,
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Delete'),
+      ),
+    );
+    await waitFor(tester, find.text('Add server'));
+    await waitUntil(
+      tester,
+      () => mcpTile('down').evaluate().isEmpty,
+      'the down tile gone',
+      timeout: const Duration(seconds: 10),
+    );
+    await waitFor(tester, mcpTile('mocktest'));
+    await settledBack(tester);
+    // Deleting does not answer the notice: dismiss it, so the Inbox is empty again.
+    await goTo(tester, 'Inbox');
+    await tap(
+      tester,
+      find.descendant(
+        of: find.ancestor(
+          of: find.text(notice),
+          matching: find.byType(NoticeCard),
+        ),
+        matching: find.widgetWithText(TextButton, 'Dismiss'),
+      ),
+    );
+    await waitFor(tester, find.text('Nothing needs you.'));
   });
 
   pidroidTest('budget_counts_requests', (tester) async {
