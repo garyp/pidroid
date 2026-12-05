@@ -1,0 +1,249 @@
+{
+  "upstream": "@earendil-works/pi-coding-agent@1.8.0",
+  "parse": [
+    {
+      "input": "a b",
+      "output": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": "  a   b  ",
+      "output": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "input": "\"a b\" c",
+      "output": [
+        "a b",
+        "c"
+      ]
+    },
+    {
+      "input": "'x y' z",
+      "output": [
+        "x y",
+        "z"
+      ]
+    },
+    {
+      "input": "doesn't work",
+      "output": [
+        "doesn't",
+        "work"
+      ]
+    },
+    {
+      "input": "\"unclosed arg",
+      "output": [
+        "\"unclosed",
+        "arg"
+      ]
+    },
+    {
+      "input": "\"the \\\"fast\\\" path\"",
+      "output": [
+        "the \"fast\" path"
+      ]
+    },
+    {
+      "input": "'it\\'s'",
+      "output": [
+        "it's"
+      ]
+    },
+    {
+      "input": "a \"\" b",
+      "output": [
+        "a",
+        "",
+        "b"
+      ]
+    },
+    {
+      "input": "\"\"",
+      "output": [
+        ""
+      ]
+    },
+    {
+      "input": "back\\slash",
+      "output": [
+        "back\\slash"
+      ]
+    },
+    {
+      "input": "x\"y\"",
+      "output": [
+        "x\"y\""
+      ]
+    }
+  ],
+  "substitute": [
+    {
+      "content": "$1 and $2",
+      "args": [
+        "x",
+        "y"
+      ],
+      "output": "x and y"
+    },
+    {
+      "content": "$@",
+      "args": [
+        "x",
+        "y z"
+      ],
+      "output": "x y z"
+    },
+    {
+      "content": "$ARGUMENTS",
+      "args": [
+        "x",
+        "y z"
+      ],
+      "output": "x y z"
+    },
+    {
+      "content": "${1:-def}",
+      "args": [],
+      "output": "def"
+    },
+    {
+      "content": "${1:-def}",
+      "args": [
+        ""
+      ],
+      "output": "def"
+    },
+    {
+      "content": "${1:-def}",
+      "args": [
+        "given"
+      ],
+      "output": "given"
+    },
+    {
+      "content": "${@:-all}",
+      "args": [],
+      "output": "all"
+    },
+    {
+      "content": "${@:-all}",
+      "args": [
+        "p",
+        "q"
+      ],
+      "output": "p q"
+    },
+    {
+      "content": "${ARGUMENTS:-x}",
+      "args": [],
+      "output": "x"
+    },
+    {
+      "content": "${@:2}",
+      "args": [
+        "a",
+        "b",
+        "c"
+      ],
+      "output": "b c"
+    },
+    {
+      "content": "${@:2:1}",
+      "args": [
+        "a",
+        "b",
+        "c"
+      ],
+      "output": "b"
+    },
+    {
+      "content": "${@:0}",
+      "args": [
+        "a",
+        "b"
+      ],
+      "output": "a b"
+    },
+    {
+      "content": "$10",
+      "args": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j"
+      ],
+      "output": "j"
+    },
+    {
+      "content": "$3",
+      "args": [
+        "only"
+      ],
+      "output": ""
+    },
+    {
+      "content": "$1",
+      "args": [
+        "$2",
+        "b"
+      ],
+      "output": "$2"
+    },
+    {
+      "content": "no placeholders",
+      "args": [
+        "a"
+      ],
+      "output": "no placeholders"
+    }
+  ],
+  "load": [
+    {
+      "path": "blank-first-lines.md",
+      "name": "blank-first-lines",
+      "description": "First real line here.",
+      "argumentHint": null,
+      "content": "\n\n   \nFirst real line here.\nMore.\n"
+    },
+    {
+      "path": "empty.md",
+      "name": "empty",
+      "description": "",
+      "argumentHint": null,
+      "content": ""
+    },
+    {
+      "path": "no-description.md",
+      "name": "no-description",
+      "description": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij...",
+      "argumentHint": null,
+      "content": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij\n\nSecond $1.\n"
+    },
+    {
+      "path": "unclosed-frontmatter.md",
+      "name": "unclosed-frontmatter",
+      "description": "---",
+      "argumentHint": null,
+      "content": "---\ndescription: never closed\nBody without a closing fence.\n"
+    },
+    {
+      "path": "with-frontmatter.md",
+      "name": "with-frontmatter",
+      "description": "Review a file",
+      "argumentHint": "<file> [focus]",
+      "content": "Review $1, focusing on ${@:2}."
+    }
+  ]
+}
