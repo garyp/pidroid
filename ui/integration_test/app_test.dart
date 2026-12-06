@@ -1017,8 +1017,9 @@ void main() {
     setText(tester, field, 'test-key');
     await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
     await waitFor(tester, find.text('Key saved.'));
-    await back(tester); // the provider's page
-    await back(tester); // Providers
+    // Two Backs in a row: each waits for the transition to end (a Back during one finds two).
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
     // The list builds only the rows on screen (MCP servers pushed Diagnostics below them).
     await scrollTo(tester, find.text('Diagnostics'), find.byType(SettingsPage));
     await tap(tester, find.text('Diagnostics'));
