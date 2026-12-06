@@ -1,6 +1,7 @@
 //! Plan 2g Task 9: Fetch models (spec "Fetch models", C9, C16, C19). Rust lists a saved custom
 //! provider's models with `GET <baseUrl>/models` through egress: its route, its binding, the
-//! local-network rule and the budget; 15 s, 1 MiB, no redirects; ids checked, deduplicated,
+//! local-network rule and the budget; 15 s, 1 MiB, same-server redirects on the route (C26); ids
+//! checked, deduplicated,
 //! sorted and cut to 200. The answer is untrusted: only valid ids and the fixed reasons come out.
 //!
 //! Most tests drive [`fetch_models`] over a bare [`Egress`] with the provider's route and binding
@@ -18,7 +19,7 @@ use pidroid_core::broker::{Broker, SystemClock};
 use pidroid_core::egress::routes::EgressRoutes;
 use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, PrivateFetch};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
-use pidroid_core::policy::{PolicyStore, RecordingSink};
+use pidroid_core::policy::{AuditKind, PolicyStore, RecordingSink};
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
 use pidroid_core::providers::fetch::{
     fetch_models, FetchedModels, MAX_FETCHED_IDS, MAX_FETCH_BODY,
@@ -77,6 +78,7 @@ async fn server(steps: Vec<Step>) -> ScriptedServer {
 struct Fixture {
     fetch: PrivateFetch,
     budget: Arc<ModelBudget>,
+    audit: Arc<RecordingSink>,
     p: CustomProvider,
     placeholder: Option<String>,
 }
@@ -103,15 +105,17 @@ fn fixture(p: CustomProvider, daily_requests: Option<u64>) -> Fixture {
     } else {
         Vec::new()
     };
+    let audit = Arc::new(RecordingSink::default());
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: EgressSecrets::new(bindings),
         model_routes: EgressRoutes::new(vec![p.route()]),
         budget: Some(budget.clone()),
-        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker)
+        ..EgressConfig::new(audit.clone(), broker)
     }));
     Fixture {
         fetch: egress.private_fetch(),
         budget,
+        audit,
         placeholder: p.key.then(|| p.binding().placeholder()),
         p,
     }
@@ -305,7 +309,8 @@ async fn redirect_chain_capped() {
     assert_eq!(s.requests().len(), 6);
 }
 
-/// A hop inside the route carries the key; a same-server hop outside it never does.
+/// A hop inside the route carries the key; a same-server hop outside it is stopped before it is
+/// sent (spec C26, review M1/M5): one request, the fixed reason, no placeholder-misuse audit.
 #[tokio::test(flavor = "multi_thread")]
 async fn redirect_hop_keeps_key_on_route() {
     let s = routed(vec![
@@ -331,14 +336,81 @@ async fn redirect_hop_keeps_key_on_route() {
         ("/outside/models", list(&["b"])),
     ])
     .await;
-    let r = fixture(provider(&s, true, &[]), None).run().await;
+    let f = fixture(provider(&s, true, &[]), None);
+    let r = f.run().await;
+    assert_eq!(r.unwrap_err(), OFF_ROUTE);
     let reqs = s.requests();
+    assert_eq!(reqs.len(), 1, "the off-route hop was sent: {reqs:?}");
+    assert_eq!(reqs[0].path, MODELS);
+    let events = f.audit.events.lock().unwrap();
     assert!(
-        reqs.iter()
-            .skip(1)
-            .all(|r| auth_of(r).is_none_or(|a| !a.contains(TEST_KEY))),
-        "the key left the route: {reqs:?} {r:?}"
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, AuditKind::PlaceholderRefused { .. })),
+        "{events:?}"
     );
+}
+
+const OFF_ROUTE: &str = "blocked: a redirect left the provider's route";
+
+/// Review I1: a refused redirect hop's reason holds none of the server's `Location` text, keyed
+/// or keyless, and the hop is never sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_hop_reason_has_no_location_text() {
+    for key in [false, true] {
+        let s = routed(vec![
+            (
+                MODELS,
+                vec![
+                    Step::Redirect(302, "/outside/MARKPATH?MARKQUERY=1".into()),
+                    Step::End,
+                ],
+            ),
+            ("/outside/MARKPATH", list(&["b"])),
+        ])
+        .await;
+        let r = fixture(provider(&s, key, &[]), None).run().await;
+        let e = r.unwrap_err();
+        assert_eq!(e, OFF_ROUTE, "keyed: {key}");
+        assert!(!e.contains("MARK") && !e.contains("outside"), "{e}");
+        assert_eq!(s.requests().len(), 1, "keyed: {key}");
+    }
+}
+
+/// A 3xx with no `Location` is `HTTP <status>`.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_without_location() {
+    let r = fetch_once(vec![Step::Status(302), Step::End]).await;
+    assert_eq!(r.unwrap_err(), "HTTP 302");
+}
+
+/// http -> https on the same host and port is another scheme, so another server: not followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_to_other_scheme_not_followed() {
+    let s = ScriptedServer::start_with(|origin| {
+        let to = format!("{}/v1/models/", origin.replacen("http://", "https://", 1));
+        vec![(MODELS, vec![vec![Step::Redirect(301, to), Step::End]])]
+    })
+    .await;
+    let r = fixture(provider(&s, false, &[]), None).run().await;
+    assert_eq!(r.unwrap_err(), "HTTP 301");
+    assert_eq!(s.requests().len(), 1);
+}
+
+/// A same-server `Location` with userinfo is not followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_with_userinfo_not_followed() {
+    let s = ScriptedServer::start_with(|origin| {
+        let to = format!("{}/v1/models/", origin.replacen("http://", "http://u:p@", 1));
+        vec![
+            (MODELS, vec![vec![Step::Redirect(302, to), Step::End]]),
+            ("/v1/models/", vec![list(&["a"])]),
+        ]
+    })
+    .await;
+    let r = fixture(provider(&s, false, &[]), None).run().await;
+    assert_eq!(r.unwrap_err(), "HTTP 302");
+    assert_eq!(s.requests().len(), 1);
 }
 
 /// Each hop is metered.

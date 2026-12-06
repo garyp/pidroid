@@ -677,11 +677,16 @@ C26. **Fetch models follows redirects that stay on the same server** (owner, 202
    - **Decision:** follow 301, 302, 303, 307 and 308 when `Location` resolves (relative to the request URL) to the same
      scheme, host and port; at most 5 hops; each hop is a new GET through egress (route, key binding, SSRF and
      local-network rules, budget) and counts toward the 15 s and 1 MiB limits. A redirect to another server, a sixth
-     hop, or a 3xx without a usable `Location` is reported as `HTTP <status>` as before; the `Location` text never
-     reaches the message.
+     hop, or a 3xx without a usable `Location` (userinfo included) is reported as `HTTP <status>` as before. A
+     same-server hop outside the provider's own route is stopped before it is sent
+     (`blocked: a redirect left the provider's route`), and a hop egress refuses is `blocked: a redirect was refused`;
+     the `Location` text never reaches the message (final review I1, M5).
    - **Why:** owner direction; a same-server redirect (a trailing slash, a version path) cannot move the key to
      another party, and egress still drops it off the provider's route.
-   - **Cost if wrong:** a same-server redirect outside the route arrives without the key and fails as `HTTP 401`.
+   - **Cost if wrong:** a same-server redirect outside the route is refused before it is sent, never sent without
+     the key: Fetch models stops it with the fixed reason above (and egress would refuse it anyway: it keeps a
+     provider key on its route, and a keyless hop off the route needs `net:`). A server that moves its model list
+     outside the base path cannot be fetched; the user types the ids.
 ## Copy
 
 | Where | Text |
@@ -707,7 +712,7 @@ C26. **Fetch models follows redirects that stay on the same server** (owner, 202
 | Delete dialog | `Delete <name>? Its key and models are removed. Conversations that use it will ask you to choose another model.` / `Delete`, `Cancel` |
 | Save errors (Rust `invalid`) | `Name must be 1–32 letters, digits, - or _` / `Another custom provider is named <name>` / `A provider's name cannot be changed; delete it and add it again` / `Enter an http or https URL` / `A plain http URL needs On my local network` / `<other> already uses this server; use it, or change the URL` (C3; `<other>` a provider name or `MCP server <name>`) / `At most 16 custom providers` / `At most 200 models` / `Model id: 1–128 letters, digits and . _ : / @ ~ -` / `Another model has the id <id>` / `Display name must be one line of at most 64 characters` / `Context window must be a whole number from 1024 to 10000000` / `The key must be at most 8 KiB of visible ASCII characters` |
 | Fetch sheet | title `Models on <name>`; `From the server. Tick the ones to add.`; `<n> more not shown: id not supported`; `Showing the first 200`; buttons `Add <n>`, `Cancel`; nothing new: `The server lists no models you don't already have.` |
-| Fetch errors (Rust `failed`) | `Could not fetch models: <reason>`, reason one of `HTTP <status>`, `not an OpenAI model list`, `the answer is over 1 MiB`, `timed out`, `the daily model budget is used up`, `blocked: <egress reason>` |
+| Fetch errors (Rust `failed`) | `Could not fetch models: <reason>`, reason one of `HTTP <status>`, `not an OpenAI model list`, `the answer is over 1 MiB`, `timed out`, `the daily model budget is used up`, `blocked: a redirect left the provider's route`, `blocked: a redirect was refused`, `blocked: <egress reason>` (the first request only) |
 | Picker | title `Choose model`; search hint `Search models`; badge `Custom`; no match `No models match`; empty `No models. Add a key in Settings → Providers.` with button `Open Providers` |
 | Chat with no provider | `PiDroid: missing_key` / `Add a provider in Settings → Providers.` |
 | Required picker, no default (C5) | reason `No default model yet. Choose a model for this conversation.`; switch `Also make this the default` (on); Settings tile `Not set` |

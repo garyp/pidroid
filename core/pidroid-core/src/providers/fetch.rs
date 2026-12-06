@@ -8,9 +8,10 @@
 //! the fixed reasons below, never the server's text. Limits: [`FETCH_TIMEOUT`] for the whole
 //! fetch, [`MAX_FETCH_BODY`] of body, at most [`MAX_FETCHED_IDS`] ids. A redirect (301, 302, 303,
 //! 307, 308) is followed only to the same server (same scheme, host and port as the URL it came
-//! from, spec C26), at most [`MAX_FETCH_REDIRECTS`] hops, each hop a new GET through egress
-//! (route, key binding, SSRF and local-network rules, budget); any other 3xx is `HTTP <status>`
-//! and the `Location` text never reaches the reason.
+//! from, no userinfo, spec C26), at most [`MAX_FETCH_REDIRECTS`] hops, each hop a new GET through
+//! egress (route, key binding, SSRF and local-network rules, budget); any other 3xx is
+//! `HTTP <status>`. A hop outside the provider's own route is stopped before it is sent, and a
+//! hop egress refuses gets a fixed reason: the `Location` text never reaches the reason.
 //!
 //! The body is an OpenAI model list (`{"data":[{"id":"…"},…]}`, the shape of OpenAI's
 //! `GET /models`, which Ollama, vLLM and LM Studio serve on their OpenAI-compatible base path);
@@ -43,6 +44,11 @@ const NOT_A_LIST: &str = "not an OpenAI model list";
 const TOO_LARGE: &str = "the answer is over 1 MiB";
 const TIMED_OUT: &str = "timed out";
 const BUDGET: &str = "the daily model budget is used up";
+/// A same-server redirect whose target is outside the provider's route: stopped before it is
+/// sent, so a keyed fetch never sends its placeholder there (review I1, M5).
+const OFF_ROUTE: &str = "blocked: a redirect left the provider's route";
+/// Egress refused a redirect hop. Its own text names the server-chosen URL, so it is not shown.
+const HOP_REFUSED: &str = "blocked: a redirect was refused";
 
 /// A server's model list, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,8 +75,11 @@ struct ModelEntry {
 /// Lists provider `p`'s models: `GET <baseUrl>/models` through `fetch`, with `placeholder` (its
 /// key's, while it takes one and the key is stored) in the binding's header slot, which egress
 /// replaces with the key on the provider's route only. The error is the reason of the Copy
-/// table: `HTTP <status>` (not 2xx, a 3xx that is not followed included), `not an OpenAI model list`, `the answer is
-/// over 1 MiB`, `timed out`, `the daily model budget is used up` or `blocked: <egress reason>`.
+/// table: `HTTP <status>` (not 2xx, a 3xx that is not followed included),
+/// `not an OpenAI model list`, `the answer is over 1 MiB`, `timed out`,
+/// `the daily model budget is used up`, `blocked: a redirect left the provider's route`,
+/// `blocked: a redirect was refused` or `blocked: <egress reason>` (the first request only: its
+/// URL is the user's own base URL).
 pub async fn fetch_models(
     fetch: &PrivateFetch,
     p: &CustomProvider,
@@ -87,6 +96,7 @@ pub async fn fetch_models(
             .unwrap_or_default(),
         None => Vec::new(),
     };
+    let route = p.route();
     let mut current = url;
     let mut hops = 0;
     let head = loop {
@@ -96,7 +106,11 @@ pub async fn fetch_models(
         )
         .await
         .map_err(|_| TIMED_OUT.to_owned())?
-        .map_err(refusal)?;
+        .map_err(|e| match e {
+            EgressError::BudgetExceeded(_) => BUDGET.to_owned(),
+            _ if hops > 0 => HOP_REFUSED.to_owned(),
+            e => refusal(e),
+        })?;
         if !matches!(head.status, 301 | 302 | 303 | 307 | 308) {
             break head;
         }
@@ -104,13 +118,14 @@ pub async fn fetch_models(
             .then(|| same_server(&current, &head.headers))
             .flatten();
         fetch.abort(head.id);
-        match next {
-            Some(next) => {
-                hops += 1;
-                current = next;
-            }
-            None => return Err(format!("HTTP {}", head.status)),
+        let Some(next) = next else {
+            return Err(format!("HTTP {}", head.status));
+        };
+        if !Url::parse(&next).is_ok_and(|u| route.matches("GET", &u)) {
+            return Err(OFF_ROUTE.into());
         }
+        hops += 1;
+        current = next;
     };
     let id = head.id;
     if !(200..300).contains(&head.status) {
@@ -147,7 +162,8 @@ pub async fn fetch_models(
 }
 
 /// The `Location` of a redirect from `from`, resolved against it, when it names the same
-/// scheme, host and port (C26); `None` for anything else, an unusable value included.
+/// scheme, host and port and holds no userinfo (C26); `None` for anything else, an unusable
+/// value included.
 fn same_server(from: &str, headers: &[(String, String)]) -> Option<String> {
     let location = headers
         .iter()
@@ -155,6 +171,8 @@ fn same_server(from: &str, headers: &[(String, String)]) -> Option<String> {
     let from = Url::parse(from).ok()?;
     let to = from.join(location.trim()).ok()?;
     (to.scheme() == from.scheme()
+        && to.username().is_empty()
+        && to.password().is_none()
         && to.host_str() == from.host_str()
         && to.port_or_known_default() == from.port_or_known_default())
     .then(|| to.into())
