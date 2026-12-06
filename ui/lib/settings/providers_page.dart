@@ -4,13 +4,15 @@ import 'package:flutter/material.dart';
 
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api/types.dart';
+import 'custom_provider_page.dart';
 import 'settings_page.dart';
 
 /// Settings → Providers (spec C21, Copy): section `Built-in`, the built-in rows in
 /// [Gateway.providers] order (name, trailing status), then section `Custom` (name, subtitle
 /// `<n> models · <status>`). Every text is Rust's: names from the table or as the user saved
 /// them, statuses as `UiProvider.statusText` words them (Dart never words a status). A built-in
-/// row opens its [BuiltinProviderPage]; the list reloads when that page closes.
+/// row opens its [BuiltinProviderPage], a custom row its [CustomProviderPage], and **Add custom
+/// provider** an empty [CustomProviderPage]; the list reloads when the page closes.
 class ProvidersPage extends StatefulWidget {
   const ProvidersPage({super.key, required this.gateway});
 
@@ -44,13 +46,10 @@ class _ProvidersPageState extends State<ProvidersPage> {
     }
   }
 
-  Future<void> _open(UiProvider p) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) =>
-            BuiltinProviderPage(gateway: widget.gateway, provider: p),
-      ),
-    );
+  /// Opens [page], then reads the list again.
+  Future<void> _open(Widget page) async {
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
     if (mounted) await _load();
   }
 
@@ -72,7 +71,9 @@ class _ProvidersPageState extends State<ProvidersPage> {
               key: ValueKey(p.id),
               title: Text(p.name),
               trailing: Text(p.statusText),
-              onTap: () => _open(p),
+              onTap: () => _open(
+                BuiltinProviderPage(gateway: widget.gateway, provider: p),
+              ),
             ),
           const _SectionHeader('Custom'),
           for (final p in rows.where((p) => p.kind == 'custom'))
@@ -80,7 +81,22 @@ class _ProvidersPageState extends State<ProvidersPage> {
               key: ValueKey(p.id),
               title: Text(p.name),
               subtitle: Text('${p.modelCount} models · ${p.statusText}'),
+              onTap: () => _open(
+                CustomProviderPage(gateway: widget.gateway, provider: p),
+              ),
             ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton.tonalIcon(
+                icon: const Icon(Icons.add),
+                label: const Text('Add custom provider'),
+                onPressed: () =>
+                    _open(CustomProviderPage(gateway: widget.gateway)),
+              ),
+            ),
+          ),
         ],
       ),
     );

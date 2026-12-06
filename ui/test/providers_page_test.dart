@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/settings/custom_provider_page.dart';
 import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/src/rust/ui/api/types.dart';
 
@@ -185,5 +186,57 @@ void main() {
     final gateway = FakeGateway();
     await _openAlpha(tester, gateway);
     expect(find.text('Remove key'), findsNothing);
+  });
+  testWidgets('add_custom_provider_button_opens_page', (tester) async {
+    final gateway = FakeGateway();
+    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await tester.tap(find.text('Add custom provider'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomProviderPage), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextField, 'Name'), 'ollama');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Base URL'),
+      'https://llm.example.test/v1',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    final before = gateway.calls.where((c) => c == 'providers').length;
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomProviderPage), findsNothing);
+    // The list reloaded on return: the new row is there.
+    expect(
+      gateway.calls.where((c) => c == 'providers').length,
+      greaterThan(before),
+    );
+    expect(find.text('ollama'), findsOneWidget);
+    expect(find.text('0 models · No models'), findsOneWidget);
+  });
+
+  testWidgets('custom_row_opens_its_page', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider(
+          'custom-lan',
+          'lan',
+          'custom',
+          takesKey: false,
+          baseUrl: 'http://10.0.0.2:8080/v1',
+          localNetwork: true,
+          models: const [_model],
+        ),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    await tester.tap(find.text('lan'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CustomProviderPage), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'lan'), findsOneWidget);
+    await tester.tap(find.text('Delete provider'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    // Popped and reloaded: the row is gone.
+    expect(find.byType(CustomProviderPage), findsNothing);
+    expect(find.text('lan'), findsNothing);
   });
 }

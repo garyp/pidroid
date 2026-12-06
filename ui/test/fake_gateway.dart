@@ -240,6 +240,14 @@ class FakeGateway implements Gateway {
     fakeProvider('prov-b', 'Beta AI', 'builtin'),
   ];
 
+  /// The last [saveCustomProvider] input and key, as sent.
+  UiCustomProviderInput? lastCustomInput;
+  String? lastCustomKey;
+
+  /// When set, [saveCustomProvider] saves the provider without its key and then throws this
+  /// (C18: the config is written, the key write failed).
+  UiError? keyWriteFails;
+
   /// What [fetchProviderModels] answers.
   UiFetchedModels nextFetched = const UiFetchedModels(
     ids: [],
@@ -295,6 +303,8 @@ class FakeGateway implements Gateway {
       'key: ${key != null && key.isNotEmpty}, models: ${input.models.length})',
       _status,
     );
+    lastCustomInput = input;
+    lastCustomKey = key;
     final id = 'custom-${input.name}';
     final old = providerRows.where((p) => p.id == id).firstOrNull;
     if (input.original == null && old != null) {
@@ -303,8 +313,10 @@ class FakeGateway implements Gateway {
         message: 'Another custom provider is named ${input.name}',
       );
     }
+    final keyFails = keyWriteFails;
     final hasKey =
         input.takesKey &&
+        keyFails == null &&
         ((key?.isNotEmpty ?? false) || (old?.hasKey ?? false));
     final row = fakeProvider(
       id,
@@ -321,6 +333,7 @@ class FakeGateway implements Gateway {
         if (p.id == id) row else p,
       if (old == null) row,
     ];
+    if (keyFails != null) throw keyFails;
     return status;
   }
 
