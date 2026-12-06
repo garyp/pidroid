@@ -385,3 +385,28 @@ async fn providers_set_key_stores_builtin() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// An env name shared by more than one built-in row (Moonshot's two rows both read
+/// `MOONSHOT_API_KEY`) says nothing about which provider the key is for, so the CLI imports it
+/// for none of them: with only that name set the agent has no usable provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_env_name_imports_nothing() {
+    let envs = builtin_key_envs();
+    let shared = *envs
+        .iter()
+        .find(|e| envs.iter().filter(|o| o == e).count() > 1)
+        .expect("the built-in table has a shared env name");
+    let dir = tempfile::tempdir().unwrap();
+    let data = vec!["--data".to_string(), dir.path().display().to_string()];
+    let mut args = data.clone();
+    args.push("usage".into());
+    let out = cli_with(vec![(shared, "test-key".into())], "", args).await;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("start:"), "{stderr}");
+    let mut args = data;
+    args.extend(["secrets".into(), "list".into()]);
+    let out = cli_with(vec![], "", args).await;
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(lines(&out), Vec::<Value>::new());
+}

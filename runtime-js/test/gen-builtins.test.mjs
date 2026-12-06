@@ -7,7 +7,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
-import { REASONS, byName, isReason, judge, readOverrides } from "../scripts/gen-builtins.mjs";
+import { REASONS, byName, generate, isReason, judge, readOverrides } from "../scripts/gen-builtins.mjs";
+import os from "node:os";
 
 const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
 const MODELS = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-models.json", "utf8"));
@@ -68,6 +69,8 @@ test("rules_table", async () => {
       "not https",
     ],
     ["OAuth-only auth", fake({ models: [ok] }), "auth is not an env API key"],
+    // A provider with a base URL but no chat models (pi-ai's `typesafe` lists only a classifier).
+    ["no chat models", fake({ models: [], apiKey: envKey("FAKE_API_KEY") }), "no chat models"],
     [
       "a key only as a Bearer header",
       fake({
@@ -133,6 +136,10 @@ test("overrides_name_shipped_rows", () => {
   const overrides = readOverrides();
   const shipped = TABLE.map(r => r.id);
   for (const [id, o] of Object.entries(overrides)) {
+    if (o.skip !== undefined) {
+      assert.deepEqual(SKIPPED.find(s => s.id === id), { id, reason: o.skip }, `${id} is skipped for its override's reason`);
+      continue;
+    }
     assert.ok(shipped.includes(id), `${id} ships`);
     if (o.env !== undefined) assert.equal(TABLE.find(r => r.id === id).env, o.env, `${id}: the override's env`);
   }
@@ -147,4 +154,35 @@ test("overrides_name_shipped_rows", () => {
     "xai",
   ]);
   assert.equal(overrides.google.keyHint, "aistudio.google.com");
+});
+
+// GitHub Copilot's endpoint is per account in practice (pi-ai 1.8.0 `dist/providers/github-copilot.js` L12–14: "The
+// login replaces the catalog base URL with the account's endpoint"), so an override skips it.
+test("github_copilot_skipped", () => {
+  assert.equal(readOverrides()["github-copilot"]?.skip, "base URL needs account settings");
+  assert.ok(!TABLE.some(r => r.id === "github-copilot"));
+  assert.deepEqual(SKIPPED.find(s => s.id === "github-copilot"), { id: "github-copilot", reason: "base URL needs account settings" });
+});
+
+test("override_skip_honored_and_checked", async () => {
+  const shipping = TABLE.find(r => !Object.hasOwn(readOverrides(), r.id)).id;
+  const files = await generate({ overrides: { [shipping]: { skip: REASONS.account } } });
+  const table = JSON.parse(files["test/fixtures/providers/builtin-table.json"]);
+  const skipped = JSON.parse(files["test/fixtures/providers/builtin-skipped.json"]);
+  assert.ok(!table.some(r => r.id === shipping), `${shipping} no longer ships`);
+  assert.deepEqual(skipped.find(s => s.id === shipping), { id: shipping, reason: REASONS.account });
+  assert.ok(!files["src/providers.generated.ts"].includes(`"${shipping}"`));
+  // A skip names a known reason, stands alone, and names a provider pi-ai has.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "overrides-"));
+  const write = o => {
+    const f = path.join(dir, "o.json");
+    fs.writeFileSync(f, JSON.stringify(o));
+    return f;
+  };
+  assert.throws(() => readOverrides(write({ x: { skip: "because" } })), /bad skip reason/);
+  assert.throws(() => readOverrides(write({ x: { skip: REASONS.account, keyHint: "x.example" } })), /skip stands alone/);
+  await assert.rejects(generate({ overrides: { "no-such-provider": { skip: REASONS.account } } }), /no-such-provider/);
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.ok(isReason(REASONS.none));
+  assert.equal(REASONS.none, "no chat models");
 });

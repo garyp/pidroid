@@ -72,29 +72,6 @@
     ]
   },
   {
-    "id": "github-copilot",
-    "models": [
-      {
-        "api": "anthropic-messages",
-        "id": "claude-fable-5",
-        "baseUrl": "https://api.individual.githubcopilot.com",
-        "images": true
-      },
-      {
-        "api": "openai-completions",
-        "id": "gemini-3.8-flash",
-        "baseUrl": "https://api.individual.githubcopilot.com",
-        "images": true
-      },
-      {
-        "api": "openai-responses",
-        "id": "gpt-5.3-codex",
-        "baseUrl": "https://api.individual.githubcopilot.com",
-        "images": true
-      }
-    ]
-  },
-  {
     "id": "google",
     "models": [
       {

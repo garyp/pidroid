@@ -16,6 +16,10 @@
     "reason": "base URL needs account settings"
   },
   {
+    "id": "github-copilot",
+    "reason": "base URL needs account settings"
+  },
+  {
     "id": "google-vertex",
     "reason": "api google-vertex not supported"
   },
@@ -37,6 +41,6 @@
   },
   {
     "id": "typesafe",
-    "reason": "not https"
+    "reason": "no chat models"
   }
 ]

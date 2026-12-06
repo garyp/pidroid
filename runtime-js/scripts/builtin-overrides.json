@@ -1,5 +1,6 @@
 {
   "anthropic": { "keyHint": "console.anthropic.com", "env": "ANTHROPIC_API_KEY" },
+  "github-copilot": { "skip": "base URL needs account settings" },
   "google": { "keyHint": "aistudio.google.com" },
   "groq": { "keyHint": "console.groq.com" },
   "mistral": { "keyHint": "console.mistral.ai" },

@@ -8,7 +8,6 @@ import { basetenProvider } from "@earendil-works/pi-ai/providers/baseten";
 import { cerebrasProvider } from "@earendil-works/pi-ai/providers/cerebras";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
-import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { huggingfaceProvider } from "@earendil-works/pi-ai/providers/huggingface";
@@ -44,7 +43,6 @@ export const BUILTIN_FACTORIES: Readonly<Record<string, () => Provider>> = Objec
   "cerebras": cerebrasProvider,
   "deepseek": deepseekProvider,
   "fireworks": fireworksProvider,
-  "github-copilot": githubCopilotProvider,
   "google": googleProvider,
   "groq": groqProvider,
   "huggingface": huggingfaceProvider,

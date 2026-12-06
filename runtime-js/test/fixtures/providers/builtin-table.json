@@ -55,17 +55,6 @@
     ]
   },
   {
-    "id": "github-copilot",
-    "name": "GitHub Copilot",
-    "origin": "https://api.individual.githubcopilot.com",
-    "env": "COPILOT_GITHUB_TOKEN",
-    "apis": [
-      "anthropic-messages",
-      "openai-completions",
-      "openai-responses"
-    ]
-  },
-  {
     "id": "google",
     "name": "Google",
     "origin": "https://generativelanguage.googleapis.com",

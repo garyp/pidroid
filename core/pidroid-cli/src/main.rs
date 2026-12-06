@@ -23,7 +23,8 @@
 //! A built-in provider's key is the secret `provider-<id>` sealed in `<dir>/keys/secrets.sealed`
 //! (key file `<dir>/keys/secret.key`); `providers set-key <id>` stores one. For each built-in
 //! whose environment name (as pi-ai reads it, e.g. `ANTHROPIC_API_KEY`) is set and not empty, it
-//! is imported as that secret before the agent starts. The agent boots like the app: when any
+//! is imported as that secret before the agent starts; a name more than one built-in reads (both
+//! Moonshot rows read `MOONSHOT_API_KEY`) is imported for none of them. The agent boots like the app: when any
 //! provider has a key, on none in particular. `turn` and `resume` print the transcript as JSON lines
 //! (`{"role": ..., "text": ...}`). When the work parks on approvals, they then print
 //! `{"status":"parked"}`, write the pending approvals to stderr (as `approvals list` prints
@@ -832,10 +833,16 @@ async fn run(args: Args) -> Result<bool, String> {
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"), &PlainKey)
         .map_err(|e| format!("key file: {e}"))?;
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
+    // An env name shared by more than one row (both Moonshot rows read MOONSHOT_API_KEY) does
+    // not say which provider the key is for, so it is imported for none of them.
+    let envs: Vec<&str> = BUILTINS.iter().filter_map(|r| r.api_key().map(|m| m.env)).collect();
     for row in BUILTINS {
         let Some(env) = row.api_key().map(|m| m.env) else {
             continue;
         };
+        if envs.iter().filter(|e| **e == env).count() > 1 {
+            continue;
+        }
         let key = std::env::var(env).unwrap_or_default();
         if !key.is_empty() {
             store_provider_key(&cfg.data_dir, cfg.cipher.clone(), row.id, &key)

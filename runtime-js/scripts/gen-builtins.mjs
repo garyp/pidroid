@@ -5,6 +5,7 @@
 //
 // It loads every provider factory pi-ai 1.8.0 registers (`dist/providers/all.js`: one `import { xProvider } from
 // "./x.js"` per factory, and `builtinProviders()` calls each) and calls each one. A provider ships when
+//   - it has chat models (pi-ai's `typesafe` has only a classifier);
 //   - every chat model's `api` is one PiDroid supports ([`SUPPORTED_APIS`]: each has a header preset in Rust,
 //     `secrets/presets.rs` `ApiPreset::from_api`, and is bundled once the factory is imported);
 //   - the provider's `baseUrl` and every chat model's share one `https` origin with no `{…}` placeholder (a factory
@@ -12,8 +13,10 @@
 //   - its `auth.apiKey` resolves its key from one or more env names: each name the resolver asks is answered alone,
 //     and those that come back as `auth.apiKey` are the row's key env names, in the order asked; the first is `env`
 //     unless an override names another of them (other auth entries, such as `oauth`, are ignored: C20).
-// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). A pi-ai id starting with
-// `custom-` stops the generator: it would collide with PiDroid's custom provider ids.
+// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). An override's `skip` skips a
+// provider the rules would ship, with that reason (one of [`REASONS`]): GitHub Copilot's catalog base URL is replaced by
+// the account's endpoint at login (pi-ai 1.8.0 `dist/providers/github-copilot.js` L12–14), so it is per account in
+// practice. A pi-ai id starting with `custom-` stops the generator: it would collide with PiDroid's custom provider ids.
 //
 // The rows `{id, name, origin, env, apis}` are sorted by name (case-insensitive, by the lowercase name's code units,
 // as Rust's `table_alphabetical` sorts; display order only, C21). It writes, through `write-if-changed.mjs`:
@@ -23,8 +26,9 @@
 //     order; the first entry is the model a boot on the row starts with), for the Rust spike's mocks;
 //   - test/fixtures/providers/builtin-skipped.json: `[{id, reason}]`, sorted by id;
 //   - ../core/pidroid-core/src/providers/builtin_table.rs: `BUILTINS`, with each row's `key_hint` from
-//     scripts/builtin-overrides.json (`{"<id>": {"keyHint"?: "<host/path>", "env"?: "<one of the row's key envs>"}}`;
-//     an override for an id that does not ship stops the generator).
+//     scripts/builtin-overrides.json (`{"<id>": {"keyHint"?: "<host/path>", "env"?: "<one of the row's key envs>"}}`
+//     or `{"<id>": {"skip": "<reason>"}}`; a hint or env override for an id that does not ship, or a skip for an id
+//     pi-ai does not have, stops the generator).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -45,6 +49,7 @@ export const SUPPORTED_APIS = Object.freeze([
 
 /** The skip reasons, in the order the rules are checked. */
 export const REASONS = Object.freeze({
+  none: "no chat models",
   api: api => `api ${api} not supported`,
   account: "base URL needs account settings",
   origins: "several origins",
@@ -56,7 +61,7 @@ export const REASONS = Object.freeze({
 export function isReason(reason) {
   return (
     /^api \S+ not supported$/.test(reason) ||
-    [REASONS.account, REASONS.origins, REASONS.https, REASONS.auth].includes(reason)
+    [REASONS.none, REASONS.account, REASONS.origins, REASONS.https, REASONS.auth].includes(reason)
   );
 }
 
@@ -118,6 +123,7 @@ export async function judge(provider, envOverride) {
     throw new Error(`pi-ai provider ${provider.id} would collide with PiDroid's custom provider ids (custom-<name>)`);
   }
   const models = provider.getModels();
+  if (models.length === 0) return { reason: REASONS.none };
   const apis = [];
   for (const m of models) {
     if (!SUPPORTED_APIS.includes(m.api)) return { reason: REASONS.api(m.api) };
@@ -258,7 +264,17 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
   const rows = [];
   const skipped = [];
   const models = new Map();
+  for (const id of Object.keys(overrides)) {
+    if (overrides[id].skip !== undefined && !factories.some(f => f.provider.id === id)) {
+      throw new Error(`builtin-overrides.json skips ${id}, which pi-ai does not have`);
+    }
+  }
   for (const f of factories) {
+    const skip = overrides[f.provider.id]?.skip;
+    if (skip !== undefined) {
+      skipped.push({ id: f.provider.id, reason: skip });
+      continue;
+    }
     const res = await judge(f.provider, overrides[f.provider.id]?.env);
     if (res.reason !== undefined) {
       skipped.push({ id: f.provider.id, reason: res.reason });
@@ -268,7 +284,9 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
     models.set(res.row.id, modelsPerApi(res.models));
   }
   for (const id of Object.keys(overrides)) {
-    if (!rows.some(r => r.id === id)) throw new Error(`builtin-overrides.json names ${id}, which does not ship`);
+    if (overrides[id].skip === undefined && !rows.some(r => r.id === id)) {
+      throw new Error(`builtin-overrides.json names ${id}, which does not ship`);
+    }
   }
   rows.sort(byName);
   skipped.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -283,14 +301,21 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
   };
 }
 
-/** scripts/builtin-overrides.json, checked: each entry has only `keyHint` and `env`, both plain strings. */
+/**
+ * scripts/builtin-overrides.json, checked: each entry has only `keyHint` and `env`, both plain strings, or only `skip`,
+ * one of [`REASONS`].
+ */
 export function readOverrides(file = path.join(root, "scripts/builtin-overrides.json")) {
   const o = JSON.parse(fs.readFileSync(file, "utf8"));
   for (const [id, v] of Object.entries(o)) {
     for (const [k, s] of Object.entries(v)) {
-      if (!["keyHint", "env"].includes(k) || typeof s !== "string" || s === "") {
+      if (!["keyHint", "env", "skip"].includes(k) || typeof s !== "string" || s === "") {
         throw new Error(`builtin-overrides.json ${id}: bad field ${k}`);
       }
+    }
+    if (v.skip !== undefined) {
+      if (Object.keys(v).length !== 1) throw new Error(`builtin-overrides.json ${id}: a skip stands alone`);
+      if (!isReason(v.skip)) throw new Error(`builtin-overrides.json ${id}: bad skip reason ${v.skip}`);
     }
   }
   return o;

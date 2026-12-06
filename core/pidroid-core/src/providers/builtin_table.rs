@@ -66,20 +66,6 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         })],
     },
     BuiltinProvider {
-        id: "github-copilot",
-        name: "GitHub Copilot",
-        key_hint: None,
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &[
-                "anthropic-messages",
-                "openai-completions",
-                "openai-responses",
-            ],
-            origin: "https://api.individual.githubcopilot.com",
-            env: "COPILOT_GITHUB_TOKEN",
-        })],
-    },
-    BuiltinProvider {
         id: "google",
         name: "Google",
         key_hint: Some("aistudio.google.com"),
