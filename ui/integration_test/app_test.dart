@@ -64,7 +64,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 44;
+const _expected = 49;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -993,6 +993,226 @@ Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
   final b = ordered.where((p) => p.id != a.id).firstOrNull;
   return (a: a, b: b);
 }
+
+/// The listed models of provider [provider] (a pi-ai id), in catalog order, once there are
+/// any: a key or provider just saved reaches the runtime's list a moment later.
+Future<List<UiModel>> listedModels(WidgetTester tester, String provider) async {
+  final end = DateTime.now().add(const Duration(seconds: 20));
+  while (true) {
+    final models = [
+      for (final m in await RustGateway().models())
+        if (m.provider == provider) m,
+    ];
+    if (models.isNotEmpty) return models;
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException('no model of $provider is listed');
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+}
+
+/// Waits until no snackbar shows: one over the bottom of a page takes the taps meant for what
+/// is under it (`set_key_boots`, seen on the emulator 2026-12-06).
+Future<void> snackbarGone(WidgetTester tester) => waitUntil(
+  tester,
+  () => find.byType(SnackBar).evaluate().isEmpty,
+  'the snackbar gone',
+  timeout: const Duration(seconds: 10),
+);
+
+/// Settings → Budgets' request count for today; returns to Settings.
+Future<int> budgetRequests(WidgetTester tester) async {
+  await openSettings(tester, 'Budgets');
+  final line = find.textContaining('Requests: ');
+  await waitFor(tester, line);
+  final text = tester.widget<Text>(line.first).data!;
+  final used = int.tryParse(
+    RegExp(r'Requests: (\d+)').firstMatch(text)?.group(1) ?? '',
+  );
+  if (used == null) throw StateError('Budgets reads "$text"');
+  await settledBack(tester);
+  return used;
+}
+
+/// The switch titled [title] (on the page shown) set to [on].
+Future<void> setSwitch(WidgetTester tester, String title, bool on) async {
+  final tile = find.widgetWithText(SwitchListTile, title);
+  await waitFor(tester, tile, timeout: const Duration(seconds: 5));
+  if (tester.widget<SwitchListTile>(tile.first).value == on) return;
+  await tap(tester, tile);
+  await waitUntil(
+    tester,
+    () => tester.widget<SwitchListTile>(tile.first).value == on,
+    '$title ${on ? 'on' : 'off'}',
+  );
+}
+
+/// In Settings → Providers: opens the row named [name] (built-in or custom) and waits for its
+/// page.
+Future<void> openProvider(WidgetTester tester, String name) async {
+  final providers = find.byType(ProvidersPage);
+  final row = find.descendant(
+    of: providers,
+    matching: find.widgetWithText(ListTile, name),
+  );
+  await waitFor(tester, providers, timeout: const Duration(seconds: 5));
+  await snackbarGone(tester);
+  await scrollTo(tester, row, providers);
+  await tap(tester, row);
+  await waitFor(tester, appBarTitle(name), timeout: const Duration(seconds: 5));
+}
+
+/// On a built-in provider's page: **Remove key**, then **Remove** in the dialog.
+Future<void> removeBuiltinKey(WidgetTester tester) async {
+  await tap(tester, find.widgetWithText(OutlinedButton, 'Remove key'));
+  await tap(
+    tester,
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Remove'),
+    ),
+  );
+  await waitFor(tester, find.text('Key removed.'));
+}
+
+/// On a custom provider's page: **Delete provider**, then **Delete** in the dialog; the page
+/// closes.
+Future<void> deleteCustomProvider(WidgetTester tester) async {
+  await tap(tester, find.widgetWithText(OutlinedButton, 'Delete provider'));
+  await tap(
+    tester,
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Delete'),
+    ),
+  );
+  await waitFor(tester, find.text('Provider deleted.'));
+  await waitFor(
+    tester,
+    find.byType(ProvidersPage),
+    timeout: const Duration(seconds: 5),
+  );
+}
+
+/// In Settings → Providers: **Add custom provider**, then the empty page's [name] and [url].
+Future<void> startCustomProvider(
+  WidgetTester tester,
+  String name,
+  String url,
+) async {
+  final add = find.text('Add custom provider');
+  await snackbarGone(tester);
+  await scrollTo(tester, add, find.byType(ProvidersPage));
+  await tap(tester, add);
+  final nameField = find.widgetWithText(TextField, 'Name');
+  await waitFor(tester, nameField, timeout: const Duration(seconds: 5));
+  setText(tester, nameField, name);
+  setText(tester, find.widgetWithText(TextField, 'Base URL'), url);
+}
+
+/// On a custom provider's page: **Add model**, the id [id], **Add**. The dialog enables Add
+/// from the field's `onChanged`, which setting the text alone does not call.
+Future<void> addModelId(WidgetTester tester, String id) async {
+  await tap(tester, find.widgetWithText(TextButton, 'Add model'));
+  final field = find.widgetWithText(TextField, 'Model id');
+  await waitFor(tester, field, timeout: const Duration(seconds: 5));
+  setText(tester, field, id);
+  tester.widget<TextField>(field).onChanged!(id);
+  await tester.pump();
+  await tap(
+    tester,
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.widgetWithText(FilledButton, 'Add'),
+    ),
+  );
+  await waitUntil(
+    tester,
+    () => find.byType(AlertDialog).evaluate().isEmpty,
+    'the model form closed',
+  );
+}
+
+/// On a custom provider's page: **Save**, then `Provider saved.`.
+Future<void> saveProvider(WidgetTester tester) async {
+  await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+  await waitFor(tester, find.text('Provider saved.'));
+}
+
+/// On a saved custom provider's page: **Fetch models**; the sheet lists the mock's `lan-a`
+/// and `lan-b` and `1 more not shown: id not supported` (its `bad id`); ticks [tick], then
+/// `Add <n>`: `Added <n> models.`.
+Future<void> fetchModels(WidgetTester tester, List<String> tick) async {
+  await tap(tester, find.widgetWithText(TextButton, 'Fetch models'));
+  for (final id in ['lan-a', 'lan-b']) {
+    await waitFor(tester, inSheet(find.text(id)));
+  }
+  await waitFor(
+    tester,
+    inSheet(find.text('1 more not shown: id not supported')),
+    timeout: const Duration(seconds: 5),
+  );
+  for (final id in tick) {
+    final box = inSheet(find.byKey(ValueKey('fetched:$id')));
+    await tap(tester, box);
+    await waitUntil(
+      tester,
+      () => tester.widget<CheckboxListTile>(box.first).value == true,
+      '$id ticked',
+    );
+  }
+  await tap(
+    tester,
+    inSheet(find.widgetWithText(FilledButton, 'Add ${tick.length}')),
+  );
+  await waitFor(tester, find.text('Added ${tick.length} models.'));
+  await waitUntil(
+    tester,
+    () => find.byType(BottomSheet).evaluate().isEmpty,
+    'the fetch sheet closed',
+  );
+}
+
+/// In Settings → Providers: adds custom provider [name] at the mock (`http://llm.test/v1`), On
+/// my local network on, with [key] (`Takes a key` on) or none, and [models] typed in before
+/// the first Save; then, when [fetch], Fetch models with `lan-a` and `lan-b` ticked. Ends on the
+/// provider's page.
+Future<void> addCustomProvider(
+  WidgetTester tester,
+  String name, {
+  String? key,
+  List<String> models = const [],
+  bool fetch = false,
+}) async {
+  await startCustomProvider(tester, name, 'http://llm.test/v1');
+  await setSwitch(tester, 'On my local network', true);
+  await setSwitch(tester, 'Takes a key', key != null);
+  if (key != null) {
+    setText(tester, find.widgetWithText(TextField, 'API key'), key);
+  }
+  for (final id in models) {
+    await addModelId(tester, id);
+  }
+  await saveProvider(tester);
+  if (fetch) await fetchModels(tester, ['lan-a', 'lan-b']);
+}
+
+/// Fails if [within] shows any of [names] as a text of its own (C21: J41's built-in names).
+void showsNoName(Finder within, Iterable<String> names, String where) {
+  final shown = [
+    for (final n in names)
+      if (find
+          .descendant(of: within, matching: find.text(n))
+          .evaluate()
+          .isNotEmpty)
+        n,
+  ];
+  if (shown.isNotEmpty) throw StateError('$where shows $shown');
+}
+
+/// The conversation `provider_second_builtin` (J37) made (`provider_no_fallback` opens it
+/// again).
+String? _j37Conversation;
 
 const _journeyA = String.fromEnvironment(
   'PIDROID_JOURNEY_A',
@@ -3174,6 +3394,317 @@ void journeys() {
     );
     Navigator.of(tester.element(find.byType(BottomSheet))).pop();
     await tester.pump(const Duration(milliseconds: 400));
+  });
+
+  // Plan 2g Task 15: providers (J37–J41). They run last before the budget and export checks:
+  // J39 changes the default and J41 removes every built-in key.
+
+  pidroidTest('provider_second_builtin', (tester) async {
+    // J37: a second built-in's key (row **B**; with only one built-in shipped, a keyed custom
+    // provider `keyed` on the mock stands in for it); its model answers with the key in its
+    // own header slot, and the stats line's badge is its name.
+    final b = (await journeyRows(RustGateway())).b;
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    final String bName;
+    final String bId;
+    if (b != null) {
+      await openProvider(tester, b.name);
+      final field = find.widgetWithText(TextField, 'API key');
+      await waitFor(tester, field, timeout: const Duration(seconds: 5));
+      setText(tester, field, 'test-key');
+      await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
+      await waitFor(tester, find.text('Key saved.'));
+      (bName, bId) = (b.name, b.id);
+    } else {
+      await addCustomProvider(
+        tester,
+        'keyed',
+        key: 'test-key',
+        models: ['lan-a'],
+      );
+      (bName, bId) = ('keyed', 'custom-keyed');
+    }
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+    final model = (await listedModels(tester, bId)).first;
+    final level = model.thinkingLevels.first;
+    await openNewConversation(tester);
+    _j37Conversation = _conv!.conversationId;
+    await openModelPicker(tester);
+    // B's group header (Rust text); the search by its name brings the group into the lazy list.
+    setText(tester, inSheet(find.byType(TextField)), bName);
+    await waitFor(
+      tester,
+      inSheet(find.byWidgetPredicate((w) => w is Text && w.data == bName)),
+    );
+    await pickModel(tester, model, level);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      statsBadge(bName),
+      timeout: const Duration(seconds: 10),
+    );
+    final before = _answers().length;
+    await send(tester, 'hi');
+    // The mock checked B's own header slot for `test-key`.
+    await waitAnswer(tester, before, 'auth ok');
+    await waitFor(tester, statsBadge(bName));
+  });
+
+  pidroidTest('provider_custom_keyless', (tester) async {
+    // J38: a keyless custom provider on the local network; Fetch models lists the server's ids
+    // (one refused), two are added, and a conversation on one is answered with no key. The
+    // fetch and the turn both count against the budget (C16: the route exists from Save).
+    await startApp(tester);
+    final before = await budgetRequests(tester);
+    await openSettings(tester, 'Providers');
+    await addCustomProvider(tester, 'lan', fetch: true);
+    await settledBack(tester); // lan's page
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+    final model = (await listedModels(
+      tester,
+      'custom-lan',
+    )).firstWhere((m) => m.id == 'lan-a');
+    await openNewConversation(tester);
+    await openModelPicker(tester);
+    await pickModel(tester, model, model.thinkingLevels.first);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      statsBadge('lan'),
+      timeout: const Duration(seconds: 10),
+    );
+    final answers = _answers().length;
+    await send(tester, 'hello lan');
+    await waitAnswer(tester, answers, 'auth none');
+    final after = await budgetRequests(tester);
+    if (after < before + 2) {
+      throw StateError('Budgets counted $before, then $after requests');
+    }
+  });
+
+  pidroidTest('provider_no_fallback', (tester) async {
+    // J39 (preflight P4 revised): the provider J37 keyed loses its key; its conversation never
+    // falls back: Send asks for another model. Then the default's provider is deleted: a new
+    // conversation asks too.
+    final b = (await journeyRows(RustGateway())).b;
+    final a = (await aModels()).first;
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    if (b != null) {
+      await openProvider(tester, b.name);
+      await removeBuiltinKey(tester);
+    } else {
+      await openProvider(tester, 'keyed');
+      await setSwitch(tester, 'Takes a key', false);
+      await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+      await tap(
+        tester,
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'Delete key'),
+        ),
+      );
+      await waitFor(tester, find.text('Provider saved.'));
+    }
+    await settledBack(tester); // the provider's page
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+    final id = _j37Conversation;
+    if (id == null) throw StateError('J37 made no conversation');
+    await openDrawer(tester);
+    await tap(tester, await drawerRow(tester, 'hi', exact: true));
+    await waitUntil(
+      tester,
+      () => _conv?.conversationId == id,
+      "J37's conversation shown",
+    );
+    await drawerClosed(tester);
+    final before = _answers().length;
+    await send(tester, 'hello without the key');
+    await waitFor(
+      tester,
+      inSheet(
+        find.text(
+          "This conversation's provider has no key. Add one in Settings → Providers, or "
+          'choose another model.',
+        ),
+      ),
+    );
+    await pickModel(tester, a, a.thinkingLevels.first);
+    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await waitAnswer(tester, before, 'auth ok');
+    // The default on J38's `lan-a`, then `lan` deleted.
+    final lanA = (await listedModels(
+      tester,
+      'custom-lan',
+    )).firstWhere((m) => m.id == 'lan-a');
+    await goTo(tester, 'Settings');
+    final tile = find.ancestor(
+      of: find.text('Default model'),
+      matching: find.byType(ListTile),
+    );
+    await tap(tester, tile);
+    await pickModel(tester, lanA, lanA.thinkingLevels.first);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('lan')),
+    );
+    await openSettings(tester, 'Providers');
+    await openProvider(tester, 'lan');
+    await deleteCustomProvider(tester);
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+    await openDrawer(tester);
+    final shown = _conv?.conversationId;
+    await tap(tester, inDrawer(find.text('New conversation')));
+    await waitFor(
+      tester,
+      inSheet(
+        find.text("The default model's provider was removed; choose another"),
+      ),
+    );
+    // An **A** model as the default again (`Also make this the default`, on), for the
+    // journeys after this one.
+    await pickModel(tester, a, a.thinkingLevels.first);
+    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await waitUntil(
+      tester,
+      () => _conv != null && _conv!.conversationId != shown,
+      'the new conversation shown',
+    );
+    await drawerClosed(tester);
+  });
+
+  pidroidTest('provider_custom_rules', (tester) async {
+    // J40: the custom provider save rules, each refusal Rust's text under the form: a plain
+    // http URL needs the local network; a widened model id is accepted and shown; a built-in's
+    // server is taken (C3).
+    final a = (await journeyRows(RustGateway())).a;
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    await startCustomProvider(tester, 'rules', 'http://llm.test/v1');
+    await setSwitch(tester, 'On my local network', false);
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(
+      tester,
+      find.text('A plain http URL needs On my local network'),
+    );
+    await setSwitch(tester, 'On my local network', true);
+    await addModelId(tester, 'library/llava@q4');
+    await saveProvider(tester);
+    await waitFor(tester, find.text('library/llava@q4'));
+    setText(
+      tester,
+      find.widgetWithText(TextField, 'Base URL'),
+      'https://${a.originHost}/v1',
+    );
+    await snackbarGone(tester);
+    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await waitFor(
+      tester,
+      find.text(
+        '${a.name} already uses this server; use it, or change the URL',
+      ),
+    );
+    // `rules` holds the mock's origin: deleted, so J41's `lan` can have it.
+    await deleteCustomProvider(tester);
+    await settledBack(tester); // Providers
+  });
+
+  pidroidTest('provider_custom_only', (tester) async {
+    // J41 (C21): no built-in key at all, only the keyless custom provider `lan`: the app
+    // still runs and answers, and nothing but `lan` names a provider (the built-in rows on
+    // the Providers screen aside). The harness has no data reset short of a reinstall, so the
+    // journey removes every built-in key (J1's **A**; J39 removed **B**'s) instead of a fresh
+    // install. `lan` is added first: Fetch models needs the runtime running.
+    final g = RustGateway();
+    await startApp(tester);
+    await openSettings(tester, 'Providers');
+    await addCustomProvider(tester, 'lan', fetch: true);
+    await settledBack(tester); // lan's page
+    for (final p in await g.providers()) {
+      if (p.kind == 'builtin' && p.hasKey) {
+        await openProvider(tester, p.name);
+        await removeBuiltinKey(tester);
+        await settledBack(tester);
+      } else if (p.kind == 'custom' && p.name != 'lan') {
+        await openProvider(tester, p.name);
+        await deleteCustomProvider(tester);
+      }
+    }
+    final rows = await g.providers();
+    final keyed = [
+      for (final p in rows)
+        if (p.hasKey || (p.kind == 'custom' && p.name != 'lan')) p.name,
+    ];
+    if (keyed.isNotEmpty) throw StateError('still set up: $keyed');
+    final builtins = [
+      for (final p in rows)
+        if (p.kind == 'builtin') p.name,
+    ];
+    // Providers: `lan` under Custom; the built-in rows keep their own names.
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byType(ProvidersPage),
+        matching: find.widgetWithText(ListTile, 'lan'),
+      ),
+    );
+    await settledBack(tester); // Providers
+    await snackbarGone(tester);
+    final lanA = (await listedModels(
+      tester,
+      'custom-lan',
+    )).firstWhere((m) => m.id == 'lan-a');
+    // The picker lists the usable providers' models only: `lan`'s, once the removals reached
+    // the runtime.
+    var other = <String>[];
+    for (var i = 0; ; i++) {
+      other = [
+        for (final m in await g.models())
+          if (m.provider != 'custom-lan') '${m.provider}/${m.id}',
+      ];
+      if (other.isEmpty) break;
+      if (i == 50) throw StateError('models of others listed: $other');
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+    // The default's provider has no key now: a new conversation asks; the picker lists `lan`.
+    await openDrawer(tester);
+    final shown = _conv?.conversationId;
+    await tap(tester, inDrawer(find.text('New conversation')));
+    await waitFor(
+      tester,
+      inSheet(find.byWidgetPredicate((w) => w is Text && w.data == 'lan')),
+    );
+    showsNoName(find.byType(BottomSheet), builtins, 'the picker');
+    await pickModel(tester, lanA, lanA.thinkingLevels.first);
+    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await waitUntil(
+      tester,
+      () => _conv != null && _conv!.conversationId != shown,
+      'the new conversation shown',
+    );
+    await drawerClosed(tester);
+    final before = _answers().length;
+    await send(tester, 'hello, only lan');
+    await waitAnswer(tester, before, 'auth none');
+    await waitFor(tester, statsBadge('lan'));
+    showsNoName(find.byType(ConversationPage), builtins, 'Chat');
+    await goTo(tester, 'Settings');
+    final tile = find.ancestor(
+      of: find.text('Default model'),
+      matching: find.byType(ListTile),
+    );
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text('lan')),
+    );
+    showsNoName(find.byType(SettingsPage), builtins, 'Settings');
   });
 
   pidroidTest('budget_counts_requests', (tester) async {

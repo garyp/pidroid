@@ -356,7 +356,7 @@ The per-extension `pidroid:*` module instances carry the extension's name. That 
 | `surface:write` | allow |
 | `device:share`, `device:intents.open` | ask |
 | `device:notify.post` | allow |
-| `model:<provider>` | allow for the configured provider |
+| `model:<provider>` | allow for each provider with a model route (every shipped built-in with a key, every saved custom provider; plan 2g) |
 | `mcp:<server>/<tool>` | ask, unless the server annotates the tool read-only (as Rust read it from the server's `tools/list` answer; per server, the user can turn this off). The card shows the call's arguments. |
 
 The following are **core-only**: install or enable extensions, approve, turn on or off, import and delete skills, create pins, and change grants or secrets. They change only through the trusted UI.
@@ -392,12 +392,12 @@ The agent's catalogs exclude renderer functions with external effects. Opening l
 
 #### Secrets
 
-- **Storage:** SQLite (`policy.db`), encrypted with an AES key held in Android Keystore (StrongBox where available).
-- **One generic mechanism for every provider; no Rust code per provider.** Each secret is stored with a **binding**: the origins it may be sent to, the header name, and a prefix (e.g. `x-api-key`, or `Authorization: Bearer`). Presets come from pi-ai's API type (Anthropic-style, OpenAI-compatible, Google), so any pi-ai provider of those types works by configuration.
+- **Storage:** `keys/secrets.sealed`, sealed with an AES key held in Android Keystore (StrongBox where available). Each entry is a binding and a credential with a kind: `api_key` (written since plan 2g) or `oauth` (defined, not yet written; plan 2g, C20).
+- **One generic mechanism for every provider; no Rust code per provider.** Each secret is stored with a **binding**: the origins it may be sent to, one or two header slots (each a header name and a prefix, e.g. `x-api-key`, or `Authorization: Bearer`), and the auth method it belongs to (plan 2g). Presets come from pi-ai's API type (Anthropic-style, OpenAI-compatible, Google), so any pi-ai provider of those types works by configuration.
 - **Placeholders:** the runtime only sees typed placeholders (e.g. `pidroid-secret:anthropic`). Rust substitutes a placeholder **only in its binding's header, toward its binding's origins.** A placeholder found anywhere else (body, URL, another header) is refused and audited.
-- **OAuth (Later):** v1 uses API keys and static tokens only (OD-30). When subscription logins or MCP OAuth arrive, they run in Rust/Kotlin with a generic, data-driven OAuth2 refresh, so tokens never enter the runtime ([§12](#12-later)).
+- **OAuth (Later):** API keys and static tokens only so far (OD-30). When subscription logins or MCP OAuth arrive, they run in Rust/Kotlin with a generic, data-driven OAuth2 refresh, so tokens never enter the runtime ([§12](#12-later)). The formats are ready: the `oauth` credential kind, auth methods per table row, a binding's method, and the `SignedIn`/`Expired` statuses (plan 2g, C20).
 - **Not covered:** providers that sign each request (e.g. AWS SigV4, Google service-account JWTs) can't work by header substitution. They are out of scope until there is a need.
-- **v1 provider:** one provider with an **API key** (OD-30); proposed as Anthropic. Subscription OAuth logins come later, through the generic OAuth2 refresh.
+- **Providers:** several providers, each with an **API key** (OD-30); none is special, Anthropic included (plan 2g, C21). Subscription OAuth logins come later, through the generic OAuth2 refresh.
 - The same binding mechanism serves MCP servers (an MCP server's token is the secret `mcp-<server>`, sent only to the server's exact endpoint URL; sent only over https or to a local-network server) and, later, extensions' third-party credentials.
 
 #### Network egress
@@ -468,7 +468,7 @@ An append-only table, viewable in Settings → Activity, records:
   - **Spend shown, not enforced:** tokens and cost come from Durable's own usage records (`pi.usage`), shown in Settings as advisory.
   - **No queue and no per-provider usage parsing in v1.** pi-ai and the providers handle rate limits, and Durable retries failed attempts.
   - **Phase 3 adds** the one-at-a-time queue for on-device engines (foreground first, no preemption) and model routing ([§11](#11-phasing)).
-- **v1:** one cloud provider via pi-ai and the Rust egress layer, with its credential injected through the generic binding ([§7.3](#73-security-boundary-and-capability-broker)). Other pi-ai providers of the supported API types can be added by configuration.
+- **Cloud providers (plan 2g):** several, via pi-ai and the Rust egress layer, each credential injected through the generic binding ([§7.3](#73-security-boundary-and-capability-broker)). The built-ins come from a Rust table generated from pi-ai's catalog (plain-key providers on a supported API); custom OpenAI-compatible providers are added in Settings → Providers.
 - **On-device (Phase 3; OD-11, OD-12):**
   - **Engines** implement `ModelEngine`, ported from the llama.cpp branch's `LocalLlmEngine` trait. One generative model is loaded at a time.
   - **Bake-off** (spike 3.1): LiteRT-LM (NPU/GPU; C API from Rust, falling back to the existing Kotlin host over JNI) against llama.cpp (CPU; ported from branch `claude/local-llm-llama-cpp-2f5ksi`, with grammars per model family as in Ensu).
@@ -842,7 +842,7 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 
 - prompt templates as quick actions (done in plan 2f);
 - a virtual-model router in the gateway (cloud/on-device routing, useful from Phase 3);
-- a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension; moved to plan 2g with "Several AI providers");
+- a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension; done in plan 2g with "Several AI providers");
 - Markdown export of a conversation (done in plan 2f);
 - importing Pi packages (their `pi.skills` and `pi.prompts`; done in plan 2f).
 
@@ -911,7 +911,7 @@ From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-fe
 - **Observability:** local ring buffer, nothing leaves the device.
 - **Crash loops:** Durable's `restartLimit` only, with Inbox Retry; the user-Stop check.
 - **Agent runtime placement:** an embedded engine in the Rust core; Durable storage on its SQLite core.
-- **Cloud provider:** Anthropic as the v1 provider, with an API key (OD-30).
+- **Cloud providers:** several providers with API keys, none special (plan 2g; OD-30).
 - **UI shell:** the layout, which still needs a visual design pass.
 - **Gates and targets:** the spike gates, and the targets in [§4](#4-goals-non-goals-anti-goals-targets).
 
@@ -1025,7 +1025,7 @@ Summary of the [full comparison](../../../egm-review/context/research-pi-coding-
 | extension discovery and reload | Partial | PiDroid loader with the `"pi"` manifest |
 | prompt templates | Yes | /files/prompts, the composer's / sheet (plan 2f) |
 | virtual models (routing) | No | Follow-up, in the gateway |
-| custom providers (models.json) | Partial | Follow-up settings UI |
+| custom providers (models.json) | Yes (OpenAI-compatible) | Settings → Providers (plan 2g) |
 | export/import | Partial | Markdown export from the conversation menu (plan 2f); no JSONL/HTML, no conversation import |
 | subagents, plan mode | Patterns only | Follow-up |
 | Pi packages | Partial | Import of a package file's skills and prompts in Settings → Skills (plan 2f); no extensions or themes |

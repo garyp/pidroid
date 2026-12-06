@@ -324,9 +324,11 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   replaced live like `EgressSecrets`.
 - **Usable** means: a built-in whose key is stored, or a custom provider with at least one model whose key is stored
   or that takes no key.
-- **Reach.** A request matching a route needs no `net:` card. Usability (C16) gates only the picker, boot, and the
-  broker's provider list: `model:<provider>` is allowed for every usable provider (`Defaults.model_providers`, already
-  a `Vec`, `broker/capability.rs` L497, L530). That list is replaced whole behind a lock or an atomic swap, so a live
+- **Reach.** A request matching a route needs no `net:` card. Usability (C16) gates only the picker, boot and the
+  no-fallback checks. The broker's provider list holds every provider with a route (plan 2g Decision 3, preflight
+  P3): `model:<provider>` is allowed for each built-in with a usable credential and every saved custom provider,
+  usable or not (`Defaults.model_providers`, already a `Vec`, `broker/capability.rs` L497, L530; the broker denies
+  `model:` for an unlisted provider, so a route outside the list would be refused). That list is replaced whole behind a lock or an atomic swap, so a live
   change (C4) is never seen half-made (C19). A request to the route's
   origin outside its prefix or methods is an ordinary request: it needs `net:`, and gets no key.
 - **Path check (custom routes).** The prefix is compared with the path as `url::Url` serializes it. A path containing
@@ -757,8 +759,8 @@ C26. **Fetch models follows redirects that stay on the same server** (owner, 202
     request header, never in the result.
   - Keys never reach JS: after `set_provider_key`, no `ui_*` result, boot config or runtime call holds `test-key`.
   - C16: a saved custom provider with no models (and one that takes a key with none stored) has a route: a request
-    under its prefix needs no card and is metered, one outside needs `net:`; it is not in the picker or the broker's
-    list and does not boot the core. Fetch on it is metered.
+    under its prefix needs no card and is metered, one outside needs `net:`; it is in the broker's list (it has a
+    route, Decision 3) but not in the picker, and does not boot the core. Fetch on it is metered.
   - C18: save with a key; switch off removes the key; empty key field keeps it; a key-rule failure saves nothing; a
     failed key write after the config write leaves the provider saved and `Key needed` with the error; a failed config
     write leaves the key untouched.
@@ -1050,11 +1052,13 @@ C15. **Bundle budget: at most +1.5 MB and +25% cold boot for all new providers.*
      prices `@google/genai`.
    - **Cost if wrong:** too tight drops Google Gemini to a later phase; too loose slows every boot. Both numbers are
      one constant in the spike's check.
-C16. **Every saved custom provider has a route; usability gates only the picker, the broker's list and boot.**
+C16. **Every saved custom provider has a route; usability gates only the picker and boot.**
    - **Question:** does a saved custom provider with no models, or with no key while it takes one, get a model route?
    - **Decision:** yes, from the moment it is saved: its base-URL path limit, GET and POST, metering, and the "On my
-     local network" opening. "Usable" (at least one model, and a key when it takes one) gates only the picker, the
-     broker's `model:` list and boot. Fetch models uses that route and is metered (J38's count rises as written).
+     local network" opening. "Usable" (at least one model, and a key when it takes one) gates only the picker and
+     boot (and the no-fallback checks). The broker's `model:` list holds every provider with a route, usable or not
+     (plan 2g Decision 3: the broker denies an unlisted provider, so the route would otherwise be refused). Fetch
+     models uses that route and is metered (J38's count rises as written).
    - **Why:** Fetch needs the route before the provider has models; one rule for every saved provider is simpler to
      enforce and review than a route that comes and goes.
    - **Cost if wrong:** before a provider has models, the runtime can already reach that user-configured base path

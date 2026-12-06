@@ -627,6 +627,80 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   prompt to `/files/prompts` by a hard link, or `renameat2(RENAME_NOREPLACE)` where hard links are refused) → frb watches (Skills page) →
   frb `prompt_templates` → UI (the `/` sheet).
 
+### J37. Add a second built-in key and pick its model
+
+- **Preconditions:** the J36 data dir; **A** keyed (J1), the default an **A** model (J22). **B** is the harness's
+  second journey row (`PIDROID_JOURNEY_B`, default `baseten`; `journeyRows`). The debug core sends every built-in
+  origin and `http://llm.test` to the in-app mock, whose plain answer ends ` (auth <ok|none|wrong>)`: whether the
+  request's own API header held `test-key`. With fewer than two built-ins shipped, a custom provider `keyed`
+  (`http://llm.test/v1`, On my local network on, Takes a key on, `test-key`, model `lan-a`) stands in for **B**.
+- **Steps:** Settings → Providers → **B** → `API key` `test-key` → Save key; a new conversation; tap the stats line;
+  search **B**'s name; pick **B**'s first listed model and its first level; close the sheet; send `hi`.
+- **Expected:** `Key saved.`; the picker shows **B**'s group header; the answer holds `auth ok`; the stats line's
+  badge is **B**'s name.
+- **Crosses:** UI (`BuiltinProviderPage`, the model sheet, `ChatStatsLine`) → frb `set_provider_key`, `models`,
+  `configure_conversation` → core (sealed secrets, the registry's route and binding for **B**, egress's header
+  slot) → JS (pi-ai, **B**'s API) → mock.
+
+### J38. A keyless local provider
+
+- **Preconditions:** the J37 data dir.
+- **Steps:** read Settings → Budgets' `Requests:` count; Settings → Providers → **Add custom provider**: `Name`
+  `lan`, `Base URL` `http://llm.test/v1`, On my local network on, Takes a key off; Save; **Fetch models**; tick
+  `lan-a` and `lan-b`; **Add 2**. A new conversation; pick `lan-a` in the stats line's picker; send `hello lan`.
+  Read Budgets again.
+- **Expected:** `Provider saved.`; the fetch sheet lists `lan-a`, `lan-b` and `1 more not shown: id not supported`
+  (the mock's `bad id`); `Added 2 models.`; the stats line's badge is `lan`; the answer holds `auth none`; the
+  request count rose by at least 2 (the fetch and the turn, both metered through `lan`'s route, which exists from
+  Save, C16).
+- **Crosses:** UI (`CustomProviderPage`, `FetchModelsSheet`) → frb `save_custom_provider`,
+  `fetch_provider_models`, `add_provider_models` → core (`providers.json`, the custom route and its local-network
+  opening, the budget) → JS (`openai-completions`) → mock (`GET /v1/models`, the turn).
+
+### J39. A provider loses its key: no fallback
+
+- **Preconditions:** the J38 data dir (J37's conversation on **B**, `lan` with two models).
+- **Steps:** Settings → Providers → **B** → **Remove key** → **Remove** (with the `keyed` stand-in: Takes a key off
+  → Save → **Delete key**); open J37's conversation (`hi`) from the drawer; send; in the required picker pick an
+  **A** model; Continue. Then Settings → Default model → `lan-a`; Settings → Providers → `lan` → **Delete
+  provider** → **Delete**; the drawer's **New conversation**; pick an **A** model (`Also make this the default`
+  on, so later journeys start from **A**); Continue.
+- **Expected:** `Key removed.`; Send opens the required picker with `This conversation's provider has no key. Add
+  one in Settings → Providers, or choose another model.` (never a silent fallback); after Continue the answer
+  holds `auth ok`. The default tile reads `lan`; `Provider deleted.`; the new conversation's picker opens with
+  `The default model's provider was removed; choose another`.
+- **Crosses:** UI (`BuiltinProviderPage`, `withModelPick`, `newConversationWithPick`, `DefaultAgentTiles`) → frb
+  `remove_provider_credential`, `delete_custom_provider`, `new_conversation` → core (the no-fallback checks,
+  `model_unavailable` with its reason) → JS → mock.
+
+### J40. Custom provider rules
+
+- **Preconditions:** the J39 data dir (no custom provider holds `http://llm.test`).
+- **Steps:** Settings → Providers → **Add custom provider**: `rules`, `http://llm.test/v1`, On my local network
+  off; Save. On my local network on; **Add model** `library/llava@q4`; Save. `Base URL`
+  `https://<A's origin host>/v1`; Save. Then **Delete provider** → **Delete**.
+- **Expected:** the first Save shows `A plain http URL needs On my local network` under the form; the second
+  `Provider saved.` with the model row `library/llava@q4`; the third `<A name> already uses this server; use it, or
+  change the URL` (C3). The delete frees the mock's origin for J41.
+- **Crosses:** UI (`CustomProviderPage`, the model form) → frb `save_custom_provider` → core (the save rules:
+  URL, widened model ids, taken origins).
+
+### J41. No built-in key at all
+
+- **Preconditions:** the J40 data dir. The spec's J41 starts from a fresh install; the `ui` suite has no data reset
+  short of a reinstall, so the journey removes every built-in key instead (**A**'s; J39 removed **B**'s), which
+  leaves the same state for providers: no built-in usable, only `lan`.
+- **Steps:** Settings → Providers → add `lan` as in J38 (Fetch models, Add 2); then every built-in with a key →
+  **Remove key** → **Remove**, and any other custom provider deleted. The drawer's **New conversation**; in the
+  required picker pick `lan-a` (`Also make this the default` on); Continue; send `hello, only lan`; Settings.
+- **Expected:** no built-in has a key and `models()` lists `lan`'s models only; the Providers screen shows `lan`
+  under Custom and the built-in rows under their own names; the picker shows the `lan` group and no built-in name;
+  the answer holds `auth none` (the runtime still runs on `lan` alone); Chat's stats badge is `lan` and Chat
+  shows no built-in name; Settings' Default model reads `lan` and Settings shows no built-in name (C21: no
+  provider is special).
+- **Crosses:** UI (Providers, the required picker, Chat, Settings) → frb → core (the boot gate on any usable
+  provider, the registry) → JS (`openai-completions`) → mock.
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
@@ -739,6 +813,11 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |
 | J35 Save a conversation as Markdown | not (new in plan 2f; desktop `export_markdown.rs`, widget tests in `shell_test.dart`) | `ui:conversation_save_markdown` |
 | J36 Import a Pi package | not (new in plan 2f; desktop `package_import.rs`, widget tests in `package_review_page_test.dart`) | `ui:pi_package_import` |
+| J37 A second built-in key | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_second_builtin` |
+| J38 A keyless local provider | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_keyless` |
+| J39 A provider loses its key: no fallback | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_no_fallback` |
+| J40 Custom provider rules | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_rules` |
+| J41 No built-in key at all | not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`) | `ui:provider_custom_only` (every built-in key removed in place of a fresh install) |
 
 ### Run notes
 
