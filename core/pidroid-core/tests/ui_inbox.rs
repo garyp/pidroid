@@ -11,12 +11,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{config_without_key, keyed_row, test_config, TEST_KEY};
-use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
 use pidroid_core::broker::{ApprovalAnswer, BrokerError, GrantScope, GrantSpec, Target};
 use pidroid_core::policy::{NoticeKind, PolicyStore};
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::runtime::Message;
 use pidroid_core::ui::api::types::{UiInbox, UiItemKind};
 use pidroid_core::vfs::DirSharedFs;

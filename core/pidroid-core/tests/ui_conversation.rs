@@ -294,7 +294,11 @@ async fn push_carries_agent_stats() {
             a.model_name.as_str(),
             a.thinking_level.as_str()
         ),
-        (m.id.as_str(), m.name.as_str(), m.thinking_levels[0].as_str())
+        (
+            m.id.as_str(),
+            m.name.as_str(),
+            m.thinking_levels[0].as_str()
+        )
     );
     assert_eq!(
         (a.context_tokens, a.context_window),

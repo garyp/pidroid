@@ -11,13 +11,13 @@ use std::time::Duration;
 
 use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentError};
-use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock, Target};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::secrets::{ApiPreset, CredentialKind, SecretStore, KEY_FILE, SECRETS_FILE};
 use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;

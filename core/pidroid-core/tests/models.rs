@@ -751,7 +751,12 @@ async fn admission_checks_cover_retry_and_ui_messages() {
         .unwrap();
     let bare: String = serde_json::from_str(&out).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !app.watch_conversations().borrow().iter().any(|c| c.id == bare) {
+    while !app
+        .watch_conversations()
+        .borrow()
+        .iter()
+        .any(|c| c.id == bare)
+    {
         assert!(std::time::Instant::now() < deadline, "{bare} never listed");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

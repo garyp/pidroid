@@ -58,7 +58,9 @@ fn names_provider_rule() {
 
 #[test]
 fn no_provider_named_outside_its_row() {
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .canonicalize()
+        .unwrap();
     let root = core.parent().unwrap().parent().unwrap().to_path_buf();
     let core_src = core.join("src");
     let mut files = Vec::new();
@@ -70,7 +72,9 @@ fn no_provider_named_outside_its_row() {
         sources(&dir, &mut files);
     }
     assert!(
-        files.iter().any(|f| f.extension().is_some_and(|e| e == "dart")),
+        files
+            .iter()
+            .any(|f| f.extension().is_some_and(|e| e == "dart")),
         "no Dart sources found under ui/lib"
     );
     let rows: Vec<PathBuf> = ROW_FILES.iter().map(|f| core_src.join(f)).collect();

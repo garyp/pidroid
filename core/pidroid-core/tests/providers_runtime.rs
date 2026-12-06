@@ -190,7 +190,10 @@ async fn boot_gate() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(within("start", app.start(false)).await, AppStatus::MissingKey);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
     let base = format!("{}/v1", server.origin());
     let status = within(
         "save",
@@ -237,9 +240,11 @@ async fn first_key_of_any_row_boots() {
             res.err()
         );
         store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, TEST_KEY).unwrap();
-        let agent = within("start", Agent::start(cfg)).await.unwrap_or_else(|e| {
-            panic!("{}: {e}", row.id);
-        });
+        let agent = within("start", Agent::start(cfg))
+            .await
+            .unwrap_or_else(|e| {
+                panic!("{}: {e}", row.id);
+            });
         // No default is stored (C5): the conversation starts on a pick of the row's first model.
         let choice = pick(&row.id, &row_models(&row.id).remove(0).id);
         let conv = within("new", agent.create_conversation(Some(&choice)))
@@ -311,7 +316,10 @@ async fn provider_neutrality() {
     let server = openai_server().await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(within("start", app.start(false)).await, AppStatus::MissingKey);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
     let missing = vec![
         app.status().name().to_owned(),
         UiError::from(app.models().await.unwrap_err()).message,
@@ -336,7 +344,10 @@ async fn provider_neutrality() {
     let server = row_server(&row).await;
     let dir = tempfile::tempdir().unwrap();
     let app = app_of(config_without_key(dir.path(), &server.origin()));
-    assert_eq!(within("start", app.start(false)).await, AppStatus::MissingKey);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
     let status = within("key", app.set_provider_key(&row.id, TEST_KEY))
         .await
         .unwrap();
@@ -362,7 +373,10 @@ async fn keys_never_reach_js() {
     let mut cfg = config_without_key(dir.path(), &server.origin());
     cfg.debug_tools = true;
     let app = app_of(cfg);
-    assert_eq!(within("start", app.start(false)).await, AppStatus::MissingKey);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
     assert_eq!(
         within("key", app.set_provider_key(&keyed.id, TEST_KEY))
             .await
@@ -421,7 +435,11 @@ async fn keys_never_reach_js() {
     );
     seen.push(boot.to_string());
     seen.push(debug(&app, "models", json!([])).await.to_string());
-    seen.push(debug(&app, "conversationAgent", json!([conv])).await.to_string());
+    seen.push(
+        debug(&app, "conversationAgent", json!([conv]))
+            .await
+            .to_string(),
+    );
     seen.push(debug(&app, "transcript", json!([])).await.to_string());
     within("shutdown", app.shutdown()).await.unwrap();
     seen.extend(LOGS.lock().unwrap().iter().cloned());
@@ -527,7 +545,11 @@ async fn key_removed_mid_turn_fails_next_hop() {
         UnavailableReason::NoKey
     );
     assert_eq!(UiError::from(refused.unwrap_err()).message, NO_KEY);
-    assert_eq!(app.status(), AppStatus::Running, "the runtime keeps running");
+    assert_eq!(
+        app.status(),
+        AppStatus::Running,
+        "the runtime keeps running"
+    );
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -682,7 +704,10 @@ async fn widened_ids_round_trip() {
     cfg.export_staging = Some(cache.path().join(EXPORT_STAGING_DIR));
     let app = App::new(cfg);
     app.set_ui_visible(true);
-    assert_eq!(within("start", app.start(false)).await, AppStatus::MissingKey);
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
     let base = format!("{}/v1", server.origin());
     within(
         "save",
@@ -847,7 +872,10 @@ text(JSON.stringify(v.answers));"#;
         headers.contains(&("authorization".into(), format!("Bearer {TEST_KEY}"))),
         "{headers:?}"
     );
-    assert!(!headers.iter().any(|(k, _)| k == "x-api-key"), "{headers:?}");
+    assert!(
+        !headers.iter().any(|(k, _)| k == "x-api-key"),
+        "{headers:?}"
+    );
     assert!(builtin_server.requests().is_empty());
     within("shutdown", app.shutdown()).await.unwrap();
 }

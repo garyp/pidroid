@@ -639,8 +639,13 @@ fn presets_bind() {
     let b = ApiPreset::OpenAiCompletions.binding("k", vec!["https://api.example.com".into()]);
     let mut req = PreparedRequest {
         method: "POST".into(),
-        url: "https://api.example.com/v1/chat/completions".parse().unwrap(),
-        headers: vec![PreparedHeader::new("Authorization", "Bearer pidroid-secret:k")],
+        url: "https://api.example.com/v1/chat/completions"
+            .parse()
+            .unwrap(),
+        headers: vec![PreparedHeader::new(
+            "Authorization",
+            "Bearer pidroid-secret:k",
+        )],
         body: None,
     };
     check_and_substitute(&mut req, &[(b, "v".into())]).unwrap();
@@ -739,8 +744,14 @@ fn two_slot_substitution() {
             .collect::<Vec<_>>()
     };
     let x_key = |name: &str| vec![(name.to_string(), VALUE.to_string())];
-    assert_eq!(ok(&[("x-api-key", "pidroid-secret:k2")]), x_key("x-api-key"));
-    assert_eq!(ok(&[("X-API-KEY", "pidroid-secret:k2")]), x_key("X-API-KEY"));
+    assert_eq!(
+        ok(&[("x-api-key", "pidroid-secret:k2")]),
+        x_key("x-api-key")
+    );
+    assert_eq!(
+        ok(&[("X-API-KEY", "pidroid-secret:k2")]),
+        x_key("X-API-KEY")
+    );
     assert_eq!(
         ok(&[("authorization", "Bearer pidroid-secret:k2")]),
         vec![("authorization".to_string(), format!("Bearer {VALUE}"))]
@@ -765,7 +776,9 @@ fn two_slot_substitution() {
         request(&[("x-api-key", "pidroid-secret:other")]),
     ];
     for mut r in refused {
-        let err = check_and_substitute(&mut r, &bindings).unwrap_err().to_string();
+        let err = check_and_substitute(&mut r, &bindings)
+            .unwrap_err()
+            .to_string();
         assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
         assert!(!err.contains(VALUE), "{err}");
         assert!(
@@ -803,7 +816,10 @@ fn binding_slot_rules() {
     ];
     for b in bad {
         let err = store.set(b.clone(), VALUE).unwrap_err();
-        assert!(matches!(err, SecretError::InvalidBinding(_)), "{b:?}: {err}");
+        assert!(
+            matches!(err, SecretError::InvalidBinding(_)),
+            "{b:?}: {err}"
+        );
     }
     assert!(store.list().unwrap().is_empty());
     for auths in [
@@ -871,7 +887,10 @@ fn oauth_credential_round_trip() {
         assert!(!format!("{back:?}").contains("test-refresh"));
     }
     let v = serde_json::to_value(&oauth(true)).unwrap();
-    assert_eq!(v["account"], serde_json::json!({"id": "acct-1", "label": "someone@example.com"}));
+    assert_eq!(
+        v["account"],
+        serde_json::json!({"id": "acct-1", "label": "someone@example.com"})
+    );
     assert_eq!(v["meta"], serde_json::json!({"accountId": "x-1"}));
     // Unknown fields are refused.
     let mut extra = v;
@@ -887,7 +906,9 @@ fn oauth_entry_is_no_credential() {
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("k"), VALUE).unwrap();
-    store.debug_put_credential(binding("o"), oauth(true)).unwrap();
+    store
+        .debug_put_credential(binding("o"), oauth(true))
+        .unwrap();
     assert_eq!(
         store.list().unwrap(),
         vec![key(binding("k")), (binding("o"), CredentialKind::Oauth)]
@@ -895,8 +916,13 @@ fn oauth_entry_is_no_credential() {
     let values = store.bindings_with_values_for_test().unwrap();
     assert_eq!(values, vec![(binding("k"), VALUE.to_string())]);
     let mut r = request(&[("x-api-key", "pidroid-secret:o")]);
-    let err = check_and_substitute(&mut r, &values).unwrap_err().to_string();
-    assert!(err.starts_with("PlaceholderMisuse: pidroid-secret:o"), "{err}");
+    let err = check_and_substitute(&mut r, &values)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("PlaceholderMisuse: pidroid-secret:o"),
+        "{err}"
+    );
     assert!(!err.contains("test-access"), "{err}");
     let (_policy, reopened) = store_at(root, "keys");
     assert_eq!(reopened.list().unwrap().len(), 2);
@@ -909,7 +935,10 @@ fn api_key_is_only_kind_written() {
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("k"), VALUE).unwrap();
-    let entry = sealed_json(root)["secrets"]["k"].as_str().unwrap().to_string();
+    let entry = sealed_json(root)["secrets"]["k"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let sealed = base64::engine::general_purpose::STANDARD
         .decode(entry)
         .unwrap();

@@ -835,7 +835,10 @@ async fn run(args: Args) -> Result<bool, String> {
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
     // An env name shared by more than one row (both Moonshot rows read MOONSHOT_API_KEY) does
     // not say which provider the key is for, so it is imported for none of them.
-    let envs: Vec<&str> = BUILTINS.iter().filter_map(|r| r.api_key().map(|m| m.env)).collect();
+    let envs: Vec<&str> = BUILTINS
+        .iter()
+        .filter_map(|r| r.api_key().map(|m| m.env))
+        .collect();
     for row in BUILTINS {
         let Some(env) = row.api_key().map(|m| m.env) else {
             continue;
@@ -852,7 +855,9 @@ async fn run(args: Args) -> Result<bool, String> {
     // Fast retries only when talking to a test server.
     cfg.retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
     if let Some(to) = args.origin_rewrite {
-        cfg.origin_rewrites = builtin_origins().map(|o| (o.to_string(), to.clone())).collect();
+        cfg.origin_rewrites = builtin_origins()
+            .map(|o| (o.to_string(), to.clone()))
+            .collect();
     }
     let agent = Agent::start(cfg).await.map_err(|e| format!("start: {e}"))?;
     // Every path closes the agent; the command's own error wins over a close error.

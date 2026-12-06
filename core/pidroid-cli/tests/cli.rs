@@ -325,7 +325,10 @@ fn first_builtin_id() -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn secrets_set_refuses_provider_names() {
     let dir = tempfile::tempdir().unwrap();
-    for name in [format!("provider-{}", first_builtin_id()), "provider-custom-x".into()] {
+    for name in [
+        format!("provider-{}", first_builtin_id()),
+        "provider-custom-x".into(),
+    ] {
         let args = vec![
             "--data".to_string(),
             dir.path().display().to_string(),
@@ -376,7 +379,11 @@ async fn providers_set_key_stores_builtin() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("test-key"));
 
     let mut args = data;
-    args.extend(["providers".into(), "set-key".into(), "no-such-provider".into()]);
+    args.extend([
+        "providers".into(),
+        "set-key".into(),
+        "no-such-provider".into(),
+    ]);
     let out = cli_with(vec![], "", args).await;
     assert!(!out.status.success());
     assert!(
@@ -407,6 +414,10 @@ async fn shared_env_name_imports_nothing() {
     let mut args = data;
     args.extend(["secrets".into(), "list".into()]);
     let out = cli_with(vec![], "", args).await;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(lines(&out), Vec::<Value>::new());
 }

@@ -17,8 +17,8 @@ use pidroid_core::broker::{
 };
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
-use pidroid_core::providers::{builtin, secret_name};
 use pidroid_core::policy::{AuditKind, RecordingSink};
+use pidroid_core::providers::{builtin, secret_name};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};

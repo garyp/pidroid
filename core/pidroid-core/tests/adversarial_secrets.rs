@@ -14,8 +14,8 @@ use common::{config_without_key, granted_broker, keyed_row};
 use pidroid_core::agent::{store_provider_key, Agent};
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
-use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::policy::RecordingSink;
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use pidroid_core::secrets::{KEY_FILE, SECRETS_FILE};
 use serde_json::{json, Value};
@@ -568,8 +568,14 @@ async fn placeholder_in_both_slots_refused() {
     assert_eq!(v["two"], "ok");
     let reqs = server.requests();
     let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(paths, ["/one", "/two"], "the refused request was never sent");
-    assert!(reqs[0].headers.contains(&("x-api-key".into(), SECRET.into())));
+    assert_eq!(
+        paths,
+        ["/one", "/two"],
+        "the refused request was never sent"
+    );
+    assert!(reqs[0]
+        .headers
+        .contains(&("x-api-key".into(), SECRET.into())));
     assert!(reqs[1]
         .headers
         .contains(&("authorization".into(), format!("Bearer {SECRET}"))));

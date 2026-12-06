@@ -5,8 +5,8 @@ mod common;
 use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
 use common::{pidroid_cli, store_default};
+use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
