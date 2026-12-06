@@ -1,9 +1,12 @@
 //! The CLI killed mid-stream, then resumed: the turn completes exactly once (Review Focus 3).
 
-use std::process::{Child, Command, Output, Stdio};
+mod common;
+
+use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use common::pidroid_cli;
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
@@ -32,7 +35,7 @@ impl Drop for KillOnDrop {
 
 /// Runs the CLI to completion, killing it after `timeout`.
 fn run_bounded(args: &[String], timeout: Duration) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+    let mut child = pidroid_cli()
         .env("ANTHROPIC_API_KEY", "test-key")
         .args(args)
         .stdout(Stdio::piped())
@@ -73,7 +76,7 @@ async fn killed_mid_stream_resumes_once() {
     let mut turn_args = base.clone();
     turn_args.extend(["turn".into(), "hello".into()]);
     let mut turn = KillOnDrop(
-        Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+        pidroid_cli()
             .env("ANTHROPIC_API_KEY", "test-key")
             .args(&turn_args)
             .stdout(Stdio::null())

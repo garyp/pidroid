@@ -1,7 +1,10 @@
 //! The CLI end to end against a mocked Anthropic SSE server.
 
-use std::process::{Command, Output};
+mod common;
 
+use std::process::Output;
+
+use common::{builtin_key_envs, pidroid_cli};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -20,7 +23,7 @@ async fn hello_server() -> ScriptedServer {
 async fn cli(key: &str, args: Vec<String>) -> Output {
     let key = key.to_string();
     tokio::task::spawn_blocking(move || {
-        Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+        pidroid_cli()
             .env("ANTHROPIC_API_KEY", key)
             .args(args)
             .output()
@@ -129,6 +132,35 @@ async fn missing_key_fails() {
     );
 }
 
+/// A built-in key in the developer's shell never reaches the CLI under test: the helper strips
+/// every built-in env name, so the turn still fails for want of a key and nothing is sent.
+/// The origin rewrite sends any request to the mock, never to a real provider, even if this fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn outer_env_keys_are_stripped() {
+    for env in builtin_key_envs() {
+        // nextest runs each test in its own process; every other test also strips these names.
+        std::env::set_var(env, "sk-real-looking-0123456789abcdef");
+    }
+    let server = hello_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let args = vec![
+        "--data".to_string(),
+        dir.path().display().to_string(),
+        "--origin-rewrite".into(),
+        server.origin(),
+        "turn".into(),
+        "hello".into(),
+    ];
+    let out = cli("", args).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no model provider has a key stored"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(server.requests().is_empty(), "no model request is sent");
+}
+
 /// `budget` and `usage` are read-only and print the local day the budget counts in.
 #[tokio::test(flavor = "multi_thread")]
 async fn budget_and_usage() {
@@ -185,7 +217,7 @@ async fn cli_with(env: Vec<(&'static str, String)>, stdin: &str, args: Vec<Strin
     let stdin = stdin.to_string();
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+        let mut child = pidroid_cli()
             .env_remove("PIDROID_PASSPHRASE")
             .envs(env)
             .args(args)

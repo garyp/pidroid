@@ -1,10 +1,13 @@
 //! The CLI as the trusted UI's stand-in: approvals, grants, secrets, audit and notices.
 
+mod common;
+
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use common::pidroid_cli;
 use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
@@ -29,7 +32,7 @@ async fn cli_in(data: &Path, args: &[&str], stdin: &str) -> Output {
     let stdin = stdin.to_string();
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+        let mut child = pidroid_cli()
             .env("ANTHROPIC_API_KEY", "test-key")
             .args(all)
             .stdin(Stdio::piped())
@@ -331,7 +334,7 @@ async fn offline_command_locked_while_running() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path();
     let _turn = KillOnDrop(
-        Command::new(env!("CARGO_BIN_EXE_pidroid-cli"))
+        pidroid_cli()
             .env("ANTHROPIC_API_KEY", "test-key")
             .args(["--data", &data.display().to_string()])
             .args(["--origin-rewrite", &server.origin(), "turn", "hello"])
