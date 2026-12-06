@@ -16,6 +16,11 @@
 //! - `net:<origin>` with the hop's `{method, url}` is authorized. A request to a route's origin
 //!   outside the route goes this way too.
 //!
+//! **A provider's key goes only on its route.** The placeholder of a binding marked
+//! `provider = Some(p)` is refused (`PlaceholderMisuse`, before any grant is checked) on a hop
+//! that matches none of `p`'s routes, pinned hops included, whatever `net:` allows; a key
+//! substituted on an earlier hop is dropped from a redirect hop that leaves `p`'s routes.
+//!
 //! Otherwise the hop is refused `CapabilityRequired` or `CapabilityDenied` before any byte is
 //! sent. `OriginNotAllowed` is left for non-http(s) schemes.
 //!
@@ -817,13 +822,24 @@ impl Inner {
             .then(|| self.mcp.endpoint_for(&req.url))
             .flatten()
             .map(|e| crate::mcp::secret_name(&e.server));
-        // A token substituted on an earlier hop goes only where it may go now (fix round 2).
+        // The model routes this hop is checked against, for its key and its reach. A provider's
+        // key goes only on an unpinned hop matching one of that provider's routes.
+        let routes = self.routes.current();
+        let on_route = |provider: &str| {
+            pin.is_none()
+                && routes
+                    .iter()
+                    .any(|r| r.provider == provider && r.matches(&req.method, &req.url))
+        };
+        // A token or key substituted on an earlier hop goes only where it may go now (fix
+        // round 2; 2g Task 2 fix round 1).
         req.headers.retain(|h| match &h.secret_origins {
             Some(origins) => {
                 origins.contains(&origin)
                     && h.mcp_token.as_ref().is_none_or(|(url, name)| {
                         *url == here && token_of.as_deref() == Some(name.as_str())
                     })
+                    && h.provider_key.as_deref().is_none_or(&on_route)
             }
             None => true,
         });
@@ -875,7 +891,8 @@ impl Inner {
             })
             .map(|(b, _)| b.name.as_str())
             .collect();
-        check_and_substitute(req, bindings)
+        secrets::check_provider_keys(req, bindings, on_route)
+            .and_then(|()| check_and_substitute(req, bindings))
             .map_err(|e| self.audit_refusal(who.ext, &origin, e))?;
         for (i, name) in token_headers {
             if req.headers[i].secret_origins.is_some() {
@@ -883,7 +900,7 @@ impl Inner {
             }
         }
         let hop = self
-            .authorize_hop(req, origin, auths, who, pin, cancelled.as_deref_mut())
+            .authorize_hop(req, origin, &routes, auths, who, pin, cancelled.as_deref_mut())
             .await?;
         // A body to an endpoint goes as exactly `application/json`, so the server decodes the
         // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
@@ -934,20 +951,21 @@ impl Inner {
         }
     }
 
-    /// The origin rule for the hop to `origin`, against the model routes current now. A fresh
-    /// [`Authorized`] is added to `auths`. A pinned local-network hop (`pin`) is authorized only
+    /// The origin rule for the hop to `origin`, against `routes` (the model routes current when
+    /// the hop was readied). A fresh [`Authorized`] is added to `auths`. A pinned local-network hop (`pin`) is authorized only
     /// by its own card's lease; a pinned same-origin hop by the `net:` rule, and either connects
     /// to its pinned address.
+    #[allow(clippy::too_many_arguments)]
     async fn authorize_hop(
         &self,
         req: &PreparedRequest,
         origin: String,
+        routes: &[ModelRoute],
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
-        let routes = self.routes.current();
         // Every hop to a route's origin is metered, however it is authorized.
         let metered = routes.iter().any(|r| r.origin == origin);
         // An MCP endpoint's URL: configuring the server is the grant; its body is checked
@@ -1000,7 +1018,7 @@ impl Inner {
         };
         let cancel = cancelled.as_deref_mut();
         let hop = self
-            .authorize_origin(req, origin, metered, &routes, auths, who, pin, cancel)
+            .authorize_origin(req, origin, metered, routes, auths, who, pin, cancel)
             .await?;
         if let Some((_, call)) = also {
             self.ask(&call, who, None, cancelled).await?;

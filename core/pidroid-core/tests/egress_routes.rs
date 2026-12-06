@@ -293,11 +293,17 @@ async fn custom_route_prefix_and_methods() {
         200
     );
     for (method, path) in [("PUT", "/v1/x"), ("GET", "/api/delete"), ("GET", "/v1")] {
-        let v = f.fetch(method, &url(path), h.clone()).await;
+        // Without the key: an ordinary request, which needs `net:`.
+        let v = f.fetch(method, &url(path), json!([])).await;
         let m = refused(&v, "CapabilityRequired");
         assert!(
             m.contains("net:https://custom.test"),
             "{method} {path}: {m}"
+        );
+        // With the key's placeholder: refused before any grant is checked.
+        refused(
+            &f.fetch(method, &url(path), h.clone()).await,
+            "PlaceholderMisuse",
         );
     }
     // Only the two route requests were sent; the refused ones carried no key anywhere.
@@ -372,14 +378,12 @@ async fn encoded_dots_never_match() {
         "/v1/a%5Cb",
         "/v1/../api/delete",
     ] {
-        let v = f
-            .fetch(
-                "GET",
-                &format!("{CUSTOM_ORIGIN}{path}"),
-                placeholder(CUSTOM),
-            )
-            .await;
-        refused(&v, "CapabilityRequired");
+        let url = format!("{CUSTOM_ORIGIN}{path}");
+        refused(&f.fetch("GET", &url, json!([])).await, "CapabilityRequired");
+        refused(
+            &f.fetch("GET", &url, placeholder(CUSTOM)).await,
+            "PlaceholderMisuse",
+        );
     }
     assert!(server.requests().is_empty());
 }
@@ -670,4 +674,69 @@ async fn route_removed_between_hops() {
         // Only the first hop (under the route) was metered.
         assert_eq!(f.requests(), 1, "granted: {granted}");
     }
+}
+
+/// Spec "Model routes and egress": a provider's key goes only on its own route. A placeholder
+/// for it on any other hop is refused (no `net:` grant changes that), and a key substituted on
+/// a route hop is dropped from a redirect hop that leaves the route.
+#[tokio::test]
+async fn key_only_on_its_route() {
+    let server = ScriptedServer::start(vec![
+        ("/api/x", ok(2)),
+        ("/v1/a", vec![vec![Step::Redirect(307, "/api/b".into())]]),
+        ("/api/b", ok(1)),
+    ])
+    .await;
+    let f = custom(
+        &server,
+        custom_route("/v1/"),
+        Setup {
+            net: vec![CUSTOM_ORIGIN.into()],
+            ..Setup::default()
+        },
+    )
+    .await;
+    let url = |p: &str| format!("{CUSTOM_ORIGIN}{p}");
+    // Off the route (another path, another method): refused before anything is sent.
+    for (method, path) in [("GET", "/api/x"), ("PUT", "/v1/x")] {
+        let m = refused(
+            &f.fetch(method, &url(path), placeholder(CUSTOM)).await,
+            "PlaceholderMisuse",
+        );
+        assert!(m.contains("pidroid-secret:custom-x"), "{m}");
+    }
+    assert!(server.requests().is_empty());
+    // The same request without the key is an ordinary `net:` request.
+    assert_eq!(
+        passed(&f.fetch("GET", &url("/api/x"), json!([])).await),
+        200
+    );
+
+    // A route hop carries the key; its 307 out of the route does not.
+    assert_eq!(
+        passed(&f.fetch("POST", &url("/v1/a"), placeholder(CUSTOM)).await),
+        200
+    );
+    let reqs = server.requests();
+    let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/api/x", "/v1/a", "/api/b"]);
+    assert_eq!(
+        authorizations(&server),
+        [None, Some("Bearer test-key".to_string()), None]
+    );
+
+    // A provider with no route at all: its key goes nowhere.
+    let f = fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        bindings: vec![key_binding(CUSTOM, CUSTOM_ORIGIN)],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        net: vec![CUSTOM_ORIGIN.into()],
+        ..Setup::default()
+    })
+    .await;
+    refused(
+        &f.fetch("GET", &url("/api/x"), placeholder(CUSTOM)).await,
+        "PlaceholderMisuse",
+    );
+    assert_eq!(server.requests().len(), 3);
 }

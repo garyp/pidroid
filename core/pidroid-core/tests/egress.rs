@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{grant, granted_broker, net, test_config};
+use common::{gate, grant, granted_broker, net, test_config};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
 use pidroid_core::broker::{
@@ -1596,8 +1596,10 @@ async fn placeholder_refusal_under_a_lease() {
     assert_eq!(server.requests().len(), 1);
 }
 
+/// A provider's key goes only on its model route: another origin of its binding is refused
+/// before any grant is checked (plan 2g Task 2, fix round 1).
 #[tokio::test]
-async fn provider_binding_other_origin_needs_net() {
+async fn provider_binding_other_origin_refused() {
     let server = ScriptedServer::start(vec![ok_route("/o")]).await;
     let o = server.origin();
     let mut b = binding(&[ANTHROPIC, &o], "x-api-key", "");
@@ -1610,7 +1612,7 @@ async fn provider_binding_other_origin_needs_net() {
         ),
     )
     .await;
-    assert_refused(&v, "CapabilityRequired");
+    assert_refused(&v, "PlaceholderMisuse");
     assert!(server.requests().is_empty());
 }
 
@@ -1675,6 +1677,42 @@ async fn removed_secret_not_substituted() {
         .unwrap_err();
     assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
     assert_eq!(server.requests().len(), 1, "nothing sent after removal");
+    agent.close().await.unwrap();
+}
+
+/// Removing a built-in's key at run time closes its route and its `model:` default from the
+/// next request on (plan 2g Task 2, fix round 1; Task 4 makes this live for every change).
+#[tokio::test]
+async fn removed_provider_key_closes_route() {
+    let server = ScriptedServer::start(vec![ok_routes("/v1/models", 2)]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::start(test_config(dir.path(), &server.origin()))
+        .await
+        .unwrap();
+    let fetch = || {
+        let args = json!({
+            "method": "GET",
+            "url": format!("{ANTHROPIC}/v1/models"),
+            "headers": [],
+            "body": null,
+        });
+        let agent = &agent;
+        async move {
+            agent
+                .debug_host_call("fetch_open", args.to_string().into())
+                .await
+        }
+    };
+    let model = json!({"kind": "model", "provider": "anthropic"});
+    fetch().await.unwrap();
+    assert_eq!(gate(&agent, "t1", json!([model])).await["verdict"], "allow");
+
+    agent.secrets().remove("anthropic").unwrap();
+    let err = fetch().await.unwrap_err();
+    assert!(err.starts_with("CapabilityRequired:"), "{err}");
+    assert!(err.contains("net:https://api.anthropic.com"), "{err}");
+    assert_eq!(gate(&agent, "t2", json!([model])).await["verdict"], "deny");
+    assert_eq!(server.requests().len(), 1);
     agent.close().await.unwrap();
 }
 

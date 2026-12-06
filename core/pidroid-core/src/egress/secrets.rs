@@ -55,6 +55,10 @@ pub struct PreparedHeader {
     /// `mcp-<name>`): the exact endpoint URL (no fragment) it may be sent to. Egress drops the
     /// header on a later hop to any other URL, a pinned hop, or once the server is off.
     pub mcp_token: Option<(Url, String)>,
+    /// `Some(provider)` once the value holds a model provider's key (a binding marked
+    /// `provider`): egress drops the header on a later hop that matches none of that
+    /// provider's model routes.
+    pub provider_key: Option<String>,
 }
 
 impl PreparedHeader {
@@ -64,6 +68,7 @@ impl PreparedHeader {
             value: value.into(),
             secret_origins: None,
             mcp_token: None,
+            provider_key: None,
         }
     }
 }
@@ -106,6 +111,35 @@ fn placeholder_in(hay: &[u8]) -> Option<String> {
         .map(|&b| b as char)
         .collect();
     Some(format!("{PLACEHOLDER_MARKER}{name}"))
+}
+
+/// Refuses a provider key's placeholder (a binding marked `provider`) in a header of `req`
+/// unless `on_route(provider)`: the hop matches one of that provider's model routes. A
+/// provider's key goes only on its route (spec "Model routes and egress"), whatever `net:`
+/// grants the hop has.
+pub(super) fn check_provider_keys(
+    req: &PreparedRequest,
+    bindings: &[(SecretBinding, String)],
+    on_route: impl Fn(&str) -> bool,
+) -> Result<(), EgressError> {
+    for h in req.headers.iter().filter(|h| h.secret_origins.is_none()) {
+        let off_route = bindings.iter().find(|(b, _)| {
+            b.provider.as_deref().is_some_and(|p| !on_route(p))
+                && h.name.eq_ignore_ascii_case(&b.header)
+                && h.value == format!("{}{}", b.prefix, b.placeholder())
+        });
+        if let Some((b, _)) = off_route {
+            return Err(misuse(
+                b.placeholder(),
+                format!("header:{}", h.name),
+                format_args!(
+                    "is a model provider's key, sent only on {}'s model route",
+                    b.provider.as_deref().unwrap_or_default()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A refusal for a placeholder found at `place` (`"body"`, `"url"`, `"header:<name>"`,
@@ -188,6 +222,7 @@ pub fn check_and_substitute(
         };
         h.value = format!("{}{}", b.prefix, secret);
         h.secret_origins = Some(origins);
+        h.provider_key = b.provider.clone();
     }
     Ok(())
 }

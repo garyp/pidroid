@@ -56,7 +56,7 @@ use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
-use crate::egress::routes::EgressRoutes;
+use crate::egress::routes::{EgressRoutes, ModelRoute};
 use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
@@ -205,10 +205,27 @@ pub fn store_provider_key(
     Ok(())
 }
 
-/// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress.
+/// The model routes and the broker's provider list for the secrets `bindings`: every built-in
+/// row whose key is stored (the secret named after the row's id, holding a non-blank value).
+fn usable_builtins(bindings: &[(SecretBinding, String)]) -> (Vec<ModelRoute>, Vec<String>) {
+    crate::providers::BUILTINS
+        .iter()
+        .filter(|row| {
+            bindings
+                .iter()
+                .any(|(b, v)| b.name == row.id && !v.trim().is_empty())
+        })
+        .filter_map(|row| Some((crate::providers::builtin_route(row)?, row.id.to_string())))
+        .unzip()
+}
+
+/// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress, its
+/// model routes and the broker's provider list.
 pub struct AgentSecrets<'a> {
     store: &'a SecretStore,
     live: &'a EgressSecrets,
+    routes: &'a EgressRoutes,
+    broker: &'a Broker,
 }
 
 impl AgentSecrets<'_> {
@@ -239,9 +256,23 @@ impl AgentSecrets<'_> {
         removed.and(self.refresh())
     }
 
-    /// Reloads egress's secrets from the store; on failure egress is left with none.
+    /// Reloads egress's secrets from the store, and the model routes and the broker's provider
+    /// list from them ([`usable_builtins`]), while egress's secrets are locked, so concurrent
+    /// refreshes apply in order. On failure egress is left with no secrets, no routes and no
+    /// providers (fail closed).
     fn refresh(&self) -> Result<(), SecretError> {
-        self.live.replace_with(|| self.store.bindings_with_values())
+        let res = self.live.replace_with(|| {
+            let bindings = self.store.bindings_with_values()?;
+            let (routes, providers) = usable_builtins(&bindings);
+            self.routes.replace(routes);
+            self.broker.set_model_providers(providers);
+            Ok(bindings)
+        });
+        if res.is_err() {
+            self.routes.replace(Vec::new());
+            self.broker.set_model_providers(Vec::new());
+        }
+        res
     }
 }
 
@@ -835,26 +866,12 @@ impl Agent {
             None => tests,
         };
         let tests = Arc::new(tests);
-        // The usable built-ins: every row whose key is stored (the secret named after the row's
-        // id). Each has its route, and `model:<id>` is allowed for exactly these.
-        let usable: Vec<_> = crate::providers::BUILTINS
-            .iter()
-            .filter(|row| {
-                bindings
-                    .iter()
-                    .any(|(b, v)| b.name == row.id && !v.trim().is_empty())
-            })
-            .collect();
-        let model_routes = EgressRoutes::new(
-            usable
-                .iter()
-                .filter_map(|row| crate::providers::builtin_route(row))
-                .collect(),
-        );
+        // The usable built-ins: each has its route, and `model:<id>` is allowed for exactly
+        // these. Every change through `Agent::secrets` rebuilds both.
+        let (routes, providers) = usable_builtins(&bindings);
+        let model_routes = EgressRoutes::new(routes);
         let defaults = Defaults {
-            model_providers: std::sync::RwLock::new(Arc::new(
-                usable.iter().map(|row| row.id.to_string()).collect(),
-            )),
+            model_providers: std::sync::RwLock::new(Arc::new(providers)),
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
@@ -1327,6 +1344,8 @@ impl Agent {
         AgentSecrets {
             store: &self.settings.secrets,
             live: &self.settings.egress_secrets,
+            routes: &self.settings.model_routes,
+            broker: &self.settings.broker,
         }
     }
 
