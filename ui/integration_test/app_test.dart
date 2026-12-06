@@ -444,9 +444,13 @@ Future<void> longPressFor(
 }
 
 /// The open drawer's row titled [title], scrolled into view (the drawer's list builds only the
-/// rows on screen).
-Future<Finder> drawerRow(WidgetTester tester, String title) async {
-  final row = listRow(title);
+/// rows on screen). [exact]: the title is [title], not only holds it.
+Future<Finder> drawerRow(
+  WidgetTester tester,
+  String title, {
+  bool exact = false,
+}) async {
+  final row = listRow(title, exact: exact);
   await scrollTo(tester, row, find.byType(ShellDrawer));
   return row;
 }
@@ -470,11 +474,11 @@ Future<void> scrollTo(WidgetTester tester, Finder finder, Finder within) async {
 ComposerState composerOf(WidgetTester tester) =>
     tester.widget<Composer>(find.byType(Composer)).state;
 
-/// A conversation list row whose title holds [title].
-Finder listRow(String title) => find.ancestor(
+/// A conversation list row whose title holds [title] (is [title], when [exact]).
+Finder listRow(String title, {bool exact = false}) => find.ancestor(
   of: find.descendant(
     of: find.byType(ConversationTitle),
-    matching: anyText(title),
+    matching: exact ? find.text(title) : anyText(title),
   ),
   matching: find.byType(ListTile),
 );
@@ -1232,10 +1236,8 @@ void main() {
     );
     final count = rows.evaluate().length;
     if (count != 2) throw StateError('the list has $count rows, not 2');
-    final first = find.descendant(
-      of: rows,
-      matching: anyText('pidroid-tool-write please'),
-    );
+    // The first conversation is titled by its first message: J1's `hello` (C5's first send).
+    final first = listRow('hello', exact: true);
     await tap(tester, first);
     await waitFor(
       tester,
@@ -2497,7 +2499,8 @@ void journeys() {
     await tester.pumpWidget(const SizedBox.shrink());
     await startApp(tester);
     await openDrawer(tester);
-    await tap(tester, await drawerRow(tester, 'pidroid-tool-write please'));
+    // Titled by its first message, J1's `hello` (not `hello after the model went`).
+    await tap(tester, await drawerRow(tester, 'hello', exact: true));
     await drawerClosed(tester);
     await waitFor(
       tester,
