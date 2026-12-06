@@ -729,7 +729,7 @@ The spec decided the product questions. These are the questions it left to the p
 
 - Task 1 spike: see "Task 1 spike" in [the rulings file](2026-12-06-pidroid-v2-phase2g-providers-rulings.md) (shipped table, sizes, boot times). *(to be filled)*
 - Generated table (Task 5): *(to be filled: shipped and skipped counts, bytes, desktop boot median)*
-- Milestone (Task 12): *(to be filled: `scripts/test.sh`, emulator `ui`, `bootMs` medians, rows A and B)*
+- Milestone (ran after Task 14, 2026-12-06, at f6850ad): `scripts/test.sh` PASS (15m50s; runtime-js 285, no-hooks 197, workspace 1455 passed / 3 skipped, Flutter 396, Android BUILD SUCCESSFUL, Flutter and Android steps run); emulator `ui` passed=44 failed=0 of 44 (12m54s, API 36), J1 and J22 among the passes; rows A `ant-ling`, B `baseten`; `bootMs` medians of 5 (suite `perf`): bytecode 754.8 ms, bytecode with resources pre-installed 397.5 ms, source 1147.3 ms. No Task 1 start APK built (controller ruling); no 2f emulator `bootMs` is recorded. Details in [the rulings file](2026-12-06-pidroid-v2-phase2g-providers-rulings.md) ("Milestone (after Task 14)").
 - Lazy chunks (Task 16): *(to be filled: chunk list, desktop boot median before and after)*
 - Phase end (Task 17): *(to be filled)*
 

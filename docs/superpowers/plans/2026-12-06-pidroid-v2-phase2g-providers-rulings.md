@@ -204,3 +204,56 @@ key.` (`BuiltinProvider::key_help`, `UiProvider.key_help`).
 ## Task 12A
 
 - **C26 implemented** in `providers/fetch.rs`: `fetch_models` loops `PrivateFetch::open_with` (non-following), and on a 301/302/303/307/308 resolves `Location` against the current URL with `url::Url::join`; same scheme, host and port (`MAX_FETCH_REDIRECTS = 5` hops) means a new GET with the same headers through egress, anything else is `HTTP <status>` with no `Location` text. The one 15 s deadline spans the hops; only the final body is read, under the 1 MiB cap. Tests: `providers_fetch.rs` (`same_server_redirect_followed`, `other_server_redirect_not_followed`, `redirect_chain_capped`, `redirect_hop_keeps_key_on_route`, `redirect_hop_metered`); `test-support` gained `ScriptedServer::start_with` (routes built from the server's own origin, for an absolute same-origin `Location`).
+
+## Milestone (after Task 14)
+
+Run 2026-12-06 on branch `claude/fervent-cannon-lvas0s`; final runs at **f6850ad**. Plan Task 12 Steps 6 and 7, run
+after Task 14.
+
+- **`scripts/test.sh`:** PASS at f6850ad in 15m50s (21:41–21:57 UTC). runtime-js 285 pass; `cargo fmt` clean; core without
+  test hooks 197/197; workspace with test hooks 1455 passed, 3 skipped; doctests ok; Flutter format and analyze clean, 396
+  tests passed; frb and Pigeon output fresh; Android unit tests and both x86_64 APKs BUILD SUCCESSFUL, symbol checks
+  passed. The Flutter and Android steps ran (PATH and `ANDROID_HOME` exported).
+- **Emulator `ui`** (run.cloud, API 36): `SELFTEST DONE passed=44 failed=0 expected=44` at f6850ad in 12m54s
+  (21:26–21:39 UTC). J1 `set_key_boots` and J22 (`model_picker_reaches_model`, `model_unavailable_requires_pick`,
+  `settings_default_model`) passed.
+- **Journey rows:** A = `ant-ling`, B = `baseten` (both `openai-completions`; the `app_test.dart` defaults, Task 1
+  decision 7).
+- **`bootMs`** (suite `perf`, median of 5 cold starts of this build's debug APK, run.cloud API 36, 21:39–21:41 UTC):
+
+  | Measure | Median (ms) | Max (ms) |
+  |---|---|---|
+  | `boot_bytecode` (fresh data dir, resources unpacked) | 754.8 | 756.2 |
+  | `boot_bytecode_preinstalled` | 397.5 | 405.5 |
+  | `boot_source` | 1147.3 | 1245.8 |
+
+  Baseline: by controller ruling no Task 1 start APK was built. No 2f emulator `bootMs` is recorded (the 2f plan and
+  rulings have none). The last emulator figures are plan 1d's (2026-11-28, `docs/perf/2026-11-26-phase1b-boot.md`):
+  bytecode 722.0 / 726.1 ms, pre-installed 369.5 / 365.9 ms, source 886.5 / 877.5 ms. Desktop 2g: 674 ms (Task 1
+  baseline), 1026.2 ms (Task 5). A record only (Decision 2, C23: no ceiling).
+
+### Failures found and fixed
+
+1. `cargo fmt --check`: 12 files unformatted by earlier 2g tasks (983eaeb).
+2. `mcp_http::turning_off_or_removing_dismisses_unreachable_notice` raced: `mcp_status` publishes `failed` before it
+   files the notice; the test now waits for the notice (e9be088).
+3. `skills::invocation_reaches_model_once`, `user_instructions::agent_cannot_write_instructions`: the scripted Anthropic
+   fixtures answered as `claude-haiku-5-5` while the test default is `claude-fable-5` since 4c57e87, so pi-ai 1.8.0's
+   thread reply (`recordThreadReply`, model mismatch) never continued; fixtures now answer as the default (cb9f3fa).
+4. `broker::model_providers_swap_atomic` raced (the writer could finish before the reader's first read); it now swaps
+   once the reader reads (3fb8cac).
+5. J1 `set_key_boots`: two Back taps during a route transition found two Back buttons (3cec4f2); the `Key saved.`
+   SnackBar covered Diagnostics (cc8c27c).
+6. **Product fix (judgement call, C5):** with no stored default, boot shows no conversation, and the first send failed
+   with `invalid: no conversation is shown` instead of opening the required picker. `shell.dart` `_send` now starts the
+   conversation through `newConversationWithPick` when none is shown (002cb93; widget tests
+   `no_conversation_send_starts_one_with_pick`, `no_conversation_send_cancelled_keeps_text`).
+7. `new_conversation_isolated`, `conversations_manage`: the first conversation is now titled by J1's `hello` (since
+   274abf97), not `pidroid-tool-write please`; found by exact title (30e82a1).
+8. **Claude-specific expectation updated:** `approval_deny_inline` and `shared_folder` waited for an answer holding
+   `Tool error:`, which the mock writes only on a wire with an error flag (Anthropic `is_error`). Rows A/B speak
+   `openai-completions` (no flag), so the answer reads `Tool result: harness error ...`. They now check the runtime's
+   own result: the newest tool call is done with `isError` and a `Failed` row shows (`waitToolFailed`, f6850ad).
+9. Run 6's `skill_import_review` hung after `DRIVE-FAIL 2: no node "Downloads"`, right after the drive closed a
+   "Bluetooth keeps stopping" system dialog in the emulator; the app, in the background, was frozen until the
+   session's inactivity timeout. Environment flake: it passed unchanged in run 7.
