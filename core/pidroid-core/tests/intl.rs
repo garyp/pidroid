@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
+use pidroid_core::agent::BUNDLE;
+use pidroid_core::runtime::{AgentChunks, NoModules, RuntimeHandle, RuntimeLimits};
 use serde_json::Value;
 
 const DIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime-js/dist");
@@ -50,14 +51,17 @@ async fn intl_members_work() {
     let members = usage["members"].as_object().expect("members object");
     assert!(!members.is_empty(), "audit listed no members");
 
-    let bundle = std::fs::read_to_string(format!("{DIST}/agent.mjs"))
-        .expect("runtime-js/dist/agent.mjs (run `npm run build`)");
-
     // One runtime and one load of the 3.4 MB bundle for every member (a runtime per member spent
     // about 0.8 s each on the load); each smoke call is its own module, so one that throws leaves
     // the others unaffected.
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
-    rt.load_module("agent", bundle).await.unwrap();
+    // The entry's source; its chunks from source too (the audit covers every chunk).
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HashMap::new(),
+        std::sync::Arc::new(AgentChunks::from_source(NoModules)),
+    )
+    .unwrap();
+    rt.load_module("agent", BUNDLE.to_string()).await.unwrap();
     let mut failures = Vec::new();
     for (i, member) in members.keys().enumerate() {
         let Some(expr) = smoke(member) else {

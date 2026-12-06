@@ -139,6 +139,19 @@ name = "providers_runtime"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "lazy_chunks"
+required-features = ["test-hooks"]
+
+# Load the agent bundle from its embedded source (`agent::BUNDLE`, test hooks only).
+[[test]]
+name = "shims"
+required-features = ["test-hooks"]
+
+[[test]]
+name = "intl"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "agent_lifecycle"
 required-features = ["test-hooks"]
 

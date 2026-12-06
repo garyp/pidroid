@@ -136,13 +136,7 @@ impl RuntimeHandle {
         source: String,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        self.request(|reply| Command::Load {
-            name: name.to_string(),
-            code: ModuleCode::Source(source),
-            trust,
-            reply,
-        })
-        .await
+        self.load_code(name, ModuleCode::Source(source), trust).await
     }
 
     /// Loads and evaluates a module from QuickJS bytecode (see [`AgentRuntime::load_bytecode`]).
@@ -152,9 +146,20 @@ impl RuntimeHandle {
         bytecode: &'static [u8],
         trust: Trust,
     ) -> Result<(), RuntimeError> {
+        self.load_code(name, ModuleCode::Bytecode(bytecode), trust)
+            .await
+    }
+
+    /// Loads and evaluates a module from `code`, source or (guarded) bytecode.
+    pub(crate) async fn load_code(
+        &self,
+        name: &str,
+        code: ModuleCode,
+        trust: Trust,
+    ) -> Result<(), RuntimeError> {
         self.request(|reply| Command::Load {
             name: name.to_string(),
-            code: ModuleCode::Bytecode(bytecode),
+            code,
             trust,
             reply,
         })

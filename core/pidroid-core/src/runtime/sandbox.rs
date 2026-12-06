@@ -17,15 +17,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{HostTable, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits, Trust};
+use super::{
+    AgentChunks, HostTable, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits,
+    Trust, AGENT_MODULE,
+};
 
 /// The sandbox's heap cap.
 pub const SANDBOX_HEAP_BYTES: usize = 128 << 20;
 /// Wall time of one job, the bundle's load included.
 pub const SANDBOX_WALL: Duration = Duration::from_secs(30);
-
-/// The name the bundle is loaded under when [`SandboxJob::load_bundle`] is set.
-const BUNDLE_MODULE: &str = "agent";
 
 /// Limits of one sandbox job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,8 @@ impl Default for SandboxLimits {
 }
 
 /// One job: a fresh engine with exactly `host`, its imports from `modules`; optionally the
-/// embedded bundle loaded as `agent` first; then `module` loaded and `export` called with `args`.
+/// embedded bundle loaded as `agent` first (its chunks then served by [`AgentChunks`] over
+/// `modules`); then `module` loaded and `export` called with `args`.
 pub struct SandboxJob {
     pub host: HostTable,
     pub modules: Arc<dyn ModuleSource>,
@@ -111,6 +112,11 @@ impl SandboxRuntime for QuickJsSandbox {
             args,
             limits,
         } = job;
+        let modules: Arc<dyn ModuleSource> = if load_bundle {
+            Arc::new(AgentChunks::new(modules))
+        } else {
+            modules
+        };
         let source = modules.clone();
         // `spawn_named` blocks until the engine is set up.
         let rt = tokio::task::spawn_blocking(move || {
@@ -121,14 +127,14 @@ impl SandboxRuntime for QuickJsSandbox {
         .map_err(|e| SandboxError::Start(e.to_string()))?;
         let work = async {
             if load_bundle {
-                rt.load_bytecode(BUNDLE_MODULE, crate::agent::BUNDLE_BYTECODE, Trust::Bundled)
+                rt.load_bytecode(AGENT_MODULE, crate::agent::BUNDLE_BYTECODE, Trust::Bundled)
                     .await?;
             }
             let load = std::panic::AssertUnwindSafe(|| modules.load(&module));
             let code = std::panic::catch_unwind(load)
                 .unwrap_or_else(|_| Err("module source failed".to_string()))
                 .map_err(SandboxError::Js)?;
-            rt.load_module_with(&module, code, Trust::Untrusted).await?;
+            rt.load_code(&module, code, Trust::Untrusted).await?;
             Ok(rt.call(&module, &export, args).await?)
         };
         let res = match tokio::time::timeout(limits.wall, work).await {

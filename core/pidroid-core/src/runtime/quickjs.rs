@@ -596,21 +596,8 @@ impl Engine {
         code: ModuleCode,
         trust: Trust,
     ) -> Result<(), RuntimeError> {
-        // QuickJS does not verify bytecode, so crafted bytes could corrupt memory: only the
-        // bytecode this crate's build script wrote is ever read.
         if let ModuleCode::Bytecode(bytes) = &code {
-            if *bytes != crate::agent::BUNDLE_BYTECODE {
-                return Err(RuntimeError::Js(
-                    "only the embedded agent bundle bytecode can be loaded".into(),
-                ));
-            }
-            // build.rs compiles it as module "agent", and the name inside the bytecode is the
-            // one QuickJS registers: loading it under another name would not rename it.
-            if name != "agent" {
-                return Err(RuntimeError::Js(
-                    "the agent bundle bytecode loads only as module \"agent\"".into(),
-                ));
-            }
+            admit_bytecode(&name, bytes).map_err(RuntimeError::Js)?;
         }
         let refused = match trust {
             Trust::Bundled => self.slice.start_trusted(),
@@ -627,10 +614,7 @@ impl Engine {
                 let res: rquickjs::Result<Namespace> = async {
                     let declared = match code {
                         ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source)?,
-                        // SAFETY: the bytes equal `BUNDLE_BYTECODE` (checked above), written by
-                        // `build.rs` with this crate's pinned rquickjs (same QuickJS source and
-                        // BC_VERSION, which the reader checks), and they are `'static` because
-                        // QuickJS keeps pointing into them.
+                        // SAFETY: `admit_bytecode` passed them (checked above).
                         ModuleCode::Bytecode(bytes) => unsafe { Module::load(ctx.clone(), bytes)? },
                     };
                     let (module, done) = declared.eval()?;
@@ -696,14 +680,46 @@ impl Engine {
     }
 }
 
+/// The bytecode guard. QuickJS does not verify bytecode, so crafted bytes could corrupt memory:
+/// only the bytecode this crate's build script wrote is ever read, byte for byte, and only under
+/// the name it was compiled as: [`crate::agent::BUNDLE_BYTECODE`] as `agent`, each
+/// [`crate::agent::BUNDLE_CHUNKS`] entry under its manifest name. The name inside the bytecode is
+/// the one QuickJS registers, so loading it under another would not rename it. A refusal's text
+/// becomes the load's error.
+///
+/// Bytes it admits may be given to `Module::load`: they were written by `build.rs` with this
+/// crate's pinned rquickjs (same QuickJS source and BC_VERSION, which the reader checks), and
+/// they are `'static` because QuickJS keeps pointing into them.
+pub(super) fn admit_bytecode(name: &str, bytes: &[u8]) -> Result<(), String> {
+    use crate::agent::{BUNDLE_BYTECODE, BUNDLE_CHUNKS};
+    let own = if name == super::AGENT_MODULE {
+        Some(BUNDLE_BYTECODE)
+    } else {
+        BUNDLE_CHUNKS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, b)| *b)
+    };
+    if own == Some(bytes) {
+        return Ok(());
+    }
+    if bytes == BUNDLE_BYTECODE {
+        Err("the agent bundle bytecode loads only as module \"agent\"".into())
+    } else if BUNDLE_CHUNKS.iter().any(|(_, b)| *b == bytes) {
+        Err("an agent chunk's bytecode loads only under its own name".into())
+    } else {
+        Err("only the embedded agent bundle bytecode can be loaded".into())
+    }
+}
+
 /// Runs a [`ModuleSource`] call for QuickJS's module hooks: import attributes are refused, a
 /// refusal throws its text as an `Error`, and a panic throws "module source failed" (the hooks
 /// are called from C, so a panic must not unwind out of them).
-fn source_call<'js, T>(
+fn source_call<'js, S, T>(
     ctx: &Ctx<'js>,
     attributes: Option<ImportAttributes<'js>>,
-    f: impl FnOnce() -> Result<String, String>,
-    then: impl FnOnce(String) -> rquickjs::Result<T>,
+    f: impl FnOnce() -> Result<S, String>,
+    then: impl FnOnce(S) -> rquickjs::Result<T>,
 ) -> rquickjs::Result<T> {
     if attributes.is_some() {
         return Err(Exception::throw_message(
@@ -736,7 +752,9 @@ impl Resolver for SourceResolver {
 }
 
 /// QuickJS's module loader over a [`ModuleSource`], called only for resolved names not loaded
-/// yet: it declares the source under that name (QuickJS links and evaluates it).
+/// yet: it declares the source under that name, or reads bytecode that [`admit_bytecode`] admits
+/// under that name (as upstream's `loader::Bundle` reads embedded bytecode, rquickjs 0.14.0
+/// `src/loader/bundle.rs`); QuickJS links and evaluates it.
 struct SourceLoader(Arc<dyn ModuleSource>);
 
 impl Loader for SourceLoader {
@@ -746,8 +764,13 @@ impl Loader for SourceLoader {
         name: &str,
         attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        source_call(ctx, attributes, || self.0.load(name), |source| {
-            Module::declare(ctx.clone(), name, source)
+        source_call(ctx, attributes, || self.0.load(name), |code| match code {
+            ModuleCode::Source(source) => Module::declare(ctx.clone(), name, source),
+            ModuleCode::Bytecode(bytes) => {
+                admit_bytecode(name, bytes).map_err(|m| Exception::throw_message(ctx, &m))?;
+                // SAFETY: `admit_bytecode` passed them.
+                unsafe { Module::load(ctx.clone(), bytes) }
+            }
         })
     }
 }

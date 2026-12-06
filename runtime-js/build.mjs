@@ -1,4 +1,4 @@
-// Bundles the Pi harness into one Node-free ESM file for QuickJS.
+// Bundles the Pi harness into Node-free ESM for QuickJS: dist/agent/ (an entry and lazy chunks) and dist/conformance.mjs.
 // Aliased Node built-ins (see src/node-shims): fs, fs/promises, child_process, crypto, os, path, process, readline, stream, util,
 // and the `cross-spawn` package (pi-mcp's stdio transport imports it)
 // (each also reachable as node:<name>). Shims: load-time calls are no-ops, all else throws.
@@ -165,12 +165,27 @@ const unusedPrelude = {
   },
 };
 
+// The agent bundle is an entry and chunks (spec C24, plan 2g Decision 24): pi-ai imports each API's implementation with
+// `import()` (`dist/api/<api>.lazy.js`), and esbuild's `splitting` puts each such import, with what only it uses (its
+// SDK), in a chunk of its own, which the runtime loads on the API's first request. Code shared by several imports
+// lands in shared chunks. Names are hashed; dist/agent/manifest.json lists the entry and every chunk, and
+// core/pidroid-core/build.rs compiles exactly those files to bytecode. The conformance bundle stays one module.
+const AGENT_DIR = "dist/agent";
 const result = await build({
   // The conformance bundle is the agent entry plus src/conformance.ts, as one module.
   ...(conformance
-    ? { stdin: { contents: 'export * from "./src/entry.ts";\nexport * from "./src/conformance.ts";\n', resolveDir: ".", sourcefile: "conformance-entry.ts", loader: "ts" } }
-    : { entryPoints: ["src/entry.ts"] }),
-  outfile: `dist/${name}.mjs`,
+    ? {
+        stdin: { contents: 'export * from "./src/entry.ts";\nexport * from "./src/conformance.ts";\n', resolveDir: ".", sourcefile: "conformance-entry.ts", loader: "ts" },
+        outfile: `dist/${name}.mjs`,
+      }
+    : {
+        entryPoints: ["src/entry.ts"],
+        splitting: true,
+        outdir: AGENT_DIR,
+        entryNames: "agent",
+        chunkNames: "chunks/[name]-[hash]",
+        outExtension: { ".js": ".mjs" },
+      }),
   write: false, // written below only when changed
   bundle: true,
   format: "esm",
@@ -183,11 +198,29 @@ const result = await build({
   inject: ["src/node-shims/buffer-inject.ts"],
   plugins: [pidroidModules({ roots: ["src/builtins"] }), unusedPrelude],
 });
-for (const f of result.outputFiles) writeIfChanged(f.path, f.contents);
+for (const f of result.outputFiles) {
+  fs.mkdirSync(path.dirname(f.path), { recursive: true });
+  writeIfChanged(f.path, f.contents);
+}
 writeIfChanged(`dist/${name}.meta.json`, JSON.stringify(result.metafile));
-// Fails fast instead of at the Android library check (scripts/test.sh): the prelude must not be in the bundle.
-if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) {
-  throw new Error(`dist/${name}.mjs contains the codemode prelude, which only the codemode child may hold`);
+// Fails fast instead of at the Android library check (scripts/test.sh): the prelude must be in no output.
+for (const f of result.outputFiles) {
+  if (f.text.includes("(function (bridge,")) {
+    throw new Error(`${path.relative(".", f.path)} contains the codemode prelude, which only the codemode child may hold`);
+  }
+}
+if (!conformance) {
+  // The manifest, from the metafile's outputs: the entry and the chunks, by path under dist/agent. A chunk left by an
+  // earlier build (another hash) is deleted, so the directory holds only what the manifest lists.
+  const names = Object.keys(result.metafile.outputs).map(p => path.relative(AGENT_DIR, p).replaceAll("\\", "/"));
+  const chunks = names.filter(n => n !== "agent.mjs").sort();
+  if (!names.includes("agent.mjs") || !chunks.every(n => /^chunks\/[\w-]+-[A-Z0-9]{8}\.mjs$/.test(n))) {
+    throw new Error(`unexpected agent bundle outputs: ${names.join(", ")}`);
+  }
+  for (const f of fs.readdirSync(`${AGENT_DIR}/chunks`)) {
+    if (!chunks.includes(`chunks/${f}`)) fs.rmSync(`${AGENT_DIR}/chunks/${f}`);
+  }
+  writeIfChanged(`${AGENT_DIR}/manifest.json`, JSON.stringify({ entry: "agent.mjs", chunks }, null, 2) + "\n");
 }
 // pi-mcp's stdio transport, `cross-spawn` and the OAuth callback server (node:http) must stay out: their imports are
 // shimmed only so esbuild resolves them, and `sideEffects: false` drops the classes. The metafile's `inputs` still
@@ -198,7 +231,7 @@ if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) 
     .flatMap(o => Object.entries(o.inputs))
     .filter(([p, i]) => i.bytesInOutput > 0 && (p.includes("pi-mcp/dist/transports/stdio.js") || p.includes("cross-spawn") || p.includes("pi-mcp/dist/oauth/")))
     .map(([p]) => p);
-  if (banned.length > 0) throw new Error(`dist/${name}.mjs bundles pi-mcp's stdio or OAuth code: ${banned.join(", ")}`);
+  if (banned.length > 0) throw new Error(`the ${name} bundle holds pi-mcp's stdio or OAuth code: ${banned.join(", ")}`);
   // And the client the `mcp-http` built-in uses must be in (plan 2e Task 6): `sideEffects: false` would silently drop
   // it if nothing reached it.
   const reached = p =>
@@ -206,5 +239,5 @@ if (fs.readFileSync(`dist/${name}.mjs`, "utf8").includes("(function (bridge,")) 
       Object.entries(o.inputs).some(([q, i]) => i.bytesInOutput > 0 && q.replaceAll("\\", "/").endsWith(p)),
     );
   const missing = ["pi-mcp/dist/client.js", "pi-mcp/dist/transports/streamable-http.js"].filter(p => !reached(p));
-  if (missing.length > 0) throw new Error(`dist/${name}.mjs does not bundle pi-mcp's client: ${missing.join(", ")} missing`);
+  if (missing.length > 0) throw new Error(`the ${name} bundle lacks pi-mcp's client: ${missing.join(", ")} missing`);
 }

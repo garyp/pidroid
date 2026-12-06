@@ -257,3 +257,55 @@ after Task 14.
 9. Run 6's `skill_import_review` hung after `DRIVE-FAIL 2: no node "Downloads"`, right after the drive closed a
    "Bluetooth keeps stopping" system dialog in the emulator; the app, in the background, was frozen until the
    session's inactivity timeout. Environment flake: it passed unchanged in run 7.
+
+## Lazy chunks (Task 16)
+
+C24, plan Decisions 2 and 24. `runtime-js/build.mjs` builds the agent bundle with esbuild `splitting` into
+`dist/agent/agent.mjs` and `dist/agent/chunks/*.mjs`, listed by `dist/agent/manifest.json`; `build.rs` compiles each
+listed file to bytecode under its manifest name (`agent::BUNDLE_CHUNKS`), and `runtime::AgentChunks` serves them to
+the bundle only.
+
+### Sizes (records)
+
+- `dist/agent/`: **7,256,220 bytes in 35 files**, entry **4,167,239** (the single file was 7,510,574). 34 chunks: one
+  per lazy pi-ai API (the shipped `openai-completions`, `openai-responses`, `anthropic-messages`,
+  `google-generative-ai`, `mistral-conversations`, and pi-ai's own `openai-decisions`, `openrouter-images`,
+  `openrouter-chat-images`, `typesafe-system-one`), shared chunks (`chunk-*`; the `openai` SDK, 982,016 bytes, is the
+  one `openai-completions` and `openai-responses` share), and `@anthropic-ai/sdk`'s own two `import()` targets
+  (`node-*`). `@google/genai` is inside the `google-generative-ai` chunk (1,064,194 bytes), `@anthropic-ai/sdk` in a
+  chunk only `anthropic-messages` imports (534,308). The entry's static imports, eight shared chunks, load at boot
+  (4,349,119 bytes with the entry); no API chunk and no SDK does.
+
+### Cold boot (records, not gates)
+
+`spike_cold_boot_ms` (desktop, release, `Agent::start` from a fresh data dir, median of 5; Task 1's command):
+
+| Build | Medians (ms) |
+|---|---|
+| Before (da87a47, one file) | **623.6** (595.5–649.8), on a quiet machine |
+| After (lazy chunks) | 925.8, 710.4, 920.8, then interleaved 1021.9, 931.9, 1003.0 |
+| Control: after's Rust, entry built as one file (no chunks), interleaved with the row above | 1041.2, 904.0, 1094.2 |
+
+The machine's load moved the medians by ±200 ms between runs, more than the change: the interleaved pair (same Rust
+code, same hour) is the fair comparison, and it shows no difference in the total beyond the noise. The `load` boot
+phase (`agent_lifecycle::boot_times_source_vs_bytecode`, release, median of 5) went from **543.7 ms** (one file) to
+**511.8 ms** (chunks), about 6%: pi-ai and the SDKs already wrapped their module bodies in esbuild's lazy `__esm`
+initialisers, so the 3.3 MB that moved out of the entry cost little more than bytecode reading at boot. Most of the
+`load` phase is the entry's own evaluation.
+
+### Decisions
+
+1. **"An API's implementation and its SDK in its own chunk"** (brief) is held per API file: `dist/api/<api>.js` is
+   the entry point of a chunk of its own, and its SDK is in chunks only API chunks import (none the entry loads at
+   boot). An SDK two APIs use (`openai`) is in a shared chunk both import, as esbuild splits shared code; duplicating
+   it would load it twice. `bundle.test.mjs` `chunks_split_per_api` checks exactly this.
+2. **QuickJS resolves a module's static imports when compiling it** (quickjs-ng `__JS_EvalInternal` calls
+   `js_resolve_module` with `JS_EVAL_FLAG_COMPILE_ONLY` too), so `build.rs` compiles each module in a runtime of its
+   own whose loader declares the chunks from source: upstream rquickjs 0.14.0's `loader::BuiltinResolver` and
+   `BuiltinLoader`. Only the module's own function is written.
+3. **"Named like a chunk"** (an extension module, refused at install) is a resolved name equal to a manifest chunk
+   name or ending in `/` plus one, such as an extension file at `chunks/<name>-<hash>.mjs`. Extension module names
+   (`ext:<name>@<version>/<path>`) could not collide with a chunk's module name anyway; the rule keeps them from even
+   looking like one. Relative imports inside an extension into its own `chunks/` directory stay allowed.
+4. **`shims` and `intl` now need `test-hooks`** (`[[test]]` entries): they loaded `dist/agent.mjs` from disk as one
+   module; they now load the embedded entry source (`agent::BUNDLE`) with `AgentChunks::from_source`.

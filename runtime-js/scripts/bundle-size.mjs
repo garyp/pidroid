@@ -1,4 +1,5 @@
-// Prints the bytes each provider-related group adds to the bundle, from esbuild's metafile (plan 2g Task 1):
+// Prints the bytes of each output of the bundle (the entry and each chunk, C24) and the bytes each provider-related
+// group adds to it, from esbuild's metafile (plan 2g Task 1):
 //   node scripts/bundle-size.mjs dist/agent.meta.json
 // Groups, by input path: `openai` (node_modules/openai/), each other third-party package (`sdk:<name>`), each pi-ai
 // provider (`provider:<id>`, dist/providers/<id>*.js and its catalog data), each pi-ai API (`api:<api>`,
@@ -28,6 +29,15 @@ export function groupOf(p) {
   }
   return "other";
 }
+
+// Per output: its bytes, the entry point it was split for (an `import()` target), and its largest group.
+for (const [out, o] of Object.entries(meta.outputs).sort((a, b) => b[1].bytes - a[1].bytes)) {
+  const by = new Map();
+  for (const [p, i] of Object.entries(o.inputs)) by.set(groupOf(p), (by.get(groupOf(p)) ?? 0) + i.bytesInOutput);
+  const top = [...by].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "-";
+  console.log(`${String(o.bytes).padStart(10)}  ${out}${o.entryPoint ? ` (${o.entryPoint})` : ""}  [${top}]`);
+}
+console.log();
 
 const groups = new Map();
 let total = 0;

@@ -4,15 +4,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::FutureExt;
+use pidroid_core::agent::BUNDLE;
 use pidroid_core::runtime::{
-    HostFn, Message, ModuleSource, RuntimeError, RuntimeHandle, RuntimeLimits,
+    AgentChunks, HostFn, Message, ModuleCode, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
+    RuntimeLimits,
 };
 use serde_json::{json, Value};
-
-const BUNDLE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../runtime-js/dist/agent.mjs"
-);
 
 /// Runs `body` as the body of an async function in a fresh runtime and returns its JSON result.
 async fn run(body: &str) -> Value {
@@ -478,9 +475,14 @@ async fn form_data_is_inert() {
 
 #[tokio::test]
 async fn bundle_boots_without_reference_errors() {
-    let source = std::fs::read_to_string(BUNDLE).expect("runtime-js/dist/agent.mjs");
-    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), HashMap::new()).unwrap();
-    match rt.load_module("agent", source).await {
+    // The entry's source; its chunks from source too.
+    let rt = RuntimeHandle::spawn_with_modules(
+        RuntimeLimits::default(),
+        HashMap::new(),
+        std::sync::Arc::new(AgentChunks::from_source(NoModules)),
+    )
+    .unwrap();
+    match rt.load_module("agent", BUNDLE.to_string()).await {
         Ok(()) => {}
         Err(RuntimeError::Js(msg)) if msg.contains("ReferenceError") => {
             panic!("bundle needs a missing global: {msg}")
@@ -496,8 +498,6 @@ async fn bundle_boots_without_reference_errors() {
 /// gives back the value, every byte view as a `Uint8Array`. No base64 codec is left.
 #[tokio::test]
 async fn buf_codecs_agree() {
-    let source = std::fs::read_to_string(BUNDLE)
-        .unwrap_or_else(|e| panic!("{BUNDLE}: {e}. Run `npm run build` in runtime-js first"));
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
     let seen2 = seen.clone();
     let echo: HostFn = std::sync::Arc::new(move |m: Message| {
@@ -511,21 +511,21 @@ async fn buf_codecs_agree() {
         fn resolve(&self, _base: &str, name: &str) -> Result<String, String> {
             Ok(name.to_string())
         }
-        fn load(&self, name: &str) -> Result<String, String> {
+        fn load(&self, name: &str) -> Result<ModuleCode, String> {
             Err(format!("{name} is not loaded"))
         }
     }
     let rt = RuntimeHandle::spawn_with_modules(
         RuntimeLimits::default(),
         host,
-        std::sync::Arc::new(Loaded),
+        std::sync::Arc::new(AgentChunks::from_source(Loaded)),
     )
     .unwrap();
     // The bundle takes `__host` off the global as it loads: keep it for this probe first.
     rt.load_module("raw", "export const host = globalThis.__host;".into())
         .await
         .unwrap();
-    rt.load_module("agent", source).await.unwrap();
+    rt.load_module("agent", BUNDLE.to_string()).await.unwrap();
     let body = r#"
         import { boundaryEncode, boundaryDecode } from "agent";
         import { host as __host } from "raw";

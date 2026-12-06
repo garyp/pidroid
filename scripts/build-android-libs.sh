@@ -26,7 +26,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
-# pidroid-core embeds the agent bundle (runtime-js/dist/agent.mjs) at compile time.
+# pidroid-core embeds the agent bundle (runtime-js/dist/agent/: the entry and the chunks its manifest.json lists) at
+# compile time.
 cd "$ROOT/runtime-js"
 # scripts/test.sh exports PIDROID_JS_BUILT=1 after its own build, so each Gradle Rust task does not repeat it.
 # (A repeat is harmless anyway: build.mjs rewrites a file only when its content changed.)

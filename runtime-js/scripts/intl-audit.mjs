@@ -1,9 +1,9 @@
-// Counts Intl usage in dist/agent.mjs and writes dist/intl-usage.json.
-// { members: { name: count }, sites: [{ member, package, line, snippet }] }
+// Counts Intl usage in the agent bundle (dist/agent/: the entry and every chunk its manifest lists) and writes
+// dist/intl-usage.json. { members: { name: count }, sites: [{ member, package, file, line, snippet }] }
 import fs from "node:fs";
 
-const src = fs.readFileSync("dist/agent.mjs", "utf8");
-const lines = src.split("\n");
+const manifest = JSON.parse(fs.readFileSync("dist/agent/manifest.json", "utf8"));
+const files = [manifest.entry, ...manifest.chunks].map(file => ({ file, lines: fs.readFileSync(`dist/agent/${file}`, "utf8").split("\n") }));
 
 const PATTERNS = {
   "Intl.Collator": /\bIntl\.Collator\b/g,
@@ -28,24 +28,28 @@ const PATTERNS = {
 };
 
 // esbuild prefixes each module with `// node_modules/<pkg>/...`.
-const pkgAt = [];
-let cur = "(bundle entry/app code)";
-for (let i = 0; i < lines.length; i++) {
-  const m = /^\/\/ (?:\.\.\/)*(node_modules\/(?:@[^/]+\/)?[^/]+|src\/[^\s]*)/.exec(lines[i]);
-  if (m) cur = m[1].replace(/^node_modules\//, "");
-  pkgAt[i] = cur;
+for (const f of files) {
+  f.pkgAt = [];
+  let cur = "(bundle entry/app code)";
+  for (let i = 0; i < f.lines.length; i++) {
+    const m = /^\/\/ (?:\.\.\/)*(node_modules\/(?:@[^/]+\/)?[^/]+|src\/[^\s]*)/.exec(f.lines[i]);
+    if (m) cur = m[1].replace(/^node_modules\//, "");
+    f.pkgAt[i] = cur;
+  }
 }
 
 const members = {};
 const sites = [];
 for (const [name, re] of Object.entries(PATTERNS)) {
   let count = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const n = (lines[i].match(re) || []).length;
-    if (!n) continue;
-    if (pkgAt[i] === "src/intl-polyfill.ts") continue; // the polyfill is not a caller
-    count += n;
-    sites.push({ member: name, package: pkgAt[i], line: i + 1, snippet: lines[i].trim().slice(0, 160) });
+  for (const { file, lines, pkgAt } of files) {
+    for (let i = 0; i < lines.length; i++) {
+      const n = (lines[i].match(re) || []).length;
+      if (!n) continue;
+      if (pkgAt[i] === "src/intl-polyfill.ts") continue; // the polyfill is not a caller
+      count += n;
+      sites.push({ member: name, package: pkgAt[i], file, line: i + 1, snippet: lines[i].trim().slice(0, 160) });
+    }
   }
   members[name] = count;
 }

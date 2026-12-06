@@ -1,5 +1,6 @@
-//! The headless agent: one runtime running the Pi harness bundle (`runtime-js/dist/agent.mjs`),
-//! with grant-checked egress and SQLite storage under a data directory.
+//! The headless agent: one runtime running the Pi harness bundle (`runtime-js/dist/agent/`: an
+//! entry and lazily loaded chunks, spec C24), with grant-checked egress and SQLite storage under a
+//! data directory.
 //!
 //! Model providers are the built-in table's rows ([`crate::providers`]); no row is special
 //! (C21). A provider's API key is the secret `provider-<id>` in the sealed [`SecretStore`]
@@ -80,8 +81,8 @@ use crate::convert::{ChildRunner, Converter};
 use crate::policy::{AuditRecord, Notice, NoticeKind, PolicyError, PolicyStore};
 use crate::resources::install_resources;
 use crate::runtime::{
-    json_host_fn, AgentRuntime, HostFn, HostTable, Message, QuickJsFactory, QuickJsSandbox,
-    RuntimeError,
+    json_host_fn, AgentChunks, AgentRuntime, HostFn, HostTable, Message, ModuleCode,
+    QuickJsFactory, QuickJsSandbox, RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
 use crate::providers::custom::{CustomProvider, CustomStore};
@@ -96,13 +97,17 @@ use crate::ui::conversation::{
 };
 use crate::vfs::{SharedFs, Vfs, WatchBackend};
 
-/// The agent bundle as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no function
-/// source text inside). Every agent boots from it.
+/// The agent bundle's entry as QuickJS bytecode, compiled by `build.rs` with `strip_source` (no
+/// function source text inside). Every agent boots from it; its chunks ([`BUNDLE_CHUNKS`]) load
+/// through [`AgentChunks`] when it imports them (spec C24).
 pub const BUNDLE_BYTECODE: &[u8] = include_bytes!(env!("PIDROID_AGENT_BYTECODE"));
 
-/// The agent bundle's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded only
-/// in test-hooks builds ([`AgentConfig::debug_boot_from_source`]); the shipped build has no JS
-/// source.
+// `BUNDLE_CHUNKS` and (test hooks) `BUNDLE_CHUNK_SOURCES`, written by `build.rs`.
+include!(concat!(env!("OUT_DIR"), "/agent_chunks.rs"));
+
+/// The agent bundle entry's source, from the checked copy `build.rs` writes to `OUT_DIR`. Embedded
+/// only in test-hooks builds ([`AgentConfig::debug_boot_from_source`]), with its chunks'
+/// ([`BUNDLE_CHUNK_SOURCES`]); the shipped build has no JS source.
 #[cfg(feature = "test-hooks")]
 pub const BUNDLE: &str = include_str!(env!("PIDROID_AGENT_BUNDLE"));
 
@@ -759,8 +764,8 @@ struct Parts {
     vfs: Arc<Vfs>,
     /// The broker whose waiting host calls [`close_parts`] releases.
     broker: Arc<Broker>,
-    /// The runtime's module source: the installed extensions it loaded.
-    modules: Arc<ExtModules>,
+    /// The runtime's module source: the bundle's chunks and the installed extensions it loaded.
+    modules: Arc<AgentChunks<ExtModules>>,
     /// Bumped by every restart, so concurrent failures restart only once.
     generation: u64,
     /// How long the restart that built these parts took (from poison to booted).
@@ -2172,6 +2177,13 @@ impl Agent {
         .await
     }
 
+    /// Test-only: the agent bundle's chunks the current runtime loaded, in load order
+    /// ([`AgentChunks::loaded`]).
+    #[cfg(feature = "test-hooks")]
+    pub async fn debug_loaded_chunks(&self) -> Vec<String> {
+        self.parts.read().await.modules.loaded()
+    }
+
     /// Test-only: calls host function `name` of the current runtime's table with `msg`, as JS
     /// would; `Err` carries the message JS would see (`"<Code>: <detail>"`).
     #[cfg(feature = "test-hooks")]
@@ -2676,7 +2688,11 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let source: Option<&'static str> = None;
     let factory = settings.runtime_factory.clone();
     let table = host.clone();
-    let modules = Arc::new(ExtModules::new());
+    let modules = match source {
+        #[cfg(feature = "test-hooks")]
+        Some(_) => Arc::new(AgentChunks::from_source(ExtModules::new())),
+        _ => Arc::new(AgentChunks::new(ExtModules::new())),
+    };
     let module_source = modules.clone();
     let rt = tokio::task::spawn_blocking(move || factory.spawn(limits, table, module_source))
         .await
@@ -3002,10 +3018,14 @@ async fn load_version(settings: &Settings, parts: &Parts, v: &ExtensionVersion) 
             )
         }
     };
-    let install = parts.modules.add(prepared);
+    let install = parts.modules.inner().add(prepared);
     let caps = serde_json::to_value(&v.manifest.capabilities).unwrap_or_else(|_| json!({}));
     let rt = parts.rt.clone();
-    let source = crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install);
+    let source = match crate::runtime::ModuleSource::load(parts.modules.as_ref(), &install) {
+        Ok(ModuleCode::Source(source)) => Ok(source),
+        Ok(ModuleCode::Bytecode(_)) => Err(format!("{install} is not source")),
+        Err(e) => Err(e),
+    };
     let left = settings.ext_load_timeout.saturating_sub(start.elapsed());
     let loaded = tokio::time::timeout(left, async move {
         rt.load_module(&install, source.map_err(RuntimeError::Js)?, Trust::Untrusted)
@@ -3306,7 +3326,7 @@ fn note_trip(settings: &Settings, parts: &Parts, at_load: bool) {
             return;
         }
     }
-    if parts.modules.is_empty() {
+    if parts.modules.inner().is_empty() {
         return;
     }
     let n = settings.unattributed_trips.fetch_add(1, SeqCst) + 1;

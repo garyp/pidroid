@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use pidroid_core::boundary::Bufs;
 use pidroid_core::runtime::{
-    json_host_fn, HostFn, Message, ModuleSource, NoModules, RuntimeError, RuntimeHandle,
-    RuntimeLimits, MAX_CALL_BUFS, MAX_CALL_BYTES,
+    json_host_fn, HostFn, Message, ModuleCode, ModuleSource, NoModules, RuntimeError,
+    RuntimeHandle, RuntimeLimits, MAX_CALL_BUFS, MAX_CALL_BYTES,
 };
 use serde_json::json;
 
@@ -512,13 +512,14 @@ impl ModuleSource for MapModules {
             .ok_or_else(|| format!("map refuses {name} from {base}"))
     }
 
-    fn load(&self, name: &str) -> Result<String, String> {
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
         if name == "agent" {
             return Err("the loaded agent module must be reused".into());
         }
         self.sources
             .get(name)
             .cloned()
+            .map(ModuleCode::Source)
             .ok_or_else(|| format!("map has no source for {name}"))
     }
 }
@@ -757,7 +758,7 @@ async fn panicking_source_throws() {
         fn resolve(&self, _base: &str, _name: &str) -> Result<String, String> {
             panic!("resolve panics");
         }
-        fn load(&self, _name: &str) -> Result<String, String> {
+        fn load(&self, _name: &str) -> Result<ModuleCode, String> {
             panic!("load panics");
         }
     }

@@ -41,7 +41,7 @@ use serde::Deserialize;
 
 use super::snapshot::snapshot_key;
 use super::{builtin_extensions, Manifest, Snapshot, TranspileCache, TranspileError};
-use crate::runtime::{imports_core_module, ModuleSource};
+use crate::runtime::{imports_core_module, ModuleCode, ModuleSource};
 
 /// `runtime-js/dist/import-map.json`, written by `build.mjs`: the package specs the bundle serves
 /// installed extensions (`virtualModules`) with their export names, the `pidroid:*` modules'
@@ -368,7 +368,14 @@ impl ModuleSource for ExtModules {
         Err("imports are not available".into())
     }
 
-    fn load(&self, name: &str) -> Result<String, String> {
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
+        self.source(name).map(ModuleCode::Source)
+    }
+}
+
+impl ExtModules {
+    /// The ES module source of resolved module `name` ([`ModuleSource::load`]).
+    fn source(&self, name: &str) -> Result<String, String> {
         let map = import_map();
         if let Some((key, path)) = split_ext(name) {
             if let Some(js) = self.version(key).and_then(|v| v.js.get(path).cloned()) {
@@ -542,17 +549,17 @@ mod tests {
     #[test]
     fn generated_modules() {
         let m = modules();
-        let install = m.load("install:greeter@1.0.0").unwrap();
+        let install = m.source("install:greeter@1.0.0").unwrap();
         assert!(install.contains("import * as e0 from \"ext:greeter@1.0.0/index.ts\";"), "{install}");
         assert!(install.contains("installExtension(\"greeter\", \"1.0.0\", [e0], capabilities)"));
-        let device = m.load("pidroid:device@greeter").unwrap();
+        let device = m.source("pidroid:device@greeter").unwrap();
         assert!(device.contains("pidroidBind(\"device\", \"greeter\")"), "{device}");
         assert!(device.contains("export const { ext, share, notify, open }"), "{device}");
-        assert!(m.load("pidroid:device@other").is_err());
-        let durable = m.load("@earendil-works/pi-durable").unwrap();
+        assert!(m.source("pidroid:device@other").is_err());
+        let durable = m.source("@earendil-works/pi-durable").unwrap();
         assert!(durable.contains("ToolTask") && durable.contains("defineExtension"), "{durable}");
         for refused in ["agent", "pidroid-host-check", "ext:greeter@1.0.0/missing.ts", "fs", "install:x@1"] {
-            assert!(m.load(refused).is_err(), "{refused}");
+            assert!(m.source(refused).is_err(), "{refused}");
         }
     }
 
@@ -575,8 +582,8 @@ mod tests {
         let e = agent.resolve(BASE, "vitest").unwrap_err();
         assert!(e.starts_with("unknown import vitest (available: "), "{e}");
         assert!(!e.contains("vitest,"), "{e}");
-        assert!(agent.load("vitest").is_err());
-        assert!(agent.load("test:greeter@1.0.0").is_err());
+        assert!(agent.source("vitest").is_err());
+        assert!(agent.source("test:greeter@1.0.0").is_err());
 
         let m = ExtModules::sandbox();
         assert_eq!(
@@ -584,7 +591,7 @@ mod tests {
             "test README.md is not a .ts, .js or .mjs file of the extension"
         );
         assert_eq!(m.add_test(version(), "./test.ts").unwrap(), "test:greeter@1.0.0");
-        let run = m.load("test:greeter@1.0.0").unwrap();
+        let run = m.source("test:greeter@1.0.0").unwrap();
         assert_eq!(
             run,
             "import { runTests } from \"agent\";\nimport \"ext:greeter@1.0.0/test.ts\";\nexport function run() { return runTests(); }\n"
@@ -602,10 +609,10 @@ mod tests {
             assert!(m.resolve(spec, "./x").is_err());
             assert!(m.resolve(spec, "vitest").is_err());
         }
-        let vitest = m.load("vitest").unwrap();
+        let vitest = m.source("vitest").unwrap();
         assert!(vitest.contains("testModules[\"vitest\"]"), "{vitest}");
         assert!(vitest.contains("export const { describe, it, test, beforeEach, afterEach, expect, vi }"), "{vitest}");
-        let device = m.load("pidroid:device@greeter").unwrap();
+        let device = m.source("pidroid:device@greeter").unwrap();
         assert!(device.contains("pidroidMock(\"device\", \"greeter\")"), "{device}");
         assert!(!device.contains("pidroidBind"), "{device}");
         let e = m.resolve("ext:greeter@1.0.0/test.ts", "left-pad").unwrap_err();

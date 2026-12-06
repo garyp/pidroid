@@ -12,7 +12,7 @@ use common::test_config;
 use futures::FutureExt;
 use pidroid_core::agent::Agent;
 use pidroid_core::runtime::{
-    HostFn, HostTable, Message, ModuleSource, QuickJsSandbox, SandboxError, SandboxJob,
+    HostFn, HostTable, Message, ModuleCode, ModuleSource, QuickJsSandbox, SandboxError, SandboxJob,
     SandboxLimits, SandboxRuntime, SANDBOX_HEAP_BYTES, SANDBOX_WALL,
 };
 
@@ -44,13 +44,14 @@ impl ModuleSource for MapModules {
             .ok_or_else(|| format!("map refuses {name} from {base}"))
     }
 
-    fn load(&self, name: &str) -> Result<String, String> {
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
         if name == "agent" {
             return Err("the loaded agent module must be reused".into());
         }
         self.sources
             .get(name)
             .cloned()
+            .map(ModuleCode::Source)
             .ok_or_else(|| format!("map has no source for {name}"))
     }
 }
@@ -243,7 +244,7 @@ impl ModuleSource for PanickingModules {
         Ok(name.to_string())
     }
 
-    fn load(&self, _name: &str) -> Result<String, String> {
+    fn load(&self, _name: &str) -> Result<ModuleCode, String> {
         panic!("source bug")
     }
 }

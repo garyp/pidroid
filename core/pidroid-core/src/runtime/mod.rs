@@ -140,9 +140,11 @@ pub enum Trust {
 }
 
 /// What a module is loaded from.
-pub(crate) enum ModuleCode {
+pub enum ModuleCode {
     Source(String),
-    /// QuickJS bytecode; QuickJS keeps pointing into it.
+    /// QuickJS bytecode; QuickJS keeps pointing into it. The QuickJS runtime reads only the
+    /// bytecode `build.rs` embeds, under the name it was compiled as (see
+    /// [`AgentRuntime::load_bytecode`]).
     Bytecode(&'static [u8]),
 }
 
@@ -160,7 +162,9 @@ pub trait AgentRuntime: Send + Sync {
     /// Loads an ES module from QuickJS bytecode written by this core's `rquickjs` (the agent
     /// bundle, compiled in `build.rs`) and evaluates it like [`AgentRuntime::load_module`].
     /// QuickJS keeps pointing into `bytecode`, hence `'static`. QuickJS does not verify
-    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::agent::BUNDLE_BYTECODE`].
+    /// bytecode, so the QuickJS runtime refuses any bytes but [`crate::agent::BUNDLE_BYTECODE`]
+    /// as `agent` and each [`crate::agent::BUNDLE_CHUNKS`] entry under its own name, byte for
+    /// byte (the same guard covers bytecode a [`ModuleSource`] serves an import).
     /// A load failure is an error; there is no fallback to source.
     async fn load_bytecode(
         &self,
@@ -198,8 +202,164 @@ pub trait AgentRuntime: Send + Sync {
 pub trait ModuleSource: Send + Sync {
     /// The name of module `name` as imported by the module named `base`.
     fn resolve(&self, base: &str, name: &str) -> Result<String, String>;
-    /// The ES module source of resolved module `name`.
-    fn load(&self, name: &str) -> Result<String, String>;
+    /// The code of resolved module `name`: ES module source, or bytecode, which the runtime
+    /// admits only as [`AgentRuntime::load_bytecode`] does.
+    fn load(&self, name: &str) -> Result<ModuleCode, String>;
+}
+
+impl<M: ModuleSource + ?Sized> ModuleSource for Arc<M> {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        M::resolve(self, base, name)
+    }
+
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
+        M::load(self, name)
+    }
+}
+
+/// The module name the agent bundle's entry is loaded under.
+pub const AGENT_MODULE: &str = "agent";
+
+/// Why [`AgentChunks`] refused an import.
+pub const NOT_A_CHUNK: &str = "not an agent chunk";
+
+/// The [`ModuleSource`] of a runtime that loads the agent bundle (spec C24, plan 2g Decision
+/// 24): it serves the bundle's chunks ([`crate::agent::BUNDLE_CHUNKS`], the build's manifest)
+/// and passes every other name to the source it wraps unchanged.
+///
+/// - A relative import from `agent` or from a chunk that lands in `chunks/` resolves to that
+///   manifest name; a chunk name not in the manifest is refused ([`NOT_A_CHUNK`]).
+/// - Any other module (an extension, a test probe, code `eval` compiled) naming a chunk, by its
+///   manifest name or a relative path into `chunks/`, is refused: only the bundle loads chunks.
+/// - A name the wrapped source resolves to that is named like a chunk (a manifest name, alone
+///   or as its last path segments, such as an extension's file `chunks/<name>-<hash>.mjs`) is
+///   refused too, so an extension module can neither be nor pass for a chunk.
+///
+/// A chunk loads as its embedded bytecode (or, in a test-hooks source boot, its source); the
+/// runtime's bytecode guard then admits it only under its own name.
+pub struct AgentChunks<M: ModuleSource> {
+    inner: M,
+    /// Serve [`crate::agent::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
+    #[cfg(feature = "test-hooks")]
+    from_source: bool,
+    /// The chunks loaded, in load order.
+    #[cfg(feature = "test-hooks")]
+    loaded: std::sync::Mutex<Vec<String>>,
+}
+
+impl<M: ModuleSource> AgentChunks<M> {
+    /// Chunks as bytecode, every other name from `inner`.
+    pub fn new(inner: M) -> Self {
+        Self {
+            inner,
+            #[cfg(feature = "test-hooks")]
+            from_source: false,
+            #[cfg(feature = "test-hooks")]
+            loaded: Default::default(),
+        }
+    }
+
+    /// Test-only: chunks as source ([`crate::agent::BUNDLE_CHUNK_SOURCES`]), for a runtime that
+    /// loads the bundle's entry from source ([`crate::agent::BUNDLE`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn from_source(inner: M) -> Self {
+        Self {
+            from_source: true,
+            ..Self::new(inner)
+        }
+    }
+
+    /// The source this one wraps.
+    pub fn inner(&self) -> &M {
+        &self.inner
+    }
+
+    /// Test-only: the chunks loaded so far, by manifest name, in load order.
+    #[cfg(feature = "test-hooks")]
+    pub fn loaded(&self) -> Vec<String> {
+        self.loaded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+/// Whether `name` is a chunk of the build's manifest.
+fn is_chunk(name: &str) -> bool {
+    crate::agent::BUNDLE_CHUNKS.iter().any(|(n, _)| *n == name)
+}
+
+/// Whether `name` is a manifest chunk name or ends with one after a `/`.
+fn named_like_chunk(name: &str) -> bool {
+    crate::agent::BUNDLE_CHUNKS.iter().any(|(c, _)| {
+        name.strip_suffix(c)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    })
+}
+
+/// The path import `name` names from module `base`, if it is in the chunk directory: a relative
+/// `name` (`./`, `../`) joined onto `base`'s directory, any other `name` itself. `None` for a
+/// path outside `chunks/` or one that climbs above the root.
+fn chunk_path(base: &str, name: &str) -> Option<String> {
+    let path = if name.starts_with("./") || name.starts_with("../") {
+        let mut parts: Vec<&str> = base.split('/').collect();
+        parts.pop();
+        for seg in name.split('/') {
+            match seg {
+                "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                s => parts.push(s),
+            }
+        }
+        parts.join("/")
+    } else {
+        name.to_string()
+    };
+    path.starts_with("chunks/").then_some(path)
+}
+
+impl<M: ModuleSource> ModuleSource for AgentChunks<M> {
+    fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+        if let Some(path) = chunk_path(base, name) {
+            let from_bundle = base == AGENT_MODULE || is_chunk(base);
+            return if from_bundle && is_chunk(&path) {
+                Ok(path)
+            } else {
+                Err(format!("{NOT_A_CHUNK}: {name}"))
+            };
+        }
+        let resolved = self.inner.resolve(base, name)?;
+        if named_like_chunk(&resolved) {
+            return Err(format!("{NOT_A_CHUNK}: {name}"));
+        }
+        Ok(resolved)
+    }
+
+    fn load(&self, name: &str) -> Result<ModuleCode, String> {
+        if let Some((_, bytecode)) = crate::agent::BUNDLE_CHUNKS.iter().find(|(n, _)| *n == name) {
+            #[cfg(feature = "test-hooks")]
+            {
+                self.loaded
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(name.to_string());
+                if self.from_source {
+                    let (_, source) = crate::agent::BUNDLE_CHUNK_SOURCES
+                        .iter()
+                        .find(|(n, _)| *n == name)
+                        .expect("every chunk has its source");
+                    return Ok(ModuleCode::Source(source.to_string()));
+                }
+            }
+            return Ok(ModuleCode::Bytecode(bytecode));
+        }
+        if named_like_chunk(name) {
+            return Err(format!("{NOT_A_CHUNK}: {name}"));
+        }
+        self.inner.load(name)
+    }
 }
 
 /// A [`ModuleSource`] with no modules of its own: it refuses every import ("imports are not
@@ -218,7 +378,7 @@ impl ModuleSource for NoModules {
         }
     }
 
-    fn load(&self, _name: &str) -> Result<String, String> {
+    fn load(&self, _name: &str) -> Result<ModuleCode, String> {
         Err(NO_IMPORTS.to_string())
     }
 }

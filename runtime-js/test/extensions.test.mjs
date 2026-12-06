@@ -227,6 +227,6 @@ test("import_map_test_section_and_stamp", async () => {
   assert.equal(map.stamp, `${pkgs.map(p => `${p}@${version(p)}`).join(" ")} map:${hash}`);
 
   // The agent bundle exports the runner for the sandbox (Task 5).
-  const src = fs.readFileSync("dist/agent.mjs", "utf8");
+  const src = fs.readFileSync("dist/agent/agent.mjs", "utf8");
   for (const name of ["testModules", "pidroidMock", "runTests"]) assert.match(src, new RegExp(`export\\s*\\{[^}]*\\b${name}\\b`), name);
 });
