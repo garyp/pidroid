@@ -1010,6 +1010,18 @@ async fn app_publishes_skills_and_test_hook_approves() {
         RecordingPlatform::new(),
     ));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    // The boot scan (`primeSkills`) pushes the real listing (built-in a2ui and demo) after the
+    // start returns; wait for it, so it cannot land after the push below and replace it.
+    let mut rx = app.watch_skills();
+    within(
+        "boot scan",
+        rx.wait_for(|l| {
+            l.iter().any(|s| s.name == "a2ui" && s.source == "builtin")
+                && l.iter().any(|s| s.name == "demo" && s.source == "user")
+        }),
+    )
+    .await
+    .unwrap();
     let host = |name: &'static str, args: Value| {
         let app = app.clone();
         async move {
@@ -1033,7 +1045,6 @@ async fn app_publishes_skills_and_test_hook_approves() {
     )
     .await
     .unwrap();
-    let mut rx = app.watch_skills();
     let first = within("listed", rx.wait_for(|l| l.len() == 1))
         .await
         .unwrap()
