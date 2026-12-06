@@ -36,9 +36,9 @@ import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cur
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
 import { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import { createModels, createProvider } from "@earendil-works/pi-ai/models";
 import type { Provider } from "@earendil-works/pi-ai/models";
-import type { ApiKeyAuth, AssistantImages, ClassifierModel, ClassifierResult, ImageModel, ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
+import type { ApiKeyAuth, AssistantImages, ClassifierModel, ClassifierResult, ImageModel, Usage } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT, withCancel } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import type { AgentToRendererMessage } from "@a2ui/agent";
@@ -109,8 +109,8 @@ import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
-import { BUILTIN_FACTORIES, customProvider } from "./providers.ts";
-import type { CustomProviderDef } from "./providers.ts";
+import { BUILTIN_FACTORIES, chatModels, customProvider, resolveChoice } from "./providers.ts";
+import type { AgentChoice, CustomProviderDef, ModelInfo } from "./providers.ts";
 
 /**
  * From Rust's built-in table (the first row with a key stored; plan 2g Task 3 until Task 6): `provider` picks the
@@ -120,11 +120,10 @@ import type { CustomProviderDef } from "./providers.ts";
 export type BootConfig = {
   dbName: string;
   /**
-   * With `thinkingLevel`: the stored default (Rust `Agent::default_agent`), for a conversation `boot` creates; `null`
-   * when none is stored: then the provider's first catalog model (interim, plan 2g Task 3, removed in Task 5).
+   * The stored default (Rust `Agent::default_agent`), for a conversation `boot` creates; `null` when none is stored or
+   * its provider fails Rust's checks: then boot creates none (nothing is guessed, spec C5).
    */
-  modelId: string | null;
-  thinkingLevel?: string | null;
+  default: AgentChoice | null;
   provider: string;
   apiKeyEnv: string;
   placeholder: string;
@@ -154,19 +153,18 @@ export type SubmitOutcome = { status: "answered" } | { status: "parked" };
 /** A renderer message that is no turn ([`submitUiMessage`]). */
 export type Dropped = { status: "dropped" };
 export type TranscriptLine = { role: "user" | "assistant"; text: string };
-/** A model of the configured provider (pi-ai `Model`), with its levels (`getSupportedThinkingLevels`). */
-export type ModelInfo = { id: string; name: string; contextWindow: number; thinkingLevels: string[] };
-/** A conversation's model and thinking level (pi-durable `AgentState.model.modelId` and `thinkingLevel`). */
-export type AgentChoice = { modelId: string; thinkingLevel: string };
+export type { AgentChoice, ModelInfo } from "./providers.ts";
 
 let harness: Harness | undefined;
 /** The registry `boot` filled (read by `debugExtensions`). */
 let bootRegistry: Registry | undefined;
 /**
- * What every ownerless conversation is created with: the boot model and level (the stored default at boot) and the
- * working directory. `createConversation` replaces the model and level with Rust's current default.
+ * What every ownerless conversation is created with: the working directory, and the stored default's model and level
+ * when boot had one pi-ai lists. `createConversation` replaces the model and level with the choice Rust passes.
  */
 let agentOptions: AgentChange | undefined;
+/** The provider the runtime booted on (Rust picks it; plan 2g Task 3 until Task 8): the debug helpers' default. */
+let bootProvider: string | undefined;
 /** The Harness's models (the model list, clamping, and the attachments' image limits from the boot model). */
 let bootModels: ReturnType<typeof createModels> | undefined;
 /** The UI feed's window (test-only bounds; Durable's default otherwise). */
@@ -474,19 +472,15 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
         "the agent's storage uses the root conversation (an older layout); there is no migration before release, so delete the data directory and start again",
       );
     }
-    // The stored default, when pi-ai lists its model; with none stored, the provider's first catalog model (interim,
-    // plan 2g Task 3; Task 5 removes it); else (a stored default pi-ai no longer lists) the first catalog model, which
-    // only the boot options carry: no conversation is created while the default is unavailable (`createConversation`
-    // refuses it, and so does boot).
-    const at = { provider: cfg.provider, models };
-    const first = models.getModels(cfg.provider)[0];
-    if (first === undefined) throw new Error(`provider ${cfg.provider} lists no model`);
-    const stored = cfg.modelId == null ? undefined : { modelId: cfg.modelId, thinkingLevel: cfg.thinkingLevel ?? "off" };
-    const defaultAvailable = stored === undefined || models.getModel(cfg.provider, stored.modelId) !== undefined;
+    // The stored default, when pi-ai lists its model. Without one (none stored, or one Rust or pi-ai refuses), no
+    // conversation is created, by boot or by `createConversation` without a choice; nothing is guessed (spec C5).
+    const stored = cfg.default ?? undefined;
+    const defaultAvailable = stored !== undefined && models.getModel(stored.provider, stored.modelId) !== undefined;
     agentOptions = {
-      ...agentChange(stored !== undefined && defaultAvailable ? stored : { modelId: first.id, thinkingLevel: "off" }, at),
+      ...(defaultAvailable ? resolveChoice(models, stored) : {}),
       cwd: cfg.cwd ?? "/workspace",
     };
+    bootProvider = cfg.provider;
     harness = h;
     bindHarness(h);
     onGatePark(taskId => void recheckAfterPark(taskId).catch(() => {}));
@@ -572,70 +566,41 @@ async function conversationFor(id?: string): Promise<Conversation> {
 }
 
 /**
- * A new ownerless conversation, listed by `conversationCreated`; its id. Its agent is the boot options with the model
- * and level of `agent` (Rust's stored default, passed on each call: owner answer A1), clamped as `checkAgent` does;
- * without `agent`, the boot model and level. A model pi-ai does not list: `ModelUnavailable: <id>` (the user picks
- * another default; nothing falls back silently).
+ * A new ownerless conversation, listed by `conversationCreated`; its id. Its agent is the boot options with the provider,
+ * model and level of `agent` (Rust passes the user's pick or its stored default on each call: owner answer A1), clamped
+ * as `checkAgent` does; without `agent`, the boot default. A model pi-ai does not list for that provider, or no model at
+ * all: `ModelUnavailable: <id>` (the user picks another; nothing falls back silently).
  */
 export async function createConversation(agent?: AgentChoice | null): Promise<string> {
   const { harness } = booted();
   const options: AgentChange | undefined = agent == null ? agentOptions : { ...agentOptions, ...available(agent) };
-  const c = await harness.createConversation(
-    { ownership: { kind: "ownerless" }, ...(options ? { agent: options } : {}) },
-    BACKGROUND_CONTEXT,
-  );
+  if (options?.model === undefined) throw new Error("ModelUnavailable: ");
+  const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: options }, BACKGROUND_CONTEXT);
   return String(c.id);
 }
 
-/** The provider the runtime booted on (Rust picks it; plan 2g Task 3 until Task 6). */
-function provider(): string {
-  const p = agentOptions?.model?.provider;
-  if (p === undefined || !bootModels) throw new Error("not booted");
-  return p;
+function bootedModels(): ReturnType<typeof createModels> {
+  if (!bootModels) throw new Error("not booted");
+  return bootModels;
 }
 
-/**
- * pi-ai's chat models of the configured provider (`Models.getModels(provider)`, pi-ai 1.8.0 `dist/models.d.ts` L151), each
- * with `getSupportedThinkingLevels`. Rust caps and cleans the list.
- */
+/** pi-ai's chat models of every provider the runtime has, each with its provider and levels (`chatModels`). */
 export function models(): ModelInfo[] {
-  const p = provider();
-  return bootModels!.getModels(p).map(m => ({
-    id: m.id,
-    name: m.name,
-    contextWindow: m.contextWindow,
-    thinkingLevels: getSupportedThinkingLevels(m),
-  }));
+  return chatModels(bootedModels());
 }
 
-/**
- * The `pi.agent` change for `choice`: the provider's model `choice.modelId` and `clampThinkingLevel(model, level)`
- * (pi-ai: the level itself when the model supports it, else the nearest supported one above, then below). Throws
- * `UnknownModel: <id>` for a model pi-ai does not list.
- */
-function agentChange(
-  choice: AgentChoice,
-  at: { provider: string; models: ReturnType<typeof createModels> } = { provider: provider(), models: bootModels! },
-): { model: { provider: string; modelId: string }; thinkingLevel: ModelThinkingLevel } {
-  if (typeof choice?.modelId !== "string" || typeof choice.thinkingLevel !== "string") throw new Error("invalid: bad agent choice");
-  const p = at.provider;
-  const model = at.models.getModel(p, choice.modelId);
-  if (!model) throw new Error(`UnknownModel: ${choice.modelId}`);
-  return { model: { provider: p, modelId: model.id }, thinkingLevel: clampThinkingLevel(model, choice.thinkingLevel as ModelThinkingLevel) };
-}
-
-/** `agentChange(choice)`, but a model pi-ai does not list is `ModelUnavailable: <id>` (a stored choice, not a pick). */
-function available(choice: AgentChoice): ReturnType<typeof agentChange> {
-  if (typeof choice?.modelId === "string" && !bootModels?.getModel(provider(), choice.modelId)) {
+/** `resolveChoice(choice)`, but a model pi-ai does not list is `ModelUnavailable: <id>` (a stored choice, not a pick). */
+function available(choice: AgentChoice): ReturnType<typeof resolveChoice> {
+  if (typeof choice?.modelId === "string" && !bootedModels().getModel(String(choice.provider), choice.modelId)) {
     throw new Error(`ModelUnavailable: ${choice.modelId}`);
   }
-  return agentChange(choice);
+  return resolveChoice(bootedModels(), choice);
 }
 
 /**
  * Refuses input to `conversation` while its configured model (`pi.agent`, pi-durable `AgentDoc`) is one pi-ai does not
  * list: `ModelUnavailable: <id>`, before anything is admitted, so no run fails inside Durable (`failNoModel`). The user
- * picks another with `configureConversation`.
+ * picks another with `configureConversation`. Check 3 of the no-fallback order; Rust ran checks 0–2 first.
  */
 async function checkModel(conversation: Conversation): Promise<void> {
   const { harness } = booted();
@@ -645,12 +610,27 @@ async function checkModel(conversation: Conversation): Promise<void> {
 }
 
 /**
+ * Listed conversation `id`'s provider, model and level as Durable's `pi.agent` holds them (plan 2g Decision 4), or `null`
+ * while it has no model; the level defaults to `off` as Durable's does. Rust uses it only to pick a refusal (C19).
+ * Unknown conversation: `NotFound: …`.
+ */
+export async function conversationAgent(id: string): Promise<AgentChoice | null> {
+  const { harness } = booted();
+  const conversation = await conversationFor(id);
+  const state = await harness.snapshot(AgentDoc, conversation.id, BACKGROUND_CONTEXT);
+  const ref = state?.model;
+  if (!ref) return null;
+  return { provider: ref.provider, modelId: ref.modelId, thinkingLevel: state?.thinkingLevel ?? "off" };
+}
+
+/**
  * Test-only: sets conversation `id`'s stored model to `modelId` of `provider` (default: the configured one) unchecked,
  * as a model pi-ai later dropped would be.
  */
 export async function debugConfigureModel(id: string, modelId: string, provider_?: string): Promise<void> {
   const conversation = await conversationFor(id);
-  await conversation.configure({ model: { provider: provider_ ?? provider(), modelId } }, BACKGROUND_CONTEXT);
+  if (bootProvider === undefined) throw new Error("not booted");
+  await conversation.configure({ model: { provider: provider_ ?? bootProvider, modelId } }, BACKGROUND_CONTEXT);
 }
 
 /** Whether `boot` ran with `debugTools` (`debugUseProviders` is refused otherwise). */
@@ -675,8 +655,8 @@ export function debugUseProviders(list: { id: string; env?: string; placeholder?
 
 /** `choice` as `configureConversation` would apply it (Rust stores the Settings default this way). */
 export function checkAgent(choice: AgentChoice): AgentChoice {
-  const c = agentChange(choice);
-  return { modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
+  const c = resolveChoice(bootedModels(), choice);
+  return { provider: c.model.provider, modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
 }
 
 /**
@@ -687,9 +667,9 @@ export function checkAgent(choice: AgentChoice): AgentChoice {
  */
 export async function configureConversation(id: string, change: AgentChoice): Promise<AgentChoice> {
   const conversation = await conversationFor(id);
-  const c = agentChange(change);
+  const c = resolveChoice(bootedModels(), change);
   await conversation.configure(c, BACKGROUND_CONTEXT);
-  return { modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
+  return { provider: c.model.provider, modelId: c.model.modelId, thinkingLevel: c.thinkingLevel };
 }
 
 /** Makes the UI feed show listed conversation `id` (its pushes carry that id). Unknown id: `NotFound: …`. */
@@ -1340,6 +1320,7 @@ export async function close(): Promise<void> {
   const h = harness;
   harness = undefined;
   agentOptions = undefined;
+  bootProvider = undefined;
   bootModels = undefined;
   setModelDescriber(undefined);
   feedWindow = undefined;

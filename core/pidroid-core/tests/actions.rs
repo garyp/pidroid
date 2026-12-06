@@ -292,7 +292,7 @@ async fn home_action_goes_to_its_conversation() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     within("open A", app.open_conversation(FIRST))
         .await
         .unwrap();
@@ -475,7 +475,7 @@ async fn error_sources() {
     let server = server(HELLO).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     within("open A", app.open_conversation(FIRST))
         .await
         .unwrap();
@@ -557,7 +557,7 @@ async fn render_ui_update_scoped() {
     let server = server_seq(&answers).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     within("open A", app.open_conversation(FIRST))
         .await
         .unwrap();

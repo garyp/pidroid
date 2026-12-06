@@ -257,6 +257,12 @@ pub struct UiLive {
 /// `context_window` is then `None`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiChatAgent {
+    /// The conversation's provider id; empty when it is no shipped built-in or saved custom
+    /// provider (one removed since).
+    pub provider: String,
+    /// The provider's display name (trusted Rust text: the table's, or the name the user
+    /// saved); empty when `provider` is.
+    pub provider_name: String,
     pub model_id: String,
     /// At most 128 characters on one line.
     pub model_name: String,
@@ -547,6 +553,12 @@ pub struct UiBudget {
 /// text, at most 128 characters on one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiModel {
+    /// A usable provider's id.
+    pub provider: String,
+    /// The provider's display name (trusted Rust text).
+    pub provider_name: String,
+    /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+    pub provider_badge: Option<String>,
     pub id: String,
     pub name: String,
     /// Tokens.
@@ -555,13 +567,17 @@ pub struct UiModel {
     pub thinking_levels: Vec<String>,
 }
 
-/// A model and thinking level: the default new conversations start from (Settings).
+/// A provider, model and thinking level: the default new conversations start from (Settings),
+/// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
+/// every field is empty (`thinking_level` `off`, `available` false) when none is stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiAgentChoice {
+    pub provider: String,
     pub model_id: String,
     pub thinking_level: String,
-    /// Whether pi-ai lists the model; `false` after an update dropped it: the user must pick
-    /// another before a new conversation can start.
+    /// Whether the model is in [`crate::ui::api::models`] (a usable provider that pi-ai lists
+    /// it for); `false` when none is stored, after a key was removed or an update dropped the
+    /// model: the user must pick another before a new conversation can start.
     pub available: bool,
 }
 

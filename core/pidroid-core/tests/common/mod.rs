@@ -130,7 +130,28 @@ pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
 ///
 /// The key is stored while no agent holds `dir`; if one does, the start this config is for
 /// fails with `DataDirLocked` anyway, so the store is skipped.
+///
+/// The keyed row's first model at level `off` is stored as the default model (as the user's
+/// first pick would store it, spec C5), unless a default is stored already: boot then creates
+/// the first conversation on it.
 pub fn test_config(dir: &Path, mock_origin: &str) -> AgentConfig {
+    let cfg = config_without_default(dir, mock_origin);
+    // Skipped while an agent holds `dir`, as the key store is.
+    if let (Some(row), Ok(data_dir)) = (keyed_row(), DataDir::open(dir.to_path_buf())) {
+        let model = row_models(&row.id).remove(0).id;
+        let value = json!({"provider": row.id, "modelId": model, "thinkingLevel": "off"});
+        PolicyStore::in_data_dir(Arc::new(data_dir))
+            .unwrap()
+            .execute_for_test(&format!(
+                "INSERT OR IGNORE INTO settings(key, value_json) VALUES ('agent.default', '{value}')"
+            ))
+            .unwrap();
+    }
+    cfg
+}
+
+/// [`test_config`] without a stored default model (spec C5: the user picks the first one).
+pub fn config_without_default(dir: &Path, mock_origin: &str) -> AgentConfig {
     let cfg = config_without_key(dir, mock_origin);
     if let Some(row) = keyed_row() {
         match store_provider_key(dir, cfg.cipher.clone(), &row.id, TEST_KEY) {

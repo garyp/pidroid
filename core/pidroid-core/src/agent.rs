@@ -70,6 +70,7 @@ use crate::ext::{
 };
 use crate::gateway::ModelBudget;
 pub use crate::models::{ModelInfo, THINKING_LEVELS};
+use crate::app::{provider_check, UnavailableReason};
 use crate::models::{check_choice, parse_models, read_default, store_default, AgentChoice};
 use crate::device::{Device, DeviceHost, NotifyWindow};
 use crate::codemode::{wire, ChildSpawner, CodemodeHost, CodemodeSpawner};
@@ -186,6 +187,17 @@ fn registry_of(customs: Vec<CustomProvider>, bindings: &[(SecretBinding, String)
         .map(|(b, _)| (b.clone(), CredentialKind::ApiKey))
         .collect();
     Registry::new(customs, stored)
+}
+
+/// The [`Registry`] as it is now: `settings`' saved custom providers and the credentials
+/// stored, as [`Registry::new`] counts them.
+fn current_registry(settings: &Settings) -> Result<Registry, AgentError> {
+    let customs = settings
+        .customs
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(Registry::new(customs, settings.secrets.list()?))
 }
 
 /// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress, its
@@ -543,10 +555,15 @@ pub enum AgentError {
     DataDirLocked,
     #[error("io: {0}")]
     Io(String),
-    /// The stored default model row cannot be read: no conversation is created until the user
-    /// picks a default (no silent fallback).
-    #[error("the stored default model cannot be read")]
-    DefaultUnreadable,
+    /// The no-fallback checks Rust runs refuse the model (spec "No silent fallback", checks
+    /// 0–2): `default` when a new conversation would start from the stored default, else the
+    /// conversation's. [`crate::app::AppError::ModelUnavailable`] for the UI.
+    #[error("ModelUnavailable ({reason:?}): {model_id}")]
+    ModelUnavailable {
+        model_id: String,
+        default: bool,
+        reason: UnavailableReason,
+    },
     /// `policy.db` could not be opened.
     #[error(transparent)]
     Policy(#[from] PolicyError),
@@ -616,7 +633,7 @@ struct Settings {
     model_routes: EgressRoutes,
     /// The saved custom providers the routes and the broker's list are built from; replaced by
     /// [`Agent::apply_providers`].
-    customs: std::sync::RwLock<Vec<CustomProvider>>,
+    customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
@@ -888,7 +905,7 @@ impl Agent {
             clock: cfg.clock,
             egress_secrets,
             model_routes,
-            customs: std::sync::RwLock::new(registry.customs),
+            customs: Arc::new(std::sync::RwLock::new(registry.customs)),
             data_dir,
             boot_provider,
             origin_rewrites: cfg.origin_rewrites,
@@ -1713,6 +1730,7 @@ impl Agent {
                 .await
                 .map_err(|e| AgentError::BadResult(format!("checking the skill: {e}")))??;
         }
+        self.admit_model(conversation).await?;
         let v = self
             .call(
                 "submit",
@@ -1752,6 +1770,7 @@ impl Agent {
         render_id: Option<&str>,
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(conversation)?;
+        self.admit_model(conversation).await?;
         let v = self
             .call(
                 "submitUiMessage",
@@ -1776,6 +1795,7 @@ impl Agent {
         request_id: &str,
     ) -> Result<SubmitOutcome, AgentError> {
         check_conversation_id(Some(conversation))?;
+        self.admit_model(Some(conversation)).await?;
         let v = self
             .call("retryConversation", json!([conversation, request_id]))
             .await?;
@@ -1816,14 +1836,33 @@ impl Agent {
         Ok(wake)
     }
 
-    /// A new ownerless conversation with the default model and level ([`Agent::default_agent`],
-    /// read on each call) and the configured working directory, listed at once (it is not
-    /// selected); its id. A default model pi-ai does not list is a runtime
-    /// `ModelUnavailable: <id>` error; an unreadable stored default is
-    /// [`AgentError::DefaultUnreadable`]. With none stored, the runtime picks the boot
-    /// provider's first catalog model (interim, plan 2g Task 3 until Task 5).
-    pub async fn create_conversation(&self) -> Result<String, AgentError> {
-        let choice = self.default_choice()?;
+    /// A new ownerless conversation on `agent`, else on the stored default ([`Agent::default_agent`],
+    /// read on each call), with the configured working directory, listed at once (it is not
+    /// selected); its id. Refused, creating nothing ([`AgentError::ModelUnavailable`], spec "No
+    /// silent fallback"): with neither, [`UnavailableReason::NoDefault`] (nothing is guessed,
+    /// C5); a provider that is gone or not usable (checks 1–2; `default` when it is the stored
+    /// default's). A model pi-ai does not list is a runtime `ModelUnavailable: <id>` error
+    /// (check 3). `agent` is not stored as the default.
+    pub async fn create_conversation(
+        &self,
+        agent: Option<&AgentChoice>,
+    ) -> Result<String, AgentError> {
+        let default = agent.is_none();
+        let choice = match agent {
+            Some(c) => checked(&c.provider, &c.model_id, &c.thinking_level)?,
+            None => self.default_agent().ok_or(AgentError::ModelUnavailable {
+                model_id: String::new(),
+                default: true,
+                reason: UnavailableReason::NoDefault,
+            })?,
+        };
+        provider_check(&current_registry(&self.settings)?, &choice.provider).map_err(|reason| {
+            AgentError::ModelUnavailable {
+                model_id: choice.model_id.clone(),
+                default,
+                reason,
+            }
+        })?;
         let v = self.call("createConversation", json!([choice])).await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
@@ -1831,78 +1870,99 @@ impl Agent {
         }
     }
 
-    /// pi-ai's models of the configured provider with their thinking levels, capped and cleaned
-    /// ([`crate::models::parse_models`]).
+    /// pi-ai's chat models of every provider the runtime has, with their thinking levels,
+    /// checked, capped and cleaned ([`crate::models::parse_models`]: models of a provider that
+    /// is no shipped built-in or saved custom provider are dropped).
     pub async fn models(&self) -> Result<Vec<ModelInfo>, AgentError> {
         let v = self.call("models", json!([])).await?;
-        parse_models(&v).ok_or_else(|| AgentError::BadResult(format!("models: {v}")))
+        parse_models(&v, &current_registry(&self.settings)?)
+            .ok_or_else(|| AgentError::BadResult(format!("models: {v}")))
     }
 
-    /// Sets listed conversation `id`'s model and thinking level (Pi Durable's `configure`; it
-    /// applies from the conversation's next request, a run parked on an approval included).
-    /// Returns the applied pair: the level clamped to the model's (pi-ai `clampThinkingLevel`).
-    /// A model pi-ai does not list is a runtime `UnknownModel: …` error, an unlisted
-    /// conversation `NotFound: …`.
+    /// The [`Registry`] as it is now: the saved custom providers and the stored credentials.
+    pub fn registry(&self) -> Result<Registry, AgentError> {
+        current_registry(&self.settings)
+    }
+
+    /// Listed conversation `id`'s provider, model and level as the runtime reports them (Durable's
+    /// `pi.agent`, plan 2g Decision 4); `None` while it has no model. Untrusted (C19): Rust uses it
+    /// only to choose a refusal. An unlisted conversation is a runtime `NotFound: …` error.
+    pub async fn conversation_agent(&self, id: &str) -> Result<Option<AgentChoice>, AgentError> {
+        check_conversation_id(Some(id))?;
+        let v = self.call("conversationAgent", json!([id])).await?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        serde_json::from_value::<AgentChoice>(v.clone())
+            .map(Some)
+            .map_err(|_| AgentError::BadResult(format!("conversationAgent: {v}")))
+    }
+
+    /// Checks 0–2 of the no-fallback order (spec "No silent fallback") before input to
+    /// `conversation` (default: the one shown) is admitted: a model is chosen, else
+    /// [`UnavailableReason::NoDefault`]; its provider is known and usable ([`provider_check`]).
+    /// The runtime's `checkModel` runs check 3 as it admits the input. With no conversation
+    /// shown, the runtime's own refusal stands.
+    async fn admit_model(&self, conversation: Option<&str>) -> Result<(), AgentError> {
+        let Some(id) = conversation
+            .map(str::to_owned)
+            .or_else(|| self.selected_conversation())
+        else {
+            return Ok(());
+        };
+        let refused = |model_id: String, reason| AgentError::ModelUnavailable {
+            model_id,
+            default: false,
+            reason,
+        };
+        match self.conversation_agent(&id).await? {
+            None => Err(refused(String::new(), UnavailableReason::NoDefault)),
+            Some(c) => provider_check(&current_registry(&self.settings)?, &c.provider)
+                .map_err(|reason| refused(c.model_id, reason)),
+        }
+    }
+
+    /// Sets listed conversation `id`'s provider, model and thinking level (Pi Durable's
+    /// `configure`; it applies from the conversation's next request, a run parked on an
+    /// approval included). Returns the applied choice: the level clamped to the model's (pi-ai
+    /// `clampThinkingLevel`). A model pi-ai does not list for that provider is a runtime
+    /// `UnknownModel: …` error, an unlisted conversation `NotFound: …`.
     pub async fn configure_conversation(
         &self,
         id: &str,
+        provider: &str,
         model_id: &str,
         thinking_level: &str,
-    ) -> Result<(String, String), AgentError> {
+    ) -> Result<AgentChoice, AgentError> {
         check_conversation_id(Some(id))?;
-        let choice = checked(model_id, thinking_level)?;
+        let choice = checked(provider, model_id, thinking_level)?;
         let v = self
             .call("configureConversation", json!([id, choice]))
             .await?;
         applied("configureConversation", v)
     }
 
-    /// The model and level new conversations start from: the stored default, else (none
-    /// stored; interim, plan 2g Task 3 until Task 5) the first of [`Agent::models`] at level
-    /// `off`, or its lowest level when it has no `off` (as pi-ai's `clampThinkingLevel` clamps
-    /// it); `None` when the stored row is unreadable or there is no model.
-    pub async fn default_agent(&self) -> Result<Option<(String, String)>, AgentError> {
-        match self.default_choice() {
-            Ok(Some(c)) => Ok(Some((c.model_id, c.thinking_level))),
-            Ok(None) => Ok(self.models().await?.into_iter().next().map(|m| {
-                let off = crate::models::DEFAULT_THINKING_LEVEL;
-                let level = match m.thinking_levels.first() {
-                    Some(lowest) if !m.thinking_levels.iter().any(|l| l == off) => lowest.clone(),
-                    _ => off.to_owned(),
-                };
-                (m.id, level)
-            })),
-            Err(AgentError::DefaultUnreadable) => Ok(None),
-            Err(e) => Err(e),
-        }
+    /// The stored default new conversations start from; `None` when none is stored or the row
+    /// cannot be read (nothing is guessed, spec C5).
+    pub fn default_agent(&self) -> Option<AgentChoice> {
+        read_default(&self.settings.policy)
     }
 
     /// Stores the default new conversations start from, as [`Agent::configure_conversation`]
     /// would apply it (the runtime's `checkAgent`: `UnknownModel: …` for a model pi-ai does
-    /// not list, the level clamped). Returns the stored pair. Conversations that exist keep
-    /// theirs.
+    /// not list for that provider, the level clamped). Returns the stored choice. Conversations
+    /// that exist keep theirs.
     pub async fn set_default_agent(
         &self,
+        provider: &str,
         model_id: &str,
         thinking_level: &str,
-    ) -> Result<(String, String), AgentError> {
-        let choice = checked(model_id, thinking_level)?;
+    ) -> Result<AgentChoice, AgentError> {
+        let choice = checked(provider, model_id, thinking_level)?;
         let v = self.call("checkAgent", json!([choice])).await?;
-        let (model_id, thinking_level) = applied("checkAgent", v)?;
-        store_default(
-            &self.settings.policy,
-            &AgentChoice {
-                model_id: model_id.clone(),
-                thinking_level: thinking_level.clone(),
-            },
-        )?;
-        Ok((model_id, thinking_level))
-    }
-
-    /// The stored default; `None` when none is stored; [`AgentError::DefaultUnreadable`] when
-    /// the stored row cannot be read.
-    fn default_choice(&self) -> Result<Option<AgentChoice>, AgentError> {
-        read_default(&self.settings.policy).map_err(|()| AgentError::DefaultUnreadable)
+        let stored = applied("checkAgent", v)?;
+        store_default(&self.settings.policy, &stored)?;
+        Ok(stored)
     }
 
     /// Makes the feed ([`Agent::ui_window`]) show listed conversation `id`; a restarted runtime
@@ -2444,7 +2504,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     );
     host.insert(
         "ui_conversation".into(),
-        ui_conversation_fn(settings.ui_window.clone()),
+        ui_conversation_fn(settings.ui_window.clone(), settings.customs.clone()),
     );
     host.insert(
         "ui_conversations".into(),
@@ -2530,16 +2590,12 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
     let provider = settings.boot_provider;
-    // A conversation boot creates (none listed) starts from the stored default; while pi-ai does
-    // not list its model, boot creates none. With none stored (`null`), the runtime uses the boot
-    // provider's first catalog model (interim, plan 2g Task 3 until Task 5). An unreadable
-    // default is an empty id, which pi-ai never lists.
-    let default = read_default(&settings.policy).unwrap_or_else(|()| {
-        Some(AgentChoice {
-            model_id: String::new(),
-            thinking_level: "off".into(),
-        })
-    });
+    // A conversation boot creates (none listed) starts from the stored default. Boot creates
+    // none (`null`) without one (nothing is guessed, C5), while its provider fails the
+    // no-fallback checks 1–2, or (the runtime's check) while pi-ai does not list its model.
+    let registry = current_registry(settings)?;
+    let default = read_default(&settings.policy)
+        .filter(|c| provider_check(&registry, &c.provider).is_ok());
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let wake_recheck_ms = settings.wake_recheck_ms;
@@ -2611,8 +2667,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
         };
         let mut cfg = json!({
             "dbName": HARNESS_DB,
-            "modelId": default.as_ref().map(|c| &c.model_id),
-            "thinkingLevel": default.as_ref().map(|c| &c.thinking_level),
+            "default": default,
             "provider": provider.id,
             "apiKeyEnv": key.env,
             "placeholder": binding.placeholder(),
@@ -3284,21 +3339,22 @@ fn record_failure(settings: &Settings, v: &ExtensionVersion, reason: &str) {
 /// Why [`Agent::stop_blocked_tasks`] refused.
 pub const STILL_LOADING: &str = "An extension is still loading; try again shortly";
 
-/// `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`] passes.
-fn checked(model_id: &str, thinking_level: &str) -> Result<AgentChoice, AgentError> {
-    check_choice(model_id, thinking_level).map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
+/// `provider`, `model_id` and `thinking_level` as the runtime gets them, once [`check_choice`]
+/// passes.
+fn checked(provider: &str, model_id: &str, thinking_level: &str) -> Result<AgentChoice, AgentError> {
+    check_choice(provider, model_id, thinking_level)
+        .map_err(|e| AgentError::BadResult(format!("invalid: {e}")))?;
     Ok(AgentChoice {
+        provider: provider.to_owned(),
         model_id: model_id.to_owned(),
         thinking_level: thinking_level.to_owned(),
     })
 }
 
-/// The runtime's applied `{modelId, thinkingLevel}`, checked as the UI's input is.
-fn applied(export: &str, v: Value) -> Result<(String, String), AgentError> {
+/// The runtime's applied `{provider, modelId, thinkingLevel}`, checked as the UI's input is.
+fn applied(export: &str, v: Value) -> Result<AgentChoice, AgentError> {
     match serde_json::from_value::<AgentChoice>(v.clone()) {
-        Ok(c) if check_choice(&c.model_id, &c.thinking_level).is_ok() => {
-            Ok((c.model_id, c.thinking_level))
-        }
+        Ok(c) if check_choice(&c.provider, &c.model_id, &c.thinking_level).is_ok() => Ok(c),
         _ => Err(AgentError::BadResult(format!("{export}: {v}"))),
     }
 }
@@ -3336,12 +3392,21 @@ fn wake_changed_fn(wake: Arc<watch::Sender<WakeState>>) -> HostFn {
 /// runtime's view of the selected conversation, parsed strictly and capped ([`UiPush::parse`]),
 /// published to [`Agent::ui_window`]. A push without `entries` keeps the previous push's
 /// `before` and `entries` when that push showed the same conversation. A refused push changes
-/// nothing.
-fn ui_conversation_fn(window: Arc<watch::Sender<Option<Arc<UiPush>>>>) -> HostFn {
+/// nothing. The model's provider gets its display name from Rust's providers (`customs` and the
+/// built-in table), never from the runtime.
+fn ui_conversation_fn(
+    window: Arc<watch::Sender<Option<Arc<UiPush>>>>,
+    customs: Arc<std::sync::RwLock<Vec<CustomProvider>>>,
+) -> HostFn {
     json_host_fn(move |json: String| {
         let window = window.clone();
+        let customs = customs.clone();
         async move {
             let mut push = UiPush::parse(&json)?;
+            if let Some(agent) = push.live.agent.as_mut() {
+                let customs = customs.read().unwrap_or_else(|e| e.into_inner()).clone();
+                agent.provider_name = Registry::new(customs, Vec::new()).name(&agent.provider);
+            }
             window.send_modify(|last| {
                 // A live-only push keeps the window of the push before it, so a window not yet
                 // forwarded is never lost to the live state that follows it.

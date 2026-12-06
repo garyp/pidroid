@@ -18,30 +18,34 @@ abstract interface class Gateway {
   /// Titles are untrusted plain text: show them on one line, never as Markdown.
   Stream<List<UiConversationMeta>> conversations();
 
-  /// Creates a conversation and opens it; returns its id. Throws [UiError]
-  /// (`model_unavailable`: pi-ai no longer lists the default model; the user picks another).
-  Future<String> newConversation();
+  /// Creates a conversation on [agent] (a pick; not stored as the default), else on the
+  /// stored default, and opens it; returns its id. Throws [UiError] (`model_unavailable`: no
+  /// default yet, its provider removed or without a key, or pi-ai no longer lists the model;
+  /// the message is Rust's reason, and the user picks another).
+  Future<String> newConversation({UiAgentChoice? agent});
 
-  /// pi-ai's models of the configured provider, with their thinking levels. Throws [UiError]
-  /// (`not_running`).
+  /// pi-ai's models of the usable providers, with their provider and thinking levels. Throws
+  /// [UiError] (`not_running`).
   Future<List<UiModel>> models();
 
-  /// Sets conversation [id]'s model and thinking level from its next request (Rust clamps the
-  /// level to the model's). Throws [UiError] (`invalid`: `unknown model <id>`, an unknown
-  /// level, no such conversation).
+  /// Sets conversation [id]'s provider, model and thinking level from its next request (Rust
+  /// clamps the level to the model's). Throws [UiError] (`invalid`: `unknown model <id>`, an
+  /// unknown provider or level, no such conversation).
   Future<void> configureConversation(
     String id, {
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   });
 
-  /// The model and level new conversations start from (Settings), and whether pi-ai still
-  /// lists the model. Throws [UiError] (`not_running`).
+  /// The provider, model and level new conversations start from (Settings), and whether the
+  /// model is still listed; all empty when none is stored. Throws [UiError] (`not_running`).
   Future<UiAgentChoice> defaultAgent();
 
   /// Stores the default new conversations start from (Rust clamps the level); existing
   /// conversations keep theirs. Throws [UiError] as [configureConversation].
   Future<void> setDefaultAgent({
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   });

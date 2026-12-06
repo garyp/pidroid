@@ -649,7 +649,9 @@ async fn export_includes_inbox() {
     let agent = within("start", Agent::start(test_config(&root, &server.origin())))
         .await
         .unwrap();
-    let conv = within("new", agent.create_conversation()).await.unwrap();
+    let conv = within("new", agent.create_conversation(None))
+        .await
+        .unwrap();
     let mut jpeg = Vec::new();
     image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 48, |x, y| {
         image::Rgb([x as u8 * 4, y as u8 * 5, 90])

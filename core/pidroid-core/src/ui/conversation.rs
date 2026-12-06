@@ -184,6 +184,13 @@ pub struct FeedLive {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FeedAgent {
+    /// The provider id `pi.agent` names (untrusted: shown only by the name Rust resolves).
+    #[serde(default)]
+    pub provider: String,
+    /// Rust's: the provider's display name when the id is a shipped built-in's or a saved
+    /// custom provider's ([`crate::providers::registry::Registry::name`]); never from the runtime.
+    #[serde(skip)]
+    pub provider_name: Option<String>,
     pub model_id: String,
     pub model_name: String,
     pub thinking_level: String,
@@ -670,13 +677,21 @@ fn to_i64(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-/// The agent stats as the UI shows them; `None` for an invalid model id or level.
+/// The agent stats as the UI shows them; `None` for an invalid model id or level. The provider
+/// and its name are empty unless Rust resolved the name (a provider that is gone, or an id the
+/// runtime made up).
 fn agent_from(a: FeedAgent) -> Option<UiChatAgent> {
     if !valid_model_id(&a.model_id) || !THINKING_LEVELS.contains(&a.thinking_level.as_str()) {
         return None;
     }
     let count = |n: u64| to_i64(n.min(MAX_SAFE_INTEGER));
+    let (provider, provider_name) = match a.provider_name {
+        Some(name) => (a.provider, name),
+        None => (String::new(), String::new()),
+    };
     Some(UiChatAgent {
+        provider,
+        provider_name,
         model_id: a.model_id,
         model_name: clean_model_name(&a.model_name),
         thinking_level: a.thinking_level,

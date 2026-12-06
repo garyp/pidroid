@@ -26,8 +26,10 @@ use common::{builtin_rows, keyed_row, row_models, test_config, tool_results, wit
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
-use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::custom::{CustomModel, CustomProvider};
+use pidroid_core::providers::registry::Registry;
 use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::secrets::ApiPreset;
 use serde_json::json;
@@ -313,21 +315,21 @@ fn inbox_image(data_dir: &std::path::Path, conversation: &str) -> String {
     format!("/{rel}")
 }
 
-/// A new conversation on `r`'s model, selected (so `debugAbort` reaches it).
+/// A new conversation on `r`'s model (picked, as from the required picker), selected (so `debugAbort` reaches it).
 async fn conversation(agent: &Agent, r: &Row) -> Result<String, String> {
+    let pick = AgentChoice {
+        provider: r.provider.into(),
+        model_id: r.model.into(),
+        thinking_level: "off".into(),
+    };
     let conv = agent
-        .create_conversation()
+        .create_conversation(Some(&pick))
         .await
         .map_err(|e| e.to_string())?;
     agent
         .select_conversation(&conv)
         .await
         .map_err(|e| e.to_string())?;
-    let args = json!([conv, r.model, r.provider]).to_string();
-    agent
-        .debug_call("agent", "debugConfigureModel", &args)
-        .await
-        .map_err(|e| format!("debugConfigureModel: {e}"))?;
     Ok(conv)
 }
 
@@ -479,23 +481,22 @@ async fn run(r: &Row, deep: bool) -> Result<(), String> {
 /// grants `net:<origin>`, and registers the provider in the runtime.
 async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
     let mut provider = json!({"id": r.provider});
-    if let Auth::Keyed {
-        env,
-        header,
-        prefix,
-        ..
-    } = r.auth
-    {
-        let binding = if r.custom {
-            SecretBinding {
-                name: r.provider.into(),
-                origins: vec![origin.to_string()],
-                auths: vec![AuthSlot {
-                    header: header.into(),
-                    prefix: prefix.into(),
-                }],
-                method: "api_key".into(),
-            }
+    // The custom provider as Settings saves it (Rust's checks admit input only to a saved one).
+    let spike = r.custom.then(|| CustomProvider {
+        name: "spike".into(),
+        base_url: format!("{origin}/v1"),
+        local_network: true,
+        key: matches!(r.auth, Auth::Keyed { .. }),
+        models: vec![CustomModel {
+            id: r.model.into(),
+            name: None,
+            context_window: None,
+            input: Some(vec!["text".into(), "image".into()]),
+        }],
+    });
+    if let Auth::Keyed { env, .. } = r.auth {
+        let binding = if let Some(spike) = &spike {
+            spike.binding()
         } else {
             builtin(r.provider)
                 .and_then(builtin_binding)
@@ -507,6 +508,11 @@ async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
             .set(binding, KEY)
             .map_err(|e| format!("binding: {e}"))?;
         provider["env"] = env.into();
+    }
+    if let Some(spike) = spike {
+        agent
+            .apply_providers(&Registry::new(vec![spike], Vec::new()))
+            .map_err(|e| format!("saving the custom provider: {e}"))?;
     }
     let boot = boot_provider();
     if r.provider != boot {

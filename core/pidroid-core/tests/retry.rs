@@ -550,7 +550,7 @@ async fn retry_notice_model_unavailable_keeps_notice() {
         .unwrap();
     let res = within("retry notice", app.retry_notice(notices[0].id)).await;
     assert!(
-        matches!(res, Err(AppError::ModelUnavailable { ref model_id, default: false }) if model_id == "claude-gone"),
+        matches!(res, Err(AppError::ModelUnavailable { ref model_id, default: false, .. }) if model_id == "claude-gone"),
         "{res:?}"
     );
     let left = app

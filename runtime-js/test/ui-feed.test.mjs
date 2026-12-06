@@ -519,6 +519,7 @@ const docs = { "pi.agent": { model: { provider: "anthropic", modelId: "claude-ha
 test("agent_stats_from_docs_and_usage", () => {
   const entries = [user("e1", "hi"), assistant("e2", [{ type: "text", text: "yo" }], { usage: { totalTokens: 1234 } })];
   assert.deepEqual(shapeAgent({ docs, entries }, describe), {
+    provider: "anthropic",
     modelId: "claude-haiku-5-5",
     modelName: "Claude Haiku 5.5",
     thinkingLevel: "off",

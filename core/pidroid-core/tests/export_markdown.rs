@@ -67,7 +67,7 @@ async fn until_listed(
 /// A new conversation with one answered turn `Plan the trip`, titled by it; its id.
 async fn one_turn(app: &App) -> String {
     let mut list = app.watch_conversations();
-    let id = within("new", app.new_conversation()).await.unwrap();
+    let id = within("new", app.new_conversation(None)).await.unwrap();
     within("submit", app.submit_text("Plan the trip", vec![]))
         .await
         .unwrap();

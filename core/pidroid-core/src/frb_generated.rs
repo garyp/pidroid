@@ -331,6 +331,7 @@ fn wire__crate__ui__api__configure_conversation_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_conversation_id = <String>::sse_decode(&mut deserializer);
+            let api_provider = <String>::sse_decode(&mut deserializer);
             let api_model_id = <String>::sse_decode(&mut deserializer);
             let api_thinking_level = <String>::sse_decode(&mut deserializer);
             deserializer.end();
@@ -339,6 +340,7 @@ fn wire__crate__ui__api__configure_conversation_impl(
                     (move || async move {
                         let output_ok = crate::ui::api::configure_conversation(
                             api_conversation_id,
+                            api_provider,
                             api_model_id,
                             api_thinking_level,
                         )
@@ -885,11 +887,13 @@ fn wire__crate__ui__api__new_conversation_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_agent =
+                <Option<crate::ui::api::types::UiAgentChoice>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok = crate::ui::api::new_conversation().await?;
+                        let output_ok = crate::ui::api::new_conversation(api_agent).await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -1466,15 +1470,19 @@ fn wire__crate__ui__api__set_default_agent_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_provider = <String>::sse_decode(&mut deserializer);
             let api_model_id = <String>::sse_decode(&mut deserializer);
             let api_thinking_level = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::ui::api::UiError>(
                     (move || async move {
-                        let output_ok =
-                            crate::ui::api::set_default_agent(api_model_id, api_thinking_level)
-                                .await?;
+                        let output_ok = crate::ui::api::set_default_agent(
+                            api_provider,
+                            api_model_id,
+                            api_thinking_level,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -2939,6 +2947,19 @@ impl SseDecode for Option<i64> {
     }
 }
 
+impl SseDecode for Option<crate::ui::api::types::UiAgentChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::ui::api::types::UiAgentChoice>::sse_decode(
+                deserializer,
+            ));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::ui::api::types::UiChatAgent> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -3008,10 +3029,12 @@ impl SseDecode for u8 {
 impl SseDecode for crate::ui::api::types::UiAgentChoice {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_provider = <String>::sse_decode(deserializer);
         let mut var_modelId = <String>::sse_decode(deserializer);
         let mut var_thinkingLevel = <String>::sse_decode(deserializer);
         let mut var_available = <bool>::sse_decode(deserializer);
         return crate::ui::api::types::UiAgentChoice {
+            provider: var_provider,
             model_id: var_modelId,
             thinking_level: var_thinkingLevel,
             available: var_available,
@@ -3114,12 +3137,16 @@ impl SseDecode for crate::ui::api::types::UiCapabilityChange {
 impl SseDecode for crate::ui::api::types::UiChatAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_provider = <String>::sse_decode(deserializer);
+        let mut var_providerName = <String>::sse_decode(deserializer);
         let mut var_modelId = <String>::sse_decode(deserializer);
         let mut var_modelName = <String>::sse_decode(deserializer);
         let mut var_thinkingLevel = <String>::sse_decode(deserializer);
         let mut var_contextTokens = <Option<i64>>::sse_decode(deserializer);
         let mut var_contextWindow = <Option<i64>>::sse_decode(deserializer);
         return crate::ui::api::types::UiChatAgent {
+            provider: var_provider,
+            provider_name: var_providerName,
             model_id: var_modelId,
             model_name: var_modelName,
             thinking_level: var_thinkingLevel,
@@ -3534,11 +3561,17 @@ impl SseDecode for crate::ui::api::types::UiMediaKind {
 impl SseDecode for crate::ui::api::types::UiModel {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_provider = <String>::sse_decode(deserializer);
+        let mut var_providerName = <String>::sse_decode(deserializer);
+        let mut var_providerBadge = <Option<String>>::sse_decode(deserializer);
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_contextWindow = <i64>::sse_decode(deserializer);
         let mut var_thinkingLevels = <Vec<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiModel {
+            provider: var_provider,
+            provider_name: var_providerName,
+            provider_badge: var_providerBadge,
             id: var_id,
             name: var_name,
             context_window: var_contextWindow,
@@ -4084,6 +4117,7 @@ fn pde_ffi_dispatcher_sync_impl(
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiAgentChoice {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.provider.into_into_dart().into_dart(),
             self.model_id.into_into_dart().into_dart(),
             self.thinking_level.into_into_dart().into_dart(),
             self.available.into_into_dart().into_dart(),
@@ -4212,6 +4246,8 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiCapabilityChange
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiChatAgent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.provider.into_into_dart().into_dart(),
+            self.provider_name.into_into_dart().into_dart(),
             self.model_id.into_into_dart().into_dart(),
             self.model_name.into_into_dart().into_dart(),
             self.thinking_level.into_into_dart().into_dart(),
@@ -4754,6 +4790,9 @@ impl flutter_rust_bridge::IntoIntoDart<crate::ui::api::types::UiMediaKind>
 impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiModel {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.provider.into_into_dart().into_dart(),
+            self.provider_name.into_into_dart().into_dart(),
+            self.provider_badge.into_into_dart().into_dart(),
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.context_window.into_into_dart().into_dart(),
@@ -5815,6 +5854,16 @@ impl SseEncode for Option<i64> {
     }
 }
 
+impl SseEncode for Option<crate::ui::api::types::UiAgentChoice> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::ui::api::types::UiAgentChoice>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::ui::api::types::UiChatAgent> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -5872,6 +5921,7 @@ impl SseEncode for u8 {
 impl SseEncode for crate::ui::api::types::UiAgentChoice {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.provider, serializer);
         <String>::sse_encode(self.model_id, serializer);
         <String>::sse_encode(self.thinking_level, serializer);
         <bool>::sse_encode(self.available, serializer);
@@ -5935,6 +5985,8 @@ impl SseEncode for crate::ui::api::types::UiCapabilityChange {
 impl SseEncode for crate::ui::api::types::UiChatAgent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.provider, serializer);
+        <String>::sse_encode(self.provider_name, serializer);
         <String>::sse_encode(self.model_id, serializer);
         <String>::sse_encode(self.model_name, serializer);
         <String>::sse_encode(self.thinking_level, serializer);
@@ -6205,6 +6257,9 @@ impl SseEncode for crate::ui::api::types::UiMediaKind {
 impl SseEncode for crate::ui::api::types::UiModel {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.provider, serializer);
+        <String>::sse_encode(self.provider_name, serializer);
+        <Option<String>>::sse_encode(self.provider_badge, serializer);
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
         <i64>::sse_encode(self.context_window, serializer);

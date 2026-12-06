@@ -992,7 +992,9 @@ async fn shipped_skill_pack_listed_after_propose() {
     )
     .await
     .unwrap();
-    let conv = within("new", agent.create_conversation()).await.unwrap();
+    let conv = within("new", agent.create_conversation(None))
+        .await
+        .unwrap();
     within("submit", agent.submit("probe", "r1", Some(&conv)))
         .await
         .unwrap();

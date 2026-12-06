@@ -243,7 +243,7 @@ pub enum AppError {
     #[error("the agent is not running ({0:?})")]
     NotRunning(AppStatus),
     #[error(transparent)]
-    Agent(#[from] AgentError),
+    Agent(AgentError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
     #[error(transparent)]
@@ -281,13 +281,48 @@ pub enum AppError {
     /// be shown).
     #[error("{0}")]
     Failed(String),
-    /// pi-ai no longer lists the model: the stored default's (`default`, refused by
-    /// [`App::new_conversation`]) or the conversation's (refused before its input is
-    /// admitted). The user picks another (UI code `model_unavailable`); nothing falls back.
-    /// The text names no model: the id is runtime-reported, and this text shows in trusted
-    /// chrome (final review #2).
-    #[error("{}", model_unavailable_text(*.default))]
-    ModelUnavailable { model_id: String, default: bool },
+    /// The model a conversation (or, with `default`, a new conversation from the stored default)
+    /// would run on cannot be used, for `reason` (spec "No silent fallback"): refused by
+    /// [`App::new_conversation`], and before a conversation's input is admitted. The user picks
+    /// another (UI code `model_unavailable`); nothing falls back. The text names no model: the
+    /// id is runtime-reported, and this text shows in trusted chrome (final review #2).
+    #[error("{}", model_unavailable_text(*.reason, *.default))]
+    ModelUnavailable {
+        model_id: String,
+        default: bool,
+        reason: UnavailableReason,
+    },
+}
+
+/// Why a model cannot be used: the no-fallback checks, in the order they run (spec "No silent
+/// fallback"; checks 0–2 in Rust, check 3 in the runtime).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnavailableReason {
+    /// Check 0: no model is chosen (no stored default; a conversation without one).
+    NoDefault,
+    /// Check 3: pi-ai does not list the model (the runtime's `checkModel`).
+    ModelGone,
+    /// Check 2: the provider is not usable (a built-in without a key; a custom provider whose
+    /// key or models are missing).
+    NoKey,
+    /// Check 1: the provider is no shipped built-in and no saved custom provider.
+    ProviderRemoved,
+}
+
+/// Checks 1 and 2 of the no-fallback order for provider `provider` (a runtime-reported or
+/// stored id, untrusted: it only picks the refusal, C19): known in `reg`, else
+/// [`UnavailableReason::ProviderRemoved`]; usable, else [`UnavailableReason::NoKey`].
+pub(crate) fn provider_check(
+    reg: &crate::providers::registry::Registry,
+    provider: &str,
+) -> Result<(), UnavailableReason> {
+    if !crate::models::valid_provider_id(provider, reg) {
+        return Err(UnavailableReason::ProviderRemoved);
+    }
+    if !reg.usable().iter().any(|p| p == provider) {
+        return Err(UnavailableReason::NoKey);
+    }
+    Ok(())
 }
 
 /// The model id of a runtime `ModelUnavailable: <id>` (a [valid](crate::models::valid_model_id) id only).
@@ -298,31 +333,69 @@ pub(crate) fn unavailable_model(m: &str) -> Option<&str> {
         .filter(|id| crate::models::valid_model_id(id))
 }
 
-/// A runtime `ModelUnavailable: <id>` as [`AppError::ModelUnavailable`] (`default`: the stored
-/// default's model, else the conversation's), and an unreadable stored default as one with an
-/// empty `model_id`; anything else unchanged.
+/// A runtime `ModelUnavailable: <id>` (check 3) as [`AppError::ModelUnavailable`] with
+/// [`UnavailableReason::ModelGone`] (`default`: the stored default's model, else the
+/// conversation's), and Rust's own refusal ([`AgentError::ModelUnavailable`]) as one; anything
+/// else unchanged.
 pub(crate) fn model_unavailable(e: AgentError, default: bool) -> AppError {
     match e {
         AgentError::Runtime(RuntimeError::Js(m)) => match unavailable_model(&m) {
             Some(id) => AppError::ModelUnavailable {
                 model_id: id.to_owned(),
                 default,
+                reason: UnavailableReason::ModelGone,
             },
             None => AgentError::Runtime(RuntimeError::Js(m)).into(),
-        },
-        AgentError::DefaultUnreadable => AppError::ModelUnavailable {
-            model_id: String::new(),
-            default: true,
         },
         e => e.into(),
     }
 }
 
-fn model_unavailable_text(default: bool) -> &'static str {
-    if default {
-        "The default model is no longer available; choose another"
-    } else {
-        "This conversation's model is no longer available; choose another"
+/// The Copy table's required-picker reasons.
+fn model_unavailable_text(reason: UnavailableReason, default: bool) -> &'static str {
+    match (reason, default) {
+        (UnavailableReason::NoDefault, _) => {
+            "No default model yet. Choose a model for this conversation."
+        }
+        (UnavailableReason::ModelGone, true) => {
+            "The default model is no longer available; choose another"
+        }
+        (UnavailableReason::ModelGone, false) => {
+            "This conversation's model is no longer available; choose another"
+        }
+        (UnavailableReason::NoKey, true) => {
+            "The default model's provider has no key. Add one in Settings → Providers, or choose \
+             another model."
+        }
+        (UnavailableReason::NoKey, false) => {
+            "This conversation's provider has no key. Add one in Settings → Providers, or choose \
+             another model."
+        }
+        (UnavailableReason::ProviderRemoved, true) => {
+            "The default model's provider was removed; choose another"
+        }
+        (UnavailableReason::ProviderRemoved, false) => {
+            "This conversation's provider was removed; choose another model"
+        }
+    }
+}
+
+/// An agent error as the app's: Rust's no-fallback refusal becomes
+/// [`AppError::ModelUnavailable`], so every caller reports it alike.
+impl From<AgentError> for AppError {
+    fn from(e: AgentError) -> Self {
+        match e {
+            AgentError::ModelUnavailable {
+                model_id,
+                default,
+                reason,
+            } => AppError::ModelUnavailable {
+                model_id,
+                default,
+                reason,
+            },
+            e => AppError::Agent(e),
+        }
     }
 }
 

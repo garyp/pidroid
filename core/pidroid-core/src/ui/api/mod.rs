@@ -24,6 +24,7 @@ use crate::app::{App, AppError, AppStatus};
 use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::mcp::McpError;
+use crate::models::AgentChoice;
 use crate::providers::custom::ProvidersError;
 use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
@@ -102,8 +103,9 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
 pub struct UiError {
     /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
     /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
-    /// the capability), `model_unavailable` (pi-ai no longer lists the default model or the
-    /// conversation's: the user picks another) or `failed`.
+    /// the capability), `model_unavailable` (the default model or the conversation's cannot be
+    /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
+    /// the message is the reason, and the user picks another) or `failed`.
     pub code: String,
     pub message: String,
 }
@@ -382,43 +384,61 @@ pub fn watch_conversations(sink: StreamSink<Vec<UiConversationMeta>>) -> Result<
     spawn_pump(rx, move |l| sink.add((*l).clone()).is_ok())
 }
 
-/// Creates a conversation and opens it; returns its id. `model_unavailable`: pi-ai no longer
-/// lists the default model ([`default_agent`]); the user picks another ([`set_default_agent`]).
-pub async fn new_conversation() -> Result<String, UiError> {
-    run(|app| async move { app.new_conversation().await }).await
+/// Creates a conversation on `agent` (a pick from the required picker; not stored as the
+/// default; its `available` is ignored), else on the stored default, and opens it; returns its
+/// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
+/// reason, Rust text): no default stored, the provider removed or without a key, or a model
+/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here).
+pub async fn new_conversation(agent: Option<UiAgentChoice>) -> Result<String, UiError> {
+    let agent = agent.map(|a| AgentChoice {
+        provider: a.provider,
+        model_id: a.model_id,
+        thinking_level: a.thinking_level,
+    });
+    run(|app| async move { app.new_conversation(agent).await }).await
 }
 
-/// pi-ai's models of the configured provider, with their thinking levels. Needs the running
-/// agent.
+/// pi-ai's chat models of the usable providers (built-ins in table order, then custom
+/// providers by name), with their thinking levels and provider names. Needs the running agent.
 pub async fn models() -> Result<Vec<UiModel>, UiError> {
     run(|app| async move { app.models().await }).await
 }
 
-/// Sets conversation `conversation_id`'s model and thinking level from its next request (the
-/// level clamped to the model's). `invalid`: a bad id, an unknown level, `unknown model <id>`,
-/// `no such conversation`.
+/// Sets conversation `conversation_id`'s provider, model and thinking level from its next
+/// request (the level clamped to the model's). `invalid`: a bad id, an unknown provider or
+/// level, `unknown model <id>`, `no such conversation`.
 pub async fn configure_conversation(
     conversation_id: String,
+    provider: String,
     model_id: String,
     thinking_level: String,
 ) -> Result<(), UiError> {
     run(move |app| async move {
-        app.configure_conversation(&conversation_id, &model_id, &thinking_level)
+        app.configure_conversation(&conversation_id, &provider, &model_id, &thinking_level)
             .await
     })
     .await
 }
 
-/// The model and level new conversations start from (Settings), and whether pi-ai still lists
-/// the model (`available: false`: [`new_conversation`] is `model_unavailable` until the user
-/// picks another). Needs the running agent.
+/// The provider, model and level new conversations start from (Settings), and whether the
+/// model is still in [`models`] (`available: false`: [`new_conversation`] without a pick is
+/// `model_unavailable` until the user picks another). No default stored: every field empty,
+/// `thinking_level` `off`, `available` false. Needs the running agent.
 pub async fn default_agent() -> Result<UiAgentChoice, UiError> {
     run(|app| async move {
-        let (model_id, thinking_level, available) = app.default_agent().await?;
-        Ok(UiAgentChoice {
-            model_id,
-            thinking_level,
-            available,
+        Ok(match app.default_agent().await? {
+            Some((c, available)) => UiAgentChoice {
+                provider: c.provider,
+                model_id: c.model_id,
+                thinking_level: c.thinking_level,
+                available,
+            },
+            None => UiAgentChoice {
+                provider: String::new(),
+                model_id: String::new(),
+                thinking_level: "off".into(),
+                available: false,
+            },
         })
     })
     .await
@@ -427,8 +447,16 @@ pub async fn default_agent() -> Result<UiAgentChoice, UiError> {
 /// Stores the default new conversations start from (the level clamped to the model's);
 /// existing conversations keep theirs. `invalid` as [`configure_conversation`]. Needs the
 /// running agent.
-pub async fn set_default_agent(model_id: String, thinking_level: String) -> Result<(), UiError> {
-    run(move |app| async move { app.set_default_agent(&model_id, &thinking_level).await }).await
+pub async fn set_default_agent(
+    provider: String,
+    model_id: String,
+    thinking_level: String,
+) -> Result<(), UiError> {
+    run(move |app| async move {
+        app.set_default_agent(&provider, &model_id, &thinking_level)
+            .await
+    })
+    .await
 }
 
 /// Shows conversation `id` (the feed and the composer follow it). `invalid`: not listed.

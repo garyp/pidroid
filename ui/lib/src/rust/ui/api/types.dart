@@ -10,16 +10,21 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `UiAuthKind`, `UiAuthMethod`, `UiCustomModel`, `UiProviderStatus`, `UiProvider`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
-/// A model and thinking level: the default new conversations start from (Settings).
+/// A provider, model and thinking level: the default new conversations start from (Settings),
+/// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
+/// every field is empty (`thinking_level` `off`, `available` false) when none is stored.
 class UiAgentChoice {
+  final String provider;
   final String modelId;
   final String thinkingLevel;
 
-  /// Whether pi-ai lists the model; `false` after an update dropped it: the user must pick
-  /// another before a new conversation can start.
+  /// Whether the model is in [`crate::ui::api::models`] (a usable provider that pi-ai lists
+  /// it for); `false` when none is stored, after a key was removed or an update dropped the
+  /// model: the user must pick another before a new conversation can start.
   final bool available;
 
   const UiAgentChoice({
+    required this.provider,
     required this.modelId,
     required this.thinkingLevel,
     required this.available,
@@ -27,13 +32,17 @@ class UiAgentChoice {
 
   @override
   int get hashCode =>
-      modelId.hashCode ^ thinkingLevel.hashCode ^ available.hashCode;
+      provider.hashCode ^
+      modelId.hashCode ^
+      thinkingLevel.hashCode ^
+      available.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is UiAgentChoice &&
           runtimeType == other.runtimeType &&
+          provider == other.provider &&
           modelId == other.modelId &&
           thinkingLevel == other.thinkingLevel &&
           available == other.available;
@@ -272,6 +281,13 @@ class UiCapabilityChange {
 /// "model unavailable" (the name falls back to the id when pi-ai no longer lists the model, and
 /// `context_window` is then `None`).
 class UiChatAgent {
+  /// The conversation's provider id; empty when it is no shipped built-in or saved custom
+  /// provider (one removed since).
+  final String provider;
+
+  /// The provider's display name (trusted Rust text: the table's, or the name the user
+  /// saved); empty when `provider` is.
+  final String providerName;
   final String modelId;
 
   /// At most 128 characters on one line.
@@ -283,6 +299,8 @@ class UiChatAgent {
   final PlatformInt64? contextWindow;
 
   const UiChatAgent({
+    required this.provider,
+    required this.providerName,
     required this.modelId,
     required this.modelName,
     required this.thinkingLevel,
@@ -292,6 +310,8 @@ class UiChatAgent {
 
   @override
   int get hashCode =>
+      provider.hashCode ^
+      providerName.hashCode ^
       modelId.hashCode ^
       modelName.hashCode ^
       thinkingLevel.hashCode ^
@@ -303,6 +323,8 @@ class UiChatAgent {
       identical(this, other) ||
       other is UiChatAgent &&
           runtimeType == other.runtimeType &&
+          provider == other.provider &&
+          providerName == other.providerName &&
           modelId == other.modelId &&
           modelName == other.modelName &&
           thinkingLevel == other.thinkingLevel &&
@@ -1164,6 +1186,14 @@ enum UiMediaKind { image, video, audio }
 /// A model the picker lists (pi-ai's, capped and cleaned in Rust): the name is runtime-reported
 /// text, at most 128 characters on one line.
 class UiModel {
+  /// A usable provider's id.
+  final String provider;
+
+  /// The provider's display name (trusted Rust text).
+  final String providerName;
+
+  /// `Custom` for a custom provider (Copy, Picker; trusted Rust text), else `None`.
+  final String? providerBadge;
   final String id;
   final String name;
 
@@ -1174,6 +1204,9 @@ class UiModel {
   final List<String> thinkingLevels;
 
   const UiModel({
+    required this.provider,
+    required this.providerName,
+    this.providerBadge,
     required this.id,
     required this.name,
     required this.contextWindow,
@@ -1182,6 +1215,9 @@ class UiModel {
 
   @override
   int get hashCode =>
+      provider.hashCode ^
+      providerName.hashCode ^
+      providerBadge.hashCode ^
       id.hashCode ^
       name.hashCode ^
       contextWindow.hashCode ^
@@ -1192,6 +1228,9 @@ class UiModel {
       identical(this, other) ||
       other is UiModel &&
           runtimeType == other.runtimeType &&
+          provider == other.provider &&
+          providerName == other.providerName &&
+          providerBadge == other.providerBadge &&
           id == other.id &&
           name == other.name &&
           contextWindow == other.contextWindow &&

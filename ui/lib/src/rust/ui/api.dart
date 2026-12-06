@@ -42,31 +42,37 @@ Stream<List<UiSurface>> watchHome() =>
 Stream<List<UiConversationMeta>> watchConversations() =>
     RustLib.instance.api.crateUiApiWatchConversations();
 
-/// Creates a conversation and opens it; returns its id. `model_unavailable`: pi-ai no longer
-/// lists the default model ([`default_agent`]); the user picks another ([`set_default_agent`]).
-Future<String> newConversation() =>
-    RustLib.instance.api.crateUiApiNewConversation();
+/// Creates a conversation on `agent` (a pick from the required picker; not stored as the
+/// default; its `available` is ignored), else on the stored default, and opens it; returns its
+/// id. `invalid`: a pick Rust refuses. `model_unavailable` (nothing created; the message is the
+/// reason, Rust text): no default stored, the provider removed or without a key, or a model
+/// pi-ai does not list. The user picks one ([`set_default_agent`] or a pick here).
+Future<String> newConversation({UiAgentChoice? agent}) =>
+    RustLib.instance.api.crateUiApiNewConversation(agent: agent);
 
-/// pi-ai's models of the configured provider, with their thinking levels. Needs the running
-/// agent.
+/// pi-ai's chat models of the usable providers (built-ins in table order, then custom
+/// providers by name), with their thinking levels and provider names. Needs the running agent.
 Future<List<UiModel>> models() => RustLib.instance.api.crateUiApiModels();
 
-/// Sets conversation `conversation_id`'s model and thinking level from its next request (the
-/// level clamped to the model's). `invalid`: a bad id, an unknown level, `unknown model <id>`,
-/// `no such conversation`.
+/// Sets conversation `conversation_id`'s provider, model and thinking level from its next
+/// request (the level clamped to the model's). `invalid`: a bad id, an unknown provider or
+/// level, `unknown model <id>`, `no such conversation`.
 Future<void> configureConversation({
   required String conversationId,
+  required String provider,
   required String modelId,
   required String thinkingLevel,
 }) => RustLib.instance.api.crateUiApiConfigureConversation(
   conversationId: conversationId,
+  provider: provider,
   modelId: modelId,
   thinkingLevel: thinkingLevel,
 );
 
-/// The model and level new conversations start from (Settings), and whether pi-ai still lists
-/// the model (`available: false`: [`new_conversation`] is `model_unavailable` until the user
-/// picks another). Needs the running agent.
+/// The provider, model and level new conversations start from (Settings), and whether the
+/// model is still in [`models`] (`available: false`: [`new_conversation`] without a pick is
+/// `model_unavailable` until the user picks another). No default stored: every field empty,
+/// `thinking_level` `off`, `available` false. Needs the running agent.
 Future<UiAgentChoice> defaultAgent() =>
     RustLib.instance.api.crateUiApiDefaultAgent();
 
@@ -74,9 +80,11 @@ Future<UiAgentChoice> defaultAgent() =>
 /// existing conversations keep theirs. `invalid` as [`configure_conversation`]. Needs the
 /// running agent.
 Future<void> setDefaultAgent({
+  required String provider,
   required String modelId,
   required String thinkingLevel,
 }) => RustLib.instance.api.crateUiApiSetDefaultAgent(
+  provider: provider,
   modelId: modelId,
   thinkingLevel: thinkingLevel,
 );
@@ -368,8 +376,9 @@ Future<void> reconnectMcpServer({required String name}) =>
 class UiError implements FrbException {
   /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
   /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
-  /// the capability), `model_unavailable` (pi-ai no longer lists the default model or the
-  /// conversation's: the user picks another) or `failed`.
+  /// the capability), `model_unavailable` (the default model or the conversation's cannot be
+  /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
+  /// the message is the reason, and the user picks another) or `failed`.
   final String code;
   final String message;
 

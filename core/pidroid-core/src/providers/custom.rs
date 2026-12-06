@@ -492,7 +492,7 @@ fn check_model(m: &mut CustomModel) -> Result<(), ProvidersError> {
 }
 
 /// `^[A-Za-z0-9_-]{1,32}$`.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_LEN
         && name

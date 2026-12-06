@@ -1827,7 +1827,7 @@ async fn responsive_while(code: &str, compute_ms: Option<u64>) -> String {
     let b = within(
         "B's turn",
         app.with_agent(async |agent| {
-            let c = agent.create_conversation().await.unwrap();
+            let c = agent.create_conversation(None).await.unwrap();
             agent.submit("hello", "rB", Some(&c)).await
         }),
     )

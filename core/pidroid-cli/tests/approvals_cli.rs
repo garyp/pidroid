@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
+use common::{pidroid_cli, store_default};
 use serde_json::{json, Value};
-use common::pidroid_cli;
 use test_support::{ScriptedServer, Step};
 
 const HELLO: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
@@ -77,6 +77,7 @@ async fn cli_approval_roundtrip() {
     )])
     .await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let data = dir.path();
     let origin = server.origin();
 
@@ -332,6 +333,7 @@ async fn offline_command_locked_while_running() {
     stalled.push(Step::Sleep(Duration::from_secs(30)));
     let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled])]).await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let data = dir.path();
     let _turn = KillOnDrop(
         pidroid_cli()

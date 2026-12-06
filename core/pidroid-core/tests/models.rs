@@ -10,10 +10,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::test_config;
-use pidroid_core::agent::SubmitOutcome;
-use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use common::{config_without_default, keyed_row, other_row, row_models, test_config};
+use pidroid_core::agent::{AgentConfig, SubmitOutcome};
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus, UnavailableReason};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope};
+use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::waker::RecordingPlatform;
 use test_support::{ScriptedServer, Step};
@@ -31,12 +32,37 @@ async fn server(first: Vec<Step>) -> ScriptedServer {
 }
 
 async fn running(dir: &Path, server: &ScriptedServer) -> Arc<App> {
-    let app = App::new(AppConfig::new(
-        test_config(dir, &server.origin()),
-        RecordingPlatform::new(),
-    ));
+    started(test_config(dir, &server.origin())).await
+}
+
+async fn started(cfg: AgentConfig) -> Arc<App> {
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
     app
+}
+
+/// The keyed built-in these tests run on (its mock answers the Anthropic fixtures).
+fn p() -> String {
+    keyed_row().expect("a keyed row ships").id
+}
+
+fn choice(model_id: &str, thinking_level: &str) -> AgentChoice {
+    AgentChoice {
+        provider: p(),
+        model_id: model_id.into(),
+        thinking_level: thinking_level.into(),
+    }
+}
+
+/// Stores `value_json` as the default model row of the stopped app's data directory `dir`.
+fn put_default(dir: &Path, value_json: &str) {
+    let policy = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
+    policy
+        .execute_for_test(&format!(
+            "INSERT INTO settings(key, value_json) VALUES ('agent.default', '{value_json}') \
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json"
+        ))
+        .unwrap();
 }
 
 /// The bodies of the model requests so far, oldest first.
@@ -84,7 +110,7 @@ async fn configure_reaches_next_request() {
     let app = running(dir.path(), &server).await;
     within(
         "configure",
-        app.configure_conversation(FIRST, SONNET, "high"),
+        app.configure_conversation(FIRST, &p(), SONNET, "high"),
     )
     .await
     .unwrap();
@@ -109,15 +135,18 @@ async fn thinking_level_reaches_provider_request() {
     let app = running(dir.path(), &server).await;
     within(
         "configure",
-        app.configure_conversation(FIRST, HAIKU, "medium"),
+        app.configure_conversation(FIRST, &p(), HAIKU, "medium"),
     )
     .await
     .unwrap();
     let out = within("submit", app.submit_text("hi", vec![])).await;
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
-    within("configure", app.configure_conversation(FIRST, HAIKU, "off"))
-        .await
-        .unwrap();
+    within(
+        "configure",
+        app.configure_conversation(FIRST, &p(), HAIKU, "off"),
+    )
+    .await
+    .unwrap();
     let out = within("submit", app.submit_text("again", vec![])).await;
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
     let b = bodies(&server);
@@ -141,11 +170,14 @@ async fn configure_clamps_level() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
     let applied = app
-        .with_agent(async |a| a.configure_conversation(FIRST, HAIKU, "minimal").await)
+        .with_agent(async |a| {
+            a.configure_conversation(FIRST, &p(), HAIKU, "minimal")
+                .await
+        })
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(applied, (HAIKU.to_owned(), "low".to_owned()));
+    assert_eq!(applied, choice(HAIKU, "low"));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
@@ -156,36 +188,39 @@ async fn configure_refuses_unknown() {
     let app = running(dir.path(), &server).await;
     assert_eq!(
         invalid(
-            app.configure_conversation(FIRST, "claude-nope", "low")
+            app.configure_conversation(FIRST, &p(), "claude-nope", "low")
                 .await
         ),
         "unknown model claude-nope"
     );
     assert_eq!(
-        invalid(app.configure_conversation(FIRST, HAIKU, "huge").await),
+        invalid(app.configure_conversation(FIRST, &p(), HAIKU, "huge").await),
         "unknown thinking level huge"
     );
     assert_eq!(
-        invalid(app.configure_conversation("999", HAIKU, "low").await),
+        invalid(app.configure_conversation("999", &p(), HAIKU, "low").await),
         "no such conversation"
     );
     // Malformed ids are refused before any runtime call.
     let bad = invalid(
-        app.configure_conversation(FIRST, "claude nope", "low")
+        app.configure_conversation(FIRST, &p(), "claude nope", "low")
             .await,
     );
     assert!(bad.starts_with("unknown model"), "{bad}");
     let long = "a".repeat(65);
-    let bad = invalid(app.configure_conversation(FIRST, &long, "low").await);
+    let bad = invalid(app.configure_conversation(FIRST, &p(), &long, "low").await);
     assert!(bad.starts_with("unknown model"), "{bad}");
-    assert!(app.configure_conversation("x", HAIKU, "low").await.is_err());
+    assert!(app
+        .configure_conversation("x", &p(), HAIKU, "low")
+        .await
+        .is_err());
     // The default refuses the same.
     assert_eq!(
-        invalid(app.set_default_agent("claude-nope", "low").await),
+        invalid(app.set_default_agent(&p(), "claude-nope", "low").await),
         "unknown model claude-nope"
     );
     assert_eq!(
-        invalid(app.set_default_agent(HAIKU, "huge").await),
+        invalid(app.set_default_agent(&p(), HAIKU, "huge").await),
         "unknown thinking level huge"
     );
     within("shutdown", app.shutdown()).await.unwrap();
@@ -203,7 +238,7 @@ async fn configure_while_parked_applies_next_request() {
     assert_eq!(out, SubmitOutcome::Parked);
     within(
         "configure",
-        app.configure_conversation(FIRST, SONNET, "high"),
+        app.configure_conversation(FIRST, &p(), SONNET, "high"),
     )
     .await
     .unwrap();
@@ -234,21 +269,22 @@ async fn new_conversation_uses_settings_default() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    // None stored: the interim default (plan 2g Task 3, until Task 5), the first model at `off`
-    // clamped to its lowest level.
-    let first = app.models().await.unwrap().remove(0);
+    // The test config's stored default: the keyed row's first model at `off`.
+    let first = row_models(&p()).remove(0).id;
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (first.id, first.thinking_levels[0].clone(), true),
-        "the interim default"
+        Some((choice(&first, "off"), true))
     );
-    within("default", app.set_default_agent(SONNET, "high"))
+    within("default", app.set_default_agent(&p(), SONNET, "high"))
         .await
         .unwrap();
-    within("configure", app.configure_conversation(FIRST, HAIKU, "low"))
-        .await
-        .unwrap();
-    within("new", app.new_conversation()).await.unwrap();
+    within(
+        "configure",
+        app.configure_conversation(FIRST, &p(), HAIKU, "low"),
+    )
+    .await
+    .unwrap();
+    within("new", app.new_conversation(None)).await.unwrap();
     within("submit", app.submit_text("hi", vec![]))
         .await
         .unwrap();
@@ -261,9 +297,9 @@ async fn new_conversation_uses_settings_default() {
     let app = running(dir.path(), &server).await;
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (SONNET.to_owned(), "high".to_owned(), true)
+        Some((choice(SONNET, "high"), true))
     );
-    within("new", app.new_conversation()).await.unwrap();
+    within("new", app.new_conversation(None)).await.unwrap();
     within("submit", app.submit_text("again", vec![]))
         .await
         .unwrap();
@@ -280,12 +316,12 @@ async fn default_clamped_and_used_at_first_boot() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
-    within("default", app.set_default_agent(SONNET, "off"))
+    within("default", app.set_default_agent(&p(), SONNET, "off"))
         .await
         .unwrap();
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (SONNET.to_owned(), "low".to_owned(), true)
+        Some((choice(SONNET, "low"), true))
     );
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
@@ -306,11 +342,21 @@ async fn default_clamped_and_used_at_first_boot() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-fn unavailable<T: std::fmt::Debug>(r: Result<T, AppError>) -> (String, bool) {
+fn unavailable<T: std::fmt::Debug>(r: Result<T, AppError>) -> (String, bool, UnavailableReason) {
     match r {
-        Err(AppError::ModelUnavailable { model_id, default }) => (model_id, default),
+        Err(AppError::ModelUnavailable {
+            model_id,
+            default,
+            reason,
+        }) => (model_id, default, reason),
         other => panic!("expected ModelUnavailable, got {other:?}"),
     }
+}
+
+/// The UI's code and text of `r`'s error.
+fn ui_error<T: std::fmt::Debug>(r: Result<T, AppError>) -> (String, String) {
+    let ui = pidroid_core::ui::api::UiError::from(r.unwrap_err());
+    (ui.code, ui.message)
 }
 
 /// Removes the harness database: the next boot finds no conversation listed.
@@ -332,31 +378,30 @@ async fn unavailable_default_needs_a_pick() {
     let app = running(dir.path(), &server).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    let policy = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
-    policy
-        .execute_for_test(
-            "INSERT INTO settings(key, value_json) VALUES \
-             ('agent.default', '{\"modelId\":\"claude-gone\",\"thinkingLevel\":\"high\"}')",
-        )
-        .unwrap();
-    drop(policy);
+    put_default(
+        dir.path(),
+        &format!(
+            r#"{{"provider":"{}","modelId":"claude-gone","thinkingLevel":"high"}}"#,
+            p()
+        ),
+    );
     // A fresh harness database: boot would create the first conversation.
     drop_harness_db(dir.path());
 
     let app = running(dir.path(), &server).await;
     assert_eq!(
         app.default_agent().await.unwrap(),
-        ("claude-gone".to_owned(), "high".to_owned(), false)
+        Some((choice("claude-gone", "high"), false))
     );
     assert!(
         app.watch_conversations().borrow().is_empty(),
         "boot created a conversation on an unavailable model"
     );
     assert_eq!(
-        unavailable(app.new_conversation().await),
-        ("claude-gone".to_owned(), true)
+        unavailable(app.new_conversation(None).await),
+        ("claude-gone".to_owned(), true, UnavailableReason::ModelGone)
     );
-    let ui = pidroid_core::ui::api::UiError::from(app.new_conversation().await.unwrap_err());
+    let ui = pidroid_core::ui::api::UiError::from(app.new_conversation(None).await.unwrap_err());
     assert_eq!(ui.code, "model_unavailable");
     assert_eq!(
         ui.message,
@@ -364,14 +409,14 @@ async fn unavailable_default_needs_a_pick() {
     );
     assert!(bodies(&server).is_empty());
 
-    within("pick", app.set_default_agent(HAIKU, "off"))
+    within("pick", app.set_default_agent(&p(), HAIKU, "off"))
         .await
         .unwrap();
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (HAIKU.to_owned(), "off".to_owned(), true)
+        Some((choice(HAIKU, "off"), true))
     );
-    within("new", app.new_conversation()).await.unwrap();
+    within("new", app.new_conversation(None)).await.unwrap();
     within("submit", app.submit_text("hi", vec![]))
         .await
         .unwrap();
@@ -381,9 +426,9 @@ async fn unavailable_default_needs_a_pick() {
     within("shutdown", app.shutdown()).await.unwrap();
 }
 
-/// A stored default row that cannot be read is no default at all: as for an unavailable model,
-/// boot and `new_conversation` create nothing until the user picks one (owner: no silent
-/// fallback to the built-in model; final review #6).
+/// A stored default row that cannot be read (one without a provider among them) is no default
+/// at all: boot and `new_conversation` create nothing until the user picks one (owner: no
+/// silent fallback; final review #6; spec C5).
 #[tokio::test]
 async fn unreadable_default_needs_a_pick() {
     let server = server(script(HELLO)).await;
@@ -391,33 +436,35 @@ async fn unreadable_default_needs_a_pick() {
     let app = running(dir.path(), &server).await;
     within("shutdown", app.shutdown()).await.unwrap();
     drop(app);
-    let policy = PolicyStore::open(&dir.path().join("policy/policy.db")).unwrap();
-    policy
-        .execute_for_test(
-            "INSERT INTO settings(key, value_json) VALUES ('agent.default', '{\"modelId\":1}')",
-        )
-        .unwrap();
-    drop(policy);
+    put_default(
+        dir.path(),
+        r#"{"modelId":"claude-haiku-5-5","thinkingLevel":"off"}"#,
+    );
     drop_harness_db(dir.path());
 
     let app = running(dir.path(), &server).await;
-    assert!(!app.default_agent().await.unwrap().2);
+    assert_eq!(app.default_agent().await.unwrap(), None);
     assert!(
         app.watch_conversations().borrow().is_empty(),
         "boot created a conversation without a readable default"
     );
-    let ui = pidroid_core::ui::api::UiError::from(app.new_conversation().await.unwrap_err());
-    assert_eq!(ui.code, "model_unavailable");
     assert_eq!(
-        ui.message,
-        "The default model is no longer available; choose another"
+        unavailable(app.new_conversation(None).await),
+        (String::new(), true, UnavailableReason::NoDefault)
+    );
+    assert_eq!(
+        ui_error(app.new_conversation(None).await),
+        (
+            "model_unavailable".to_owned(),
+            "No default model yet. Choose a model for this conversation.".to_owned()
+        )
     );
     assert!(bodies(&server).is_empty());
 
-    within("pick", app.set_default_agent(HAIKU, "off"))
+    within("pick", app.set_default_agent(&p(), HAIKU, "off"))
         .await
         .unwrap();
-    within("new", app.new_conversation()).await.unwrap();
+    within("new", app.new_conversation(None)).await.unwrap();
     within("submit", app.submit_text("hi", vec![]))
         .await
         .unwrap();
@@ -443,7 +490,11 @@ async fn unavailable_conversation_model_needs_a_pick() {
     .unwrap();
     assert_eq!(
         unavailable(app.submit_text("hi", vec![]).await),
-        ("claude-gone".to_owned(), false)
+        (
+            "claude-gone".to_owned(),
+            false,
+            UnavailableReason::ModelGone
+        )
     );
     // Rust's text, shown outside the agent-content frame: no runtime-reported model id.
     let ui = pidroid_core::ui::api::UiError::from(app.submit_text("hi", vec![]).await.unwrap_err());
@@ -460,14 +511,173 @@ async fn unavailable_conversation_model_needs_a_pick() {
         .unwrap();
     assert!(t.is_empty(), "the input was admitted: {t:?}");
 
-    within("pick", app.configure_conversation(FIRST, SONNET, "high"))
-        .await
-        .unwrap();
+    within(
+        "pick",
+        app.configure_conversation(FIRST, &p(), SONNET, "high"),
+    )
+    .await
+    .unwrap();
     within("submit", app.submit_text("hi", vec![]))
         .await
         .unwrap();
     let b = bodies(&server);
     assert_eq!(b.len(), 1);
     assert!(b[0].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[0]);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// Sets conversation `id`'s `pi.agent` model to `model_id` of `provider` unchecked (what a
+/// buggy or hostile runtime could report).
+async fn force_model(app: &App, id: &str, model_id: &str, provider: &str) {
+    let args = serde_json::json!([id, model_id, provider]).to_string();
+    app.with_agent(async |a| a.debug_call("agent", "debugConfigureModel", &args).await)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// Review Focus 5 (spec "No silent fallback", C19): the conversation's provider comes from the
+/// runtime and is untrusted. Rust refuses input with the reason the reported id leads to (check
+/// 1: removed; check 2: no key; check 3, the runtime's: model gone), and the stored default the
+/// same way; no request reaches the provider in any case.
+#[tokio::test]
+async fn runtime_provider_untrusted() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let model = row_models(&p()).remove(0).id;
+
+    force_model(&app, FIRST, &model, "custom-ghost").await;
+    assert_eq!(
+        unavailable(app.submit_text("hi", vec![]).await),
+        (model.clone(), false, UnavailableReason::ProviderRemoved)
+    );
+    assert_eq!(
+        ui_error(app.submit_text("hi", vec![]).await),
+        (
+            "model_unavailable".to_owned(),
+            "This conversation's provider was removed; choose another model".to_owned()
+        )
+    );
+
+    if let Some(other) = other_row() {
+        let other_model = row_models(&other.id).remove(0).id;
+        force_model(&app, FIRST, &other_model, &other.id).await;
+        assert_eq!(
+            unavailable(app.submit_text("hi", vec![]).await),
+            (other_model, false, UnavailableReason::NoKey)
+        );
+        assert_eq!(
+            ui_error(app.submit_text("hi", vec![]).await).1,
+            "This conversation's provider has no key. Add one in Settings → Providers, or choose \
+             another model."
+        );
+    }
+
+    force_model(&app, FIRST, "not-listed", &p()).await;
+    assert_eq!(
+        unavailable(app.submit_text("hi", vec![]).await),
+        ("not-listed".to_owned(), false, UnavailableReason::ModelGone)
+    );
+    assert_eq!(
+        ui_error(app.submit_text("hi", vec![]).await).1,
+        "This conversation's model is no longer available; choose another"
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+    drop(app);
+
+    // The stored default on a provider that is gone.
+    put_default(
+        dir.path(),
+        &format!(r#"{{"provider":"custom-ghost","modelId":"{model}","thinkingLevel":"off"}}"#),
+    );
+    let app = running(dir.path(), &server).await;
+    assert_eq!(
+        unavailable(app.new_conversation(None).await),
+        (model.clone(), true, UnavailableReason::ProviderRemoved)
+    );
+    assert_eq!(
+        ui_error(app.new_conversation(None).await).1,
+        "The default model's provider was removed; choose another"
+    );
+    if let Some(other) = other_row() {
+        let other_model = row_models(&other.id).remove(0).id;
+        within("shutdown", app.shutdown()).await.unwrap();
+        drop(app);
+        put_default(
+            dir.path(),
+            &format!(
+                r#"{{"provider":"{}","modelId":"{other_model}","thinkingLevel":"off"}}"#,
+                other.id
+            ),
+        );
+        let app = running(dir.path(), &server).await;
+        assert_eq!(
+            ui_error(app.new_conversation(None).await).1,
+            "The default model's provider has no key. Add one in Settings → Providers, or choose \
+             another model."
+        );
+        within("shutdown", app.shutdown()).await.unwrap();
+    } else {
+        within("shutdown", app.shutdown()).await.unwrap();
+    }
+    assert!(bodies(&server).is_empty(), "a request reached the provider");
+}
+
+/// Spec C5: with a key and no stored default nothing is guessed. `new_conversation(None)` is
+/// refused with the no-default reason and creates nothing; a conversation started with an
+/// explicit pick stores no default; once a default is set, `new_conversation(None)` uses it.
+#[tokio::test]
+async fn no_default_requires_pick() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = started(config_without_default(dir.path(), &server.origin())).await;
+    assert_eq!(app.default_agent().await.unwrap(), None);
+    assert!(
+        app.watch_conversations().borrow().is_empty(),
+        "boot created a conversation without a default"
+    );
+    assert_eq!(
+        unavailable(app.new_conversation(None).await),
+        (String::new(), true, UnavailableReason::NoDefault)
+    );
+    assert_eq!(
+        ui_error(app.new_conversation(None).await),
+        (
+            "model_unavailable".to_owned(),
+            "No default model yet. Choose a model for this conversation.".to_owned()
+        )
+    );
+    assert!(
+        app.watch_conversations().borrow().is_empty(),
+        "nothing is created"
+    );
+
+    let id = within("new", app.new_conversation(Some(choice(HAIKU, "off"))))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.default_agent().await.unwrap(),
+        None,
+        "a pick stores no default"
+    );
+    within("submit", app.submit_text("hi", vec![]))
+        .await
+        .unwrap();
+    let b = bodies(&server);
+    assert_eq!(b.len(), 1);
+    assert!(b[0].contains(r#""model":"claude-haiku-5-5""#), "{}", b[0]);
+
+    within("default", app.set_default_agent(&p(), SONNET, "high"))
+        .await
+        .unwrap();
+    let next = within("new", app.new_conversation(None)).await.unwrap();
+    assert_ne!(next, id);
+    within("submit", app.submit_text("again", vec![]))
+        .await
+        .unwrap();
+    let b = bodies(&server);
+    assert_eq!(b.len(), 2);
+    assert!(b[1].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[1]);
     within("shutdown", app.shutdown()).await.unwrap();
 }

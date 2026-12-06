@@ -105,9 +105,14 @@ class FakeGateway implements Gateway {
   Stream<List<UiConversationMeta>> conversations() =>
       conversationsController.stream;
 
+  /// The pick the last [newConversation] passed (null: the stored default).
+  UiAgentChoice? lastNewConversationAgent;
+
   @override
-  Future<String> newConversation() =>
-      _call('newConversation', nextConversationId);
+  Future<String> newConversation({UiAgentChoice? agent}) {
+    lastNewConversationAgent = agent;
+    return _call('newConversation', nextConversationId);
+  }
 
   @override
   Future<void> openConversation(String id) =>
@@ -379,6 +384,7 @@ class FakeGateway implements Gateway {
 
   /// What [defaultAgent] answers.
   UiAgentChoice nextDefaultAgent = const UiAgentChoice(
+    provider: 'anthropic',
     modelId: 'claude-haiku-5-5',
     thinkingLevel: 'off',
     available: true,
@@ -387,12 +393,20 @@ class FakeGateway implements Gateway {
   @override
   Future<List<UiModel>> models() => _call('models', modelsResult);
 
+  /// The provider the last [configureConversation] or [setDefaultAgent] sent (the call log
+  /// names the model and level only).
+  String? lastProvider;
+
   @override
   Future<void> configureConversation(
     String id, {
+    required String provider,
     required String modelId,
     required String thinkingLevel,
-  }) => _call('configureConversation($id, $modelId, $thinkingLevel)', null);
+  }) {
+    lastProvider = provider;
+    return _call('configureConversation($id, $modelId, $thinkingLevel)', null);
+  }
 
   @override
   Future<UiAgentChoice> defaultAgent() =>
@@ -400,9 +414,13 @@ class FakeGateway implements Gateway {
 
   @override
   Future<void> setDefaultAgent({
+    required String provider,
     required String modelId,
     required String thinkingLevel,
-  }) => _call('setDefaultAgent($modelId, $thinkingLevel)', null);
+  }) {
+    lastProvider = provider;
+    return _call('setDefaultAgent($modelId, $thinkingLevel)', null);
+  }
 
   UiOpenLink nextOpenLink = const UiOpenLink(status: 'opened');
 

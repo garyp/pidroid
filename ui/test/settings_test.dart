@@ -591,6 +591,7 @@ void main() {
     expect(gateway.calls.last, 'setDefaultAgent(claude-sonnet-5-5, high)');
     // Closing the sheet reads the stored default again.
     gateway.nextDefaultAgent = const UiAgentChoice(
+      provider: 'anthropic',
       modelId: 'claude-sonnet-5-5',
       thinkingLevel: 'high',
       available: true,
@@ -609,6 +610,7 @@ void main() {
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
       ..nextDefaultAgent = const UiAgentChoice(
+        provider: 'anthropic',
         modelId: 'claude-gone',
         thinkingLevel: 'high',
         available: false,
@@ -637,6 +639,7 @@ void main() {
     setShown(() => shown = false);
     await tester.pumpAndSettle();
     gateway.nextDefaultAgent = const UiAgentChoice(
+      provider: 'anthropic',
       modelId: 'claude-sonnet-5-5',
       thinkingLevel: 'high',
       available: true,
@@ -651,6 +654,7 @@ void main() {
     final gateway = FakeGateway()
       ..modelsResult = [haikuModel, sonnetModel]
       ..nextDefaultAgent = const UiAgentChoice(
+        provider: 'anthropic',
         modelId: 'claude-gone',
         thinkingLevel: 'high',
         available: false,

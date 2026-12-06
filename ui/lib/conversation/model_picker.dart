@@ -101,10 +101,12 @@ Future<void> showModelPicker(
   context,
   _ModelSheet(
     gateway: gateway,
+    provider: current?.provider,
     modelId: current?.modelId,
     level: current?.thinkingLevel,
-    apply: (model, level) => gateway.configureConversation(
+    apply: (provider, model, level) => gateway.configureConversation(
       conversationId,
+      provider: provider,
       modelId: model,
       thinkingLevel: level,
     ),
@@ -121,10 +123,14 @@ Future<void> showDefaultModelPicker(
   context,
   _ModelSheet(
     gateway: gateway,
+    provider: current.provider,
     modelId: current.modelId,
     level: current.thinkingLevel,
-    apply: (model, level) =>
-        gateway.setDefaultAgent(modelId: model, thinkingLevel: level),
+    apply: (provider, model, level) => gateway.setDefaultAgent(
+      provider: provider,
+      modelId: model,
+      thinkingLevel: level,
+    ),
   ),
 );
 
@@ -145,10 +151,15 @@ Future<bool> pickUnavailableModel(
     _ModelSheet(
       gateway: gateway,
       message: e.message,
-      apply: (model, level) => conversationId == null
-          ? gateway.setDefaultAgent(modelId: model, thinkingLevel: level)
+      apply: (provider, model, level) => conversationId == null
+          ? gateway.setDefaultAgent(
+              provider: provider,
+              modelId: model,
+              thinkingLevel: level,
+            )
           : gateway.configureConversation(
               conversationId,
+              provider: provider,
               modelId: model,
               thinkingLevel: level,
             ),
@@ -219,15 +230,18 @@ class _ModelSheet extends StatefulWidget {
   const _ModelSheet({
     required this.gateway,
     required this.apply,
+    this.provider,
     this.modelId,
     this.level,
     this.message,
   });
 
   final Gateway gateway;
-  final Future<void> Function(String model, String level) apply;
+  final Future<void> Function(String provider, String model, String level)
+  apply;
 
-  /// The current model and level (none for the required picker, or not known yet).
+  /// The current provider, model and level (none for the required picker, or not known yet).
+  final String? provider;
   final String? modelId;
   final String? level;
 
@@ -267,6 +281,16 @@ class _ModelSheetState extends State<_ModelSheet> {
 
   static String _text(Object e) => e is UiError ? e.message : '$e';
 
+  /// The provider of model [id]: the current one when it lists [id], else the first that does.
+  String _providerOf(String id) {
+    final current = widget.provider;
+    final models = _models ?? const <UiModel>[];
+    if (models.any((m) => m.id == id && m.provider == current)) return current!;
+    return models.where((m) => m.id == id).firstOrNull?.provider ??
+        current ??
+        '';
+  }
+
   /// Applies [model] and [level]; on a refusal shows why and runs [revert].
   Future<void> _apply(String model, String level, VoidCallback revert) async {
     setState(() {
@@ -274,7 +298,7 @@ class _ModelSheetState extends State<_ModelSheet> {
       _error = null;
     });
     try {
-      await widget.apply(model, level);
+      await widget.apply(_providerOf(model), model, level);
       if (mounted) setState(() => _busy = false);
     } catch (e) {
       if (mounted) {
@@ -316,7 +340,7 @@ class _ModelSheetState extends State<_ModelSheet> {
       _error = null;
     });
     try {
-      await widget.apply(_model!, _level!);
+      await widget.apply(_providerOf(_model!), _model!, _level!);
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) {

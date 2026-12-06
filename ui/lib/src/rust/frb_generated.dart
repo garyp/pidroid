@@ -110,6 +110,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateUiApiConfigureConversation({
     required String conversationId,
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   });
@@ -156,7 +157,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<UiModel>> crateUiApiModels();
 
-  Future<String> crateUiApiNewConversation();
+  Future<String> crateUiApiNewConversation({UiAgentChoice? agent});
 
   Future<void> crateUiApiOpenConversation({required String id});
 
@@ -196,6 +197,7 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<void> crateUiApiSetDefaultAgent({
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   });
@@ -492,6 +494,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<void> crateUiApiConfigureConversation({
     required String conversationId,
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   }) {
@@ -500,6 +503,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(conversationId, serializer);
+          sse_encode_String(provider, serializer);
           sse_encode_String(modelId, serializer);
           sse_encode_String(thinkingLevel, serializer);
           pdeCallFfi(
@@ -514,7 +518,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiConfigureConversationConstMeta,
-        argValues: [conversationId, modelId, thinkingLevel],
+        argValues: [conversationId, provider, modelId, thinkingLevel],
         apiImpl: this,
       ),
     );
@@ -523,7 +527,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateUiApiConfigureConversationConstMeta =>
       const TaskConstMeta(
         debugName: "configure_conversation",
-        argNames: ["conversationId", "modelId", "thinkingLevel"],
+        argNames: ["conversationId", "provider", "modelId", "thinkingLevel"],
       );
 
   @override
@@ -938,11 +942,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "models", argNames: []);
 
   @override
-  Future<String> crateUiApiNewConversation() {
+  Future<String> crateUiApiNewConversation({UiAgentChoice? agent}) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_box_autoadd_ui_agent_choice(agent, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -955,14 +960,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiNewConversationConstMeta,
-        argValues: [],
+        argValues: [agent],
         apiImpl: this,
       ),
     );
   }
 
   TaskConstMeta get kCrateUiApiNewConversationConstMeta =>
-      const TaskConstMeta(debugName: "new_conversation", argNames: []);
+      const TaskConstMeta(debugName: "new_conversation", argNames: ["agent"]);
 
   @override
   Future<void> crateUiApiOpenConversation({required String id}) {
@@ -1405,6 +1410,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<void> crateUiApiSetDefaultAgent({
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   }) {
@@ -1412,6 +1418,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(provider, serializer);
           sse_encode_String(modelId, serializer);
           sse_encode_String(thinkingLevel, serializer);
           pdeCallFfi(
@@ -1426,7 +1433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_ui_error,
         ),
         constMeta: kCrateUiApiSetDefaultAgentConstMeta,
-        argValues: [modelId, thinkingLevel],
+        argValues: [provider, modelId, thinkingLevel],
         apiImpl: this,
       ),
     );
@@ -1434,7 +1441,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateUiApiSetDefaultAgentConstMeta => const TaskConstMeta(
     debugName: "set_default_agent",
-    argNames: ["modelId", "thinkingLevel"],
+    argNames: ["provider", "modelId", "thinkingLevel"],
   );
 
   @override
@@ -2273,6 +2280,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiAgentChoice dco_decode_box_autoadd_ui_agent_choice(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_ui_agent_choice(raw);
+  }
+
+  @protected
   UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_ui_chat_agent(raw);
@@ -2539,6 +2552,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiAgentChoice? dco_decode_opt_box_autoadd_ui_agent_choice(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_ui_agent_choice(raw);
+  }
+
+  @protected
   UiChatAgent? dco_decode_opt_box_autoadd_ui_chat_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_ui_chat_agent(raw);
@@ -2578,12 +2597,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiAgentChoice dco_decode_ui_agent_choice(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return UiAgentChoice(
-      modelId: dco_decode_String(arr[0]),
-      thinkingLevel: dco_decode_String(arr[1]),
-      available: dco_decode_bool(arr[2]),
+      provider: dco_decode_String(arr[0]),
+      modelId: dco_decode_String(arr[1]),
+      thinkingLevel: dco_decode_String(arr[2]),
+      available: dco_decode_bool(arr[3]),
     );
   }
 
@@ -2661,14 +2681,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiChatAgent dco_decode_ui_chat_agent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiChatAgent(
-      modelId: dco_decode_String(arr[0]),
-      modelName: dco_decode_String(arr[1]),
-      thinkingLevel: dco_decode_String(arr[2]),
-      contextTokens: dco_decode_opt_box_autoadd_i_64(arr[3]),
-      contextWindow: dco_decode_opt_box_autoadd_i_64(arr[4]),
+      provider: dco_decode_String(arr[0]),
+      providerName: dco_decode_String(arr[1]),
+      modelId: dco_decode_String(arr[2]),
+      modelName: dco_decode_String(arr[3]),
+      thinkingLevel: dco_decode_String(arr[4]),
+      contextTokens: dco_decode_opt_box_autoadd_i_64(arr[5]),
+      contextWindow: dco_decode_opt_box_autoadd_i_64(arr[6]),
     );
   }
 
@@ -2992,13 +3014,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiModel dco_decode_ui_model(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return UiModel(
-      id: dco_decode_String(arr[0]),
-      name: dco_decode_String(arr[1]),
-      contextWindow: dco_decode_i_64(arr[2]),
-      thinkingLevels: dco_decode_list_String(arr[3]),
+      provider: dco_decode_String(arr[0]),
+      providerName: dco_decode_String(arr[1]),
+      providerBadge: dco_decode_opt_String(arr[2]),
+      id: dco_decode_String(arr[3]),
+      name: dco_decode_String(arr[4]),
+      contextWindow: dco_decode_i_64(arr[5]),
+      thinkingLevels: dco_decode_list_String(arr[6]),
     );
   }
 
@@ -3456,6 +3481,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_i_64(deserializer));
+  }
+
+  @protected
+  UiAgentChoice sse_decode_box_autoadd_ui_agent_choice(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_ui_agent_choice(deserializer));
   }
 
   @protected
@@ -3956,6 +3989,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  UiAgentChoice? sse_decode_opt_box_autoadd_ui_agent_choice(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_ui_agent_choice(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   UiChatAgent? sse_decode_opt_box_autoadd_ui_chat_agent(
     SseDeserializer deserializer,
   ) {
@@ -4022,10 +4068,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   UiAgentChoice sse_decode_ui_agent_choice(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_provider = sse_decode_String(deserializer);
     var var_modelId = sse_decode_String(deserializer);
     var var_thinkingLevel = sse_decode_String(deserializer);
     var var_available = sse_decode_bool(deserializer);
     return UiAgentChoice(
+      provider: var_provider,
       modelId: var_modelId,
       thinkingLevel: var_thinkingLevel,
       available: var_available,
@@ -4125,12 +4173,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   UiChatAgent sse_decode_ui_chat_agent(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_provider = sse_decode_String(deserializer);
+    var var_providerName = sse_decode_String(deserializer);
     var var_modelId = sse_decode_String(deserializer);
     var var_modelName = sse_decode_String(deserializer);
     var var_thinkingLevel = sse_decode_String(deserializer);
     var var_contextTokens = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_contextWindow = sse_decode_opt_box_autoadd_i_64(deserializer);
     return UiChatAgent(
+      provider: var_provider,
+      providerName: var_providerName,
       modelId: var_modelId,
       modelName: var_modelName,
       thinkingLevel: var_thinkingLevel,
@@ -4491,11 +4543,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   UiModel sse_decode_ui_model(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_provider = sse_decode_String(deserializer);
+    var var_providerName = sse_decode_String(deserializer);
+    var var_providerBadge = sse_decode_opt_String(deserializer);
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_contextWindow = sse_decode_i_64(deserializer);
     var var_thinkingLevels = sse_decode_list_String(deserializer);
     return UiModel(
+      provider: var_provider,
+      providerName: var_providerName,
+      providerBadge: var_providerBadge,
       id: var_id,
       name: var_name,
       contextWindow: var_contextWindow,
@@ -5097,6 +5155,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_ui_agent_choice(
+    UiAgentChoice self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_ui_agent_choice(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_ui_chat_agent(
     UiChatAgent self,
     SseSerializer serializer,
@@ -5555,6 +5622,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_ui_agent_choice(
+    UiAgentChoice? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_ui_agent_choice(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_chat_agent(
     UiChatAgent? self,
     SseSerializer serializer,
@@ -5624,6 +5704,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.provider, serializer);
     sse_encode_String(self.modelId, serializer);
     sse_encode_String(self.thinkingLevel, serializer);
     sse_encode_bool(self.available, serializer);
@@ -5685,6 +5766,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_ui_chat_agent(UiChatAgent self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.provider, serializer);
+    sse_encode_String(self.providerName, serializer);
     sse_encode_String(self.modelId, serializer);
     sse_encode_String(self.modelName, serializer);
     sse_encode_String(self.thinkingLevel, serializer);
@@ -5935,6 +6018,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_ui_model(UiModel self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.provider, serializer);
+    sse_encode_String(self.providerName, serializer);
+    sse_encode_opt_String(self.providerBadge, serializer);
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_i_64(self.contextWindow, serializer);

@@ -9,10 +9,10 @@
 //
 // Custom providers follow upstream's recommended pattern (pi-ai 1.8.0 README L1346–1405): `createProvider` with the lazy
 // `openai-completions` API, `envApiKeyAuth` for a keyed provider and an auth that resolves no key for a keyless one.
-import { createProvider } from "@earendil-works/pi-ai/models";
-import type { Provider } from "@earendil-works/pi-ai/models";
+import { clampThinkingLevel, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import type { Models, Provider } from "@earendil-works/pi-ai/models";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { Model } from "@earendil-works/pi-ai";
+import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
 export { BUILTIN_FACTORIES } from "./providers.generated.ts";
@@ -77,4 +77,52 @@ export function customProvider(p: CustomProviderDef): Provider {
     models: p.models.map(m => customModel(p.id, p.baseUrl, m)),
     api: openAICompletionsApi(),
   });
+}
+
+/** A conversation's provider, model and thinking level (pi-durable `AgentState.model` and `thinkingLevel`). */
+export type AgentChoice = { provider: string; modelId: string; thinkingLevel: string };
+/** A chat model as the picker lists it (pi-ai `Model`), with its provider and levels (`getSupportedThinkingLevels`). */
+export type ModelInfo = { provider: string; id: string; name: string; contextWindow: number; thinkingLevels: string[] };
+
+/**
+ * pi-ai's chat models of every registered provider, in registration order (`Models.getModels()` with no provider: pi-ai
+ * 1.8.0 `dist/models.d.ts` L145–151, "the unqualified ones … return chat models"), each with its provider and
+ * `getSupportedThinkingLevels`. A model with a `type` other than `"chat"` is left out here too (spec C6), in case a
+ * provider not built with `createProvider` lists one. Rust checks, caps and orders the list.
+ */
+export function chatModels(models: Models): ModelInfo[] {
+  return models
+    .getModels()
+    .filter(m => {
+      const type = (m as { type?: unknown }).type;
+      return type === undefined || type === "chat";
+    })
+    .map(m => ({
+      provider: m.provider,
+      id: m.id,
+      name: m.name,
+      contextWindow: m.contextWindow,
+      thinkingLevels: getSupportedThinkingLevels(m),
+    }));
+}
+
+/**
+ * The `pi.agent` change for `choice`: model `choice.modelId` of provider `choice.provider` and `clampThinkingLevel(model,
+ * level)` (pi-ai: the level itself when the model supports it, else the nearest supported one above, then below). Throws
+ * `UnknownModel: <id>` when pi-ai does not list that model for that provider, `invalid: bad agent choice` for a choice
+ * that is not three strings.
+ */
+export function resolveChoice(
+  models: Models,
+  choice: AgentChoice,
+): { model: { provider: string; modelId: string }; thinkingLevel: ModelThinkingLevel } {
+  if (typeof choice?.provider !== "string" || typeof choice.modelId !== "string" || typeof choice.thinkingLevel !== "string") {
+    throw new Error("invalid: bad agent choice");
+  }
+  const model = models.getModel(choice.provider, choice.modelId);
+  if (!model) throw new Error(`UnknownModel: ${choice.modelId}`);
+  return {
+    model: { provider: model.provider, modelId: model.id },
+    thinkingLevel: clampThinkingLevel(model, choice.thinkingLevel as ModelThinkingLevel),
+  };
 }

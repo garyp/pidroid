@@ -541,6 +541,15 @@ async fn set_key_starts_agent() {
         .await
         .unwrap();
     assert_eq!(status, AppStatus::Running);
+    // No default is stored (C5): the first conversation starts on a pick.
+    let pick = pidroid_core::models::AgentChoice {
+        provider: row.id.clone(),
+        model_id: common::row_models(&row.id).remove(0).id,
+        thinking_level: "off".into(),
+    };
+    within("new", app.new_conversation(Some(pick)))
+        .await
+        .unwrap();
     let outcome = within("turn", app.submit("hello", "r1")).await.unwrap();
     assert_eq!(outcome, SubmitOutcome::Answered);
     let reqs = server.requests();

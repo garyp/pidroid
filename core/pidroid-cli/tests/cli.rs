@@ -4,7 +4,7 @@ mod common;
 
 use std::process::Output;
 
-use common::{builtin_key_envs, pidroid_cli};
+use common::{builtin_key_envs, pidroid_cli, store_default};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
 
@@ -45,6 +45,7 @@ fn lines(out: &Output) -> Vec<Value> {
 async fn turn_then_resume_print_transcript() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let base = vec![
         "--data".to_string(),
         dir.path().display().to_string(),
@@ -91,6 +92,7 @@ async fn parked_turn_says_so() {
     steps.push(Step::End);
     let server = ScriptedServer::start(vec![("/v1/messages", vec![steps])]).await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let args = vec![
         "--data".to_string(),
         dir.path().display().to_string(),
@@ -166,6 +168,7 @@ async fn outer_env_keys_are_stripped() {
 async fn budget_and_usage() {
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let data = vec!["--data".to_string(), dir.path().display().to_string()];
     let mut base = data.clone();
     base.extend(["--origin-rewrite".into(), server.origin()]);
@@ -245,6 +248,8 @@ async fn export_then_restore() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
     let dest = dir.path().join("dest");
+    std::fs::create_dir_all(&src).unwrap();
+    store_default(&src);
     let archive = dir.path().join("out.age").display().to_string();
     let data = |d: &std::path::Path| vec!["--data".to_string(), d.display().to_string()];
 

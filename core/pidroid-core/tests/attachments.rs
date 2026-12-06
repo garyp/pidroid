@@ -614,9 +614,9 @@ async fn attachments_live_under_their_conversation() {
     let d = dirs();
     let server = model(None).await;
     let app = started(&d, &server, false).await;
-    let a = within("new A", app.new_conversation()).await.unwrap();
+    let a = within("new A", app.new_conversation(None)).await.unwrap();
     // Creating B opens it.
-    within("new B", app.new_conversation()).await.unwrap();
+    within("new B", app.new_conversation(None)).await.unwrap();
     let src = stage(&d, b"notes");
     let path = app
         .import_attachment("attachments", &a, "notes.txt", &src)

@@ -97,7 +97,7 @@ async fn new_conversation_listed_and_titled() {
         (FIRST, "New conversation")
     );
 
-    let id = within("new", app.new_conversation()).await.unwrap();
+    let id = within("new", app.new_conversation(None)).await.unwrap();
     assert_ne!(id, FIRST);
     let out = within("submit", app.submit_text("Plan the trip\nmore", vec![])).await;
     assert_eq!(out.unwrap(), SubmitOutcome::Answered);
@@ -134,7 +134,7 @@ async fn submit_goes_to_selected() {
         .unwrap();
     until("A's turn", &mut conv, |c| kinds_texts(c) == turn("in A")).await;
 
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     let c = until("B empty", &mut conv, |c| c.conversation_id == b).await;
     assert!(c.items.is_empty(), "{c:?}");
     within("submit B", app.submit_text("in B", vec![]))
@@ -207,7 +207,7 @@ async fn stale_push_after_switch_ignored() {
             }
         }
     });
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     gate.notify_one();
     let out = within("A's turn", turn_a).await.unwrap().unwrap();
     assert_eq!(out, SubmitOutcome::Answered);
@@ -242,7 +242,7 @@ async fn rename_and_pin() {
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
     let mut list = app.watch_conversations();
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     let l = until("B listed", &mut list, |l| l.len() == 2).await;
     assert_eq!(l[0].id, b);
     within(
@@ -281,7 +281,7 @@ async fn list_survives_restart() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let first = running(dir.path(), &server, None).await;
-    let b = within("new", first.new_conversation()).await.unwrap();
+    let b = within("new", first.new_conversation(None)).await.unwrap();
     within("submit", first.submit_text("Trip", vec![]))
         .await
         .unwrap();
@@ -353,7 +353,7 @@ async fn meta_and_admission_atomic() {
     cfg.storage_backoff = [Duration::from_millis(10); 3];
     let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
     assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     let mut list = app.watch_conversations();
     until("B listed", &mut list, |l| row(l, &b).is_some()).await;
     app.with_agent(async |a| a.debug_fail_storage_commits(1))
@@ -404,7 +404,7 @@ async fn submit_answered_while_other_parked() {
     let server = server(script(TOOL_WRITE)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     let out = within("submit B", app.submit_text("write it", vec![]))
         .await
         .unwrap();
@@ -435,7 +435,7 @@ async fn load_earlier_pages_selected() {
     within("root turn", first.submit_text("root turn", vec![]))
         .await
         .unwrap();
-    let b = within("new", first.new_conversation()).await.unwrap();
+    let b = within("new", first.new_conversation(None)).await.unwrap();
     for n in 1..=3 {
         within("submit", first.submit_text(&format!("turn {n}"), vec![]))
             .await
@@ -471,7 +471,7 @@ async fn title_stripped() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     within(
         "submit",
         app.submit_text("Hi\u{202E}there\nsecond line", vec![]),
@@ -533,8 +533,8 @@ async fn overlapping_opens_then_restart() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let b = within("new B", app.new_conversation()).await.unwrap();
-    let c = within("new C", app.new_conversation()).await.unwrap();
+    let b = within("new B", app.new_conversation(None)).await.unwrap();
+    let c = within("new C", app.new_conversation(None)).await.unwrap();
     within("open first", app.open_conversation(FIRST))
         .await
         .unwrap();
@@ -613,7 +613,7 @@ async fn selection_survives_agent_restart() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server, None).await;
-    let b = within("new", app.new_conversation()).await.unwrap();
+    let b = within("new", app.new_conversation(None)).await.unwrap();
     within("submit B", app.submit_text("in B", vec![]))
         .await
         .unwrap();

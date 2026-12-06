@@ -13,15 +13,12 @@ import { build } from "esbuild";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "providers-test-"));
 const bundled = path.join(work, "providers.mjs");
-await build({
-  entryPoints: ["src/providers.ts"],
-  outfile: bundled,
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  logLevel: "silent",
-});
-const { BUILTIN_FACTORIES, customModel, customProvider } = await import(pathToFileURL(bundled).href);
+const modelsBundled = path.join(work, "models.mjs");
+for (const [entry, outfile] of [["src/providers.ts", bundled], ["@earendil-works/pi-ai/models", modelsBundled]]) {
+  await build({ entryPoints: [entry], outfile, bundle: true, format: "esm", platform: "node", logLevel: "silent" });
+}
+const { BUILTIN_FACTORIES, chatModels, customModel, customProvider, resolveChoice } = await import(pathToFileURL(bundled).href);
+const { createModels, createProvider } = await import(pathToFileURL(modelsBundled).href);
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));
 
 const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
@@ -95,4 +92,56 @@ test("custom_provider_keyed_and_keyless", async () => {
   assert.deepEqual(n.asked, [], "keyless asks no env name");
   // No key: the SDK's Authorization header is removed (src/providers.ts KEYLESS_AUTH); the fixed key is not a secret.
   assert.deepEqual(n.result.auth, { apiKey: "keyless", headers: { Authorization: null } });
+});
+
+/** A `Models` with custom providers `custom-a` (two models) and `custom-b` (one), and `pics`: one chat and one image model. */
+function someModels() {
+  const models = createModels({ authContext: { env: async () => undefined, fileExists: async () => false } });
+  models.setProvider(customProvider({ id: "custom-a", name: "a", baseUrl: "http://192.168.1.20:11434/v1", models: [{ id: "m1" }, { id: "m2" }] }));
+  models.setProvider(customProvider({ id: "custom-b", name: "b", baseUrl: "http://192.168.1.21:11434/v1", models: [{ id: "m1" }] }));
+  const base = { provider: "pics", baseUrl: "https://pics.example", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  models.setProvider(
+    createProvider({
+      id: "pics",
+      baseUrl: "https://pics.example",
+      auth: { apiKey: { name: "pics", resolve: async () => undefined } },
+      models: [
+        { ...base, type: "image", id: "painter", name: "Painter", api: "pics-images", input: ["text"], output: ["image"] },
+        { ...base, id: "talker", name: "Talker", api: "openai-completions", reasoning: false, input: ["text"], contextWindow: 4096, maxTokens: 1024 },
+      ],
+      images: { "pics-images": { generateImages: async () => ({}) } },
+      api: { stream: () => { throw new Error("not called"); }, streamSimple: () => { throw new Error("not called"); } },
+    }),
+  );
+  return models;
+}
+
+test("chat_models_carry_provider_and_hide_non_chat", () => {
+  const list = chatModels(someModels());
+  assert.deepEqual(list.map(m => [m.provider, m.id]), [
+    ["custom-a", "m1"],
+    ["custom-a", "m2"],
+    ["custom-b", "m1"],
+    ["pics", "talker"],
+  ]);
+  const m1 = list[0];
+  assert.equal(m1.name, "m1");
+  assert.equal(m1.contextWindow, 128000);
+  assert.deepEqual(m1.thinkingLevels, ["off"]);
+});
+
+test("resolve_choice_uses_choice_provider", () => {
+  const models = someModels();
+  // The same id on two providers: the choice's provider decides.
+  assert.deepEqual(resolveChoice(models, { provider: "custom-b", modelId: "m1", thinkingLevel: "high" }), {
+    model: { provider: "custom-b", modelId: "m1" },
+    thinkingLevel: "off",
+  });
+  assert.deepEqual(resolveChoice(models, { provider: "custom-a", modelId: "m2", thinkingLevel: "off" }).model, {
+    provider: "custom-a",
+    modelId: "m2",
+  });
+  assert.throws(() => resolveChoice(models, { provider: "custom-b", modelId: "m2", thinkingLevel: "off" }), /^Error: UnknownModel: m2$/);
+  assert.throws(() => resolveChoice(models, { provider: "custom-ghost", modelId: "m1", thinkingLevel: "off" }), /^Error: UnknownModel: m1$/);
+  assert.throws(() => resolveChoice(models, { modelId: "m1", thinkingLevel: "off" }), /^Error: invalid: bad agent choice$/);
 });

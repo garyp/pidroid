@@ -116,6 +116,42 @@ fn other_schema_versions_refused() {
     }
 }
 
+/// Plan 2g's `policy.db` 7 (the default model row carries its provider): a version 6 database
+/// is refused with the existing text and left untouched (no migration).
+#[test]
+fn version_6_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.db");
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL); \
+         INSERT INTO settings VALUES ('agent.default', '{\"modelId\":\"m\",\"thinkingLevel\":\"off\"}'); \
+         PRAGMA user_version = 6",
+    )
+    .unwrap();
+    drop(c);
+    let err = PolicyStore::open(&path).err().expect("version 6 opened");
+    assert_eq!(
+        err.to_string(),
+        "policy data corrupt: policy.db has schema version 6, but this build reads only version 7; \
+         there is no migration before release, so delete the data directory and start again"
+    );
+    // Its version and rows are as they were (opening it may switch the journal to WAL first).
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let v: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(v, 6);
+    let row: String = c
+        .query_row(
+            "SELECT value_json FROM settings WHERE key = 'agent.default'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(row, r#"{"modelId":"m","thinkingLevel":"off"}"#);
+}
+
 #[test]
 fn notices_roundtrip() {
     let (_dir, store) = store();

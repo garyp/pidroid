@@ -481,7 +481,7 @@ export const E = defineExtension({
     assert!(version(&agent, "greeter").active);
     let installed = agent.debug_extensions().await.unwrap();
     assert!(installed.contains_key("greeter") && !installed.contains_key("spinner"));
-    let id = agent.create_conversation().await.unwrap();
+    let id = agent.create_conversation(None).await.unwrap();
     let outcome = within("submit", agent.submit("hello", "r2", Some(&id)))
         .await
         .unwrap();

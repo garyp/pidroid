@@ -19,7 +19,8 @@ class RustGateway implements Gateway {
   Stream<List<UiConversationMeta>> conversations() => api.watchConversations();
 
   @override
-  Future<String> newConversation() => api.newConversation();
+  Future<String> newConversation({UiAgentChoice? agent}) =>
+      api.newConversation(agent: agent);
 
   @override
   Future<List<UiModel>> models() => api.models();
@@ -27,10 +28,12 @@ class RustGateway implements Gateway {
   @override
   Future<void> configureConversation(
     String id, {
+    required String provider,
     required String modelId,
     required String thinkingLevel,
   }) => api.configureConversation(
     conversationId: id,
+    provider: provider,
     modelId: modelId,
     thinkingLevel: thinkingLevel,
   );
@@ -40,9 +43,14 @@ class RustGateway implements Gateway {
 
   @override
   Future<void> setDefaultAgent({
+    required String provider,
     required String modelId,
     required String thinkingLevel,
-  }) => api.setDefaultAgent(modelId: modelId, thinkingLevel: thinkingLevel);
+  }) => api.setDefaultAgent(
+    provider: provider,
+    modelId: modelId,
+    thinkingLevel: thinkingLevel,
+  );
 
   @override
   Future<void> openConversation(String id) => api.openConversation(id: id);

@@ -17,7 +17,8 @@ use super::PolicyError;
 /// it installs (`tests_stamp`). 6 (single-path approvals): `approvals.local_network` and
 /// `pinned_ip`, the card of a redirect hop to a device on the user's local network. 7 (plan 2g):
 /// `approvals.uses_keys`, the saved keys a `net` card names (C22, Task 6), and the rest of 2g's
-/// stored-format changes with it.
+/// stored-format changes with it: the `agent.default` setting names its provider
+/// (`{provider, modelId, thinkingLevel}`, Task 7).
 pub(crate) const VERSION: i64 = 7;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).

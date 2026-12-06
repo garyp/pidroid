@@ -6,7 +6,7 @@ use std::process::{Child, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use common::pidroid_cli;
+use common::{pidroid_cli, store_default};
 use test_support::{ScriptedServer, Step};
 
 const FIXTURE: &str = include_str!("../../pidroid-core/tests/fixtures/anthropic_hello.sse");
@@ -66,6 +66,7 @@ async fn killed_mid_stream_resumes_once() {
     full.push(Step::End);
     let server = ScriptedServer::start(vec![("/v1/messages", vec![stalled, full])]).await;
     let dir = tempfile::tempdir().unwrap();
+    store_default(dir.path());
     let base = vec![
         "--data".to_string(),
         dir.path().display().to_string(),

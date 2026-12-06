@@ -95,6 +95,8 @@ void main() {
       'models',
       'configureConversation(1, claude-sonnet-5-5, high)',
     ]);
+    // The picked model's provider goes with it (plan 2g Task 7).
+    expect(gateway.lastProvider, 'anthropic');
   });
 
   // Fix round 1: one pick at a time, so a stale revert cannot undo a later pick.

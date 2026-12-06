@@ -39,6 +39,7 @@ export {
   models,
   checkAgent,
   configureConversation,
+  conversationAgent,
   debugConfigureModel,
   debugUseProviders,
   selectConversation,

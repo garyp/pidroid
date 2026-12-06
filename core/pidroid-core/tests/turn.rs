@@ -8,8 +8,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{builtin_rows, config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
+use common::{
+    builtin_rows, config_without_key, keyed_row, row_models, test_cipher, test_config, TEST_KEY,
+};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
+use pidroid_core::models::AgentChoice;
 use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::runtime::{
     AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
@@ -433,8 +436,17 @@ async fn boot_gate_any_stored_key() {
         let agent = within("start", Agent::start(cfg)).await.unwrap_or_else(|e| {
             panic!("{}: {e}", row.id);
         });
+        // No default is stored (C5): the conversation starts on a pick of the row's first model.
+        let pick = AgentChoice {
+            provider: row.id.clone(),
+            model_id: row_models(&row.id).remove(0).id,
+            thinking_level: "off".into(),
+        };
+        let conv = within("new", agent.create_conversation(Some(&pick)))
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", row.id));
         // The mock's 404 fails the turn; only its request matters here.
-        let _ = within("submit", agent.submit("hello", "r1", None)).await;
+        let _ = within("submit", agent.submit("hello", "r1", Some(&conv))).await;
         within("close", agent.close()).await.unwrap();
         let reqs = server.requests();
         assert!(!reqs.is_empty(), "{}: no request reached the mock", row.id);

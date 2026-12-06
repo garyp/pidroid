@@ -285,8 +285,8 @@ async fn push_carries_agent_stats() {
     })
     .await;
     let a = first.agent.clone().unwrap();
-    // The first conversation runs on the interim default (plan 2g Task 3): the first model, at
-    // level `off` clamped to its lowest level.
+    // The first conversation runs on the test config's stored default: the keyed row's first
+    // model, at level `off` clamped to its lowest level.
     let m = app.models().await.unwrap().remove(0);
     assert_eq!(
         (
@@ -303,7 +303,7 @@ async fn push_carries_agent_stats() {
     let id = app.selected_conversation().unwrap();
     within(
         "configure",
-        app.configure_conversation(&id, "claude-sonnet-5-5", "high"),
+        app.configure_conversation(&id, &m.provider, "claude-sonnet-5-5", "high"),
     )
     .await
     .unwrap();

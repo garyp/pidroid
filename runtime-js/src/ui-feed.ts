@@ -96,7 +96,14 @@ export type FeedSlot = {
   truncatedBytes?: number;
 };
 /** The shown conversation's model and context use (Task 6); `contextWindow` is pi-ai's `Model.contextWindow`. */
-export type FeedAgent = { modelId: string; modelName: string; thinkingLevel: string; contextTokens?: number; contextWindow?: number };
+export type FeedAgent = {
+  provider: string;
+  modelId: string;
+  modelName: string;
+  thinkingLevel: string;
+  contextTokens?: number;
+  contextWindow?: number;
+};
 export type ModelDescriber = (provider: string, modelId: string) => { name: string; contextWindow: number } | undefined;
 /** `thinking`: the streaming partial's reasoning so far ({@link joinThinking}). */
 export type FeedLive = { busy: boolean; streaming?: string; thinking?: string; retryAt?: number; failure?: string; slots: FeedSlot[]; agent?: FeedAgent };
@@ -514,6 +521,7 @@ export function shapeAgent(
   if (typeof provider !== "string" || typeof modelId !== "string") return undefined;
   const info = describe?.(provider, modelId);
   const out: FeedAgent = {
+    provider,
     modelId,
     modelName: info?.name ?? modelId,
     thinkingLevel: typeof agent?.thinkingLevel === "string" ? agent.thinkingLevel : "off",
