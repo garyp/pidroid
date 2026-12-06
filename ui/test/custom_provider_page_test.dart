@@ -709,7 +709,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, 'Add 1'));
     await tester.pumpAndSettle();
-    expect(find.text('Added 1 models.'), findsOneWidget);
+    expect(find.text('Added 1 model.'), findsOneWidget);
     // The unsaved delete and add stay; the fetched id is appended.
     expect(find.text(_qwen.id), findsNothing);
     expect(find.text('local-x'), findsOneWidget);
@@ -746,7 +746,7 @@ void main() {
     gateway.hold = null;
     hold.complete();
     await tester.pumpAndSettle();
-    expect(find.text('Added 1 models.'), findsOneWidget);
+    expect(find.text('Added 1 model.'), findsOneWidget);
     expect(find.text('alpha-1'), findsOneWidget);
   });
 }

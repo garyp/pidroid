@@ -7,9 +7,12 @@ import '../src/rust/ui/api/types.dart';
 import 'custom_provider_page.dart';
 import 'settings_page.dart';
 
+/// `1 model` or `<n> models` (Copy: model counts).
+String modelsText(int n) => n == 1 ? '1 model' : '$n models';
+
 /// Settings → Providers (spec C21, Copy): section `Built-in`, the built-in rows in
 /// [Gateway.providers] order (name, trailing status), then section `Custom` (name, subtitle
-/// `<n> models · <status>`). Every text is Rust's: names from the table or as the user saved
+/// `<n> models · <status>`, `1 model` for one). Every text is Rust's: names from the table or as the user saved
 /// them, statuses as `UiProvider.statusText` words them (Dart never words a status). A built-in
 /// row opens its [BuiltinProviderPage], a custom row its [CustomProviderPage], and **Add custom
 /// provider** an empty [CustomProviderPage]; the list reloads when the page closes.
@@ -80,7 +83,7 @@ class _ProvidersPageState extends State<ProvidersPage> {
             ListTile(
               key: ValueKey(p.id),
               title: Text(p.name),
-              subtitle: Text('${p.modelCount} models · ${p.statusText}'),
+              subtitle: Text('${modelsText(p.modelCount)} · ${p.statusText}'),
               onTap: () => _open(
                 CustomProviderPage(gateway: widget.gateway, provider: p),
               ),
@@ -281,7 +284,7 @@ class _BuiltinProviderPageState extends State<BuiltinProviderPage> {
           const SizedBox(height: 16),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text("${_p.modelCount} models in PiDroid's built-in list"),
+            child: Text("${modelsText(_p.modelCount)} in PiDroid's built-in list"),
           ),
         ],
       ),

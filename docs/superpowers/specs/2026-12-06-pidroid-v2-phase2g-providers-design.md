@@ -699,12 +699,12 @@ C26. **Fetch models follows redirects that stay on the same server** (owner, 202
 | Settings row / subtitle | `Providers` / `API keys and custom providers` |
 | Providers screen sections | `Built-in`, `Custom` |
 | Provider statuses (Rust) | `Key stored` / `No key` / `No key needed` / `Key needed` (custom, takes a key, none stored) / `No models` (custom, none added) |
-| Custom row subtitle | `<n> models · <status>` |
+| Custom row subtitle | `<n> models · <status>` (`1 model` for one, as in every model count here) |
 | Add button | `Add custom provider` |
 | Built-in page: field / helper | `API key` / `Sent only to <origin host>. <key help>`, `<key help>` = `Get a key at <key hint>.` with a hint (C23 override map), else `Paste your <name> API key.` |
 | Built-in page: buttons | `Save key`, `Remove key` |
 | Built-in page: models line | `<n> models in PiDroid's built-in list` |
-| Snackbars | `Key saved.` (unchanged, J1) / `Key removed.` / `Provider saved.` / `Provider deleted.` / `Added <n> models.` |
+| Snackbars | `Key saved.` (unchanged, J1) / `Key removed.` / `Provider saved.` / `Provider deleted.` / `Added <n> models.` (`Added 1 model.`) |
 | Remove key dialog | `Remove the <name> key? Conversations that use <name> will ask you to choose another model.` / `Remove`, `Cancel` |
 | Custom page: title | `Add custom provider` / `<name>` |
 | Custom page: fields | `Name`, `Base URL`, switch `Takes a key`, `API key` (shown only while `Takes a key` is on), switch `On my local network` |

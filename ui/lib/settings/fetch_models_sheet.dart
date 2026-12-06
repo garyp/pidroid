@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api/types.dart';
+import 'providers_page.dart' show modelsText;
 import 'settings_page.dart';
 
 /// Fetch models (spec decision 4, Copy "Fetch sheet") for saved custom provider [name]: asks
@@ -80,7 +81,7 @@ class _FetchModelsSheetState extends State<FetchModelsSheet> {
       final n = await widget.gateway.addProviderModels(widget.name, ids);
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Added $n models.')));
+          .showSnackBar(SnackBar(content: Text('Added ${modelsText(n)}.')));
       Navigator.of(context).pop(n);
     } catch (e) {
       if (mounted) {

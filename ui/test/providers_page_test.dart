@@ -99,7 +99,7 @@ void main() {
     expect(find.text('Key stored'), findsOneWidget);
     expect(find.text('No key'), findsOneWidget);
     expect(find.text('Rust says so'), findsOneWidget);
-    expect(find.text('1 models · Key needed'), findsOneWidget);
+    expect(find.text('1 model · Key needed'), findsOneWidget);
     expect(find.text('0 models · No models'), findsOneWidget);
   });
 

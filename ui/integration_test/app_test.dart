@@ -1166,7 +1166,7 @@ Future<void> fetchModels(WidgetTester tester, List<String> tick) async {
     tester,
     inSheet(find.widgetWithText(FilledButton, 'Add ${tick.length}')),
   );
-  await waitFor(tester, find.text('Added ${tick.length} models.'));
+  await waitFor(tester, find.text('Added ${modelsText(tick.length)}.'));
   await waitUntil(
     tester,
     () => find.byType(BottomSheet).evaluate().isEmpty,
