@@ -146,7 +146,7 @@ The owner asked for phases to be planned and started without review (`CLAUDE.md`
 | Transcript label | `Prompt: <name>` |
 | Template errors (runtime) | `NotFound: no prompt named <name>`; `LimitExceeded: the prompt expands to <n> bytes; at most 262144` |
 | Conversation menu | tooltip `Conversation options`; `Share as Markdown`, `Save as Markdown…`; not running: `Starting…` (disabled) |
-| Export snackbars | `Saved <name>`; an error shows its message |
+| Export snackbars | `Saved <name>`; an error with code `invalid`, `not_running`, `limit` or `model_unavailable` shows its (Rust-worded) message, any other shows `Couldn't send that; try again.` (final-review fix wave) |
 | Export error (runtime and Rust) | `LimitExceeded: the conversation is over 8 MiB as Markdown` |
 | Export file | spec "Markdown export → Format", verbatim: `# <title>`, `Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.`, `## You`, `## PiDroid`, `<details><summary>Thinking</summary>`, `**Tool \`<name>\`** \`<summary>\``, `<details><summary>Result</summary>` (an error result: `<summary>Error</summary>`), `*Generated UI (not exported)*`, `<details><summary>Summary of earlier turns</summary>` for a compaction, `*Stopped*`, `*Error: <text>*`, `*Thinking redacted*`, labels line `*Prompt: <name>* · *Skill: <name>* · Attachments: \`a.jpg\`` |
 | Import subtitle (Skills page) | `A skill (.zip, .skill) or a Pi package (.tgz, .zip)` |
@@ -360,7 +360,7 @@ The owner asked for phases to be planned and started without review (`CLAUDE.md`
   - `ExportFiles.kt`: `object ExportFiles { const val DIR = "export"; fun staged(ctx: Context, path: String): File }`: the canonical file must be a regular file directly inside the canonical `cacheDir/export`, else `IllegalArgumentException("Not an exported file.")`.
   - `file_paths.xml`: `<cache-path name="export" path="export/" />`.
   - `Host`: `pickSaveTarget`, `copyToTarget`, `shareFile`; `Gateway.exportMarkdown(String conversationId, String exportedAt): Future<UiExportFile>`.
-  - `shell.dart`: app-bar `actions` with a `PopupMenuButton` (tooltip `Conversation options`) while the Chat tab shows a conversation: `Share as Markdown`, `Save as Markdown…`, or the disabled `Starting…` while the status is not running. Save: export, `pickSaveTarget('text/markdown', name)`, `null` → nothing, else `copyToTarget`, snackbar `Saved <name>`. Share: export, `shareFile(path, 'text/markdown')`. Any error: a snackbar with its message.
+  - `shell.dart`: app-bar `actions` with a `PopupMenuButton` (tooltip `Conversation options`) while the Chat tab shows a conversation: `Share as Markdown`, `Save as Markdown…`, or the disabled `Starting…` while the status is not running. Save: export, `pickSaveTarget('text/markdown', name)`, `null` → nothing, else `copyToTarget`, snackbar `Saved <name>`. Share: export, `shareFile(path, 'text/markdown')`. Any error: a snackbar worded as `sendFailure` words it (Rust-worded codes show their message; others a fixed text; final-review fix wave).
 
 - [ ] **Step 1: Write the failing tests.**
   - `tests/export_markdown.rs`:
@@ -546,7 +546,7 @@ The owner asked for phases to be planned and started without review (`CLAUDE.md`
   | Template list in JS, Rust caps, submit with `template`, skill + template order, entry data | 2 |
   | Composer `/` button and sheet, chips, hint, transcript label, Copy | 3 |
   | Goal 2, Markdown export: format, caps, fence rule, paging, 8 MiB | 4 |
-  | `ui_export_markdown`, staging, `Unavailable`, pigeon save and share, menu, snackbars | 5 |
+  | `ui_export_markdown`, staging, `NotRunning`, pigeon save and share, menu, snackbars | 5 |
   | Goal 3, Pi package recognition, whole-archive caps (C1), two passes, identity, resolution, ignored parts | 6 |
   | Skips (C2, C3), C0 names, staging (C3, C5), review screen data, writing (C4) | 7 |
   | Review screen, import subtitle, Copy | 8 |

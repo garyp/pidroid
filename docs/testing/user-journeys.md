@@ -23,7 +23,7 @@ and the UI code in `ui/lib/`.
   - `pidroid-probe:<needle>`: `Probe found` when the request carries `<needle>` outside the
     user's message (the system prompt).
   - `pidroid-probe-user:<needle>`: `Probe found` when the user's message carries `<needle>`
-    outside the marker itself, that is, in what the turn added to the typed text (an invoked
+    (which ends at the first whitespace after the marker) outside the marker itself, that is, in what the turn added to the typed text (an invoked
     skill's block, J28).
   - `pidroid-attach-echo`: lists the images the request carries (type and pixel size read from
     their bytes) and the attachment paths its text names.

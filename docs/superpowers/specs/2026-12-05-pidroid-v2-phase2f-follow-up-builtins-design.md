@@ -285,7 +285,8 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
   - `shareFile(path, mime)`: a chooser over a `FileProvider` URI, reusing `DeviceProvider`'s share-intent builder
     (`device/DeviceProvider.kt` L173) with the staging directory added to the provider's paths.
 - **Flutter:** a conversation overflow menu in the shell's `AppBar` while a conversation is shown, with
-  `Share as Markdown` and `Save as Markdown…`. A snackbar reports `Saved <name>` or the error.
+  `Share as Markdown` and `Save as Markdown…`. A snackbar reports `Saved <name>`, or an error: Rust-worded codes (`invalid`, `not_running`, `limit`,
+  `model_unavailable`) show their message, any other a fixed text.
 
 **Security.**
 
