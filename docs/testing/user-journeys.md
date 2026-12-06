@@ -632,8 +632,9 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 - **Preconditions:** the J36 data dir; **A** keyed (J1), the default an **A** model (J22). **B** is the harness's
   second journey row (`PIDROID_JOURNEY_B`, default `baseten`; `journeyRows`). The debug core sends every built-in
   origin and `http://llm.test` to the in-app mock, whose plain answer ends ` (auth <ok|none|wrong>)`: whether the
-  request's own API header held `test-key`. With fewer than two built-ins shipped, a custom provider `keyed`
-  (`http://llm.test/v1`, On my local network on, Takes a key on, `test-key`, model `lan-a`) stands in for **B**.
+  request's own API header held `test-key`. J37–J39 need two shipped built-ins: with fewer they fail at once (no
+  custom stand-in: it would hold the mock's origin J38's `lan` needs, and keyless it never reaches J39's no-key
+  picker).
 - **Steps:** Settings → Providers → **B** → `API key` `test-key` → Save key; a new conversation; tap the stats line;
   search **B**'s name; pick **B**'s first listed model and its first level; close the sheet; send `hi`.
 - **Expected:** `Key saved.`; the picker shows **B**'s group header; the answer holds `auth ok`; the stats line's
@@ -660,8 +661,7 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 ### J39. A provider loses its key: no fallback
 
 - **Preconditions:** the J38 data dir (J37's conversation on **B**, `lan` with two models).
-- **Steps:** Settings → Providers → **B** → **Remove key** → **Remove** (with the `keyed` stand-in: Takes a key off
-  → Save → **Delete key**); open J37's conversation (`hi`) from the drawer; send; in the required picker pick an
+- **Steps:** Settings → Providers → **B** → **Remove key** → **Remove**; open J37's conversation (`hi`) from the drawer; send; in the required picker pick an
   **A** model; Continue. Then Settings → Default model → `lan-a`; Settings → Providers → `lan` → **Delete
   provider** → **Delete**; the drawer's **New conversation**; pick an **A** model (`Also make this the default`
   on, so later journeys start from **A**); Continue.

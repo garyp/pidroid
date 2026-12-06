@@ -976,7 +976,7 @@ Future<void> back(WidgetTester tester) async {
 /// defines `PIDROID_JOURNEY_A` / `PIDROID_JOURNEY_B` (default `ant-ling` and `baseten`, the first
 /// two shipped rows that are not Anthropic, rulings Task 1 decision 7); a row the table does not
 /// ship falls back to the next built-in in table order, Anthropic last. `b` is null when fewer
-/// than two built-ins ship: a keyed custom provider stands in for it.
+/// than two built-ins ship; J37–J39 then fail ([journeyB]).
 Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
   final builtins = [
     for (final p in await g.providers())
@@ -1020,8 +1020,9 @@ Future<void> snackbarGone(WidgetTester tester) => waitUntil(
   timeout: const Duration(seconds: 10),
 );
 
-/// Settings → Budgets' request count for today; returns to Settings.
-Future<int> budgetRequests(WidgetTester tester) async {
+/// Settings → Budgets' request count for today and its whole line (`Requests: <n> / <limit>`);
+/// returns to Settings.
+Future<({int used, String line})> budgetRequests(WidgetTester tester) async {
   await openSettings(tester, 'Budgets');
   final line = find.textContaining('Requests: ');
   await waitFor(tester, line);
@@ -1031,7 +1032,7 @@ Future<int> budgetRequests(WidgetTester tester) async {
   );
   if (used == null) throw StateError('Budgets reads "$text"');
   await settledBack(tester);
-  return used;
+  return (used: used, line: text);
 }
 
 /// The switch titled [title] (on the page shown) set to [on].
@@ -1208,6 +1209,16 @@ void showsNoName(Finder within, Iterable<String> names, String where) {
         n,
   ];
   if (shown.isNotEmpty) throw StateError('$where shows $shown');
+}
+
+/// Journey row **B**. J37–J39 need two shipped built-ins: a custom stand-in would hold the
+/// mock's origin J38's `lan` needs (C3), and keyless it would never reach J39's no-key picker.
+Future<UiProvider> journeyB() async {
+  final b = (await journeyRows(RustGateway())).b;
+  if (b == null) {
+    throw StateError('J37–J39 need two shipped built-ins (PIDROID_JOURNEY_B)');
+  }
+  return b;
 }
 
 /// The conversation `provider_second_builtin` (J37) made (`provider_no_fallback` opens it
@@ -3400,31 +3411,18 @@ void journeys() {
   // J39 changes the default and J41 removes every built-in key.
 
   pidroidTest('provider_second_builtin', (tester) async {
-    // J37: a second built-in's key (row **B**; with only one built-in shipped, a keyed custom
-    // provider `keyed` on the mock stands in for it); its model answers with the key in its
-    // own header slot, and the stats line's badge is its name.
-    final b = (await journeyRows(RustGateway())).b;
+    // J37: a second built-in's key (row **B**); its model answers with the key in its own
+    // header slot, and the stats line's badge is its name.
+    final b = await journeyB();
+    final (bName, bId) = (b.name, b.id);
     await startApp(tester);
     await openSettings(tester, 'Providers');
-    final String bName;
-    final String bId;
-    if (b != null) {
-      await openProvider(tester, b.name);
-      final field = find.widgetWithText(TextField, 'API key');
-      await waitFor(tester, field, timeout: const Duration(seconds: 5));
-      setText(tester, field, 'test-key');
-      await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
-      await waitFor(tester, find.text('Key saved.'));
-      (bName, bId) = (b.name, b.id);
-    } else {
-      await addCustomProvider(
-        tester,
-        'keyed',
-        key: 'test-key',
-        models: ['lan-a'],
-      );
-      (bName, bId) = ('keyed', 'custom-keyed');
-    }
+    await openProvider(tester, b.name);
+    final field = find.widgetWithText(TextField, 'API key');
+    await waitFor(tester, field, timeout: const Duration(seconds: 5));
+    setText(tester, field, 'test-key');
+    await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
+    await waitFor(tester, find.text('Key saved.'));
     await settledBack(tester); // the provider's page
     await settledBack(tester); // Providers
     await snackbarGone(tester);
@@ -3458,7 +3456,7 @@ void journeys() {
     // (one refused), two are added, and a conversation on one is answered with no key. The
     // fetch and the turn both count against the budget (C16: the route exists from Save).
     await startApp(tester);
-    final before = await budgetRequests(tester);
+    final before = (await budgetRequests(tester)).used;
     await openSettings(tester, 'Providers');
     await addCustomProvider(tester, 'lan', fetch: true);
     await settledBack(tester); // lan's page
@@ -3480,7 +3478,7 @@ void journeys() {
     final answers = _answers().length;
     await send(tester, 'hello lan');
     await waitAnswer(tester, answers, 'auth none');
-    final after = await budgetRequests(tester);
+    final after = (await budgetRequests(tester)).used;
     if (after < before + 2) {
       throw StateError('Budgets counted $before, then $after requests');
     }
@@ -3490,26 +3488,12 @@ void journeys() {
     // J39 (preflight P4 revised): the provider J37 keyed loses its key; its conversation never
     // falls back: Send asks for another model. Then the default's provider is deleted: a new
     // conversation asks too.
-    final b = (await journeyRows(RustGateway())).b;
+    final b = await journeyB();
     final a = (await aModels()).first;
     await startApp(tester);
     await openSettings(tester, 'Providers');
-    if (b != null) {
-      await openProvider(tester, b.name);
-      await removeBuiltinKey(tester);
-    } else {
-      await openProvider(tester, 'keyed');
-      await setSwitch(tester, 'Takes a key', false);
-      await tap(tester, find.widgetWithText(FilledButton, 'Save'));
-      await tap(
-        tester,
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.widgetWithText(FilledButton, 'Delete key'),
-        ),
-      );
-      await waitFor(tester, find.text('Provider saved.'));
-    }
+    await openProvider(tester, b.name);
+    await removeBuiltinKey(tester);
     await settledBack(tester); // the provider's page
     await settledBack(tester); // Providers
     await snackbarGone(tester);
@@ -3655,6 +3639,13 @@ void journeys() {
         matching: find.widgetWithText(ListTile, 'lan'),
       ),
     );
+    await waitFor(
+      tester,
+      find.descendant(
+        of: find.byType(ProvidersPage),
+        matching: find.widgetWithText(ListTile, builtins.first),
+      ),
+    );
     await settledBack(tester); // Providers
     await snackbarGone(tester);
     final lanA = (await listedModels(
@@ -3711,15 +3702,9 @@ void journeys() {
     // Every journey's model requests count against the day's budget (limit 500 from
     // `budget_roundtrip`).
     await startApp(tester);
-    await openSettings(tester, 'Budgets');
-    final line = find.textContaining('Requests: ');
-    await waitFor(tester, line);
-    final text = tester.widget<Text>(line.first).data!;
-    final used = int.tryParse(
-      RegExp(r'Requests: (\d+)').firstMatch(text)?.group(1) ?? '',
-    );
-    if (used == null || used < 20 || !text.contains('500')) {
-      throw StateError('Budgets reads "$text"');
+    final (:used, :line) = await budgetRequests(tester);
+    if (used < 20 || !line.contains('500')) {
+      throw StateError('Budgets reads "$line"');
     }
   });
 
@@ -3784,8 +3769,8 @@ void journeys() {
   });
 }
 
-/// `export_restore` after the restore relaunched the app: the core runs with the provider
-/// key kept, and the data is the backup's (the instructions from before the export, the
+/// `export_restore` after the restore relaunched the app: the core runs again (after J41 on
+/// the keyless custom provider `lan` alone, which the backup holds), and the data is the backup's (the instructions from before the export, the
 /// renamed conversation).
 Future<void> exportRestoreContinued(WidgetTester tester) async {
   await startApp(tester);

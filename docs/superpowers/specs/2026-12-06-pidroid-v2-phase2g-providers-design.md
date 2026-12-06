@@ -794,7 +794,9 @@ C26. **Fetch models follows redirects that stay on the same server** (owner, 202
   - **J40. Custom provider rules.** `http://llm.test/v1` with local network off: `A plain http URL needs On my local
     network`. A model id `library/llava@q4` is accepted and shown. A base URL of `https://api.openai.com/v1`:
     `OpenAI already uses this server; …` (the URL is the OpenAI row's origin, if shipped; else any shipped row's).
-  - **J41. No built-in at all.** Fresh install; add only custom provider `lan` (as J38); a conversation is answered.
+  - **J41. No built-in at all.** Add custom provider `lan` (as J38), then remove every built-in key and delete any
+    other custom provider (the `ui` suite has no data reset short of a reinstall, so this stands in for a fresh
+    install: no built-in usable, only `lan`); a conversation is answered.
     Chat, Settings, Providers and the picker show no provider name but `lan` and the built-in rows' own names.
   - The full `ui`/`all` run at phase end, and once mid-phase after the registry and egress tasks.
 
