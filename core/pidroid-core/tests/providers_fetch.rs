@@ -237,13 +237,130 @@ async fn content_length_over_1_mib() {
     );
 }
 
+/// A server with `routes` (each path answers its one script, every time).
+async fn routed(routes: Vec<(&'static str, Vec<Step>)>) -> ScriptedServer {
+    ScriptedServer::start(routes.into_iter().map(|(p, s)| (p, vec![s])).collect()).await
+}
+
+fn auth_of(r: &test_support::Recorded) -> Option<&str> {
+    r.headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .map(|(_, v)| v.as_str())
+}
+
+/// C26: a 301 to a relative path, and a 308 to an absolute URL, on the same server are followed.
 #[tokio::test(flavor = "multi_thread")]
-async fn redirect_not_followed() {
+async fn same_server_redirect_followed() {
+    let s = routed(vec![
+        (
+            MODELS,
+            vec![Step::Redirect(301, "/v1/models/".into()), Step::End],
+        ),
+        ("/v1/models/", list(&["a"])),
+    ])
+    .await;
+    let got = fixture(provider(&s, false, &[]), None).run().await.unwrap();
+    assert_eq!(got.ids, ["a"]);
+    let paths: Vec<_> = s.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, [MODELS, "/v1/models/"]);
+
+    let s = ScriptedServer::start_with(|origin| {
+        vec![
+            (
+                MODELS,
+                vec![vec![
+                    Step::Redirect(308, format!("{origin}/v1/models/b")),
+                    Step::End,
+                ]],
+            ),
+            ("/v1/models/b", vec![list(&["b"])]),
+        ]
+    })
+    .await;
+    let got = fixture(provider(&s, false, &[]), None).run().await.unwrap();
+    assert_eq!(got.ids, ["b"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_server_redirect_not_followed() {
     let target = ScriptedServer::start(vec![("/v1/models", vec![list(&["a"])])]).await;
     let to = format!("{}/v1/models", target.origin());
     let r = fetch_once(vec![Step::Redirect(302, to), Step::End]).await;
     assert_eq!(r.unwrap_err(), "HTTP 302");
     assert!(target.requests().is_empty(), "the redirect was followed");
+}
+
+/// Six same-server redirects: the initial GET and five hops are sent, the sixth redirect is
+/// reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_chain_capped() {
+    let s = routed(vec![(
+        MODELS,
+        vec![Step::Redirect(302, "/v1/models".into()), Step::End],
+    )])
+    .await;
+    let r = fixture(provider(&s, false, &[]), None).run().await;
+    assert_eq!(r.unwrap_err(), "HTTP 302");
+    assert_eq!(s.requests().len(), 6);
+}
+
+/// A hop inside the route carries the key; a same-server hop outside it never does.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_hop_keeps_key_on_route() {
+    let s = routed(vec![
+        (
+            MODELS,
+            vec![Step::Redirect(307, "/v1/models/in".into()), Step::End],
+        ),
+        ("/v1/models/in", list(&["a"])),
+    ])
+    .await;
+    let got = fixture(provider(&s, true, &[]), None).run().await.unwrap();
+    assert_eq!(got.ids, ["a"]);
+    let reqs = s.requests();
+    let want = format!("Bearer {TEST_KEY}");
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs.iter().all(|r| auth_of(r) == Some(want.as_str())));
+
+    let s = routed(vec![
+        (
+            MODELS,
+            vec![Step::Redirect(307, "/outside/models".into()), Step::End],
+        ),
+        ("/outside/models", list(&["b"])),
+    ])
+    .await;
+    let r = fixture(provider(&s, true, &[]), None).run().await;
+    let reqs = s.requests();
+    assert!(
+        reqs.iter()
+            .skip(1)
+            .all(|r| auth_of(r).is_none_or(|a| !a.contains(TEST_KEY))),
+        "the key left the route: {reqs:?} {r:?}"
+    );
+}
+
+/// Each hop is metered.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_hop_metered() {
+    let s = routed(vec![
+        (
+            MODELS,
+            vec![Step::Redirect(302, "/v1/models/".into()), Step::End],
+        ),
+        ("/v1/models/", list(&["a"])),
+    ])
+    .await;
+    let f = fixture(provider(&s, true, &[]), Some(10));
+    assert_eq!(f.run().await.unwrap().ids, ["a"]);
+    assert_eq!(f.budget.status().requests, 2);
+
+    let f = fixture(provider(&s, true, &[]), Some(1));
+    assert_eq!(
+        f.run().await.unwrap_err(),
+        "the daily model budget is used up"
+    );
 }
 
 /// A 3xx whose `Location` egress could not use is still `HTTP 302`: no server text in the

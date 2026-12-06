@@ -200,3 +200,7 @@ key.` (`BuiltinProvider::key_help`, `UiProvider.key_help`).
 7. **Journey rows (Decision 12) move:** the first two shipped rows that are not Anthropic are now `ant-ling` and
    `baseten` (both `openai-completions`), not `groq` and `mistral`. Task 9's mock and the harness defaults follow the
    table or pin A/B by `--dart-define`.
+
+## Task 12A
+
+- **C26 implemented** in `providers/fetch.rs`: `fetch_models` loops `PrivateFetch::open_with` (non-following), and on a 301/302/303/307/308 resolves `Location` against the current URL with `url::Url::join`; same scheme, host and port (`MAX_FETCH_REDIRECTS = 5` hops) means a new GET with the same headers through egress, anything else is `HTTP <status>` with no `Location` text. The one 15 s deadline spans the hops; only the final body is read, under the 1 MiB cap. Tests: `providers_fetch.rs` (`same_server_redirect_followed`, `other_server_redirect_not_followed`, `redirect_chain_capped`, `redirect_hop_keeps_key_on_route`, `redirect_hop_metered`); `test-support` gained `ScriptedServer::start_with` (routes built from the server's own origin, for an absolute same-origin `Location`).

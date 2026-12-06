@@ -73,8 +73,17 @@ pub struct ScriptedServer {
 
 impl ScriptedServer {
     pub async fn start(routes: Vec<(&'static str, Vec<Vec<Step>>)>) -> Self {
+        Self::start_with(|_| routes).await
+    }
+
+    /// Like [`start`](Self::start), with the routes built from the server's own origin (for a
+    /// script that names itself, such as an absolute redirect).
+    pub async fn start_with(
+        routes: impl FnOnce(&str) -> Vec<(&'static str, Vec<Vec<Step>>)>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("local_addr");
+        let routes = routes(&format!("http://{addr}"));
         let shared = Arc::new(Shared {
             routes: routes.into_iter().collect(),
             counts: Mutex::new(HashMap::new()),

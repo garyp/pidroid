@@ -6,7 +6,11 @@
 //! The answer is untrusted. Only ids that pass the model id rule
 //! ([`valid_model_id`](crate::models::valid_model_id)) come out, and every failure is one of
 //! the fixed reasons below, never the server's text. Limits: [`FETCH_TIMEOUT`] for the whole
-//! fetch, [`MAX_FETCH_BODY`] of body, no redirect followed, at most [`MAX_FETCHED_IDS`] ids.
+//! fetch, [`MAX_FETCH_BODY`] of body, at most [`MAX_FETCHED_IDS`] ids. A redirect (301, 302, 303,
+//! 307, 308) is followed only to the same server (same scheme, host and port as the URL it came
+//! from, spec C26), at most [`MAX_FETCH_REDIRECTS`] hops, each hop a new GET through egress
+//! (route, key binding, SSRF and local-network rules, budget); any other 3xx is `HTTP <status>`
+//! and the `Location` text never reaches the reason.
 //!
 //! The body is an OpenAI model list (`{"data":[{"id":"…"},…]}`, the shape of OpenAI's
 //! `GET /models`, which Ollama, vLLM and LM Studio serve on their OpenAI-compatible base path);
@@ -18,6 +22,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
+use url::Url;
 
 use super::custom::CustomProvider;
 use crate::egress::{EgressError, PrivateFetch};
@@ -27,6 +32,8 @@ use crate::models::valid_model_id;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// The most body read.
 pub const MAX_FETCH_BODY: usize = 1 << 20;
+/// The most same-server redirect hops followed (C26).
+pub const MAX_FETCH_REDIRECTS: usize = 5;
 /// The most ids returned, the cap on a provider's stored models (C19).
 pub const MAX_FETCHED_IDS: usize = 200;
 /// The `ext` of Fetch models' audit rows and refusals (reserved: no extension can take it).
@@ -62,7 +69,7 @@ struct ModelEntry {
 /// Lists provider `p`'s models: `GET <baseUrl>/models` through `fetch`, with `placeholder` (its
 /// key's, while it takes one and the key is stored) in the binding's header slot, which egress
 /// replaces with the key on the provider's route only. The error is the reason of the Copy
-/// table: `HTTP <status>` (not 2xx, a 3xx included), `not an OpenAI model list`, `the answer is
+/// table: `HTTP <status>` (not 2xx, a 3xx that is not followed included), `not an OpenAI model list`, `the answer is
 /// over 1 MiB`, `timed out`, `the daily model budget is used up` or `blocked: <egress reason>`.
 pub async fn fetch_models(
     fetch: &PrivateFetch,
@@ -80,13 +87,31 @@ pub async fn fetch_models(
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let head = tokio::time::timeout_at(
-        deadline,
-        fetch.open_with(&url, "GET", headers, false, FETCH_EXT),
-    )
-    .await
-    .map_err(|_| TIMED_OUT.to_owned())?
-    .map_err(refusal)?;
+    let mut current = url;
+    let mut hops = 0;
+    let head = loop {
+        let head = tokio::time::timeout_at(
+            deadline,
+            fetch.open_with(&current, "GET", headers.clone(), false, FETCH_EXT),
+        )
+        .await
+        .map_err(|_| TIMED_OUT.to_owned())?
+        .map_err(refusal)?;
+        if !matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+            break head;
+        }
+        let next = (hops < MAX_FETCH_REDIRECTS)
+            .then(|| same_server(&current, &head.headers))
+            .flatten();
+        fetch.abort(head.id);
+        match next {
+            Some(next) => {
+                hops += 1;
+                current = next;
+            }
+            None => return Err(format!("HTTP {}", head.status)),
+        }
+    };
     let id = head.id;
     if !(200..300).contains(&head.status) {
         fetch.abort(id);
@@ -119,6 +144,20 @@ pub async fn fetch_models(
     }
     let list: ModelList = serde_json::from_slice(&body).map_err(|_| NOT_A_LIST.to_owned())?;
     Ok(checked(list, p))
+}
+
+/// The `Location` of a redirect from `from`, resolved against it, when it names the same
+/// scheme, host and port (C26); `None` for anything else, an unusable value included.
+fn same_server(from: &str, headers: &[(String, String)]) -> Option<String> {
+    let location = headers
+        .iter()
+        .find_map(|(n, v)| n.eq_ignore_ascii_case("location").then_some(v))?;
+    let from = Url::parse(from).ok()?;
+    let to = from.join(location.trim()).ok()?;
+    (to.scheme() == from.scheme()
+        && to.host_str() == from.host_str()
+        && to.port_or_known_default() == from.port_or_known_default())
+    .then(|| to.into())
 }
 
 /// The ids of `list` that pass the rule, without `p`'s own and duplicates, sorted and cut.
