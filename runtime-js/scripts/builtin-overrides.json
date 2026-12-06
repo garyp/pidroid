@@ -1,0 +1,9 @@
+{
+  "anthropic": { "keyHint": "console.anthropic.com", "env": "ANTHROPIC_API_KEY" },
+  "google": { "keyHint": "aistudio.google.com" },
+  "groq": { "keyHint": "console.groq.com" },
+  "mistral": { "keyHint": "console.mistral.ai" },
+  "openai": { "keyHint": "platform.openai.com" },
+  "openrouter": { "keyHint": "openrouter.ai/keys" },
+  "xai": { "keyHint": "console.x.ai" }
+}

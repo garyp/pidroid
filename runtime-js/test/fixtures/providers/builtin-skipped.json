@@ -1,0 +1,42 @@
+[
+  {
+    "id": "amazon-bedrock",
+    "reason": "api bedrock-converse-stream not supported"
+  },
+  {
+    "id": "azure",
+    "reason": "api azure-openai-responses not supported"
+  },
+  {
+    "id": "cloudflare-ai-gateway",
+    "reason": "base URL needs account settings"
+  },
+  {
+    "id": "cloudflare-workers-ai",
+    "reason": "base URL needs account settings"
+  },
+  {
+    "id": "google-vertex",
+    "reason": "api google-vertex not supported"
+  },
+  {
+    "id": "openai-codex",
+    "reason": "api openai-codex-responses not supported"
+  },
+  {
+    "id": "opencode",
+    "reason": "several origins"
+  },
+  {
+    "id": "opencode-go",
+    "reason": "several origins"
+  },
+  {
+    "id": "radius",
+    "reason": "api pi-messages not supported"
+  },
+  {
+    "id": "typesafe",
+    "reason": "not https"
+  }
+]

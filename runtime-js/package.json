@@ -9,7 +9,8 @@
     "intl-audit": "node scripts/intl-audit.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"test/*.test.mjs\"",
-    "gen:types": "node scripts/gen-types.mjs"
+    "gen:types": "node scripts/gen-types.mjs",
+    "gen:builtins": "node scripts/gen-builtins.mjs"
   },
   "dependencies": {
     "@a2ui/agent": "0.3.0",

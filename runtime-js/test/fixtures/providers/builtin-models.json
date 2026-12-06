@@ -1,0 +1,389 @@
+[
+  {
+    "id": "ant-ling",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "Ling-3.0-flash",
+        "baseUrl": "https://api.ant-ling.com/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "anthropic",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "claude-fable-5",
+        "baseUrl": "https://api.anthropic.com",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "baseten",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
+        "baseUrl": "https://inference.baseten.co/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "cerebras",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "gpt-oss-120b",
+        "baseUrl": "https://api.cerebras.ai/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "deepseek",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-flash",
+        "baseUrl": "https://api.deepseek.com",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "fireworks",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "accounts/fireworks/models/deepseek-v4p1-flash",
+        "baseUrl": "https://api.fireworks.ai/inference",
+        "images": true
+      },
+      {
+        "api": "openai-completions",
+        "id": "accounts/fireworks/models/glm-5p3",
+        "baseUrl": "https://api.fireworks.ai/inference/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "github-copilot",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "claude-fable-5",
+        "baseUrl": "https://api.individual.githubcopilot.com",
+        "images": true
+      },
+      {
+        "api": "openai-completions",
+        "id": "gemini-3.8-flash",
+        "baseUrl": "https://api.individual.githubcopilot.com",
+        "images": true
+      },
+      {
+        "api": "openai-responses",
+        "id": "gpt-5.3-codex",
+        "baseUrl": "https://api.individual.githubcopilot.com",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "google",
+    "models": [
+      {
+        "api": "google-generative-ai",
+        "id": "deep-research-max-preview-04-2026",
+        "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "groq",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "openai/gpt-oss-120b",
+        "baseUrl": "https://api.groq.com/openai/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "huggingface",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "Amazon-FMR/Ergo",
+        "baseUrl": "https://router.huggingface.co/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "kimi-coding",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "k3",
+        "baseUrl": "https://api.kimi.com/coding/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "meta",
+    "models": [
+      {
+        "api": "openai-responses",
+        "id": "muse-ember-1.0",
+        "baseUrl": "https://api.meta.ai/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "minimax",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "MiniMax-M2.7",
+        "baseUrl": "https://api.minimax.io/anthropic",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "minimax-cn",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "MiniMax-M2.7",
+        "baseUrl": "https://api.minimaxi.com/anthropic",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "mistral",
+    "models": [
+      {
+        "api": "mistral-conversations",
+        "id": "codestral-2508",
+        "baseUrl": "https://api.mistral.ai",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "moonshotai",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "kimi-k2.6",
+        "baseUrl": "https://api.moonshot.ai/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "moonshotai-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "kimi-k2.6",
+        "baseUrl": "https://api.moonshot.cn/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "nvidia",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "minimaxai/minimax-m3.1-flash",
+        "baseUrl": "https://integrate.api.nvidia.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "openai",
+    "models": [
+      {
+        "api": "openai-responses",
+        "id": "chat-latest",
+        "baseUrl": "https://api.openai.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "openrouter",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "~anthropic/claude-fable-latest",
+        "baseUrl": "https://openrouter.ai/api",
+        "images": true
+      },
+      {
+        "api": "openai-completions",
+        "id": "~deepseek/deepseek-flash-latest",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan-individual-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "qwen-token-plan-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-v4-flash-0731",
+        "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "together",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "deepseek-ai/DeepSeek-V4.1-Flash",
+        "baseUrl": "https://api.together.ai/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "vercel-ai-gateway",
+    "models": [
+      {
+        "api": "anthropic-messages",
+        "id": "alibaba/qwen-3-14b",
+        "baseUrl": "https://ai-gateway.vercel.sh",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "xai",
+    "models": [
+      {
+        "api": "openai-responses",
+        "id": "grok-4.3",
+        "baseUrl": "https://api.x.ai/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "xiaomi",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "mimo-v2.6-flash",
+        "baseUrl": "https://api.xiaomimimo.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-ams",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "mimo-v2.6-flash",
+        "baseUrl": "https://token-plan-ams.xiaomimimo.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "mimo-v2.6-flash",
+        "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "xiaomi-token-plan-sgp",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "mimo-v2.6-flash",
+        "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+        "images": true
+      }
+    ]
+  },
+  {
+    "id": "zai",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "glm-4.7",
+        "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+        "images": false
+      }
+    ]
+  },
+  {
+    "id": "zai-coding-cn",
+    "models": [
+      {
+        "api": "openai-completions",
+        "id": "glm-5.3",
+        "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+        "images": false
+      }
+    ]
+  }
+]

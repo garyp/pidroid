@@ -1,4 +1,5 @@
-//! Phase 2g Task 1: the provider spike (spec "Task 1: the provider spike", C1, C15, C17; plan Decision 2).
+//! Phase 2g Task 1: the provider spike (spec "Task 1: the provider spike", C1, C15, C17; plan Decision 2), and from
+//! Task 5 (C23) a streamed-text turn for every row of the generated table (`spike_each_row`).
 //!
 //! Each built-in provider row and a custom `openai-completions` provider (keyed and keyless) runs on the real runtime
 //! (QuickJS, the fetch shim, Rust egress) against a loopback mock: `origin_rewrites` maps the row's origin to the mock,
@@ -10,21 +11,25 @@
 //! and an image input when the row's model takes images. The SSE bodies are hand-written per API
 //! (`tests/fixtures/providers/<api>/`, plan Decision 11: pi-ai 1.8.0 ships no test fixtures).
 //!
+//! `spike_each_row` runs one streamed-text turn per row and API of `builtin-table.json`, on the model
+//! `builtin-models.json` lists for it (the first of that API in pi-ai's catalog), with the same key and audit checks.
+//!
 //! `spike_cold_boot_ms` measures cold boot (desktop `Agent::start` wall time from a fresh data directory, bytecode
-//! bundle, median of 5) and asserts it against the C17 and C15 budget.
+//! bundle, median of 5) and prints it: a record, not a gate (C23, plan Decision 23).
 
 mod common;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{keyed_row, test_config, tool_results, within};
+use common::{builtin_rows, keyed_row, row_models, test_config, tool_results, within};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
 use pidroid_core::egress::{AuthSlot, SecretBinding};
-use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
+use pidroid_core::secrets::ApiPreset;
 use serde_json::json;
 use test_support::{Recorded, ScriptedServer, Step};
 
@@ -34,12 +39,14 @@ const KEY: &str = common::TEST_KEY;
 /// The answer text of every `text.sse` fixture.
 const ANSWER: &str = "Spike answer.";
 
-/// One API's wire shape in the mock: its SSE fixtures, and what a request body holds when it carries a tool result.
+/// One API's wire shape in the mock: its SSE fixtures, what a request body holds when it carries a tool result, and
+/// the path it posts to under a model's base URL (`{model}`: the model id).
 struct Api {
     name: &'static str,
     text: &'static str,
     tool: &'static str,
     tool_result_marker: &'static str,
+    suffix: &'static str,
 }
 
 const ANTHROPIC_MESSAGES: Api = Api {
@@ -47,34 +54,61 @@ const ANTHROPIC_MESSAGES: Api = Api {
     text: include_str!("fixtures/providers/anthropic-messages/text.sse"),
     tool: include_str!("fixtures/providers/anthropic-messages/tool.sse"),
     tool_result_marker: "\"tool_result\"",
+    suffix: "/v1/messages",
 };
 const OPENAI_COMPLETIONS: Api = Api {
     name: "openai-completions",
     text: include_str!("fixtures/providers/openai-completions/text.sse"),
     tool: include_str!("fixtures/providers/openai-completions/tool.sse"),
     tool_result_marker: "\"tool_call_id\":\"call_spike\"",
+    suffix: "/chat/completions",
 };
 const OPENAI_RESPONSES: Api = Api {
     name: "openai-responses",
     text: include_str!("fixtures/providers/openai-responses/text.sse"),
     tool: include_str!("fixtures/providers/openai-responses/tool.sse"),
     tool_result_marker: "\"function_call_output\"",
+    suffix: "/responses",
 };
 const MISTRAL_CONVERSATIONS: Api = Api {
     name: "mistral-conversations",
     text: include_str!("fixtures/providers/mistral-conversations/text.sse"),
     tool: include_str!("fixtures/providers/mistral-conversations/tool.sse"),
     tool_result_marker: "\"role\":\"tool\"",
+    suffix: "/v1/chat/completions",
 };
+const GOOGLE_GENERATIVE_AI: Api = Api {
+    name: "google-generative-ai",
+    text: include_str!("fixtures/providers/google-generative-ai/text.sse"),
+    tool: include_str!("fixtures/providers/google-generative-ai/tool.sse"),
+    tool_result_marker: "\"functionResponse\"",
+    suffix: "/models/{model}:streamGenerateContent",
+};
+
+/// Every API a row may ship with (the generator's `SUPPORTED_APIS`), each with its fixtures.
+const APIS: &[&Api] = &[
+    &ANTHROPIC_MESSAGES,
+    &GOOGLE_GENERATIVE_AI,
+    &MISTRAL_CONVERSATIONS,
+    &OPENAI_COMPLETIONS,
+    &OPENAI_RESPONSES,
+];
+
+fn api_named(name: &str) -> Option<&'static Api> {
+    APIS.iter().copied().find(|a| a.name == name)
+}
 
 /// How the row authenticates.
 #[derive(Clone, Copy)]
 enum Auth {
-    /// The key in `header`, after `prefix`, toward the row's origin; `env` is what pi-ai asks for it.
+    /// The key in `header`, after `prefix`, toward the row's origin; `env` is what pi-ai asks for it. `others`: the
+    /// row's other header slots, where the key may go instead (pi-ai sends GitHub Copilot's `anthropic-messages` key
+    /// as `authorization: Bearer`, `dist/api/anthropic-messages.js` `createClient`); never in two at once.
     Keyed {
         env: &'static str,
         header: &'static str,
         prefix: &'static str,
+        others: &'static [(&'static str, &'static str)],
     },
     /// No key at all (a keyless custom provider).
     Keyless,
@@ -104,11 +138,13 @@ const fn keyed(env: &'static str, header: &'static str, prefix: &'static str) ->
         env,
         header,
         prefix,
+        others: &[],
     }
 }
 
-/// The shipped built-in rows, alphabetical by name as the table (display order only, C21), OpenRouter twice, once per
-/// API (C1); then the custom provider, keyed and keyless. Google Gemini passed too and was dropped on the budget (C15).
+/// Task 1's built-in rows (Google added back by Task 5, C23), alphabetical by name (display order only, C21),
+/// OpenRouter twice, once per API (C1); then the custom provider, keyed and keyless. Every generated row also runs
+/// `spike_each_row`.
 const ROWS: &[Row] = &[
     Row {
         label: "anthropic",
@@ -118,6 +154,17 @@ const ROWS: &[Row] = &[
         api: &ANTHROPIC_MESSAGES,
         model: "claude-haiku-5-5",
         path: "/v1/messages",
+        images: true,
+        custom: false,
+    },
+    Row {
+        label: "google",
+        provider: "google",
+        origin: Some("https://generativelanguage.googleapis.com"),
+        auth: keyed("GEMINI_API_KEY", "x-goog-api-key", ""),
+        api: &GOOGLE_GENERATIVE_AI,
+        model: "gemini-2.5-flash",
+        path: "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
         images: true,
         custom: false,
     },
@@ -308,16 +355,40 @@ fn check_requests(r: &Row, recs: &[Recorded]) -> Result<(), String> {
             format!("request {i}: key in the body")
         })?;
         match r.auth {
-            Auth::Keyed { header, prefix, .. } => {
-                let want = format!("{prefix}{KEY}");
+            Auth::Keyed {
+                header,
+                prefix,
+                others,
+                ..
+            } => {
+                let slots: Vec<(&str, &str)> = [(header, prefix)]
+                    .into_iter()
+                    .chain(others.iter().copied())
+                    .collect();
+                let carrying: Vec<&(String, String)> = rec
+                    .headers
+                    .iter()
+                    .filter(|(_, v)| v.contains(KEY))
+                    .collect();
+                ensure(carrying.len() == 1, || {
+                    format!(
+                        "request {i}: the key in {} headers: {:?}",
+                        carrying.len(),
+                        rec.headers
+                    )
+                })?;
+                let (k, v) = carrying[0];
                 ensure(
-                    rec.headers.iter().any(|(k, v)| k == header && *v == want),
-                    || format!("request {i}: no `{header}: {want}` in {:?}", rec.headers),
+                    slots
+                        .iter()
+                        .any(|(h, p)| k == h && *v == format!("{p}{KEY}")),
+                    || format!("request {i}: the key in `{k}: {v}`, not in a slot of {slots:?}"),
                 )?;
-                for (k, v) in &rec.headers {
-                    ensure(k == header || !v.contains(KEY), || {
-                        format!("request {i}: key in header {k}")
-                    })?;
+                if k != header {
+                    eprintln!(
+                        "spike {}: the key in the row's slot `{k}`, not this API's `{header}`",
+                        r.label
+                    );
                 }
             }
             Auth::Keyless => {
@@ -356,18 +427,20 @@ fn check_audit(data_dir: &std::path::Path, origin: &str) -> Result<(), String> {
     })
 }
 
-/// Runs the four turns for `r`; `Err` says what failed first.
-async fn run(r: &Row) -> Result<(), String> {
+/// Runs the four turns for `r` (`deep`), or only the streamed-text turn; `Err` says what failed first.
+async fn run(r: &Row, deep: bool) -> Result<(), String> {
     let gate = Arc::new(tokio::sync::Notify::new());
     let api = r.api;
-    let mut scripts = vec![
-        script(api.text, None),               // 1: text
-        script(api.tool, None),               // 2: the tool call
-        script(api.text, None),               // 2: the answer after the tool result
-        script(api.text, Some(gate.clone())), // 3: aborted mid-stream
-    ];
-    if r.images {
-        scripts.push(script(api.text, None)); // 4: image input
+    let mut scripts = vec![script(api.text, None)]; // 1: text
+    if deep {
+        scripts.extend([
+            script(api.tool, None),               // 2: the tool call
+            script(api.text, None),               // 2: the answer after the tool result
+            script(api.text, Some(gate.clone())), // 3: aborted mid-stream
+        ]);
+        if r.images {
+            scripts.push(script(api.text, None)); // 4: image input
+        }
     }
     let server = ScriptedServer::start(vec![(r.path, scripts)]).await;
     let mock = server.origin();
@@ -384,7 +457,14 @@ async fn run(r: &Row) -> Result<(), String> {
         .await
         .map_err(|e| format!("start: {e}"))?;
 
-    let outcome = turns(&agent, r, &server, &origin, dir.path()).await;
+    let outcome = if deep {
+        turns(&agent, r, &server, &origin, dir.path()).await
+    } else {
+        match setup(&agent, r, &origin).await {
+            Ok(()) => text_turn(&agent, r).await,
+            Err(e) => Err(e),
+        }
+    };
     gate.notify_one();
     within("close", agent.close())
         .await
@@ -403,6 +483,7 @@ async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
         env,
         header,
         prefix,
+        ..
     } = r.auth
     {
         let binding = if r.custom {
@@ -566,7 +647,7 @@ async fn turns(
 async fn spike_providers() {
     let mut failed = Vec::new();
     for r in ROWS {
-        let res = run(r).await;
+        let res = run(r, true).await;
         eprintln!(
             "spike {:<32} {:<22} {}",
             r.label,
@@ -620,13 +701,9 @@ async fn spike_openrouter_two_headers() {
 /// of four runs' medians, measured interleaved with the spike builds (rulings file, "Task 1 spike"). Desktop boot
 /// varies with machine load (the same build measured 640–1370 ms in one session), so compare on a quiet machine.
 const BASELINE_BOOT_MS: f64 = 674.0;
-/// C17: the required part (`openai` SDK, `openai-completions`) adds at most 40% cold boot over the baseline.
-const REQUIRED_BOOT_RATIO: f64 = 1.40;
-/// C15: the optional candidates add at most 25% over the build with the required part.
-const OPTIONAL_BOOT_RATIO: f64 = 1.25;
 
-/// A measurement with a budget check: the median `Agent::start` time of 5 cold boots, each from a fresh data
-/// directory, must stay within C17 and C15 together over [`BASELINE_BOOT_MS`]. Run in release:
+/// A measurement, not a gate (C23, plan Decision 23): the median `Agent::start` time of 5 cold boots, each from a fresh
+/// data directory, printed with its ratio to [`BASELINE_BOOT_MS`]. Run in release:
 /// `cargo nextest run --release -p pidroid-core --features test-hooks --test provider_spike --run-ignored only
 /// -E 'test(spike_cold_boot_ms)' --no-capture`.
 #[tokio::test]
@@ -643,13 +720,105 @@ async fn spike_cold_boot_ms() {
     }
     times.sort_by(f64::total_cmp);
     let median = times[2];
-    let ceiling = BASELINE_BOOT_MS * REQUIRED_BOOT_RATIO * OPTIONAL_BOOT_RATIO;
     eprintln!(
-        "spike_cold_boot_ms: median {median:.1} ms of {times:.1?}; baseline {BASELINE_BOOT_MS} ms, ratio {:.3}, ceiling {ceiling:.1} ms",
+        "spike_cold_boot_ms: median {median:.1} ms of {times:.1?}; baseline {BASELINE_BOOT_MS} ms, ratio {:.3}",
         median / BASELINE_BOOT_MS
     );
-    assert!(
-        median <= ceiling,
-        "cold boot {median:.1} ms is over the budget {ceiling:.1} ms (baseline {BASELINE_BOOT_MS} ms x {REQUIRED_BOOT_RATIO} x {OPTIONAL_BOOT_RATIO})"
-    );
+}
+
+/// C23: every API a shipped row uses has its mock fixtures (`tests/fixtures/providers/<api>/{text,tool}.sse`) and a
+/// wire shape here.
+#[test]
+fn every_shipped_api_spiked() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/providers");
+    for row in builtin_rows() {
+        for api in &row.apis {
+            for f in ["text.sse", "tool.sse"] {
+                assert!(dir.join(api).join(f).is_file(), "{}: no {api}/{f}", row.id);
+            }
+            assert!(
+                api_named(api).is_some(),
+                "{}: no wire shape for {api}",
+                row.id
+            );
+        }
+    }
+}
+
+/// A `'static` copy of `s` (a spike row built from the fixtures lives for the test run).
+fn leak(s: impl Into<String>) -> &'static str {
+    Box::leak(s.into().into_boxed_str())
+}
+
+/// C23: one streamed-text turn per row and API of the generated table, on the model `builtin-models.json` lists for
+/// it, against the row's mock: the key only in that API's header slot (the row's binding), nowhere else, and egress to
+/// no other origin. Rows are data: nothing here names a provider (C21).
+#[tokio::test(flavor = "multi_thread")]
+async fn spike_each_row() {
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    for row in builtin_rows() {
+        let models = row_models(&row.id);
+        assert_eq!(
+            models.len(),
+            row.apis.len(),
+            "{}: one model per API",
+            row.id
+        );
+        for m in models {
+            let api = api_named(&m.api)
+                .unwrap_or_else(|| panic!("{}: no wire shape for {}", row.id, m.api));
+            let slot = ApiPreset::from_api(&m.api)
+                .unwrap_or_else(|| panic!("{}: no preset for {}", row.id, m.api))
+                .slot();
+            let base = url::Url::parse(&m.base_url).unwrap();
+            let others: Vec<_> = builtin(&row.id)
+                .and_then(builtin_binding)
+                .unwrap_or_else(|| panic!("{} is not a keyed built-in", row.id))
+                .auths
+                .into_iter()
+                .filter(|s| *s != slot)
+                .collect();
+            let r = Row {
+                label: leak(format!("{}/{}", row.id, m.api)),
+                provider: leak(row.id.clone()),
+                origin: Some(leak(row.origin.clone())),
+                auth: Auth::Keyed {
+                    env: leak(row.env.clone()),
+                    header: leak(slot.header.clone()),
+                    prefix: leak(slot.prefix.clone()),
+                    others: Box::leak(
+                        others
+                            .iter()
+                            .map(|s| (leak(s.header.clone()), leak(s.prefix.clone())))
+                            .collect::<Vec<_>>()
+                            .into_boxed_slice(),
+                    ),
+                },
+                api,
+                model: leak(m.id.clone()),
+                path: leak(format!(
+                    "{}{}",
+                    base.path().trim_end_matches('/'),
+                    api.suffix.replace("{model}", &m.id)
+                )),
+                images: m.images,
+                custom: false,
+            };
+            let res = run(&r, false).await;
+            ran += 1;
+            eprintln!(
+                "spike {:<44} {:<40} {}",
+                r.label,
+                r.model,
+                res.as_ref()
+                    .map_or_else(|e| format!("FAIL: {e}"), |()| "pass".into())
+            );
+            if let Err(e) = res {
+                failed.push(format!("{}: {e}", r.label));
+            }
+        }
+    }
+    eprintln!("spike_each_row: {ran} runs");
+    assert!(failed.is_empty(), "failed rows:\n{}", failed.join("\n"));
 }

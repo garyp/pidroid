@@ -606,8 +606,11 @@ pub struct UiProvider {
     pub active_method: Option<String>,
     /// Who signed in (a later phase); `None` in 2g.
     pub account_label: Option<String>,
-    /// Where to get a key (built-ins only).
+    /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
     pub key_hint: Option<String>,
+    /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
+    /// <name> API key.` Built-ins only.
+    pub key_help: Option<String>,
     /// The host (and a port other than the default) the key and the requests go to.
     pub origin_host: String,
     /// A usable credential is stored.

@@ -1,7 +1,8 @@
-// PiDroid's providers (plan 2g Task 1): `src/providers.ts`. The built-in table fixture (test/fixtures/providers/
-// builtin-table.json, the shipped rows, alphabetical by name) is what Rust's built-in table must equal (Task 2); here each
-// row is checked against the pi-ai factory the bundle ships. The custom-model defaults are compared with upstream's
-// `modelFromJson`, recorded from pi-coding-agent 1.8.0 by `scripts/providers-parity.mjs` (see its header).
+// PiDroid's providers (plan 2g Tasks 1 and 5): `src/providers.ts`. The built-in table fixture (test/fixtures/providers/
+// builtin-table.json, generated from pi-ai's catalog by scripts/gen-builtins.mjs, alphabetical by name) is what Rust's
+// built-in table must equal; here every generated row is checked against the pi-ai factory the bundle ships. The
+// custom-model defaults are compared with upstream's `modelFromJson`, recorded from pi-coding-agent 1.8.0 by
+// `scripts/providers-parity.mjs` (see its header).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

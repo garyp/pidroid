@@ -847,7 +847,7 @@ async fn statuses() {
         assert_eq!((p.status, p.status_text.as_str()), (status, text), "{id}");
         assert_eq!(p.kind, "custom");
         assert_eq!(p.name, &id["custom-".len()..]);
-        assert_eq!(p.key_hint, None);
+        assert_eq!((p.key_hint, p.key_help), (None, None));
     }
     let c = ui(&app, "custom-c").await;
     assert_eq!(c.origin_host, "c.example");
@@ -874,7 +874,9 @@ async fn statuses() {
             Some(p.origin_host.as_str()),
             row.origin.strip_prefix("https://")
         );
-        assert!(p.key_hint.is_some());
+        let b = builtin(&row.id).unwrap();
+        assert_eq!(p.key_hint.as_deref(), b.key_hint);
+        assert_eq!(p.key_help, Some(b.key_help()));
         assert_eq!((p.base_url, p.local_network, p.models), (None, None, None));
     }
     if let Some(row) = other_row() {

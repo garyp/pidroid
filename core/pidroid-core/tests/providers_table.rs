@@ -1,4 +1,5 @@
-//! The built-in provider table (plan 2g Task 2): Rust's rows equal the table Task 1 shipped.
+//! The built-in provider table (plan 2g Tasks 2 and 5): Rust's rows, generated from pi-ai's
+//! catalog (`builtin_table.rs`), equal the generated fixture.
 
 mod common;
 
@@ -52,7 +53,7 @@ fn every_row_has_api_key_method() {
             .api_key()
             .unwrap_or_else(|| panic!("{} has no api_key", b.id));
         assert!(!m.apis.is_empty() && !m.origin.is_empty() && !m.env.is_empty());
-        assert!(!b.key_hint.is_empty(), "{}", b.id);
+        assert!(b.key_hint.is_none_or(|h| !h.is_empty()), "{}", b.id);
     }
 }
 
@@ -92,7 +93,13 @@ fn builtin_binding_shape() {
     assert_eq!(PROVIDER_SECRET_PREFIX, "provider-");
     assert!(is_provider_secret(&secret_name(&row.id)));
     assert!(is_provider_secret("provider-custom-ollama"));
-    for other in ["mcp-docs", &row.id, "providerx", "provider-", "x-provider-a"] {
+    for other in [
+        "mcp-docs",
+        &row.id,
+        "providerx",
+        "provider-",
+        "x-provider-a",
+    ] {
         assert!(!is_provider_secret(other), "{other}");
     }
 }
@@ -126,4 +133,32 @@ fn oauth_method_overrides() {
             method: "test-oauth".into(),
         }
     );
+}
+
+/// Every API of every row has a header preset (C23: the generator ships only supported APIs).
+#[test]
+fn every_row_api_has_preset() {
+    for b in BUILTINS {
+        for api in b.api_key().unwrap().apis {
+            assert!(ApiPreset::from_api(api).is_some(), "{}: {api}", b.id);
+        }
+    }
+}
+
+/// The built-in page's key help (Copy): the override's hint when the row has one, else the
+/// generic text with the row's name.
+#[test]
+fn key_help_text() {
+    let hinted = BUILTINS.iter().find(|b| b.key_hint.is_some());
+    let plain = BUILTINS.iter().find(|b| b.key_hint.is_none());
+    if let Some(b) = hinted {
+        assert_eq!(
+            b.key_help(),
+            format!("Get a key at {}.", b.key_hint.unwrap())
+        );
+    }
+    if let Some(b) = plain {
+        assert_eq!(b.key_help(), format!("Paste your {} API key.", b.name));
+    }
+    assert!(hinted.is_some() || plain.is_some(), "no built-in ships");
 }

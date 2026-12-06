@@ -231,6 +231,7 @@ fn ui_providers(reg: &Registry) -> Vec<UiProvider> {
                 active_method: has_key.then(|| API_KEY_METHOD.into()),
                 account_label: None,
                 key_hint: None,
+                key_help: None,
                 origin_host: origin_host(origin),
                 has_key,
                 takes_key,
@@ -246,7 +247,8 @@ fn ui_providers(reg: &Registry) -> Vec<UiProvider> {
     let builtins = BUILTINS.iter().filter_map(|b| {
         let m = b.api_key()?;
         Some(UiProvider {
-            key_hint: Some(b.key_hint.into()),
+            key_hint: b.key_hint.map(Into::into),
+            key_help: Some(b.key_help()),
             ..row(b.id.into(), b.name.into(), "builtin", m.origin, true, 0)
         })
     });

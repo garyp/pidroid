@@ -21,10 +21,41 @@ use serde_json::{json, Value};
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";
 
-/// The built-in provider table Task 1 shipped (`runtime-js`'s fixture), which the Rust table
-/// must equal.
+/// The built-in provider table, generated from pi-ai's catalog (`runtime-js`'s fixture, plan 2g
+/// Task 5), which the Rust table must equal.
 pub const BUILTIN_TABLE: &str =
     include_str!("../../../../runtime-js/test/fixtures/providers/builtin-table.json");
+
+/// Per shipped row, one chat model per API from pi-ai's catalog (`gen-builtins.mjs`): the first
+/// of each API, in catalog order, so a row's first entry is the model a boot on it starts with.
+pub const BUILTIN_MODELS: &str =
+    include_str!("../../../../runtime-js/test/fixtures/providers/builtin-models.json");
+
+/// One entry of [`BUILTIN_MODELS`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowModel {
+    pub api: String,
+    pub id: String,
+    pub base_url: String,
+    pub images: bool,
+}
+
+/// Row `id`'s models in [`BUILTIN_MODELS`] (empty for an id that does not ship).
+pub fn row_models(id: &str) -> Vec<RowModel> {
+    let all: Value = serde_json::from_str(BUILTIN_MODELS).expect("the models fixture is JSON");
+    all.as_array()
+        .expect("the models fixture is an array")
+        .iter()
+        .filter(|r| r["id"] == id)
+        .flat_map(|r| r["models"].as_array().cloned().unwrap_or_default())
+        .map(|m| RowModel {
+            api: m["api"].as_str().expect("api").into(),
+            id: m["id"].as_str().expect("id").into(),
+            base_url: m["baseUrl"].as_str().expect("baseUrl").into(),
+            images: m["images"].as_bool().expect("images"),
+        })
+        .collect()
+}
 
 /// One row of [`BUILTIN_TABLE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,16 +95,27 @@ pub fn builtin_rows() -> Vec<Row> {
         .collect()
 }
 
-/// The keyed built-in a test sets up (plan Decision 12): the table's first row; `None` when no
-/// built-in ships (custom providers then carry the test).
+/// The keyed built-in a test sets up (plan Decision 12): the first row, in table order, whose
+/// boot model ([`row_models`]' first) speaks `anthropic-messages` at its origin's root, so the
+/// shared mock fixtures (`fixtures/anthropic_hello.sse` and the others, posted to `/v1/messages`)
+/// answer it. Chosen by wire format, never by name (C21). `None` when no row qualifies (custom
+/// providers then carry the test).
 pub fn keyed_row() -> Option<Row> {
-    builtin_rows().into_iter().next()
+    builtin_rows().into_iter().find(|r| {
+        row_models(&r.id).first().is_some_and(|m| {
+            m.api == "anthropic-messages"
+                && url::Url::parse(&m.base_url).is_ok_and(|u| u.path() == "/")
+        })
+    })
 }
 
 /// A second shipped row, other than [`keyed_row`]; `None` when fewer than two ship (the case is
 /// then skipped).
 pub fn other_row() -> Option<Row> {
-    builtin_rows().into_iter().nth(1)
+    let keyed = keyed_row();
+    builtin_rows()
+        .into_iter()
+        .find(|r| keyed.as_ref() != Some(r))
 }
 
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.

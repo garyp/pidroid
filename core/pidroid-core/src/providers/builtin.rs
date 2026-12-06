@@ -1,9 +1,11 @@
-//! The built-in provider table (spec "Built-in providers", C20, C21).
+//! The built-in provider table (spec "Built-in providers", C20, C21, C23).
 //!
-//! The rows are the pi-ai provider factories Task 1 shipped
-//! (`runtime-js/test/fixtures/providers/builtin-table.json`, which [`table_json`] must equal;
-//! pi-ai 1.8.0 `dist/providers/*.js` for each row's env name and origin). Order is display order
-//! only, alphabetical by name: no row is a default, a fallback or required (C21).
+//! The rows ([`BUILTINS`], in `builtin_table.rs`) are generated from pi-ai 1.8.0's own provider
+//! factories by `runtime-js/scripts/gen-builtins.mjs` (`dist/providers/all.js`; each row's env
+//! name and origin from its factory), with `key_hint` from `scripts/builtin-overrides.json`;
+//! `runtime-js/test/fixtures/providers/builtin-table.json` is generated with them, and
+//! [`table_json`] must equal it. Order is display order only, alphabetical by name: no row is a
+//! default, a fallback or required (C21).
 //!
 //! Each row lists its ways to authenticate ([`AuthMethod`], C20). 2g ships only API keys;
 //! [`OAuthMethod`] is the shape a later phase's sign-in fills in, and no row uses it yet.
@@ -20,8 +22,9 @@ pub struct BuiltinProvider {
     pub id: &'static str,
     /// The display name (trusted Rust text).
     pub name: &'static str,
-    /// Where to get a key: plain text, never checked.
-    pub key_hint: &'static str,
+    /// Where to get a key (a host and path), plain text, never checked; `None` without an
+    /// override.
+    pub key_hint: Option<&'static str>,
     /// The ways to authenticate; every 2g row has exactly one [`AuthMethod::ApiKey`].
     pub auth_methods: &'static [AuthMethod],
 }
@@ -85,6 +88,15 @@ impl ApiKeyMethod {
 }
 
 impl BuiltinProvider {
+    /// The built-in page's key help (Copy): `Get a key at <hint>.`, else `Paste your <name> API
+    /// key.`
+    pub fn key_help(&self) -> String {
+        match self.key_hint {
+            Some(hint) => format!("Get a key at {hint}."),
+            None => format!("Paste your {} API key.", self.name),
+        }
+    }
+
     /// The row's API key method.
     pub fn api_key(&self) -> Option<&ApiKeyMethod> {
         self.auth_methods.iter().find_map(|m| match m {
@@ -94,69 +106,9 @@ impl BuiltinProvider {
     }
 }
 
-/// The shipped built-ins, alphabetical by name.
-pub const BUILTINS: &[BuiltinProvider] = &[
-    BuiltinProvider {
-        id: "anthropic",
-        name: "Anthropic",
-        key_hint: "console.anthropic.com",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["anthropic-messages"],
-            origin: "https://api.anthropic.com",
-            env: "ANTHROPIC_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "groq",
-        name: "Groq",
-        key_hint: "console.groq.com",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["openai-completions"],
-            origin: "https://api.groq.com",
-            env: "GROQ_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "mistral",
-        name: "Mistral",
-        key_hint: "console.mistral.ai",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["mistral-conversations"],
-            origin: "https://api.mistral.ai",
-            env: "MISTRAL_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "openai",
-        name: "OpenAI",
-        key_hint: "platform.openai.com",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["openai-responses"],
-            origin: "https://api.openai.com",
-            env: "OPENAI_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "openrouter",
-        name: "OpenRouter",
-        key_hint: "openrouter.ai/keys",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["anthropic-messages", "openai-completions"],
-            origin: "https://openrouter.ai",
-            env: "OPENROUTER_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "xai",
-        name: "xAI",
-        key_hint: "console.x.ai",
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["openai-responses"],
-            origin: "https://api.x.ai",
-            env: "XAI_API_KEY",
-        })],
-    },
-];
+/// The shipped built-ins, alphabetical by name, generated from pi-ai's catalog
+/// (`builtin_table.rs`, C23).
+pub use super::builtin_table::BUILTINS;
 
 /// The built-in with pi-ai id `id`.
 pub fn builtin(id: &str) -> Option<&'static BuiltinProvider> {

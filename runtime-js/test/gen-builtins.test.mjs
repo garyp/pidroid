@@ -1,0 +1,150 @@
+// The built-in table generator (plan 2g Task 5, spec C23): scripts/gen-builtins.mjs reads pi-ai 1.8.0's provider
+// factories and writes the JS factories, the Rust table and the fixtures. Here: the checked-in files are what it writes
+// now, its rules on fake factories, and the shipped and skipped lists against pi-ai's own registry.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import { REASONS, byName, isReason, judge, readOverrides } from "../scripts/gen-builtins.mjs";
+
+const TABLE = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
+const MODELS = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-models.json", "utf8"));
+const SKIPPED = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-skipped.json", "utf8"));
+
+test("generated_files_up_to_date", () => {
+  const r = spawnSync(process.execPath, ["scripts/gen-builtins.mjs", "--check"], { encoding: "utf8" });
+  assert.equal(r.status, 0, `gen-builtins --check: ${r.stderr}`);
+});
+
+/** A fake pi-ai provider: chat models `models` ({api, baseUrl}), `baseUrl`, and an api-key auth (or none). */
+function fake({ id = "fake", baseUrl = "https://api.fake.example/v1", models, apiKey }) {
+  return {
+    id,
+    name: "Fake",
+    baseUrl,
+    auth: apiKey === undefined ? { oauth: { name: "Fake (subscription)" } } : { apiKey },
+    getModels: () => models.map((m, i) => ({ id: `m${i}`, input: ["text"], ...m })),
+  };
+}
+
+/** pi-ai's `envApiKeyAuth` shape (dist/auth/helpers.js): the first env name set resolves the key. */
+function envKey(...names) {
+  return {
+    name: "Fake API key",
+    resolve: async ({ ctx }) => {
+      for (const n of names) {
+        const v = await ctx.env(n);
+        if (v) return { auth: { apiKey: v }, source: n };
+      }
+      return undefined;
+    },
+  };
+}
+
+test("rules_table", async () => {
+  const ok = { api: "openai-completions", baseUrl: "https://api.fake.example/v1" };
+  const cases = [
+    ["an unsupported api", fake({ models: [ok, { api: "x", baseUrl: ok.baseUrl }], apiKey: envKey("FAKE_API_KEY") }), "api x not supported"],
+    [
+      "models on two origins",
+      fake({ models: [ok, { api: "openai-completions", baseUrl: "https://other.example/v1" }], apiKey: envKey("FAKE_API_KEY") }),
+      "several origins",
+    ],
+    [
+      "a base URL with an account placeholder",
+      fake({
+        baseUrl: "https://{account}.x.com/v1",
+        models: [{ api: "openai-completions", baseUrl: "https://{account}.x.com/v1" }],
+        apiKey: envKey("FAKE_API_KEY"),
+      }),
+      "base URL needs account settings",
+    ],
+    ["no base URL of its own", fake({ baseUrl: null, models: [ok], apiKey: envKey("FAKE_API_KEY") }), "several origins"],
+    [
+      "plain http",
+      fake({ baseUrl: "http://api.fake.example/v1", models: [{ api: "openai-completions", baseUrl: "http://api.fake.example/v1" }], apiKey: envKey("FAKE_API_KEY") }),
+      "not https",
+    ],
+    ["OAuth-only auth", fake({ models: [ok] }), "auth is not an env API key"],
+    [
+      "a key only as a Bearer header",
+      fake({
+        models: [ok],
+        apiKey: { resolve: async ({ ctx }) => ((await ctx.env("FAKE_TOKEN")) ? { auth: { headers: { Authorization: "Bearer t" } } } : undefined) },
+      }),
+      "auth is not an env API key",
+    ],
+  ];
+  for (const [label, provider, reason] of cases) {
+    const got = await judge(provider);
+    assert.deepEqual(got, { reason }, label);
+    assert.ok(isReason(reason), `${label}: one of the reasons`);
+  }
+  const shipped = await judge(fake({ models: [ok, { ...ok, api: "anthropic-messages" }], apiKey: envKey("FAKE_API_KEY", "FAKE_KEY") }));
+  assert.deepEqual(shipped.row, {
+    id: "fake",
+    name: "Fake",
+    origin: "https://api.fake.example",
+    env: "FAKE_API_KEY",
+    apis: ["anthropic-messages", "openai-completions"],
+  });
+  assert.deepEqual(shipped.keyEnvs, ["FAKE_API_KEY", "FAKE_KEY"]);
+  // An override picks another of the row's key env names, and only one of them.
+  assert.equal((await judge(fake({ models: [ok], apiKey: envKey("FAKE_API_KEY", "FAKE_KEY") }), "FAKE_KEY")).row.env, "FAKE_KEY");
+  await assert.rejects(judge(fake({ models: [ok], apiKey: envKey("FAKE_API_KEY") }), "OTHER"), /not one of its key env names/);
+  await assert.rejects(judge(fake({ id: "custom-x", models: [ok], apiKey: envKey("FAKE_API_KEY") })), /custom provider ids/);
+  assert.equal(REASONS.api("y"), "api y not supported");
+});
+
+test("skips_have_reasons", async () => {
+  const shipped = TABLE.map(r => r.id);
+  const skipped = SKIPPED.map(s => s.id);
+  for (const s of SKIPPED) {
+    assert.deepEqual(Object.keys(s), ["id", "reason"]);
+    assert.ok(isReason(s.reason), `${s.id}: ${s.reason}`);
+  }
+  assert.deepEqual(skipped, [...skipped].sort(), "skipped ids sorted");
+  assert.deepEqual(shipped.filter(id => skipped.includes(id)), [], "no id both shipped and skipped");
+  // Every factory pi-ai registers (dist/providers/all.js `builtinProviders()`) is shipped or skipped.
+  const { builtinProviders } = await import(
+    pathToFileURL(path.resolve("node_modules/@earendil-works/pi-ai/dist/providers/all.js")).href
+  );
+  const all = builtinProviders().map(p => p.id).sort();
+  assert.deepEqual([...shipped, ...skipped].sort(), all);
+  // The table is sorted by name, ignoring case (C21), and each row has its per-API models in the same order.
+  assert.deepEqual([...TABLE].sort(byName), TABLE);
+  assert.deepEqual(MODELS.map(m => m.id), shipped);
+  for (const { id, models } of MODELS) {
+    const row = TABLE.find(r => r.id === id);
+    assert.deepEqual(models.map(m => m.api).sort(), row.apis, `${id}: one model per API`);
+    for (const m of models) assert.equal(new URL(m.baseUrl).origin, row.origin, `${id} ${m.id}`);
+  }
+});
+
+test("google_ships", () => {
+  const google = TABLE.find(r => r.id === "google");
+  assert.ok(google, "google is a row");
+  assert.deepEqual(google.apis, ["google-generative-ai"]);
+});
+
+test("overrides_name_shipped_rows", () => {
+  const overrides = readOverrides();
+  const shipped = TABLE.map(r => r.id);
+  for (const [id, o] of Object.entries(overrides)) {
+    assert.ok(shipped.includes(id), `${id} ships`);
+    if (o.env !== undefined) assert.equal(TABLE.find(r => r.id === id).env, o.env, `${id}: the override's env`);
+  }
+  // Task 2's seven hints, Google's included.
+  assert.deepEqual(Object.keys(overrides).filter(id => overrides[id].keyHint).sort(), [
+    "anthropic",
+    "google",
+    "groq",
+    "mistral",
+    "openai",
+    "openrouter",
+    "xai",
+  ]);
+  assert.equal(overrides.google.keyHint, "aistudio.google.com");
+});

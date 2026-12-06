@@ -1,11 +1,11 @@
 // PiDroid's model providers (plan 2g): the built-in factories the bundle ships, and custom OpenAI-compatible providers.
 //
 // Built-ins are pi-ai's own factories (`@earendil-works/pi-ai/providers/<id>`, pi-ai 1.8.0 README L243–265), one import
-// each, so a provider not listed here is not bundled. Which ones ship was decided by the Task 1 spike (rulings file,
-// "Task 1 spike"): each ran on QuickJS through Rust egress against a loopback mock, within the bundle budget (C15, C17).
-// Every row is an ordinary row (C21); the order is the table's, alphabetical by display name, and display order only. Where a key may go is never decided here: Rust's
-// built-in table (mirrored by test/fixtures/providers/builtin-table.json) holds each origin, and egress substitutes a
-// key only toward it.
+// each in `providers.generated.ts`, which scripts/gen-builtins.mjs writes from pi-ai's catalog (C23): every provider whose
+// chat models all use an API PiDroid supports, on one https origin, with a plain env API key. A provider not listed
+// there is not bundled. Every row is an ordinary row (C21); the order is the table's, alphabetical by display name, and
+// display order only. Where a key may go is never decided here: Rust's built-in table (generated with
+// test/fixtures/providers/builtin-table.json) holds each origin, and egress substitutes a key only toward it.
 //
 // Custom providers follow upstream's recommended pattern (pi-ai 1.8.0 README L1346–1405): `createProvider` with the lazy
 // `openai-completions` API, `envApiKeyAuth` for a keyed provider and an auth that resolves no key for a keyless one.
@@ -14,22 +14,8 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import type { Model } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
-import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
-import { mistralProvider } from "@earendil-works/pi-ai/providers/mistral";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
-import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 
-/** The shipped built-in providers' factories, by pi-ai provider id, in the built-in table's order (by display name). */
-export const BUILTIN_FACTORIES: Readonly<Record<string, () => Provider>> = Object.freeze({
-  anthropic: anthropicProvider,
-  groq: groqProvider,
-  mistral: mistralProvider,
-  openai: openaiProvider,
-  openrouter: openrouterProvider,
-  xai: xaiProvider,
-});
+export { BUILTIN_FACTORIES } from "./providers.generated.ts";
 
 /** A custom model as Rust stores it (`providers.json`); absent fields take upstream's defaults ([`customModel`]). */
 export type CustomModelDef = { id: string; name?: string; contextWindow?: number; input?: ("text" | "image")[] };

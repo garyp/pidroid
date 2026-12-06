@@ -126,3 +126,77 @@ openai-responses `function_call_output`; mistral `{"role":"tool",…}`; google `
   from `BUILTIN_FACTORIES` instead of importing `anthropicProvider`; no runtime code outside the table names a provider.
   Rust's boot gate still needs the pre-2g provider key (`ProviderConfig::anthropic()`) until Task 3.
 - `test_support::Recorded` gained `query` so the spike can check that no URL carries a key.
+
+## Generated table
+
+Task 5 (C23, plan Decisions 21 and 23). `runtime-js/scripts/gen-builtins.mjs` (`npm run gen:builtins`; `--check` writes
+nothing and exits 1 naming each stale file) loads every factory `@earendil-works/pi-ai` 1.8.0's
+`dist/providers/all.js` imports (cross-checked against its `builtinProviders()`), calls each, and writes
+`runtime-js/src/providers.generated.ts` (`BUILTIN_FACTORIES`), `test/fixtures/providers/builtin-table.json`,
+`builtin-models.json`, `builtin-skipped.json` and `core/pidroid-core/src/providers/builtin_table.rs` (`BUILTINS`). Key
+hints come from `runtime-js/scripts/builtin-overrides.json` (Task 2's seven); the other rows say `Paste your <name> API
+key.` (`BuiltinProvider::key_help`, `UiProvider.key_help`).
+
+### Results
+
+- **Shipped: 33. Skipped: 10** (43 factories). `dist/agent.mjs`: **7,538,237 bytes** (+3,178,013 over the 4,360,224
+  baseline; +1,550,375 over Task 1's shipped build). `spike_cold_boot_ms` (desktop, release, median of 5): **1026.2 ms**
+  (900.1–1072.0; ratio 1.52 to the 674 ms baseline, on a loaded machine). A record, not a gate.
+- Skipped, with the first failing rule:
+
+| id | reason |
+|---|---|
+| `amazon-bedrock` | api bedrock-converse-stream not supported |
+| `azure` | api azure-openai-responses not supported |
+| `cloudflare-ai-gateway` | base URL needs account settings |
+| `cloudflare-workers-ai` | base URL needs account settings |
+| `google-vertex` | api google-vertex not supported |
+| `openai-codex` | api openai-codex-responses not supported |
+| `opencode` | several origins |
+| `opencode-go` | several origins |
+| `radius` | api pi-messages not supported |
+| `typesafe` | not https |
+
+- Shipped (table order): Ant Ling, Anthropic, Baseten, Cerebras, DeepSeek, Fireworks, GitHub Copilot, Google, Groq,
+  Hugging Face, Kimi For Coding, Meta, MiniMax, MiniMax CN, Mistral, Moonshot AI, Moonshot AI CN, NVIDIA, OpenAI,
+  OpenRouter, Qwen Token Plan Individual, Qwen Token Plan Individual CN, Qwen Token Plan Team, Qwen Token Plan Team CN,
+  Together, Vercel AI Gateway, xAI, Xiaomi, Xiaomi Token Plan AMS/CN/SGP, Z.AI, Z.AI Coding CN. Google's display name is
+  pi-ai's (`Google`, `dist/providers/google.js`).
+- `spike_each_row` (one streamed-text turn per row and API, 37 runs, on the first catalog model of each API) passes for
+  every row; Google also runs Task 1's four turns in `spike_providers` (`gemini-2.5-flash`).
+
+### Decisions
+
+1. **Rule order:** API, then base URL (a `{…}` placeholder → account settings; more than one origin → several origins;
+   not https → not https), then auth. A factory without a base URL of its own (`opencode`, `opencode-go`,
+   `typesafe`) counts its missing base URL as another origin; `typesafe` (classifiers only, no chat model) has no
+   https origin. **Why:** the URL reasons say more than the auth one for per-account providers (Cloudflare's auth also
+   wants account ids).
+2. **Key env names are probed, not read.** Each name the resolver asks with no env set is answered alone; those that
+   come back as exactly `{auth: {apiKey}}` are key env names. Anthropic's resolver (`dist/providers/anthropic.js`) asks
+   `ANTHROPIC_AUTH_TOKEN` (a Bearer header, not a key), then `ANTHROPIC_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` (both
+   keys), then federation names. **The override map also takes `env`**, checked to be one of the row's key env names:
+   Anthropic's is `ANTHROPIC_API_KEY` (an OAuth token's name would contradict C20, and the CLI imports the row's env
+   from the shell). **Why:** "the first asked" would be `ANTHROPIC_AUTH_TOKEN`, whose value pi-ai sends as
+   `authorization: Bearer`, outside the row's `x-api-key` slot.
+3. **`builtin-models.json`** (generated, not in the brief): per row, one chat model per API (the first of that API in
+   catalog order; the first entry is the boot model). The Rust spike needs a model id and its base path per row, which
+   only pi-ai's catalog knows.
+4. **`common::keyed_row()` is the first row whose boot model speaks `anthropic-messages` at its origin's root**
+   (Anthropic today), chosen by wire format, not by name: the shared desktop fixtures (`anthropic_hello.sse` and the
+   others, posted to `/v1/messages`) speak that API, and the generated table's first row is now Ant Ling
+   (`openai-completions`). `other_row()` is the first row other than it.
+5. **GitHub Copilot's `anthropic-messages` key goes as `authorization: Bearer`**, not `x-api-key`: pi-ai special-cases
+   the provider (`dist/api/anthropic-messages.js` `createClient`, "Copilot: Bearer auth"). The row's binding has both
+   slots (its other APIs bring `authorization`), so the key is substituted there; `spike_each_row` accepts the key in
+   exactly one of the row's slots. If Copilot ever shipped only `anthropic-messages` models, egress would refuse the
+   placeholder (fail safe), and `spike_each_row` would fail.
+6. **Rows may share an env name or an origin.** `moonshotai` and `moonshotai-cn` both ask `MOONSHOT_API_KEY` (pi-ai's
+   own `env-api-keys.js` maps both to it); the two Qwen Token Plan pairs share an origin each. Keys stay apart (one
+   placeholder per row, each substituted only toward its row's origin), but a single `env → placeholder` map (Task 8's
+   `ProviderSet`) can answer `MOONSHOT_API_KEY` for one of the two only: with both keys stored, the other row's turns
+   carry the wrong placeholder and egress refuses it (fail safe). Task 8 must answer per provider (for example pi-ai's
+   stored-credential path, `envApiKeyAuth`'s `credential.key`, `dist/auth/helpers.js`) or accept the limit.
+7. **Journey rows (Decision 12) move:** the first two shipped rows that are not Anthropic are now `ant-ling` and
+   `baseten` (both `openai-completions`), not `groq` and `mistral`. Task 9's mock and the harness defaults follow the
+   table or pin A/B by `--dart-define`.

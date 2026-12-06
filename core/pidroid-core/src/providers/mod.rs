@@ -10,6 +10,7 @@
 //! collide.
 
 pub mod builtin;
+mod builtin_table;
 pub mod custom;
 pub mod registry;
 
