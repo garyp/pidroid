@@ -806,7 +806,7 @@ async fn redirect_to_private_literal_asks_local_card() {
 fn offline_broker(dir: &Path) -> Arc<Broker> {
     let store = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
     let defaults = Defaults {
-        model_providers: vec!["anthropic".into()],
+        model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
         ..Defaults::default()
     };
     Broker::new(store, defaults, Arc::new(SystemClock))

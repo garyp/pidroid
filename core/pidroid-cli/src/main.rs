@@ -647,7 +647,9 @@ fn grant_json(g: &Grant) -> Value {
 /// A broker over `policy`, configured as the agent's, for the offline commands.
 fn offline_broker(policy: Arc<PolicyStore>) -> Arc<Broker> {
     let defaults = Defaults {
-        model_providers: vec![ProviderConfig::anthropic().provider],
+        model_providers: std::sync::RwLock::new(Arc::new(vec![
+            ProviderConfig::anthropic().provider,
+        ])),
         ..Defaults::default()
     };
     Broker::new(policy, defaults, Arc::new(SystemClock))

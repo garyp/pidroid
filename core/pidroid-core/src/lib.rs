@@ -42,6 +42,7 @@ frb_hidden! {
     mod jni;
     pub mod pi_package;
     pub mod policy;
+    pub mod providers;
     pub mod resources;
     pub mod runtime;
     pub mod secrets;

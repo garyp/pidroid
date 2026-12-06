@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
@@ -20,6 +20,61 @@ use serde_json::{json, Value};
 
 /// The dummy provider key every agent test stores.
 pub const TEST_KEY: &str = "test-key";
+
+/// The built-in provider table Task 1 shipped (`runtime-js`'s fixture), which the Rust table
+/// must equal.
+pub const BUILTIN_TABLE: &str =
+    include_str!("../../../../runtime-js/test/fixtures/providers/builtin-table.json");
+
+/// One row of [`BUILTIN_TABLE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub origin: String,
+    pub env: String,
+    pub apis: Vec<String>,
+}
+
+/// Every shipped built-in row, in table order.
+pub fn builtin_rows() -> Vec<Row> {
+    let table: Value = serde_json::from_str(BUILTIN_TABLE).expect("the table fixture is JSON");
+    let text = |row: &Value, k: &str| -> String {
+        row[k]
+            .as_str()
+            .unwrap_or_else(|| panic!("row field {k} is not a string: {row}"))
+            .to_string()
+    };
+    table
+        .as_array()
+        .expect("the table fixture is an array")
+        .iter()
+        .map(|row| Row {
+            id: text(row, "id"),
+            name: text(row, "name"),
+            origin: text(row, "origin"),
+            env: text(row, "env"),
+            apis: row["apis"]
+                .as_array()
+                .expect("apis is an array")
+                .iter()
+                .map(|a| a.as_str().expect("an api is a string").to_string())
+                .collect(),
+        })
+        .collect()
+}
+
+/// The keyed built-in a test sets up (plan Decision 12): the table's first row; `None` when no
+/// built-in ships (custom providers then carry the test).
+pub fn keyed_row() -> Option<Row> {
+    builtin_rows().into_iter().next()
+}
+
+/// A second shipped row, other than [`keyed_row`]; `None` when fewer than two ship (the case is
+/// then skipped).
+pub fn other_row() -> Option<Row> {
+    builtin_rows().into_iter().nth(1)
+}
 
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
 pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
@@ -59,7 +114,7 @@ pub fn granted_broker(origins: &[&str]) -> Arc<Broker> {
     let dir = tempfile::tempdir().unwrap().keep();
     let policy = PolicyStore::open(&dir.join("policy.db")).unwrap();
     let defaults = Defaults {
-        model_providers: vec!["anthropic".into()],
+        model_providers: RwLock::new(Arc::new(vec!["anthropic".into()])),
         ..Defaults::default()
     };
     let broker = Broker::new(policy, defaults, Arc::new(SystemClock));

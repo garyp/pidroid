@@ -263,6 +263,21 @@ impl Broker {
         set.extend(tools.into_iter().map(|t| (server.to_owned(), t)));
     }
 
+    /// Replaces the usable model providers whole (C19): `model:<p>` is allowed for exactly
+    /// these from the next check on.
+    pub fn set_model_providers(&self, providers: Vec<String>) {
+        *self
+            .defaults
+            .model_providers
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Arc::new(providers);
+    }
+
+    /// The usable model providers now ([`Defaults::model_providers`]).
+    pub fn model_providers(&self) -> Arc<Vec<String>> {
+        self.defaults.model_providers()
+    }
+
     /// Forgets MCP server `server`'s read-only tools: its `mcp:` requests ask again.
     pub fn forget_mcp(&self, server: &str) {
         self.read_only_mcp().retain(|(s, _)| s != server);

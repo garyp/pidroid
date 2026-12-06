@@ -11,7 +11,7 @@ use proptest::prelude::*;
 
 fn defaults() -> Defaults {
     Defaults {
-        model_providers: vec!["anthropic".into()],
+        model_providers: std::sync::RwLock::new(std::sync::Arc::new(vec!["anthropic".into()])),
         read_only_mcp_tools: std::sync::RwLock::new(vec![(
             "github".into(),
             "search_issues".into(),

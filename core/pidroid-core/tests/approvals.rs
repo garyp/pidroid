@@ -93,7 +93,7 @@ fn assistant_last(transcript: &[(String, String)]) -> &str {
 fn offline_broker(dir: &Path) -> Arc<Broker> {
     let store = PolicyStore::open(&dir.join("policy/policy.db")).unwrap();
     let defaults = Defaults {
-        model_providers: vec!["anthropic".into()],
+        model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
         ..Defaults::default()
     };
     Broker::new(store, defaults, Arc::new(SystemClock))

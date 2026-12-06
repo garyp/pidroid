@@ -1,0 +1,673 @@
+//! Model routes decide reach and metering in egress (plan 2g Task 2, spec "Model routes and
+//! egress"): a hop matching a route is authorized by `model:<provider>` (no `net:`), any hop
+//! to a route's origin is metered, a route's local-network opening is for its own hops only,
+//! and every redirect hop is checked again against the routes current then.
+
+mod common;
+
+use std::net::IpAddr;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use common::{grant, keyed_row, net};
+use pidroid_core::broker::capability::{CapabilityRequest, Defaults, Mode, Params};
+use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, SystemClock};
+use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
+use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::gateway::{BudgetLimits, ModelBudget};
+use pidroid_core::policy::{PolicyStore, RecordingSink};
+use pidroid_core::providers::{builtin, builtin_route};
+use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
+use serde_json::{json, Value};
+use test_support::{ScriptedServer, Step};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+const KEY: &str = "test-key";
+/// The custom provider of these tests, on a rewritten origin.
+const CUSTOM: &str = "custom-x";
+const CUSTOM_ORIGIN: &str = "https://custom.test";
+
+/// A custom route: `prefix` on [`CUSTOM_ORIGIN`], `GET` and `POST`.
+fn custom_route(prefix: &str) -> ModelRoute {
+    ModelRoute {
+        provider: CUSTOM.into(),
+        origin: CUSTOM_ORIGIN.into(),
+        path_prefix: Some(prefix.into()),
+        methods: Some(vec!["GET".into(), "POST".into()]),
+        local_network: false,
+    }
+}
+
+/// The route of the keyed built-in row (Decision 12), or `None` when no row ships.
+fn keyed_route() -> Option<ModelRoute> {
+    let row = keyed_row()?;
+    let route = builtin_route(builtin(&row.id).expect("the fixture row is a Rust row"));
+    Some(route.expect("a built-in row has a route"))
+}
+
+/// `provider`'s key in `authorization: Bearer`, bound to `origin`.
+fn key_binding(provider: &str, origin: &str) -> (SecretBinding, String) {
+    (
+        SecretBinding {
+            name: provider.into(),
+            origins: vec![origin.into()],
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+            provider: Some(provider.into()),
+        },
+        KEY.into(),
+    )
+}
+
+fn placeholder(provider: &str) -> Value {
+    json!([["authorization", format!("Bearer pidroid-secret:{provider}")]])
+}
+
+/// One `fetch_open` and its whole body: `{status, text}`, or `{error}` (the refusal's text).
+const FETCH: &str = r#"export async function f(method, url, headers, call) {
+  const arg = { method, url, headers, body: null };
+  if (call) arg.call = call;
+  try {
+    const [json] = await __host.fetch_open(JSON.stringify(arg), []);
+    const res = JSON.parse(json);
+    let text = "";
+    for (;;) {
+      const [j, bufs] = await __host.fetch_read(JSON.stringify({ id: res.id }), []);
+      if (JSON.parse(j).done) break;
+      text += String.fromCharCode(...new Uint8Array(bufs[0]));
+    }
+    return { status: res.status, text };
+  } catch (e) {
+    return { error: String(e.message) };
+  }
+}"#;
+
+struct Fixture {
+    rt: RuntimeHandle,
+    egress: Arc<Egress>,
+    broker: Arc<Broker>,
+    routes: EgressRoutes,
+    budget: Arc<ModelBudget>,
+}
+
+#[derive(Default)]
+struct Setup {
+    routes: Vec<ModelRoute>,
+    bindings: Vec<(SecretBinding, String)>,
+    rewrites: Vec<(String, String)>,
+    /// `net:<origin>` allowed `Always`.
+    net: Vec<String>,
+    /// The broker's provider list (`model:<p>` allowed).
+    providers: Vec<String>,
+    daily_requests: Option<u64>,
+}
+
+async fn fixture(s: Setup) -> Fixture {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let policy = PolicyStore::open(&dir.join("policy.db")).unwrap();
+    let defaults = Defaults {
+        model_providers: RwLock::new(Arc::new(s.providers)),
+        ..Defaults::default()
+    };
+    let broker = Broker::new(policy.clone(), defaults, Arc::new(SystemClock));
+    for o in &s.net {
+        grant(&broker, net(o), Mode::Allow, GrantScope::Always);
+    }
+    let budget = ModelBudget::new(policy, Arc::new(SystemClock));
+    budget
+        .set_limits(BudgetLimits {
+            daily_requests: s.daily_requests,
+            daily_bytes: None,
+        })
+        .unwrap();
+    let routes = EgressRoutes::new(s.routes);
+    let egress = Arc::new(Egress::new(EgressConfig {
+        secrets: EgressSecrets::new(s.bindings),
+        model_routes: routes.clone(),
+        origin_rewrites: s.rewrites,
+        budget: Some(budget.clone()),
+        ..EgressConfig::new(Arc::new(RecordingSink::default()), broker.clone())
+    }));
+    let rt = RuntimeHandle::spawn(RuntimeLimits::default(), egress.clone().host_fns()).unwrap();
+    rt.load_module("t", FETCH.into()).await.unwrap();
+    Fixture {
+        rt,
+        egress,
+        broker,
+        routes,
+        budget,
+    }
+}
+
+impl Fixture {
+    async fn fetch_as(&self, method: &str, url: &str, headers: Value, call: Option<&str>) -> Value {
+        let args = json!([method, url, headers, call]).to_string();
+        let out =
+            tokio::time::timeout(Duration::from_secs(20), self.rt.call("t", "f", args.into()))
+                .await
+                .expect("fetch did not finish within 20 s")
+                .unwrap();
+        serde_json::from_str(&out.json).unwrap()
+    }
+
+    async fn fetch(&self, method: &str, url: &str, headers: Value) -> Value {
+        self.fetch_as(method, url, headers, None).await
+    }
+
+    fn requests(&self) -> u64 {
+        self.budget.status().requests
+    }
+
+    /// Mints and opens a lease on tool call `task` for `net:<origin>` answered `Allow(Once)`;
+    /// returns the call's lease token.
+    fn lease_net_once(&self, task: &str, origin: &str) -> String {
+        let req = [CapabilityRequest::new(net(origin), Params::None).unwrap()];
+        let GateVerdict::Ask { approval_id } = self.broker.gate(task, "fetch", &req, None).unwrap()
+        else {
+            panic!("expected Ask");
+        };
+        self.broker
+            .answer(&approval_id, ApprovalAnswer::Allow(GrantScope::Once))
+            .unwrap();
+        match self.broker.gate(task, "fetch", &req, None).unwrap() {
+            GateVerdict::Allow { lease } => lease,
+            v => panic!("expected Allow, got {v:?}"),
+        }
+    }
+}
+
+/// The response's status; panics on a refusal.
+fn passed(v: &Value) -> u64 {
+    v["status"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("refused: {v}"))
+}
+
+/// Asserts `v` is a refusal `code`, and returns its text.
+fn refused(v: &Value, code: &str) -> String {
+    let m = v["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("not refused: {v}"))
+        .to_string();
+    assert!(m.starts_with(&format!("{code}:")), "{v}");
+    assert!(!m.contains(KEY), "the key leaked into a refusal: {m}");
+    m
+}
+
+/// The `authorization` values `server` received, in order.
+fn authorizations(server: &ScriptedServer) -> Vec<Option<String>> {
+    server
+        .requests()
+        .iter()
+        .map(|r| {
+            r.headers
+                .iter()
+                .find(|(k, _)| k == "authorization")
+                .map(|(_, v)| v.clone())
+        })
+        .collect()
+}
+
+fn ok(n: usize) -> Vec<Vec<Step>> {
+    (0..n)
+        .map(|_| vec![Step::Chunk(b"ok".to_vec()), Step::End])
+        .collect()
+}
+
+#[tokio::test]
+async fn builtin_route_needs_no_card_any_path() {
+    let Some(route) = keyed_route() else { return };
+    let server =
+        ScriptedServer::start(vec![("/v1/models", ok(1)), ("/v1/x", ok(1)), ("/x", ok(1))]).await;
+    let origin = route.origin.clone();
+    let f = fixture(Setup {
+        providers: vec![route.provider.clone()],
+        bindings: vec![key_binding(&route.provider, &origin)],
+        rewrites: vec![(origin.clone(), server.origin())],
+        routes: vec![route.clone()],
+        ..Setup::default()
+    })
+    .await;
+    let h = placeholder(&route.provider);
+    for (method, path) in [("GET", "/v1/models"), ("POST", "/v1/x"), ("DELETE", "/x")] {
+        let v = f.fetch(method, &format!("{origin}{path}"), h.clone()).await;
+        assert_eq!(passed(&v), 200, "{method} {path}");
+        assert_eq!(v["text"], "ok");
+    }
+    let reqs = server.requests();
+    assert_eq!(
+        reqs.iter()
+            .map(|r| (r.method.as_str(), r.path.as_str()))
+            .collect::<Vec<_>>(),
+        [("GET", "/v1/models"), ("POST", "/v1/x"), ("DELETE", "/x")]
+    );
+    assert!(authorizations(&server)
+        .iter()
+        .all(|a| a.as_deref() == Some("Bearer test-key")));
+    assert!(f.broker.pending().unwrap().is_empty(), "no card is filed");
+    assert_eq!(f.requests(), 3);
+
+    // The provider off the broker's list: `model:<p>` is denied, nothing is sent.
+    let f = fixture(Setup {
+        bindings: vec![key_binding(&route.provider, &origin)],
+        rewrites: vec![(origin.clone(), server.origin())],
+        routes: vec![route.clone()],
+        ..Setup::default()
+    })
+    .await;
+    refused(
+        &f.fetch("GET", &format!("{origin}/v1/models"), h).await,
+        "CapabilityDenied",
+    );
+    assert_eq!(server.requests().len(), 3);
+}
+
+/// A custom-route fixture over `server`: the route `prefix`, the key bound to its origin.
+async fn custom(server: &ScriptedServer, route: ModelRoute, extra: Setup) -> Fixture {
+    fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        bindings: vec![key_binding(CUSTOM, CUSTOM_ORIGIN)],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![route],
+        ..extra
+    })
+    .await
+}
+
+#[tokio::test]
+async fn custom_route_prefix_and_methods() {
+    let server =
+        ScriptedServer::start(vec![("/v1/models", ok(1)), ("/v1/chat/completions", ok(1))]).await;
+    let f = custom(&server, custom_route("/v1/"), Setup::default()).await;
+    let h = placeholder(CUSTOM);
+    let url = |p: &str| format!("{CUSTOM_ORIGIN}{p}");
+    assert_eq!(
+        passed(&f.fetch("GET", &url("/v1/models"), h.clone()).await),
+        200
+    );
+    assert_eq!(
+        passed(
+            &f.fetch("POST", &url("/v1/chat/completions"), h.clone())
+                .await
+        ),
+        200
+    );
+    for (method, path) in [("PUT", "/v1/x"), ("GET", "/api/delete"), ("GET", "/v1")] {
+        let v = f.fetch(method, &url(path), h.clone()).await;
+        let m = refused(&v, "CapabilityRequired");
+        assert!(
+            m.contains("net:https://custom.test"),
+            "{method} {path}: {m}"
+        );
+    }
+    // Only the two route requests were sent; the refused ones carried no key anywhere.
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(
+        authorizations(&server),
+        [
+            Some("Bearer test-key".to_string()),
+            Some("Bearer test-key".to_string())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn route_prefix_boundary() {
+    let u = |p: &str| url::Url::parse(&format!("{CUSTOM_ORIGIN}{p}")).unwrap();
+    let r = custom_route("/v1/");
+    assert!(r.matches("GET", &u("/v1/chat")));
+    assert!(!r.matches("GET", &u("/v10/chat")));
+    assert!(!r.matches("GET", &u("/v1")));
+    let r = custom_route("/proxy/v1/");
+    assert!(r.matches("POST", &u("/proxy/v1/chat/completions")));
+    assert!(!r.matches("POST", &u("/proxy/v1x/")));
+    assert!(!r.matches("POST", &u("/proxy/v1x/chat")));
+    // Origin equality: scheme, host and port.
+    assert!(!r.matches(
+        "GET",
+        &url::Url::parse("http://custom.test/proxy/v1/a").unwrap()
+    ));
+    assert!(!r.matches(
+        "GET",
+        &url::Url::parse("https://custom.test:8443/proxy/v1/a").unwrap()
+    ));
+    assert!(!r.matches(
+        "GET",
+        &url::Url::parse("https://x.custom.test/proxy/v1/a").unwrap()
+    ));
+
+    // Through egress: `/v10/chat` under prefix `/v1/` needs `net:`.
+    let server = ScriptedServer::start(vec![("/v10/chat", ok(1))]).await;
+    let f = custom(&server, custom_route("/v1/"), Setup::default()).await;
+    refused(
+        &f.fetch("GET", &format!("{CUSTOM_ORIGIN}/v10/chat"), json!([]))
+            .await,
+        "CapabilityRequired",
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn encoded_dots_never_match() {
+    let r = custom_route("/v1/");
+    for path in [
+        "/v1/%2e%2e/api/delete",
+        "/v1/%2E%2e/x",
+        "/v1/a%2Fb",
+        "/v1/a%2fb",
+        "/v1/a%5Cb",
+        "/v1/a%5cb",
+        "/v1/../api/delete",
+    ] {
+        let url = url::Url::parse(&format!("{CUSTOM_ORIGIN}{path}")).unwrap();
+        assert!(!r.matches("GET", &url), "{path} -> {}", url.path());
+    }
+
+    let server = ScriptedServer::start(vec![("/api/delete", ok(1))]).await;
+    let f = custom(&server, custom_route("/v1/"), Setup::default()).await;
+    for path in [
+        "/v1/%2e%2e/api/delete",
+        "/v1/%2E%2e/x",
+        "/v1/a%2Fb",
+        "/v1/a%5Cb",
+        "/v1/../api/delete",
+    ] {
+        let v = f
+            .fetch(
+                "GET",
+                &format!("{CUSTOM_ORIGIN}{path}"),
+                placeholder(CUSTOM),
+            )
+            .await;
+        refused(&v, "CapabilityRequired");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn local_network_route_only() {
+    // `llm.lan` resolves to the test server's loopback address, which the SSRF filter blocks
+    // as it does 192.168.0.0/16 (the test server cannot listen on a private address here).
+    let server = ScriptedServer::start(vec![("/v1/models", ok(1)), ("/other", ok(1))]).await;
+    let port = server.origin().rsplit(':').next().unwrap().to_string();
+    let origin = format!("http://llm.lan:{port}");
+    let route = ModelRoute {
+        provider: CUSTOM.into(),
+        origin: origin.clone(),
+        path_prefix: Some("/v1/".into()),
+        methods: Some(vec!["GET".into(), "POST".into()]),
+        local_network: true,
+    };
+    let f = fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        routes: vec![route],
+        ..Setup::default()
+    })
+    .await;
+    f.egress
+        .debug_set_dns("llm.lan", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    let v = f
+        .fetch("GET", &format!("{origin}/v1/models"), json!([]))
+        .await;
+    assert_eq!(passed(&v), 200);
+
+    // Outside the prefix, `net:` granted Once for this call: the filter applies.
+    let call = f.lease_net_once("t1", &origin);
+    let v = f
+        .fetch_as("GET", &format!("{origin}/other"), json!([]), Some(&call))
+        .await;
+    let m = refused(&v, "SsrfBlocked");
+    assert!(m.contains("llm.lan -> 127.0.0.1"), "{m}");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn private_address_without_flag_blocked() {
+    let server = ScriptedServer::start(vec![("/v1/models", ok(1))]).await;
+    let port = server.origin().rsplit(':').next().unwrap().to_string();
+    let origin = format!("http://llm.lan:{port}");
+    let route = ModelRoute {
+        provider: CUSTOM.into(),
+        origin: origin.clone(),
+        path_prefix: Some("/v1/".into()),
+        methods: Some(vec!["GET".into(), "POST".into()]),
+        local_network: false,
+    };
+    let f = fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        routes: vec![route],
+        ..Setup::default()
+    })
+    .await;
+    f.egress
+        .debug_set_dns("llm.lan", vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    let v = f
+        .fetch("GET", &format!("{origin}/v1/models"), json!([]))
+        .await;
+    refused(&v, "SsrfBlocked");
+    assert!(server.requests().is_empty());
+}
+
+/// A keyless custom route under a budget of `limit` requests a day.
+async fn keyless(server: &ScriptedServer, limit: u64) -> Fixture {
+    fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![custom_route("/v1/")],
+        daily_requests: Some(limit),
+        ..Setup::default()
+    })
+    .await
+}
+
+#[tokio::test]
+async fn keyless_route_metered() {
+    let server = ScriptedServer::start(vec![("/v1/models", ok(2))]).await;
+    let f = keyless(&server, 2).await;
+    for n in 1..=2 {
+        let v = f
+            .fetch("GET", &format!("{CUSTOM_ORIGIN}/v1/models"), json!([]))
+            .await;
+        assert_eq!(passed(&v), 200);
+        assert_eq!(f.requests(), n);
+    }
+    assert_eq!(authorizations(&server), [None, None]);
+}
+
+#[tokio::test]
+async fn route_requests_refused_at_cap() {
+    let server = ScriptedServer::start(vec![("/v1/models", ok(3))]).await;
+    let f = keyless(&server, 2).await;
+    let url = format!("{CUSTOM_ORIGIN}/v1/models");
+    assert_eq!(passed(&f.fetch("GET", &url, json!([])).await), 200);
+    assert_eq!(passed(&f.fetch("POST", &url, json!([])).await), 200);
+    refused(&f.fetch("GET", &url, json!([])).await, "BudgetExceeded");
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(f.requests(), 2);
+}
+
+#[tokio::test]
+async fn outside_route_on_provider_origin_metered() {
+    let server = ScriptedServer::start(vec![("/api/x", ok(1)), ("/v1/models", ok(1))]).await;
+    let f = custom(
+        &server,
+        custom_route("/v1/"),
+        Setup {
+            net: vec![CUSTOM_ORIGIN.into()],
+            ..Setup::default()
+        },
+    )
+    .await;
+    assert_eq!(
+        passed(
+            &f.fetch("GET", &format!("{CUSTOM_ORIGIN}/api/x"), json!([]))
+                .await
+        ),
+        200
+    );
+    assert_eq!(f.requests(), 1);
+
+    // Another origin, `net:`-granted, is not metered.
+    let other = ScriptedServer::start(vec![("/x", ok(1))]).await;
+    let o = other.origin();
+    let f = fixture(Setup {
+        net: vec![o.clone()],
+        routes: vec![custom_route("/v1/")],
+        ..Setup::default()
+    })
+    .await;
+    assert_eq!(
+        passed(&f.fetch("GET", &format!("{o}/x"), json!([])).await),
+        200
+    );
+    assert_eq!(f.requests(), 0);
+}
+
+#[tokio::test]
+async fn route_redirect_rechecked() {
+    // Same origin, out of the route: the redirect hop needs `net:`.
+    let server = ScriptedServer::start(vec![
+        ("/v1/a", vec![vec![Step::Redirect(307, "/api/b".into())]]),
+        ("/api/b", ok(1)),
+    ])
+    .await;
+    let f = custom(&server, custom_route("/v1/"), Setup::default()).await;
+    let v = f
+        .fetch(
+            "POST",
+            &format!("{CUSTOM_ORIGIN}/v1/a"),
+            placeholder(CUSTOM),
+        )
+        .await;
+    let m = refused(&v, "CapabilityRequired");
+    assert!(m.contains("/api/b"), "{m}");
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(f.requests(), 1);
+
+    // To another origin (`net:`-granted): the key header is dropped there.
+    let other = ScriptedServer::start(vec![("/x", ok(1))]).await;
+    let server = ScriptedServer::start(vec![(
+        "/v1/a",
+        vec![vec![Step::Redirect(307, "https://other.test/x".into())]],
+    )])
+    .await;
+    let f = fixture(Setup {
+        providers: vec![CUSTOM.into()],
+        bindings: vec![key_binding(CUSTOM, CUSTOM_ORIGIN)],
+        rewrites: vec![
+            (CUSTOM_ORIGIN.into(), server.origin()),
+            ("https://other.test".into(), other.origin()),
+        ],
+        routes: vec![custom_route("/v1/")],
+        net: vec!["https://other.test".into()],
+        ..Setup::default()
+    })
+    .await;
+    let v = f
+        .fetch(
+            "POST",
+            &format!("{CUSTOM_ORIGIN}/v1/a"),
+            placeholder(CUSTOM),
+        )
+        .await;
+    assert_eq!(passed(&v), 200);
+    assert_eq!(
+        authorizations(&server),
+        [Some("Bearer test-key".to_string())]
+    );
+    assert_eq!(authorizations(&other), [None]);
+    // The first hop only: the other origin is no route's.
+    assert_eq!(f.requests(), 1);
+}
+
+/// A one-connection-at-a-time HTTP/1.1 server: the first request is answered `307` to
+/// `/v1/b` once `release` is notified (after `seen` is), every later one `200 ok`.
+async fn held_redirect_server(
+    seen: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = paths.clone();
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            loop {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 1024];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                if buf.is_empty() {
+                    break;
+                }
+                let line = String::from_utf8_lossy(&buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                log.lock()
+                    .unwrap()
+                    .push(line.split(' ').nth(1).unwrap_or("").to_string());
+                let resp: &[u8] = if first {
+                    first = false;
+                    seen.notify_one();
+                    release.notified().await;
+                    b"HTTP/1.1 307 Temporary Redirect\r\nlocation: /v1/b\r\ncontent-length: 0\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"
+                };
+                if s.write_all(resp).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    (origin, paths)
+}
+
+#[tokio::test]
+async fn route_removed_between_hops() {
+    for granted in [false, true] {
+        let (seen, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let (mock, paths) = held_redirect_server(seen.clone(), release.clone()).await;
+        let f = fixture(Setup {
+            providers: vec![CUSTOM.into()],
+            rewrites: vec![(CUSTOM_ORIGIN.into(), mock)],
+            routes: vec![custom_route("/v1/")],
+            net: if granted {
+                vec![CUSTOM_ORIGIN.into()]
+            } else {
+                Vec::new()
+            },
+            ..Setup::default()
+        })
+        .await;
+        let url = format!("{CUSTOM_ORIGIN}/v1/a");
+        let (v, ()) = tokio::join!(f.fetch("GET", &url, json!([])), async {
+            seen.notified().await;
+            // The first hop was sent through the route; it is gone before the second.
+            f.routes.replace(vec![]);
+            release.notify_one();
+        });
+        if granted {
+            assert_eq!(passed(&v), 200);
+            assert_eq!(*paths.lock().unwrap(), ["/v1/a", "/v1/b"]);
+        } else {
+            refused(&v, "CapabilityRequired");
+            assert_eq!(*paths.lock().unwrap(), ["/v1/a"]);
+        }
+        // Only the first hop (under the route) was metered.
+        assert_eq!(f.requests(), 1, "granted: {granted}");
+    }
+}

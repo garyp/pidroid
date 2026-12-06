@@ -2192,3 +2192,52 @@ fn once_without_args_binds_exactly() {
     assert!(required(b.authorize(&x, None, Some(&k))));
     assert!(required(b.authorize(&empty, None, Some(&k))));
 }
+
+/// C19: the broker's provider list is swapped whole; a concurrent reader never sees half an
+/// update, and `model:<p>` is allowed for exactly the providers listed.
+#[test]
+fn model_providers_swap_atomic() {
+    let f = fixture();
+    let ab = vec!["a".to_string(), "b".to_string()];
+    let cd = vec!["c".to_string(), "d".to_string()];
+    f.broker.set_model_providers(ab.clone());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (broker, done) = (f.broker.clone(), done.clone());
+        let (ab, cd) = (ab.clone(), cd.clone());
+        std::thread::spawn(move || {
+            let mut reads = 0u64;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let list = broker.model_providers();
+                assert!(*list == ab || *list == cd, "half an update: {list:?}");
+                reads += 1;
+            }
+            reads
+        })
+    };
+    let model = |p: &str| {
+        CapabilityRequest::new(
+            Capability::Model {
+                provider: p.to_string(),
+            },
+            Params::None,
+        )
+        .unwrap()
+    };
+    for i in 0..10_000 {
+        let list = if i % 2 == 0 { &cd } else { &ab };
+        f.broker.set_model_providers(list.clone());
+        if i % 500 == 0 {
+            for p in ["a", "b", "c", "d", "e"] {
+                let want = if list.iter().any(|l| l == p) {
+                    Mode::Allow
+                } else {
+                    Mode::Deny
+                };
+                assert_eq!(f.broker.check(&model(p), None), want, "{p} after {list:?}");
+            }
+        }
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(reader.join().unwrap() > 0);
+}

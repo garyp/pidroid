@@ -1446,7 +1446,7 @@ async function debugProviderPost(model: { baseUrl: string }, path: string, body:
  * `Models.setProvider`, as a built-in factory's provider is: one classifier model and one image model. Its auth is api-key auth on
  * the configured provider's `apiKeyEnv` (as pi-ai's `envApiKeyAuth`, `dist/auth/helpers.js` L7–30), so it gets the
  * placeholder and Rust egress swaps in the key. It POSTs to `<baseUrl>/v1/pidroid-test/{classify,images}` on the
- * configured provider's origin, the one model origin Rust egress opens, with the call's signal. A classifier reply is
+ * configured provider's origin, which its model route in Rust egress reaches, with the call's signal. A classifier reply is
  * `{ answers, usage? }`; an image reply `{ images: [<base64 PNG>], usage? }`.
  */
 function debugModelProvider(apiKeyEnv: string, baseUrl: string | undefined): Provider {

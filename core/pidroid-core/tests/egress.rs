@@ -15,6 +15,7 @@ use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Para
 use pidroid_core::broker::{
     ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, PendingApproval, Target,
 };
+use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
 use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
@@ -38,6 +39,17 @@ fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, Stri
     )
 }
 
+/// The model route of these tests: `anthropic` on its origin, any path and method.
+fn model_route() -> EgressRoutes {
+    EgressRoutes::new(vec![ModelRoute {
+        provider: "anthropic".into(),
+        origin: ANTHROPIC.into(),
+        path_prefix: None,
+        methods: None,
+        local_network: false,
+    }])
+}
+
 fn config(allowed: &[&str]) -> EgressConfig {
     audited(allowed, Arc::new(RecordingSink::default()))
 }
@@ -54,7 +66,7 @@ fn host_broker(
 ) -> HashMap<String, HostFn> {
     Arc::new(Egress::new(EgressConfig {
         secrets: EgressSecrets::new(bindings),
-        model_origin: Some(ANTHROPIC.into()),
+        model_routes: model_route(),
         origin_rewrites: rewrites,
         ..EgressConfig::new(Arc::new(RecordingSink::default()), broker)
     }))
@@ -68,7 +80,7 @@ fn host(
 ) -> HashMap<String, HostFn> {
     Arc::new(Egress::new(EgressConfig {
         secrets: EgressSecrets::new(bindings),
-        model_origin: Some(ANTHROPIC.into()),
+        model_routes: model_route(),
         origin_rewrites: rewrites,
         ..config(allowed)
     }))
@@ -1445,7 +1457,7 @@ async fn follow_local_hop_rerun_uses_stored_pin() {
         let broker = Broker::new(
             pidroid_core::policy::PolicyStore::open(&db).unwrap(),
             pidroid_core::broker::capability::Defaults {
-                model_providers: vec!["anthropic".into()],
+                model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
                 ..Default::default()
             },
             Arc::new(pidroid_core::broker::SystemClock),
@@ -2076,7 +2088,7 @@ async fn hop_pin_storage_error_is_not_a_denial() {
     let broker = Broker::new(
         pidroid_core::policy::PolicyStore::open(&db).unwrap(),
         pidroid_core::broker::capability::Defaults {
-            model_providers: vec!["anthropic".into()],
+            model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
             ..Default::default()
         },
         Arc::new(pidroid_core::broker::SystemClock),
@@ -2117,7 +2129,7 @@ async fn local_hop_without_stored_pin_fails_closed() {
         let broker = Broker::new(
             pidroid_core::policy::PolicyStore::open(&db).unwrap(),
             pidroid_core::broker::capability::Defaults {
-                model_providers: vec!["anthropic".into()],
+                model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
                 ..Default::default()
             },
             Arc::new(pidroid_core::broker::SystemClock),

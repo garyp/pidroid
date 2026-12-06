@@ -6,7 +6,7 @@
 //! use, converted from the schema's [`wire`] types after validation and normalization.
 
 use std::fmt;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::Value;
 
@@ -493,11 +493,23 @@ pub enum Mode {
 /// The configuration the default modes depend on.
 #[derive(Debug, Default)]
 pub struct Defaults {
-    /// Configured model providers; `model:<provider>` is allowed for these only.
-    pub model_providers: Vec<String>,
+    /// The usable model providers; `model:<provider>` is allowed for these only. Replaced whole
+    /// ([`Broker::set_model_providers`](super::Broker::set_model_providers)), so a check sees
+    /// the old list or the new one, never half of a change (C19).
+    pub model_providers: RwLock<Arc<Vec<String>>>,
     /// `(server, tool)` pairs whose server annotates the tool read-only, set at run time
     /// ([`Broker::set_mcp_read_only`](super::Broker::set_mcp_read_only)) and read per check.
     pub read_only_mcp_tools: RwLock<Vec<(String, String)>>,
+}
+
+impl Defaults {
+    /// The model providers now.
+    pub fn model_providers(&self) -> Arc<Vec<String>> {
+        self.model_providers
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
 }
 
 /// The spec §7.3 default for a capability. Anything not in the table is denied.
@@ -527,7 +539,7 @@ pub fn default_mode(cap: &Capability, d: &Defaults) -> Mode {
         Capability::Device {
             op: DeviceOp::NotifyPost,
         } => Allow,
-        Capability::Model { provider } if d.model_providers.contains(provider) => Allow,
+        Capability::Model { provider } if d.model_providers().contains(provider) => Allow,
         Capability::Model { .. } => Deny,
         Capability::Mcp { server, tool }
             if d.read_only_mcp_tools

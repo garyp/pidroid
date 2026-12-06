@@ -119,6 +119,10 @@ name = "egress"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "egress_routes"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "storage_facade"
 required-features = ["test-hooks"]
 

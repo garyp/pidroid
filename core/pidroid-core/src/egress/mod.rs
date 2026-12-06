@@ -8,19 +8,21 @@
 //! **Each hop**, in order: the placeholder rule (refused before any grant is checked), then the
 //! origin rule, then `secret:<name>:inject` (default allow) for each secret substituted.
 //!
-//! **The origin rule** (spec §7.3). A hop's origin is reachable when either:
-//! - it is the configured model origin ([`EgressConfig::model_origin`]), a current secret
-//!   binding marked `provider = Some(p)` holds it, and `model:<p>` is allowed (checked first,
-//!   so model requests never ask for `net:`); or
-//! - `net:<origin>` with the hop's `{method, url}` is authorized. Every other origin of a
-//!   provider's binding goes this way too.
+//! **The origin rule** (spec §7.3, plan 2g). A hop is reachable when either:
+//! - it is unpinned and matches a current model route ([`routes::ModelRoute::matches`]: the
+//!   route's origin, a method and path it allows, no encoded `.`, `/` or `\` under a prefix),
+//!   and `model:<route provider>` is allowed (checked first, so model requests never ask for
+//!   `net:`); or
+//! - `net:<origin>` with the hop's `{method, url}` is authorized. A request to a route's origin
+//!   outside the route goes this way too.
 //!
 //! Otherwise the hop is refused `CapabilityRequired` or `CapabilityDenied` before any byte is
 //! sent. `OriginNotAllowed` is left for non-http(s) schemes.
 //!
-//! **Secrets** are read through a shared [`EgressSecrets`] handle on every hop, so a removed or
-//! narrowed secret stops being substituted (and a removed provider key stops opening the model
-//! origin) from the next hop on. A fetch already past a hop may finish with the old value.
+//! **Secrets and routes** are read through shared handles ([`EgressSecrets`],
+//! [`EgressRoutes`]) on every hop, so a removed or narrowed secret stops being substituted, and
+//! a removed route stops opening its reach and being metered, from the next hop on. A fetch
+//! already past a hop may finish with the old value.
 //!
 //! **Leases** (ruling O9). `fetch_open` may name the tool call it belongs to with `call` (the
 //! lease token [`Broker::gate`] minted for it; a task id names nothing); every hop is then
@@ -78,10 +80,10 @@
 //! `requestId` is a JS-made UUID: aborting it before the response headers arrive cancels the
 //! request in flight. Every hop's connect address goes through the SSRF filter ([`ssrf`]).
 //!
-//! **The model budget** ([`ModelBudget`]). Every hop to an origin of a current binding marked
-//! as a provider's, whatever its method and path, is admitted by the budget just before it is
-//! sent (after every policy check), with its request body bytes; a refusal is
-//! `BudgetExceeded` and nothing is sent. The response bytes of such a hop are counted as
+//! **The model budget** ([`ModelBudget`]). Every hop to the origin of a current model route,
+//! whatever its method and path (on the route or not, keyed or not), is admitted by the budget
+//! just before it is sent (after every policy check), with its request body bytes; a refusal
+//! is `BudgetExceeded` and nothing is sent. The response bytes of such a hop are counted as
 //! `fetch_read` returns them.
 //!
 //! Each hop sent is audited as `Egress`; placeholder refusals and SSRF blocks are audited as
@@ -95,10 +97,12 @@
 //! my local network" lifts the SSRF filter for that URL's connect only. Any other hop to a
 //! configured server's origin (another path or query, a server that is off, a pinned redirect
 //! hop) is an ordinary hop whose JSON body is also checked, its `tools/call` asked as on the
-//! endpoint. A server's token (the secret `mcp-<name>`) is substituted only on an unpinned hop
-//! to that exact endpoint URL while the server is on, and dropped on any later hop elsewhere. A `tools/list` answer is also read
-//! as JS reads it ([`mcp::Observer`]), so the tools the server itself marks read-only become
-//! the broker's read-only defaults.
+//! endpoint. A model route marked "On my local network" lifts the SSRF filter in the same way,
+//! for the connect of a hop matching that route only. A server's token (the secret
+//! `mcp-<name>`) is substituted only on an unpinned hop to that exact endpoint URL while the
+//! server is on, and dropped on any later hop elsewhere. A `tools/list` answer is also read as
+//! JS reads it ([`mcp::Observer`]), so the tools the server itself marks read-only become the
+//! broker's read-only defaults.
 //!
 //! **Residual risk: responses are not scrubbed.** An origin a secret is bound to that reflects
 //! the key (in a body, header, redirect URL or error text) hands it to JS. Bind secrets only to
@@ -108,6 +112,7 @@
 //! pool do not depend on (or stall) the JS actor's runtime.
 
 pub mod mcp;
+pub mod routes;
 mod secrets;
 mod ssrf;
 
@@ -140,6 +145,7 @@ use crate::mcp::{Endpoint, McpState};
 use crate::policy::{AuditEvent, AuditKind, AuditSink};
 use crate::runtime::{refuse_bufs, HostFn, Message};
 use mcp::{McpHop, Observer};
+use routes::{EgressRoutes, ModelRoute};
 
 /// Most redirects followed for one `fetch`.
 const MAX_REDIRECTS: usize = 10;
@@ -219,9 +225,10 @@ pub struct EgressConfig {
     /// Secret bindings and their values, shared with whoever changes them (the agent
     /// refreshes it from its `SecretStore`).
     pub secrets: EgressSecrets,
-    /// The configured model provider's origin: the only origin reached through `model:`.
-    /// `None`: every origin needs `net:`.
-    pub model_origin: Option<String>,
+    /// The model routes ([`routes`]), shared with whoever changes them: a hop matching one is
+    /// reached through `model:<provider>`, and every hop to a route's origin is metered.
+    /// Empty: every origin needs `net:`, and nothing is metered.
+    pub model_routes: EgressRoutes,
     /// Test-only: real origin -> mock origin, applied at connect time after every policy
     /// check. Ignored (with an error log) unless built with the `test-hooks` feature.
     pub origin_rewrites: Vec<(String, String)>,
@@ -245,7 +252,7 @@ impl EgressConfig {
         Self {
             broker,
             secrets: EgressSecrets::default(),
-            model_origin: None,
+            model_routes: EgressRoutes::default(),
             origin_rewrites: Vec::new(),
             dns_overrides: Vec::new(),
             header_timeout: Duration::from_secs(60),
@@ -269,19 +276,6 @@ pub struct EgressSecrets(Arc<RwLock<Arc<SecretSet>>>);
 #[derive(Default)]
 struct SecretSet {
     bindings: Vec<(SecretBinding, String)>,
-}
-
-impl SecretSet {
-    /// The provider of a binding marked as a provider's that holds `origin`.
-    fn provider_of(&self, origin: &str) -> Option<&str> {
-        self.bindings.iter().find_map(|(b, _)| {
-            let p = b.provider.as_deref()?;
-            b.origins
-                .iter()
-                .any(|o| secrets::normalize_origin(o).as_deref() == Some(origin))
-                .then_some(p)
-        })
-    }
 }
 
 impl EgressSecrets {
@@ -325,10 +319,11 @@ impl EgressSecrets {
 }
 
 /// The origin of a hop the origin rule allowed; only [`Inner::prepare_hop`] makes one, so
-/// `send` is reached for authorized origins only. `.1`: a provider's origin, metered by the
+/// `send` is reached for authorized origins only. `.1`: a model route's origin, metered by the
 /// model budget. `.2`: the private address a pinned hop connects to (see the module docs).
-/// `.3`: the hop goes to an MCP endpoint.
-struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>);
+/// `.3`: the hop goes to an MCP endpoint. `.4`: the hop matches a model route marked "On my
+/// local network", so its connect skips the SSRF filter.
+struct HopOrigin(String, bool, Option<IpAddr>, Option<McpUse>, bool);
 
 /// A hop to an MCP endpoint, as [`mcp::classify`] read it.
 struct McpUse {
@@ -343,12 +338,12 @@ struct McpUse {
 struct Inner {
     broker: Arc<Broker>,
     secrets: EgressSecrets,
-    /// Normalised [`EgressConfig::model_origin`].
-    model_origin: Option<String>,
+    /// [`EgressConfig::model_routes`], read afresh for every hop.
+    routes: EgressRoutes,
     rewrites: HashMap<String, Url>,
     client: reqwest::Client,
-    /// [`Self::client`] without the SSRF filter: only for an MCP endpoint marked "On my local
-    /// network" (decision 11).
+    /// [`Self::client`] without the SSRF filter: only for an MCP endpoint or a model route
+    /// marked "On my local network" (2e decision 11, 2g).
     lan_client: reqwest::Client,
     mcp: Arc<McpState>,
     /// The client's TLS configuration and resolver, for a client of a pinned hop.
@@ -528,10 +523,6 @@ impl Egress {
         let lan_client =
             self::client(&tls, &resolver.unfiltered(), None).expect("egress HTTP client");
 
-        let model_origin = cfg
-            .model_origin
-            .as_deref()
-            .and_then(secrets::normalize_origin);
         let rewrites = rewrites(cfg.origin_rewrites);
 
         let (stop, stopped) = oneshot::channel::<()>();
@@ -555,7 +546,7 @@ impl Egress {
             inner: Arc::new(Inner {
                 broker: cfg.broker,
                 secrets: cfg.secrets,
-                model_origin,
+                routes: cfg.model_routes,
                 rewrites,
                 client,
                 lan_client,
@@ -892,7 +883,7 @@ impl Inner {
             }
         }
         let hop = self
-            .authorize_hop(req, origin, &set, auths, who, pin, cancelled.as_deref_mut())
+            .authorize_hop(req, origin, auths, who, pin, cancelled.as_deref_mut())
             .await?;
         // A body to an endpoint goes as exactly `application/json`, so the server decodes the
         // very bytes egress parsed (fix round 3, I1; `classify_hop` allowed at most
@@ -943,22 +934,22 @@ impl Inner {
         }
     }
 
-    /// The origin rule for the hop to `origin`. A fresh [`Authorized`] is added to `auths`. A
-    /// pinned local-network hop (`pin`) is authorized only by its own card's lease; a pinned
-    /// same-origin hop by the `net:` rule, and either connects to its pinned address.
-    #[allow(clippy::too_many_arguments)]
+    /// The origin rule for the hop to `origin`, against the model routes current now. A fresh
+    /// [`Authorized`] is added to `auths`. A pinned local-network hop (`pin`) is authorized only
+    /// by its own card's lease; a pinned same-origin hop by the `net:` rule, and either connects
+    /// to its pinned address.
     async fn authorize_hop(
         &self,
         req: &PreparedRequest,
         origin: String,
-        set: &SecretSet,
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
         mut cancelled: Option<&mut watch::Receiver<bool>>,
     ) -> Result<HopOrigin, EgressError> {
-        // Every origin of a provider's binding is metered, however it is authorized.
-        let metered = set.provider_of(&origin).is_some();
+        let routes = self.routes.current();
+        // Every hop to a route's origin is metered, however it is authorized.
+        let metered = routes.iter().any(|r| r.origin == origin);
         // An MCP endpoint's URL: configuring the server is the grant; its body is checked
         // instead (decisions 3 and 11). Elsewhere on a configured server's origin (a pinned
         // hop included) the ordinary rules apply, and a `tools/call` in the body is asked too.
@@ -984,10 +975,12 @@ impl Inner {
         let also = match hop {
             McpHop::NotMcp => None,
             McpHop::OnOrigin(call) => call,
-            McpHop::Plain(e) => return Ok(HopOrigin(origin, metered, None, use_of(&e, None))),
+            McpHop::Plain(e) => {
+                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false))
+            }
             McpHop::Call(e, call) => {
                 self.ask(&call, who, None, cancelled.as_deref_mut()).await?;
-                return Ok(HopOrigin(origin, metered, None, use_of(&e, None)));
+                return Ok(HopOrigin(origin, metered, None, use_of(&e, None), false));
             }
             McpHop::ListTools {
                 endpoint,
@@ -996,11 +989,18 @@ impl Inner {
                 generation,
             } => {
                 let list = Some((endpoint.clone(), id, first_page, generation));
-                return Ok(HopOrigin(origin, metered, None, use_of(&endpoint, list)));
+                return Ok(HopOrigin(
+                    origin,
+                    metered,
+                    None,
+                    use_of(&endpoint, list),
+                    false,
+                ));
             }
         };
+        let cancel = cancelled.as_deref_mut();
         let hop = self
-            .authorize_origin(req, origin, set, auths, who, pin, cancelled.as_deref_mut())
+            .authorize_origin(req, origin, metered, &routes, auths, who, pin, cancel)
             .await?;
         if let Some((_, call)) = also {
             self.ask(&call, who, None, cancelled).await?;
@@ -1009,13 +1009,14 @@ impl Inner {
     }
 
     /// The `net:`/`model:` part of [`Self::authorize_hop`]: everything but the MCP endpoint
-    /// rule.
+    /// rule. `metered`: `origin` is a route's; `routes`: the routes this hop is checked against.
     #[allow(clippy::too_many_arguments)]
     async fn authorize_origin(
         &self,
         req: &PreparedRequest,
         origin: String,
-        set: &SecretSet,
+        metered: bool,
+        routes: &[ModelRoute],
         auths: &mut Vec<Authorized>,
         who: Who<'_>,
         pin: Option<HopPin>,
@@ -1025,7 +1026,6 @@ impl Inner {
         let invalid = |e: crate::broker::capability::CapabilityParseError| {
             EgressError::CapabilityDenied(format!("{origin}: {}", e.0))
         };
-        let metered = set.provider_of(&origin).is_some();
         if let (Some(p @ HopPin { ip, local: true }), Some(_)) = (pin, who.call) {
             let net = CapabilityRequest::new(
                 Capability::Net {
@@ -1041,22 +1041,24 @@ impl Inner {
                 .ask(&net, who, Some(p), cancelled.as_deref_mut())
                 .await?;
             auths.push(auth);
-            return Ok(HopOrigin(origin, metered, Some(ip), None));
+            return Ok(HopOrigin(origin, metered, Some(ip), None, false));
         }
-        let provider = (pin.is_none() && self.model_origin.as_deref() == Some(origin.as_str()))
-            .then(|| set.provider_of(&origin))
+        // An unpinned hop on a model route: `model:<provider>`, never `net:`.
+        let route = pin
+            .is_none()
+            .then(|| routes.iter().find(|r| r.matches(&req.method, &req.url)))
             .flatten();
-        if let Some(provider) = provider {
+        if let Some(route) = route {
             let model = CapabilityRequest::new(
                 Capability::Model {
-                    provider: provider.to_string(),
+                    provider: route.provider.clone(),
                 },
                 Params::None,
             )
             .map_err(invalid)?;
             self.ask(&model, who, None, cancelled.as_deref_mut())
                 .await?;
-            return Ok(HopOrigin(origin, metered, None, None));
+            return Ok(HopOrigin(origin, metered, None, None, route.local_network));
         }
         let net = CapabilityRequest::new(
             Capability::Net {
@@ -1074,7 +1076,7 @@ impl Inner {
         {
             auths.push(self.ask(&net, who, pin, cancelled).await?);
         }
-        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip), None))
+        Ok(HopOrigin(origin, metered, pin.map(|p| p.ip), None, false))
     }
 
     /// The SSRF check for an IP-literal connect host (reqwest never resolves those). A blocked
@@ -1455,9 +1457,9 @@ impl Inner {
             }
             None => {
                 let connect = self.connect_url(&req.url, origin);
-                // An MCP endpoint "On my local network" may be on a private address
-                // (decision 11); every other connect goes through the SSRF filter.
-                if origin.3.as_ref().is_some_and(|m| m.local_network) {
+                // An MCP endpoint or a model route "On my local network" may be on a private
+                // address (2e decision 11, 2g); every other connect goes through the SSRF filter.
+                if origin.4 || origin.3.as_ref().is_some_and(|m| m.local_network) {
                     self.lan_client.request(method, connect)
                 } else {
                     self.check_literal(&connect, origin)?;

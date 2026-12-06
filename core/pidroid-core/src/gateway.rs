@@ -1,9 +1,9 @@
 //! The model gateway's daily budget (spec §7.5).
 //!
-//! Egress counts every request to an origin of a secret binding marked as a model provider's
-//! (any method, any path; every redirect hop), with its request body bytes, and the response
-//! bytes as JS reads them. Counts land in `policy.db`'s `budget_usage` row for the current
-//! local day ([`local_day`]), so the day rolls over at the device's local midnight.
+//! Egress counts every request to a model route's origin (any provider, keyed or not; any
+//! method, any path, on the route or not; every redirect hop), with its request body bytes, and
+//! the response bytes as JS reads them. Counts land in `policy.db`'s `budget_usage` row for the
+//! current local day ([`local_day`]), so the day rolls over at the device's local midnight.
 //!
 //! A cap is checked when a request starts ([`ModelBudget::admit`]): a response already streaming
 //! finishes even if it crosses the cap. Crossing 80% of a cap adds one `BudgetWarning` notice

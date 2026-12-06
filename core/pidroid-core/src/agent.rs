@@ -56,6 +56,7 @@ use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use crate::egress::routes::EgressRoutes;
 use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
@@ -596,6 +597,8 @@ struct Settings {
     /// What every runtime's egress substitutes; refreshed from `secrets` on every change made
     /// through [`Agent::secrets`].
     egress_secrets: EgressSecrets,
+    /// The model routes every runtime's egress applies.
+    model_routes: EgressRoutes,
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
@@ -832,8 +835,26 @@ impl Agent {
             None => tests,
         };
         let tests = Arc::new(tests);
+        // The usable built-ins: every row whose key is stored (the secret named after the row's
+        // id). Each has its route, and `model:<id>` is allowed for exactly these.
+        let usable: Vec<_> = crate::providers::BUILTINS
+            .iter()
+            .filter(|row| {
+                bindings
+                    .iter()
+                    .any(|(b, v)| b.name == row.id && !v.trim().is_empty())
+            })
+            .collect();
+        let model_routes = EgressRoutes::new(
+            usable
+                .iter()
+                .filter_map(|row| crate::providers::builtin_route(row))
+                .collect(),
+        );
         let defaults = Defaults {
-            model_providers: vec![name.clone()],
+            model_providers: std::sync::RwLock::new(Arc::new(
+                usable.iter().map(|row| row.id.to_string()).collect(),
+            )),
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
@@ -854,6 +875,7 @@ impl Agent {
             surfaces,
             clock: cfg.clock,
             egress_secrets: EgressSecrets::new(bindings),
+            model_routes,
             data_dir,
             provider: cfg.provider,
             origin_rewrites: cfg.origin_rewrites,
@@ -2296,7 +2318,7 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     settings.mcp.runtime_started();
     let egress = Arc::new(Egress::new(EgressConfig {
         secrets: settings.egress_secrets.clone(),
-        model_origin: Some(settings.provider.origin.clone()),
+        model_routes: settings.model_routes.clone(),
         origin_rewrites: settings.origin_rewrites.clone(),
         #[cfg(feature = "test-hooks")]
         dns_overrides: settings.dns_overrides.clone(),
