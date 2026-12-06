@@ -45,6 +45,7 @@ import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
+import 'package:pidroid/settings/package_review_page.dart';
 import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/settings/skills_page.dart';
@@ -61,7 +62,7 @@ import 'live_binding.dart';
 /// Base64 of `integration_test/fixtures/hello_surface.json`, set by the `ui` suite's build.
 const _helloSurfaceB64 = String.fromEnvironment('PIDROID_HELLO_SURFACE');
 
-const _expected = 43;
+const _expected = 44;
 
 /// The app's files directory (user 0), where the debug documents provider keeps its tree.
 const _filesDir = '/data/user/0/app.pidroid.debug/files';
@@ -768,6 +769,94 @@ List<int> storedZip(Map<String, List<int>> files) {
   u32(out, cdOffset);
   u16(out, 0);
   return out.toBytes();
+}
+
+/// A gzipped ustar archive of [files] (name → bytes, regular files only, mode 0644): what J36
+/// imports as a Pi package (the caller supplies npm's `package/` prefix). POSIX.1-1988 ustar:
+/// 512-byte headers, octal fields, the checksum summed with its own field as spaces, data
+/// padded to 512 bytes, two zero blocks at the end.
+List<int> storedTgz(Map<String, List<int>> files) {
+  final out = BytesBuilder();
+  void pad(int n) => out.add(List.filled((512 - n % 512) % 512, 0));
+  files.forEach((name, data) {
+    final header = Uint8List(512);
+    void field(int at, int len, List<int> bytes) =>
+        header.setRange(at, at + bytes.length.clamp(0, len), bytes);
+    String octal(int v, int digits) => v.toRadixString(8).padLeft(digits, '0');
+    final n = utf8.encode(name);
+    if (n.length > 100) throw ArgumentError('tar name over 100 bytes: $name');
+    field(0, 100, n);
+    field(100, 8, ascii.encode('${octal(0x1a4, 7)}\x00')); // 0644
+    field(108, 8, ascii.encode('${octal(0, 7)}\x00')); // uid
+    field(116, 8, ascii.encode('${octal(0, 7)}\x00')); // gid
+    field(124, 12, ascii.encode('${octal(data.length, 11)}\x00'));
+    field(136, 12, ascii.encode('${octal(0, 11)}\x00')); // mtime
+    field(148, 8, List.filled(8, 0x20)); // checksum, as spaces while summed
+    header[156] = 0x30; // '0': a regular file
+    field(257, 6, ascii.encode('ustar\x00'));
+    field(263, 2, ascii.encode('00'));
+    final sum = header.fold<int>(0, (a, b) => a + b);
+    field(148, 8, ascii.encode('${octal(sum, 6)}\x00 '));
+    out
+      ..add(header)
+      ..add(data);
+    pad(data.length);
+  });
+  out.add(Uint8List(1024));
+  return gzip.encode(out.toBytes());
+}
+
+/// Moves the first [Scrollable] in [within] down until [finder] is built, then shows it. By
+/// the scroll position, not a drag: the drag could land on a nested capped frame.
+Future<void> jumpTo(WidgetTester tester, Finder finder, Finder within) async {
+  final list = find
+      .descendant(of: within, matching: find.byType(Scrollable))
+      .first;
+  for (var i = 0; finder.evaluate().isEmpty; i++) {
+    final position = tester.state<ScrollableState>(list).position;
+    if (i == 40 || position.pixels >= position.maxScrollExtent) {
+      throw StateError('not found after scrolling: $finder');
+    }
+    position.jumpTo(
+      (position.pixels + 300).clamp(0, position.maxScrollExtent).toDouble(),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+  await tester.ensureVisible(finder.first);
+  await tester.pump();
+}
+
+/// In Settings → Skills: scrolls down until the row of skill [key] is built (the list builds
+/// only the rows on screen, and a new row comes with the next watch event), then waits for
+/// its chip [chip]. Returns the row.
+Future<Finder> skillRowWithChip(
+  WidgetTester tester,
+  String key,
+  String chip,
+) async {
+  final row = find.byKey(ValueKey('skill:$key'));
+  final list = find
+      .descendant(
+        of: find.byType(SkillsPage),
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  final end = DateTime.now().add(const Duration(seconds: 30));
+  while (row.evaluate().isEmpty) {
+    if (DateTime.now().isAfter(end)) {
+      throw TimeoutException('no row $key (showing: ${shownTexts()})');
+    }
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+  await tester.ensureVisible(row.first);
+  await tester.pump();
+  await waitFor(
+    tester,
+    find.descendant(of: row, matching: find.widgetWithText(Chip, chip)),
+    timeout: const Duration(seconds: 30),
+  );
+  return row;
 }
 
 /// Sends [text] from the composer.
@@ -1522,13 +1611,11 @@ void journeys() {
     await answerWithoutCard(tester, before, 'CapabilityDenied');
 
     await openSettings(tester, 'Skills');
-    final row = find.byKey(
-      const ValueKey('skill:ext/skill-pack/skills/trip-notes'),
-    );
-    await waitFor(
+    // Below the fold since the Import caption row (plan 2f Task 8).
+    final row = await skillRowWithChip(
       tester,
-      find.descendant(of: row, matching: find.widgetWithText(Chip, 'On')),
-      timeout: const Duration(seconds: 30),
+      'ext/skill-pack/skills/trip-notes',
+      'On',
     );
     for (final text in ['trip-notes', 'From extension skill-pack 1.0.0']) {
       if (find
@@ -2782,6 +2869,120 @@ void journeys() {
       }
     }
     _log('INFO conversation_save_markdown: ${text.length} characters in $name');
+  });
+
+  pidroidTest('pi_package_import', (tester) async {
+    // J36 (plan 2f Task 8): a Pi package (.tgz) imported in Settings → Skills shows its
+    // review: the package's name and version, its skill and prompt, and the ignored-parts
+    // line (it has `extensions/`; `dist/` is not read). Import writes both (each `Imported`);
+    // the skill is on, and the prompt is in the composer's `/` sheet.
+    const skill = 'j36-skill';
+    const prompt = 'j36-prompt';
+    const skillMd =
+        '---\nname: $skill\ndescription: Journey 36 skill.\n---\nBe thorough.\n';
+    const promptMd =
+        '---\ndescription: Journey 36 prompt\n---\nJ36 says \$1.\n';
+    // In the shared Downloads: the document picker refuses PiDroid's own providers (F2).
+    await _debug.invokeMethod<String>('download', {
+      'name': 'j36-pack.tgz',
+      'base64': base64Encode(
+        storedTgz({
+          'package/package.json': utf8.encode(
+            '{"name":"@j36/pack","version":"1.0.0"}',
+          ),
+          'package/skills/$skill/SKILL.md': utf8.encode(skillMd),
+          'package/prompts/$prompt.md': utf8.encode(promptMd),
+          'package/dist/index.js': utf8.encode('export default 1;\n'),
+          'package/extensions/x.ts': utf8.encode('export default {};\n'),
+        }),
+      ),
+    });
+    await startApp(tester);
+    await openSettings(tester, 'Skills');
+    await waitFor(tester, find.byType(SkillsPage));
+    final away = _lifecycle.away;
+    drive(
+      'sleep 2 ; tap Show roots ; tap Downloads ; sleep 2 ; pick j36-pack.tgz',
+    );
+    await tapAway(tester, find.widgetWithText(TextButton, 'Import'));
+    await awayAndBack(tester, away);
+    final page = find.byType(PackageReviewPage);
+    await waitFor(tester, page, timeout: const Duration(seconds: 30));
+    await waitFor(
+      tester,
+      find.text('@j36/pack 1.0.0'),
+      timeout: const Duration(seconds: 5),
+    );
+    await waitFor(
+      tester,
+      find.text(
+        'This package also has extensions or themes. PiDroid imports only its skills and prompts.',
+      ),
+      timeout: const Duration(seconds: 5),
+    );
+    final skillCard = find.byKey(const ValueKey('package-skill:$skill'));
+    final promptCard = find.byKey(const ValueKey('package-prompt:$prompt'));
+    await waitFor(tester, skillCard, timeout: const Duration(seconds: 5));
+    await waitFor(
+      tester,
+      find.descendant(of: skillCard, matching: find.text(skillMd)),
+      timeout: const Duration(seconds: 5),
+    );
+    await jumpTo(tester, promptCard, page);
+    await waitFor(
+      tester,
+      find.descendant(of: promptCard, matching: find.text(promptMd)),
+      timeout: const Duration(seconds: 5),
+    );
+    if (find.text('Skipped').evaluate().isNotEmpty) {
+      throw StateError('the review skipped items: ${shownTexts()}');
+    }
+    await tap(tester, find.widgetWithText(FilledButton, 'Import'));
+    await waitFor(
+      tester,
+      find.widgetWithText(FilledButton, 'Done'),
+      timeout: const Duration(seconds: 30),
+    );
+    // The prompt's card is on screen; the skill's is above it.
+    tester
+        .state<ScrollableState>(
+          find.descendant(of: page, matching: find.byType(Scrollable)).first,
+        )
+        .position
+        .jumpTo(0);
+    await tester.pump(const Duration(milliseconds: 200));
+    for (final card in [skillCard, promptCard]) {
+      await jumpTo(tester, card, page);
+      final imported = find.descendant(
+        of: card,
+        matching: find.text('Imported'),
+      );
+      if (imported.evaluate().isEmpty) {
+        throw StateError('$card: not Imported: ${shownTexts()}');
+      }
+    }
+    await tap(tester, find.widgetWithText(FilledButton, 'Done'));
+    await waitUntil(
+      tester,
+      () => page.evaluate().isEmpty,
+      'the package review closed',
+    );
+    await tester.pump(
+      const Duration(milliseconds: 400),
+    ); // the route transition
+    await skillRowWithChip(tester, 'user/$skill', 'On');
+    // Back to Settings (which has the drawer), then the composer's sheet.
+    await back(tester);
+    await openNewConversation(tester);
+    await tap(tester, find.byTooltip('Prompts and skills'));
+    await waitFor(tester, inSheet(find.text('Prompts')));
+    await waitFor(
+      tester,
+      inSheet(find.text(prompt)),
+      timeout: const Duration(seconds: 10),
+    );
+    Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+    await tester.pump(const Duration(milliseconds: 400));
   });
 
   pidroidTest('budget_counts_requests', (tester) async {

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/host.dart';
+import 'package:pidroid/settings/package_review_page.dart';
 import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/settings/skills_page.dart';
 import 'package:pidroid/src/rust/ui/api.dart';
@@ -327,5 +328,64 @@ void main() {
     for (final key in ['ext/pack/skills/trip-notes', 'ext/pack/skills/cut']) {
       expect(rowButton(key, 'Delete'), findsNothing, reason: key);
     }
+  });
+
+  // Plan 2f Task 8: Import takes a skill or a Pi package; a package opens its own review.
+  testWidgets('import_routes_package_to_package_review', (tester) async {
+    final (gateway, host) = await pumpPage(tester, [skill('fresh')]);
+    host.nextAttachments = [
+      StagedFile(
+        name: 'pack.tgz',
+        path: '/stage/att2',
+        mime: 'application/gzip',
+      ),
+    ];
+    gateway.nextImport = const UiImport(
+      package: UiPackageReview(
+        id: 'p1',
+        name: '@acme/pack',
+        version: '1.0.0',
+        ignoredParts: false,
+        skills: [],
+        prompts: [UiPackagePrompt(name: 'review', text: 'Review it.')],
+        skipped: [],
+      ),
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Import'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('importSkill(/stage/att2)'));
+    expect(find.byType(PackageReviewPage), findsOneWidget);
+    expect(find.byType(SkillReviewPage), findsNothing);
+    expect(find.text('@acme/pack 1.0.0'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Not now'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PackageReviewPage), findsNothing);
+    expect(find.byType(SkillsPage), findsOneWidget);
+
+    // A single skill still opens the 2d review.
+    gateway
+      ..nextImport = null
+      ..nextReview = review();
+    await tester.tap(find.widgetWithText(TextButton, 'Import'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SkillReviewPage), findsOneWidget);
+    expect(find.byType(PackageReviewPage), findsNothing);
+  });
+
+  testWidgets('import_subtitle_shown', (tester) async {
+    await pumpPage(tester, [skill('fresh')]);
+    final caption = find.text(
+      'A skill (.zip, .skill) or a Pi package (.tgz, .zip)',
+    );
+    expect(caption, findsOneWidget);
+    // Beside the Import button, which keeps its text.
+    final row = find.ancestor(of: caption, matching: find.byType(Row));
+    expect(
+      find.descendant(
+        of: row.first,
+        matching: find.widgetWithText(TextButton, 'Import'),
+      ),
+      findsOneWidget,
+    );
   });
 }

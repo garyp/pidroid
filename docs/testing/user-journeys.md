@@ -597,13 +597,38 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   `pickSaveTarget` (`CreateDocument("text/markdown")`) → `copyToTarget` (`ExportFiles.staged`, the
   picked URI only) → the provider's document → UI (the snackbar).
 
+### J36. Import a Pi package
+
+- **Preconditions:** the J35 data dir; `j36-pack.tgz` in Downloads (the test channel's `download`, built by
+  `storedTgz`): `package/package.json` `{"name":"@j36/pack","version":"1.0.0"}`,
+  `package/skills/j36-skill/SKILL.md`, `package/prompts/j36-prompt.md`, `package/dist/index.js`,
+  `package/extensions/x.ts`.
+- **Steps:** Settings → Skills → **Import**; in the document picker, Show roots → Downloads → `j36-pack.tgz`.
+  The review (**Import package**) → **Import** → **Done**. Back; a new conversation; the composer's `/` button
+  (**Prompts and skills**).
+- **Expected:** the review shows `@j36/pack 1.0.0` under `Import from`, the skill `j36-skill` with its
+  `SKILL.md`, the prompt `j36-prompt` with its text, the line `This package also has extensions or themes.
+  PiDroid imports only its skills and prompts.` and no `Skipped` section; after Import both items show
+  `Imported` and the buttons are `Done`; Settings → Skills shows `j36-skill` with the chip `On`; the sheet's
+  `Prompts` section lists `j36-prompt`.
+- **Crosses:** UI (Skills page) → Pigeon document picker → frb `import_skill` (core `pi_package.rs`: gunzip, tar,
+  `package.json`, conventional `skills/` and `prompts/`, the ignored parts) → UI (the package review, every
+  package string in an agent frame) → frb `approve_package` (skills to `/files/skills` reviewed and on, the
+  prompt to `/files/prompts` by a hard link, or `renameat2(RENAME_NOREPLACE)` where hard links are refused) → frb watches (Skills page) →
+  frb `prompt_templates` → UI (the `/` sheet).
+
 ## Coverage
 
 Before: what the emulator tests covered when Phase 1 was built (`ui` suite of plan 1c/1d and the
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-05, run.cloud API 36, plan 2f Task 3): `ui` 42 of 42 (failed=0, expected=42),
+Last runs (2026-12-06, run.cloud API 36, plan 2f Task 8): `ui` 44 of 44 (failed=0, expected=44), all 18 drives OK;
+J29, J31, J35 (`conversation_save_markdown`, its first run) and J36 (`pi_package_import`) pass. The task's
+first run got 42 of 44: J31 and J36 timed out looking for a skill's row in Settings → Skills, which the new
+Import caption row had pushed below the screen (the list builds only the rows on screen); both now scroll
+to the row (`skillRowWithChip`). In that run J36's review, Import (both items `Imported`) and Done had
+already passed. Before (2026-12-05, run.cloud API 36, plan 2f Task 3): `ui` 42 of 42 (failed=0, expected=42),
 J28 and J34 (`skill_invoke_from_composer`, `prompt_template_use`) pass. Earlier runs of the task: one
 ended at J9's flaky `plan.txt` pick (DRIVE 14) and run.cloud then ended the idle session; one got
 41 of 42, J34 answered `Probe missing` because the mock's `pidroid-probe-user:` needle ran to the end
@@ -700,6 +725,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 | J33 An MCP server that is down | not (new in plan 2e; desktop `mcp_http.rs`, widget tests in `mcp_servers_page_test.dart`) | `ui:mcp_server_unreachable` |
 | J34 Make a prompt and use it | not (new in plan 2f; desktop `templates.rs`, widget tests in `composer_test.dart`) | `ui:prompt_template_use` |
 | J35 Save a conversation as Markdown | not (new in plan 2f; desktop `export_markdown.rs`, widget tests in `shell_test.dart`) | `ui:conversation_save_markdown` |
+| J36 Import a Pi package | not (new in plan 2f; desktop `package_import.rs`, widget tests in `package_review_page_test.dart`) | `ui:pi_package_import` |
 
 ### Run notes
 

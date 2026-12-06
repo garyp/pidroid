@@ -8,14 +8,17 @@ import '../agent_frame.dart';
 import '../gateway/gateway.dart';
 import '../host.dart';
 import '../src/rust/ui/api/types.dart';
+import 'package_review_page.dart';
 import 'settings_page.dart';
 import 'skill_review_page.dart';
 
 /// Settings → Skills (plan 2d Task 5; owner answers 1, 2 and 6): every skill the `skills`
 /// built-in found ([Gateway.watchSkills]) with its source line and state chip (Rust's text),
 /// the scripts note and its diagnostics, then the skills found but not listed
-/// ([Gateway.watchSkillProblems]). **Review** (needs review or changed) and **Import** (the
-/// document picker: a `.zip` or `.skill` archive) open [SkillReviewPage]; **Turn on**/**Turn
+/// ([Gateway.watchSkillProblems]). **Review** (needs review or changed) opens
+/// [SkillReviewPage]; **Import** (the document picker) opens [SkillReviewPage] for a skill
+/// archive (`.zip`, `.skill`) or [PackageReviewPage] for a Pi package (`.tgz`, `.zip`; plan 2f
+/// Task 8), as Rust's [UiImport] says; **Turn on**/**Turn
 /// off** and **Delete** (after a confirm) act on a skill of yours. An extension's skill has
 /// Review and Turn on/off but no Delete: it leaves with its extension (plan 2d Task 7). A
 /// built-in skill has no actions.
@@ -115,9 +118,17 @@ class _SkillsPageState extends State<SkillsPage> {
     }
     if (picked.isEmpty) return;
     final import = await widget.gateway.importSkill(picked.first.path);
-    // A Pi package's review screen comes with plan 2f Task 8.
-    final review = import.skill;
-    if (review != null && mounted) await _openReview(review, imported: true);
+    if (!mounted) return;
+    if (import.skill case final review?) {
+      await _openReview(review, imported: true);
+    } else if (import.package case final review?) {
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) =>
+              PackageReviewPage(gateway: widget.gateway, review: review),
+        ),
+      );
+    }
   });
 
   Future<void> _delete(UiSkill s) async {
@@ -227,15 +238,26 @@ class _SkillsPageState extends State<SkillsPage> {
     final skills = _skills;
     return SectionScaffold(
       title: 'Skills',
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : _import,
-          child: const Text('Import'),
-        ),
-      ],
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // The caption names what Import takes; on a phone it does not fit the app bar.
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'A skill (.zip, .skill) or a Pi package (.tgz, .zip)',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: _busy ? null : _import,
+                child: const Text('Import'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           if (_error case final error?) ErrorLine(error),
           if (skills != null && skills.isEmpty) const Text('No skills yet.'),
           for (final s in skills ?? const <UiSkill>[]) _row(s),
