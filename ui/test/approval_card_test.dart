@@ -217,6 +217,7 @@ void main() {
       siteAllowed: true,
       localNetwork: false,
       domain: good.domain,
+      usesKeys: good.usesKeys,
     );
     await pumpCard(tester, at(tool: 3, host: 999));
     expect(whatSpans(tester, googleWhat), [(googleWhat, Look.plain)]);
@@ -496,6 +497,7 @@ void main() {
         onceAllowed: true,
         siteAllowed: false,
         localNetwork: false,
+        usesKeys: [],
       ),
     );
     for (final label in ['scheme', 'origin', 'url']) {
@@ -583,5 +585,43 @@ void main() {
     expect(inCard(find.textContaining('Allow page')), findsNothing);
     expect(inCard(find.textContaining('Allow site')), findsNothing);
     expect(inCard(find.textContaining('Site options')), findsNothing);
+  });
+
+  // C22: Rust's key note sits under the request's URL and above the agent's words, with a
+  // key icon; the card adds no words of its own.
+  testWidgets('shows_keys_note', (tester) async {
+    const note = 'Requests here can use your saved keys mcp-docs, svc-token.';
+    await pumpCard(
+      tester,
+      pageApproval(
+        id: 'apr_keys',
+        tool: 'fetch',
+        url: 'https://svc.test/a',
+        agentSays: 'Checking the service.',
+        usesKeys: const ['mcp-docs', 'svc-token'],
+        keysNote: note,
+      ),
+      size: const Size(400, 900),
+    );
+    expect(inCard(find.text(note)), findsOneWidget);
+    final row = find.byKey(const ValueKey('keys-note'));
+    expect(
+      find.descendant(of: row, matching: find.byIcon(Icons.key_outlined)),
+      findsOneWidget,
+    );
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(y(find.text(note)), greaterThan(y(find.text('https://svc.test/a'))));
+    expect(y(find.text(note)), lessThan(y(find.text('The agent says'))));
+    // Only Rust's line names the keys.
+    expect(inCard(find.textContaining('svc-token')), findsOneWidget);
+  });
+
+  testWidgets('no_keys_note_without_keys', (tester) async {
+    await pumpCard(tester, googleApproval());
+    expect(inCard(find.textContaining('saved key')), findsNothing);
+    expect(inCard(find.byIcon(Icons.key_outlined)), findsNothing);
+    await pumpCard(tester, fsApproval());
+    expect(inCard(find.textContaining('saved key')), findsNothing);
+    expect(inCard(find.byIcon(Icons.key_outlined)), findsNothing);
   });
 }

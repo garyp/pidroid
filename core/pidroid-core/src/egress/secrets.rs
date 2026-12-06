@@ -72,6 +72,42 @@ impl SecretBinding {
     }
 }
 
+/// The names a `net:` card or grant row lists (spec C22): the bindings with an origin `covers`
+/// accepts, `provider-*` left out (a provider key never rides a card: on its route it needs
+/// none, and off it its placeholder is refused), [card-unsafe] characters replaced by U+FFFD
+/// (2e ruling 10), sorted and deduplicated. Names only, never a value.
+///
+/// [card-unsafe]: crate::broker::capability::card_unsafe
+pub fn key_note_names(bindings: &[SecretBinding], covers: impl Fn(&str) -> bool) -> Vec<String> {
+    use crate::broker::capability::card_unsafe;
+    let mut names: Vec<String> = bindings
+        .iter()
+        .filter(|b| b.provider().is_none() && b.origins.iter().any(|o| covers(o)))
+        .map(|b| {
+            b.name
+                .chars()
+                .map(|c| if card_unsafe(c) { '\u{FFFD}' } else { c })
+                .collect()
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The line under a `net:` card's request and a `net:` grant row (spec C22, Copy): `None`
+/// when `names` ([`key_note_names`]) is empty.
+pub fn keys_note(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("Requests here can use your saved key {one}.")),
+        many => Some(format!(
+            "Requests here can use your saved keys {}.",
+            many.join(", ")
+        )),
+    }
+}
+
 /// One request header.
 #[derive(Clone)]
 pub struct PreparedHeader {

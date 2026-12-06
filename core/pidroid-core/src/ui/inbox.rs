@@ -4,8 +4,9 @@
 //! the runtime reports about a parked call (its slot's task id) may position a card in the
 //! UI, never fill it.
 
-use crate::broker::capability::{card_details, Params};
+use crate::broker::capability::{card_details, Capability, CapabilityRequest, Mode, Params};
 use crate::broker::{ApprovalAnswer, Grant, GrantScope, PendingApproval, Target};
+use crate::egress::{key_note_names, keys_note, SecretBinding};
 use crate::policy::{Notice, NoticeKind};
 use crate::ui::api::types::{UiApproval, UiField, UiGrant, UiNotice};
 
@@ -224,6 +225,8 @@ pub(crate) fn approval_view(p: &PendingApproval) -> UiApproval {
         site_allowed: p.site_allowed,
         local_network: p.local_network,
         domain: p.domain.clone(),
+        uses_keys: p.uses_keys.clone(),
+        keys_note: keys_note(&p.uses_keys),
     }
 }
 
@@ -296,7 +299,32 @@ fn target_text(g: &Grant) -> String {
     }
 }
 
-pub(crate) fn grant_view(g: &Grant) -> UiGrant {
+/// The saved keys requests that grant `g` allows can use (spec C22): for an allow of
+/// `net:<origin>`, the non-provider `bindings` on an origin it covers, by the broker's own
+/// matching ([`Grant::applies_to`] of a page request to the binding's origin; a page grant
+/// covers its own origin). None for a deny or any other capability.
+fn grant_keys(g: &Grant, bindings: &[SecretBinding]) -> Vec<String> {
+    if g.mode != Mode::Allow || !matches!(g.capability, Capability::Net { .. }) {
+        return Vec::new();
+    }
+    key_note_names(bindings, |origin| {
+        let net = Capability::Net {
+            origin: origin.to_owned(),
+        };
+        if matches!(g.target, Target::Exact(_)) {
+            return g.capability == net;
+        }
+        let page = Params::Net {
+            method: "GET".into(),
+            url: format!("{origin}/"),
+        };
+        CapabilityRequest::new(net, page).is_ok_and(|req| g.applies_to(&req, false))
+    })
+}
+
+/// Grant `g`'s Settings row, its key note read from `bindings` (the ones in force now).
+pub(crate) fn grant_view(g: &Grant, bindings: &[SecretBinding]) -> UiGrant {
+    let uses_keys = grant_keys(g, bindings);
     UiGrant {
         id: g.id,
         capability: g.capability.to_string(),
@@ -304,13 +332,15 @@ pub(crate) fn grant_view(g: &Grant) -> UiGrant {
         mode: crate::broker::mode_str(g.mode).into(),
         scope: g.scope.as_str().into(),
         expires_ms: g.expires_ms.map(to_i64),
+        keys_note: keys_note(&uses_keys),
+        uses_keys,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::broker::capability::{Capability, CapabilityRequest, FsOp, Mount};
+    use crate::broker::capability::{FsOp, Mount};
     use crate::broker::ApprovalId;
     use serde_json::{json, Value};
 
@@ -339,6 +369,7 @@ mod tests {
             site_allowed: false,
             domain: None,
             local_network: false,
+            uses_keys: Vec::new(),
         }
     }
 
@@ -475,6 +506,91 @@ mod tests {
             consumed: false,
             approval: None,
         })
+    }
+
+    /// C22: the card carries the names Rust fixed when it was filed, and Rust's line for them.
+    #[test]
+    fn approval_view_carries_keys_note() {
+        let v = approval_view(&PendingApproval {
+            uses_keys: vec!["mcp-docs".into(), "svc-token".into()],
+            ..pending("apr_1", "fetch", true)
+        });
+        assert_eq!(v.uses_keys, ["mcp-docs", "svc-token"]);
+        assert_eq!(
+            v.keys_note.as_deref(),
+            Some("Requests here can use your saved keys mcp-docs, svc-token.")
+        );
+        let v = approval_view(&pending("apr_2", "fetch", true));
+        assert!(v.uses_keys.is_empty());
+        assert_eq!(v.keys_note, None);
+    }
+
+    fn binding(name: &str, origin: &str) -> SecretBinding {
+        SecretBinding {
+            name: name.into(),
+            origins: vec![origin.into()],
+            auths: vec![crate::egress::AuthSlot {
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }],
+            method: "api_key".into(),
+        }
+    }
+
+    /// C22: a `net:` allow row names the non-provider keys on the origins it covers, by the
+    /// broker's own matching (a subdomain grant covers a subdomain's key); a deny, or a grant
+    /// of another capability, names none.
+    #[test]
+    fn grant_view_carries_keys_note() {
+        let bindings = [
+            binding("svc-token", "https://svc.example.com"),
+            binding("api-token", "https://api.svc.example.com"),
+            binding("provider-openai", "https://svc.example.com"),
+            binding("other", "https://other.test"),
+        ];
+        let grant = |capability: &str, target: Target, mode: Mode| {
+            let Ok(crate::broker::capability::ParsedCapability::Capability(capability)) =
+                crate::broker::capability::parse_capability(capability)
+            else {
+                panic!("bad capability {capability}");
+            };
+            grant_view(
+                &Grant {
+                    id: 1,
+                    capability,
+                    target,
+                    mode,
+                    scope: GrantScope::Always,
+                    created_ms: 0,
+                    expires_ms: None,
+                    consumed: false,
+                    approval: None,
+                },
+                &bindings,
+            )
+        };
+        let any = grant("net:https://svc.example.com", Target::Any, Mode::Allow);
+        assert_eq!(any.uses_keys, ["svc-token"]);
+        assert_eq!(
+            any.keys_note.as_deref(),
+            Some("Requests here can use your saved key svc-token.")
+        );
+        let page = grant(
+            "net:https://svc.example.com",
+            Target::Exact(Params::Net {
+                method: "GET".into(),
+                url: "https://svc.example.com/a".into(),
+            }),
+            Mode::Allow,
+        );
+        assert_eq!(page.uses_keys, ["svc-token"]);
+        let subdomains = grant("net:https://example.com", Target::Subdomains, Mode::Allow);
+        assert_eq!(subdomains.uses_keys, ["api-token", "svc-token"]);
+        let deny = grant("net:https://svc.example.com", Target::Any, Mode::Deny);
+        assert!(deny.uses_keys.is_empty());
+        assert_eq!(deny.keys_note, None);
+        let surface = grant("surface:write", Target::Any, Mode::Allow);
+        assert_eq!(surface.keys_note, None);
     }
 
     /// Settings names a subdomain grant by its registrable domain.

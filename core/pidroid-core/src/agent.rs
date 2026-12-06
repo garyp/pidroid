@@ -58,7 +58,9 @@ use crate::broker::{Answered, ApprovalChannel, Broker, Clock, Deliver, GrantAdmi
 use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
-use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use crate::egress::{
+    is_loopback_origin, key_note_names, Egress, EgressConfig, EgressSecrets, SecretBinding,
+};
 use crate::egress::routes::EgressRoutes;
 use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
@@ -862,6 +864,12 @@ impl Agent {
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
+        // A `net` card names the saved keys on its origin, read from the live bindings (C22).
+        let egress_secrets = EgressSecrets::new(bindings);
+        let live = egress_secrets.clone();
+        broker.set_key_notes(Arc::new(move |origin: &str| {
+            key_note_names(&live.bindings(), |o| o == origin)
+        }));
         // The MCP endpoints egress matches (plan 2e Task 4); an unreadable store fails the
         // start rather than leave a server's URL unchecked.
         let mcp_store = crate::mcp::McpStore::open(&data_dir.config_dir())?;
@@ -878,7 +886,7 @@ impl Agent {
             secrets,
             surfaces,
             clock: cfg.clock,
-            egress_secrets: EgressSecrets::new(bindings),
+            egress_secrets,
             model_routes,
             customs: std::sync::RwLock::new(registry.customs),
             data_dir,
@@ -1352,6 +1360,25 @@ impl Agent {
             .unwrap_or_else(|e| e.into_inner()) = reg.customs.clone();
         self.secrets().refresh()?;
         Ok(())
+    }
+
+    /// The secret bindings egress applies now, without their values.
+    pub(crate) fn secret_bindings(&self) -> Vec<SecretBinding> {
+        self.settings.egress_secrets.bindings()
+    }
+
+    /// Test-only: egress applies the stored secrets plus `binding` with `value`, which skips the
+    /// store's checks (a name the store refuses, say), until the next change refreshes egress.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_put_egress_binding(&self, binding: SecretBinding, value: &str) {
+        self.settings
+            .egress_secrets
+            .replace_with(|| {
+                let mut all = self.settings.secrets.bindings_with_values()?;
+                all.push((binding, value.to_owned()));
+                Ok::<_, SecretError>(all)
+            })
+            .expect("the stored secrets read");
     }
 
     /// Test-only: the model routes egress applies now.

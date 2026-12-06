@@ -47,6 +47,7 @@ UiApproval _approval(String id, List<(String, String)> fields) => UiApproval(
   onceAllowed: true,
   siteAllowed: false,
   localNetwork: false,
+  usesKeys: const [],
 );
 
 Future<void> _pumpLink(

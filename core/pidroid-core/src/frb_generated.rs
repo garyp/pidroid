@@ -3037,6 +3037,8 @@ impl SseDecode for crate::ui::api::types::UiApproval {
         let mut var_siteAllowed = <bool>::sse_decode(deserializer);
         let mut var_localNetwork = <bool>::sse_decode(deserializer);
         let mut var_domain = <Option<String>>::sse_decode(deserializer);
+        let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
+        let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiApproval {
             id: var_id,
             task_id: var_taskId,
@@ -3053,6 +3055,8 @@ impl SseDecode for crate::ui::api::types::UiApproval {
             site_allowed: var_siteAllowed,
             local_network: var_localNetwork,
             domain: var_domain,
+            uses_keys: var_usesKeys,
+            keys_note: var_keysNote,
         };
     }
 }
@@ -3301,6 +3305,8 @@ impl SseDecode for crate::ui::api::types::UiGrant {
         let mut var_mode = <String>::sse_decode(deserializer);
         let mut var_scope = <String>::sse_decode(deserializer);
         let mut var_expiresMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_usesKeys = <Vec<String>>::sse_decode(deserializer);
+        let mut var_keysNote = <Option<String>>::sse_decode(deserializer);
         return crate::ui::api::types::UiGrant {
             id: var_id,
             capability: var_capability,
@@ -3308,6 +3314,8 @@ impl SseDecode for crate::ui::api::types::UiGrant {
             mode: var_mode,
             scope: var_scope,
             expires_ms: var_expiresMs,
+            uses_keys: var_usesKeys,
+            keys_note: var_keysNote,
         };
     }
 }
@@ -4109,6 +4117,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiApproval {
             self.site_allowed.into_into_dart().into_dart(),
             self.local_network.into_into_dart().into_dart(),
             self.domain.into_into_dart().into_dart(),
+            self.uses_keys.into_into_dart().into_dart(),
+            self.keys_note.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4455,6 +4465,8 @@ impl flutter_rust_bridge::IntoDart for crate::ui::api::types::UiGrant {
             self.mode.into_into_dart().into_dart(),
             self.scope.into_into_dart().into_dart(),
             self.expires_ms.into_into_dart().into_dart(),
+            self.uses_keys.into_into_dart().into_dart(),
+            self.keys_note.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5878,6 +5890,8 @@ impl SseEncode for crate::ui::api::types::UiApproval {
         <bool>::sse_encode(self.site_allowed, serializer);
         <bool>::sse_encode(self.local_network, serializer);
         <Option<String>>::sse_encode(self.domain, serializer);
+        <Vec<String>>::sse_encode(self.uses_keys, serializer);
+        <Option<String>>::sse_encode(self.keys_note, serializer);
     }
 }
 
@@ -6034,6 +6048,8 @@ impl SseEncode for crate::ui::api::types::UiGrant {
         <String>::sse_encode(self.mode, serializer);
         <String>::sse_encode(self.scope, serializer);
         <Option<i64>>::sse_encode(self.expires_ms, serializer);
+        <Vec<String>>::sse_encode(self.uses_keys, serializer);
+        <Option<String>>::sse_encode(self.keys_note, serializer);
     }
 }
 

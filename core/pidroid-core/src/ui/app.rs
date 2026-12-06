@@ -1258,15 +1258,18 @@ impl App {
         }
     }
 
-    /// The grants in force (consumed and expired ones left out), oldest first.
+    /// The grants in force (consumed and expired ones left out), oldest first; a `net:` allow
+    /// names the saved keys on the origins it covers, from the bindings in force now (C22).
     pub async fn grants(&self) -> Result<Vec<UiGrant>, AppError> {
         let now = self.cfg.agent.clock.now_ms();
         let slot = self.slot().await;
-        let grants = self.running(&slot)?.grants().list()?;
+        let agent = self.running(&slot)?;
+        let grants = agent.grants().list()?;
+        let bindings = agent.secret_bindings();
         Ok(grants
             .iter()
             .filter(|g| !g.consumed && g.expires_ms.is_none_or(|e| e > now))
-            .map(grant_view)
+            .map(|g| grant_view(g, &bindings))
             .collect())
     }
 

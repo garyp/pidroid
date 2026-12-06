@@ -94,6 +94,7 @@ void main() {
       onceAllowed: true,
       siteAllowed: false,
       localNetwork: false,
+      usesKeys: const [],
     );
     await pumpInbox(
       tester,

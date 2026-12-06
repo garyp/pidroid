@@ -78,6 +78,11 @@ pub struct PendingApproval {
     /// link-local address, from another origin; see the egress module docs): the card takes only
     /// `Allow(Once)` and `Deny(Once)`, and its description says where the hop goes.
     pub local_network: bool,
+    /// A `net` card's saved keys that requests to its origin can use (spec C22): the
+    /// broker's key-note lookup ([`Broker::set_key_notes`]) of the request's origin, read once
+    /// when the card is filed and stored with it, so the card says what it said when the user
+    /// first saw it. Empty for every other capability.
+    pub uses_keys: Vec<String>,
 }
 
 /// The built-in tool with which the agent asks for a capability. Its call does nothing but
@@ -226,7 +231,8 @@ fn pending_count(tx: &Connection) -> Result<i64, PolicyError> {
 }
 
 /// Files the approval of attempt `attempt` of tool call `task_id` (of `tool`) for `req`,
-/// storing `pin`: whether it is a local-network card, and the address it connects to.
+/// storing `pin` (whether it is a local-network card, and the address it connects to) and
+/// `uses_keys` ([`PendingApproval::uses_keys`]).
 #[allow(clippy::too_many_arguments)]
 fn insert_approval(
     tx: &Connection,
@@ -236,14 +242,16 @@ fn insert_approval(
     attempt: i64,
     pin: Option<HopPin>,
     agent_says: Option<&str>,
+    uses_keys: &[String],
     now: u64,
 ) -> Result<ApprovalId, PolicyError> {
     let rj = request_json(req);
     let id = approval_id(task_id, &rj, attempt);
+    let uses_keys = (!uses_keys.is_empty()).then(|| json!(uses_keys).to_string());
     tx.execute(
         "INSERT INTO approvals(id, task_id, tool, request_json, attempt, \
-         created_ms, agent_says, local_network, pinned_ip) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         created_ms, agent_says, local_network, pinned_ip, uses_keys) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id.0,
             task_id,
@@ -253,7 +261,8 @@ fn insert_approval(
             now as i64,
             agent_says,
             pin.is_some_and(|p| p.local),
-            pin.map(|p| p.ip.to_string())
+            pin.map(|p| p.ip.to_string()),
+            uses_keys
         ],
     )?;
     Ok(id)
@@ -399,6 +408,7 @@ impl Broker {
                             attempt,
                             pin,
                             agent_says.as_deref(),
+                            &self.uses_keys(req),
                             now,
                         )?;
                         created.push((id.clone(), req.capability().to_string()));
@@ -568,7 +578,17 @@ impl Broker {
             Planned::Existing(id) => Filed::Pending { id, created: false },
             Planned::New { .. } if pending_count(tx)? + 1 > MAX_PENDING => Filed::Full,
             Planned::New { attempt, pin } => Filed::Pending {
-                id: insert_approval(tx, task_id, tool, req, attempt, pin, agent_says, now)?,
+                id: insert_approval(
+                    tx,
+                    task_id,
+                    tool,
+                    req,
+                    attempt,
+                    pin,
+                    agent_says,
+                    &self.uses_keys(req),
+                    now,
+                )?,
                 created: true,
             },
         })
@@ -705,7 +725,8 @@ impl Broker {
         self.policy.with_tx(|tx| {
             let mut stmt = tx.prepare_cached(
                 "SELECT id, task_id, tool, request_json, agent_says, created_ms, local_network, \
-                 pinned_ip IS NOT NULL FROM approvals WHERE answer IS NULL ORDER BY created_ms, rowid",
+                 pinned_ip IS NOT NULL, uses_keys FROM approvals WHERE answer IS NULL \
+                 ORDER BY created_ms, rowid",
             )?;
             let rows = stmt.query_map([], |r| {
                 Ok((
@@ -717,11 +738,18 @@ impl Broker {
                     r.get::<_, i64>(5)?,
                     r.get::<_, bool>(6)?,
                     r.get::<_, bool>(7)?,
+                    r.get::<_, Option<String>>(8)?,
                 ))
             })?;
             rows.map(|row| {
-                let (id, task_id, tool, rj, agent_says, created, local, pinned) = row?;
+                let (id, task_id, tool, rj, agent_says, created, local, pinned, keys) = row?;
                 let request = request_from_json(&rj)?;
+                let uses_keys = match keys {
+                    Some(k) => serde_json::from_str(&k).map_err(|e| {
+                        PolicyError::Corrupt(format!("approval {id}'s uses_keys: {e}"))
+                    })?,
+                    None => Vec::new(),
+                };
                 // The sentence names a pinned device even where the card keeps its page and site
                 // options (a same-origin hop inside a pinned device, not `local_network`), so
                 // the user sees the address is on the LAN before granting the site.
@@ -750,6 +778,7 @@ impl Broker {
                     request,
                     agent_says,
                     created_ms: created as u64,
+                    uses_keys,
                 })
             })
             .collect()

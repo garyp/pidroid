@@ -92,6 +92,9 @@ class _GrantsPageState extends State<GrantsPage> {
                           'until ${formatTime(ms)}',
                       ].join(' · '),
                     ),
+                    // Rust's line naming the saved keys this grant lets requests use (C22).
+                    if (g.keysNote case final note?)
+                      Text(note, key: ValueKey('keys-note-${g.id}')),
                     Align(
                       alignment: AlignmentDirectional.centerEnd,
                       child: TextButton(

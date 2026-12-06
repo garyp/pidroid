@@ -127,6 +127,7 @@ UiApproval fsApproval({
   onceAllowed: onceAllowed,
   siteAllowed: false,
   localNetwork: false,
+  usesKeys: const [],
 );
 
 /// A page card's line as Rust writes it, with the host's place (UTF-16) Rust gives.
@@ -138,6 +139,9 @@ UiApproval pageApproval({
   String method = 'GET',
   bool localNetwork = false,
   bool pinned = false,
+  String? agentSays,
+  List<String> usesKeys = const [],
+  String? keysNote,
 }) {
   final host = Uri.parse(url).hasPort
       ? '${Uri.parse(url).host}:${Uri.parse(url).port}'
@@ -159,11 +163,14 @@ UiApproval pageApproval({
     whatHost: host,
     whatHostAt: lead.length,
     fields: [UiField(name: 'url', value: url)],
+    agentSays: agentSays,
     createdMs: 1764200000000,
     onceAllowed: true,
     siteAllowed: method == 'GET' && !localNetwork,
     localNetwork: localNetwork,
     domain: domain,
+    usesKeys: usesKeys,
+    keysNote: keysNote,
   );
 }
 

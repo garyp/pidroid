@@ -176,7 +176,9 @@ Future<UiMedia> media({required String src, required UiMediaKind kind}) =>
 Future<UiOpenLink> openLink({required String url}) =>
     RustLib.instance.api.crateUiApiOpenLink(url: url);
 
-/// Stores the provider key (booting the agent when it is not running).
+/// Stores a provider key (booting the agent when it is not running). Interim until plan 2g
+/// Task 8 gives this call a provider: the alphabetically first shipped row's key (no row is
+/// named, C21).
 Future<UiStatus> setProviderKey({required String key}) =>
     RustLib.instance.api.crateUiApiSetProviderKey(key: key);
 

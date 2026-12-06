@@ -15,8 +15,10 @@ use super::PolicyError;
 /// (`inbox/attachments/<conversation id>/…`) and the `request` detail of capability notices.
 /// 5 (plan 2b Task 6): the API stamp each proposal's tests passed under, kept by the version
 /// it installs (`tests_stamp`). 6 (single-path approvals): `approvals.local_network` and
-/// `pinned_ip`, the card of a redirect hop to a device on the user's local network.
-pub(crate) const VERSION: i64 = 6;
+/// `pinned_ip`, the card of a redirect hop to a device on the user's local network. 7 (plan 2g):
+/// `approvals.uses_keys`, the saved keys a `net` card names (C22, Task 6), and the rest of 2g's
+/// stored-format changes with it.
+pub(crate) const VERSION: i64 = 7;
 
 /// The whole schema. Secrets are not here: they live in `keys/secrets.sealed` (ruling O7).
 const SCHEMA: &str = r#"
@@ -77,7 +79,9 @@ const SCHEMA: &str = r#"
         -- 1: a redirect hop to a private address (Broker::gate), answered once or denied only.
         local_network INTEGER NOT NULL DEFAULT 0,
         -- The address such a hop was pinned to, so a restart keeps it local (and pinned).
-        pinned_ip TEXT
+        pinned_ip TEXT,
+        -- A `net` card's saved key names (JSON array), read once when it was filed (C22).
+        uses_keys TEXT
     );
     CREATE INDEX approvals_pair ON approvals(task_id, request_json, attempt);
     CREATE INDEX approvals_pending ON approvals(answer) WHERE answer IS NULL;

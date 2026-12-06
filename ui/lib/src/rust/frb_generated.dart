@@ -2591,8 +2591,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiApproval dco_decode_ui_approval(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return UiApproval(
       id: dco_decode_String(arr[0]),
       taskId: dco_decode_String(arr[1]),
@@ -2609,6 +2609,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       siteAllowed: dco_decode_bool(arr[12]),
       localNetwork: dco_decode_bool(arr[13]),
       domain: dco_decode_opt_String(arr[14]),
+      usesKeys: dco_decode_list_String(arr[15]),
+      keysNote: dco_decode_opt_String(arr[16]),
     );
   }
 
@@ -2816,8 +2818,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UiGrant dco_decode_ui_grant(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return UiGrant(
       id: dco_decode_i_64(arr[0]),
       capability: dco_decode_String(arr[1]),
@@ -2825,6 +2827,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       mode: dco_decode_String(arr[3]),
       scope: dco_decode_String(arr[4]),
       expiresMs: dco_decode_opt_box_autoadd_i_64(arr[5]),
+      usesKeys: dco_decode_list_String(arr[6]),
+      keysNote: dco_decode_opt_String(arr[7]),
     );
   }
 
@@ -4044,6 +4048,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_siteAllowed = sse_decode_bool(deserializer);
     var var_localNetwork = sse_decode_bool(deserializer);
     var var_domain = sse_decode_opt_String(deserializer);
+    var var_usesKeys = sse_decode_list_String(deserializer);
+    var var_keysNote = sse_decode_opt_String(deserializer);
     return UiApproval(
       id: var_id,
       taskId: var_taskId,
@@ -4060,6 +4066,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       siteAllowed: var_siteAllowed,
       localNetwork: var_localNetwork,
       domain: var_domain,
+      usesKeys: var_usesKeys,
+      keysNote: var_keysNote,
     );
   }
 
@@ -4285,6 +4293,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_mode = sse_decode_String(deserializer);
     var var_scope = sse_decode_String(deserializer);
     var var_expiresMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_usesKeys = sse_decode_list_String(deserializer);
+    var var_keysNote = sse_decode_opt_String(deserializer);
     return UiGrant(
       id: var_id,
       capability: var_capability,
@@ -4292,6 +4302,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       mode: var_mode,
       scope: var_scope,
       expiresMs: var_expiresMs,
+      usesKeys: var_usesKeys,
+      keysNote: var_keysNote,
     );
   }
 
@@ -5629,6 +5641,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.siteAllowed, serializer);
     sse_encode_bool(self.localNetwork, serializer);
     sse_encode_opt_String(self.domain, serializer);
+    sse_encode_list_String(self.usesKeys, serializer);
+    sse_encode_opt_String(self.keysNote, serializer);
   }
 
   @protected
@@ -5791,6 +5805,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.mode, serializer);
     sse_encode_String(self.scope, serializer);
     sse_encode_opt_box_autoadd_i_64(self.expiresMs, serializer);
+    sse_encode_list_String(self.usesKeys, serializer);
+    sse_encode_opt_String(self.keysNote, serializer);
   }
 
   @protected

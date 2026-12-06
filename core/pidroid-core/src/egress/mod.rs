@@ -137,8 +137,8 @@ use tokio::sync::{oneshot, watch};
 use url::Url;
 
 pub use secrets::{
-    check_and_substitute, AuthSlot, PreparedHeader, PreparedRequest, SecretBinding,
-    MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
+    check_and_substitute, key_note_names, keys_note, AuthSlot, PreparedHeader, PreparedRequest,
+    SecretBinding, MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
 };
 pub use ssrf::{is_blocked, SsrfBlockedError};
 

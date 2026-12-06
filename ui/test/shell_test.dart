@@ -46,6 +46,7 @@ UiInbox twoApprovals() => UiInbox(
         onceAllowed: true,
         siteAllowed: false,
         localNetwork: false,
+        usesKeys: const [],
       ),
   ],
   notices: const [],

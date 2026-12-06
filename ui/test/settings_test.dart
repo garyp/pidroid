@@ -36,6 +36,7 @@ const _grant = UiGrant(
   mode: 'allow',
   scope: '1h',
   expiresMs: 1764200000000,
+  usesKeys: [],
 );
 
 const _secret = UiSecret(
@@ -129,6 +130,37 @@ void main() {
     expect(gateway.calls, contains('revokeGrant(41)'));
     expect(find.text('fs:/files:write'), findsNothing);
     expect(find.text('No permissions granted.'), findsOneWidget);
+  });
+
+  // C22: a `net:` grant row shows Rust's key note as its second subtitle line; a row without
+  // one shows none.
+  testWidgets('grant_row_shows_keys_note', (tester) async {
+    const note = 'Requests here can use your saved key svc-token.';
+    final gateway = FakeGateway()
+      ..nextGrants = [
+        _grant,
+        const UiGrant(
+          id: 42,
+          capability: 'net:https://svc.test',
+          target: 'any',
+          mode: 'allow',
+          scope: 'always',
+          usesKeys: ['svc-token'],
+          keysNote: note,
+        ),
+      ];
+    await pumpPage(tester, GrantsPage(gateway: gateway));
+    expect(find.text(note), findsOneWidget);
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(y(find.text(note)), greaterThan(y(find.text('Allow · Always'))));
+    expect(y(find.text(note)), lessThan(y(find.text('Revoke').last)));
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey(41)),
+        matching: find.textContaining('saved key'),
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('activity_lists_rows', (tester) async {

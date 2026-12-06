@@ -198,6 +198,29 @@ class _ApprovalCardState extends State<ApprovalCard> {
                     ),
                   ),
                 ],
+                // Rust's line naming the saved keys this approval also lets requests use
+                // (C22): never worded here.
+                if (a.keysNote case final note?) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    key: const ValueKey('keys-note'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.key_outlined,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Directionality(
+                          textDirection: TextDirection.ltr,
+                          child: Text(note, style: body),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (a.agentSays case final says?) ...[
                   const SizedBox(height: 12),
                   Text('The agent says', style: label),

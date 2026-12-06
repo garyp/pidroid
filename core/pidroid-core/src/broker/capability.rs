@@ -500,6 +500,9 @@ pub struct Defaults {
     /// `(server, tool)` pairs whose server annotates the tool read-only, set at run time
     /// ([`Broker::set_mcp_read_only`](super::Broker::set_mcp_read_only)) and read per check.
     pub read_only_mcp_tools: RwLock<Vec<(String, String)>>,
+    /// Origin → the saved keys requests to it can use, for a `net` card (spec C22); set at run
+    /// time ([`Broker::set_key_notes`](super::Broker::set_key_notes)).
+    pub key_notes: KeyNoteLookup,
 }
 
 impl Defaults {
@@ -509,6 +512,52 @@ impl Defaults {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+}
+
+/// Origin → the names of the saved keys requests to it can use (spec C22): names only, never a
+/// value. `Agent::start` installs one over the live egress bindings
+/// ([`crate::egress::key_note_names`]).
+pub type KeyNotes = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
+/// The broker's [`KeyNotes`]; until one is set, every origin has none.
+#[derive(Default)]
+pub struct KeyNoteLookup(RwLock<Option<KeyNotes>>);
+
+impl fmt::Debug for KeyNoteLookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyNoteLookup")
+    }
+}
+
+impl super::Broker {
+    /// Replaces the lookup a `net` card's [`PendingApproval::uses_keys`] is read from when the
+    /// card is filed.
+    ///
+    /// [`PendingApproval::uses_keys`]: super::PendingApproval::uses_keys
+    pub fn set_key_notes(&self, f: KeyNotes) {
+        *self
+            .defaults
+            .key_notes
+            .0
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    /// The saved keys a card for `req` names: the lookup of a `net` request's origin; none for
+    /// any other capability.
+    pub(super) fn uses_keys(&self, req: &CapabilityRequest) -> Vec<String> {
+        let Capability::Net { origin } = req.capability() else {
+            return Vec::new();
+        };
+        let lookup = self
+            .defaults
+            .key_notes
+            .0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        lookup.map(|f| f(origin)).unwrap_or_default()
     }
 }
 

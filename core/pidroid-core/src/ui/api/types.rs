@@ -310,6 +310,13 @@ pub struct UiApproval {
     /// The registrable domain "Allow site and subdomains" covers, when the card offers it
     /// (Rust's one test for it, which `answer_approval` applies too); `None` hides the button.
     pub domain: Option<String>,
+    /// A `net` card's saved keys that requests to its origin can use (spec C22): names only,
+    /// card-safe, sorted, `provider-*` never listed; fixed when the card was filed. Empty for
+    /// every other card.
+    pub uses_keys: Vec<String>,
+    /// Rust's line for [`UiApproval::uses_keys`], shown under the request fields; `None`
+    /// without keys.
+    pub keys_note: Option<String>,
 }
 
 /// An undismissed Inbox notice, with its text written in Rust.
@@ -497,6 +504,13 @@ pub struct UiGrant {
     /// `once`, `1h` or `always`.
     pub scope: String,
     pub expires_ms: Option<i64>,
+    /// For an allow of `net:<origin>`, the saved keys on the origins it covers (spec C22), from
+    /// the bindings in force when the list was read: names only, card-safe, sorted,
+    /// `provider-*` never listed. Empty otherwise.
+    pub uses_keys: Vec<String>,
+    /// Rust's line for [`UiGrant::uses_keys`], the row's second subtitle line; `None` without
+    /// keys.
+    pub keys_note: Option<String>,
 }
 
 /// One audit row, for Settings → Activity.
