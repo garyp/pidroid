@@ -193,7 +193,12 @@ The candidates, as pi-ai 1.8.0 defines them:
   the test hook that rewrites only `https://api.anthropic.com` go. Test hooks rewrite every shipped row's origins.
 - `ApiPreset` (`secrets/presets.rs` L6–46) gains `openai-responses` and `mistral-conversations` (both
   `authorization: Bearer `). That is data, as OD-25 intends.
-- **Task 1 decides which rows ship** (below). Rows that fail are left out of the table, not disabled.
+- **The table is generated at build time (C23).** Task 1 proved each API on QuickJS; from plan Task 5 the rows come
+  from pi-ai 1.8.0's own catalog (`providers/all.js`, `models.generated.js`): every provider whose models all use an
+  API PiDroid supports (a header preset, bundled) and whose auth is a plain env API key. The rest are skipped with a
+  reason in a checked-in list. `key_hint` comes from a small hand-written override map; without one the page says
+  `Paste your <name> API key.` Google Gemini ships. The candidates table above is Task 1's spike set, not the
+  shipped list.
 - **A parity test** (JS, `npm test`) loads each shipped factory and checks that its `baseUrl` origin equals the
   row's origin, and that its `envApiKeyAuth` env name equals the row's `env`. If pi-ai moves a provider, the test fails
   before a key is sent anywhere. At runtime a mismatch fails safe anyway: the key is substituted only toward Rust's
@@ -220,7 +225,8 @@ runs the same checks below (C21); having run before is not an exemption.
 - **Size, measured with esbuild's metafile:** each candidate's added bytes alone, and all passing ones together. The
   build has one output file and no code splitting (`build.mjs`, `format: "esm"`, no `splitting`), so pi-ai's lazy
   `import()`s are inlined and every byte is parsed at each boot.
-- **Budget, in two parts (C17, C15).** Cold boot time is the emulator's boot `ready` time, median of 5.
+- **Budget, in two parts (C17, C15)** (superseded by C23: no size limit; sizes and boot times are measured and
+  recorded, never a gate). Cold boot time is the emulator's boot `ready` time, median of 5.
   - **Required first (C17):** the `openai` SDK and the `openai-completions` path that custom providers need are
     counted first, against their own ceiling: at most **+3 MB** to `dist/agent.mjs` (4.36 MB today) and **+40%** cold
     boot.
@@ -609,6 +615,34 @@ breaking change (C20).
   later phase supplies the auth shape per method in the JS adapter (headers in `ModelAuth`, the account id from
   `meta` as non-secret config), with egress still substituting only in the method's header slots.
 
+C22. **A `net:` card says which saved keys the approval lets requests use** (owner, 2026-12-06: "When the agent makes
+   a network request for a provider URL that'll end up with an injected key, the approval sheet should mention that the
+   user is approving not only the network access but also use of the corresponding key").
+   - **Question:** which cards can lead to an injected key?
+   - **Decision:** provider keys never ride a card: on its route a provider is reached under `model:<id>` with no
+     card, and off the route a provider placeholder is refused (`PlaceholderMisuse`). So the rule is for `net:` cards,
+     and for `net:` grants in Settings → Permissions, on an origin that a saved non-provider secret is bound to (user
+     secrets, MCP server keys; OAuth credentials later follow the same rule). Rust computes the names from the live
+     secret bindings when the card is created (`UiApproval.uses_keys`, and the Rust line `keys_note`) and, for a
+     grant row, from the current bindings (`UiGrant.uses_keys`, `keys_note`); `provider-*` names are never listed.
+     Flutter shows `keys_note` on the approval card and the grant row (Copy).
+   - **Why:** owner direction; approving the network access to such an origin also approves the key's use.
+   - **Cost if wrong:** a card shows a note for a key the agent never uses (the card cannot know).
+C23. **The built-in table is generated from pi-ai's catalog; no bundle size limit** (owner, 2026-12-06: "Just generate
+   the list at build time. I think we can drop the size limit. If we notice the app getting too big, then we can
+   revisit it later").
+   - **Question:** which built-in providers ship, and what bounds the bundle?
+   - **Decision:** a generator reads pi-ai 1.8.0's provider factories (`providers/all.js`, `models.generated.js`; 43
+     providers) and includes a provider when every model's `api` is one PiDroid supports (a header preset, bundled:
+     `anthropic-messages`, `openai-completions`, `openai-responses`, `mistral-conversations`, `google-generative-ai`)
+     and its auth is a plain API key from an env name; otherwise it is skipped with a reason (SigV4, ADC,
+     per-resource or per-account URLs, OAuth-only, several origins…) in a checked-in list, so a pi-ai upgrade shows
+     new and skipped rows in review. Row fields `{id, name, origin, env, apis}` come from the catalog; `key_hint`
+     from a small override map, with the generic `Paste your <name> API key.` The generator writes both the JS
+     `BUILTIN_FACTORIES` and the Rust table; the parity test fails on drift. C15's budget is dropped and C17's
+     ceiling becomes a record. Google Gemini ships. Journey rows A and B stay harness-chosen.
+   - **Why:** owner direction; upstream's catalog is the source of truth, and a hand-kept list drifts.
+   - **Cost if wrong:** a larger bundle and slower boot, revisited when noticed; more rows to scroll.
 ## Copy
 
 | Where | Text |
@@ -618,7 +652,7 @@ breaking change (C20).
 | Provider statuses (Rust) | `Key stored` / `No key` / `No key needed` / `Key needed` (custom, takes a key, none stored) / `No models` (custom, none added) |
 | Custom row subtitle | `<n> models · <status>` |
 | Add button | `Add custom provider` |
-| Built-in page: field / helper | `API key` / `Sent only to <origin host>. Get a key at <key hint>.` |
+| Built-in page: field / helper | `API key` / `Sent only to <origin host>. <key help>`, `<key help>` = `Get a key at <key hint>.` with a hint (C23 override map), else `Paste your <name> API key.` |
 | Built-in page: buttons | `Save key`, `Remove key` |
 | Built-in page: models line | `<n> models in PiDroid's built-in list` |
 | Snackbars | `Key saved.` (unchanged, J1) / `Key removed.` / `Provider saved.` / `Provider deleted.` / `Added <n> models.` |
@@ -641,6 +675,7 @@ breaking change (C20).
 | Sign-in section (2g, C20) | section `Sign in`; one method row `API key`; no other row is shown in 2g |
 | Required picker reasons (Rust) | model gone: `This conversation's model is no longer available; choose another` / `The default model is no longer available; choose another` (both unchanged); no key: `This conversation's provider has no key. Add one in Settings → Providers, or choose another model.` / `The default model's provider has no key. Add one in Settings → Providers, or choose another model.`; removed: `This conversation's provider was removed; choose another model` / `The default model's provider was removed; choose another` |
 | Secrets page | provider key row: `Provider key: <name>`; `provider_key` refusal: `This is the <name> provider key; remove it in Settings → Providers` |
+| Key note on a `net:` card and a `net:` grant row (C22) | one name: `Requests here can use your saved key <name>.`; several: `Requests here can use your saved keys <a>, <b>.` (names sorted, card-safe cleaned, never a value; no line when none) |
 | Stats line / default tile | `[<provider>] <model> · thinking <level>` / `<provider> · <model>` |
 
 ## Testing
@@ -724,6 +759,13 @@ breaking change (C20).
     Chat, Settings, Providers and the picker show no provider name but `lan` and the built-in rows' own names.
   - The full `ui`/`all` run at phase end, and once mid-phase after the registry and egress tasks.
 
+- **Key notes (C22).** Rust: a `net:` card on an origin with no non-provider binding has no note; with one, the
+  one-name text; with two, both names sorted; a `provider-*` binding on that origin is never listed; a name with a
+  card-unsafe character is cleaned; a grant row's note follows the current bindings (a key removed → the note goes).
+  Flutter: the approval card and the grant row show `keys_note` and nothing without one.
+- **Generated table (C23).** Regenerating from the installed pi-ai gives byte-identical files (staleness test); every
+  generated row passes the parity test; each skipped provider has a reason; every shipped API has a spike fixture.
+
 ## Review focus
 
 The inputs most likely to bite, for the task reviews and the phase review:
@@ -768,8 +810,9 @@ The inputs most likely to bite, for the task reviews and the phase review:
 - **One budget for all providers** (C13).
 - **Image limits** come from pi-ai's model data for built-ins and from `Accepts images` for custom models; a wrong
   catalog entry sends an image a model refuses.
-- **The bundle grows** by up to 3 MB for the required `openai` SDK (C17) plus up to 1.5 MB for optional providers
-  (C15), parsed at each boot.
+- **The bundle grows with pi-ai's catalog** (C23: no size limit; every shipped API's SDK, `@google/genai` included, and
+  every generated row's catalog), parsed at each boot. Sizes and boot times are recorded at the milestone and phase
+  end; if the app gets too big, the owner revisits.
 - **A saved custom provider is reachable before it is usable** (C16): the runtime can reach its base path without a
   card (metered) before it has models or a key.
 - **A failed key write leaves a saved provider needing its key** (C18); the user enters it again.
@@ -956,7 +999,7 @@ C14. **`missing_key` keeps its name and means "no provider is set up".**
    - **Why:** the user action is the same (add a key), and renaming touches every layer.
    - **Cost if wrong:** a keyless-only user who deletes their provider sees "missing key"; Settings → Providers
      explains.
-C15. **Bundle budget: at most +1.5 MB and +25% cold boot for all new providers.**
+C15. **Bundle budget: at most +1.5 MB and +25% cold boot for all new providers.** *(Superseded by C23.)*
    - **Question:** how much may the bundle grow?
    - **Decision:** as stated for the optional candidates, on top of the required `openai` SDK's own ceiling (C17);
      measured in Task 1; over it, drop the largest optional candidate first.
@@ -974,7 +1017,7 @@ C16. **Every saved custom provider has a route; usability gates only the picker,
      enforce and review than a route that comes and goes.
    - **Cost if wrong:** before a provider has models, the runtime can already reach that user-configured base path
      without a card.
-C17. **The `openai` SDK is required and has its own ceiling: +3 MB and +40% cold boot.**
+C17. **The `openai` SDK is required and has its own ceiling: +3 MB and +40% cold boot.** *(Its ceiling is superseded by C23; Task 1's measurement stands as a record.)*
    - **Question:** custom providers need `openai-completions` (the `openai` SDK). What if it alone eats C15's budget?
    - **Decision:** it is counted first against its own ceiling, at most +3 MB to the bundle and +40% cold boot. The
      optional candidates then share C15's +1.5 MB and +25% on top, largest dropped first. If the required SDK alone is

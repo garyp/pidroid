@@ -2,22 +2,22 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The user stores keys for several AI providers and adds OpenAI-compatible custom providers in Settings → Providers, then picks the provider and model per conversation. Rust stays the only place credentials live and the only place that decides where one may go. No provider is special (C21), and every format and interface takes OAuth later without a breaking change (C20).
+**Goal:** The user stores keys for several AI providers and adds OpenAI-compatible custom providers in Settings → Providers, then picks the provider and model per conversation. Rust stays the only place credentials live and the only place that decides where one may go. No provider is special (C21), and every format and interface takes OAuth later without a breaking change (C20). The built-in table is generated from pi-ai's catalog with no bundle size limit (C23), and a `net:` card names the saved keys its approval lets requests use (C22).
 
-- **Providers screen.** Built-in providers from a Rust table (the candidates that pass the Task 1 spike, alphabetical), each with a Rust-worded status, a `Sign in` section showing one method, `API key`, and **Remove key**; custom providers (name, base URL, optional key, model ids, optional **Fetch models**).
+- **Providers screen.** Built-in providers from a Rust table generated from pi-ai's catalog (every provider on a supported API with an env API key, alphabetical; C23), each with a Rust-worded status, a `Sign in` section showing one method, `API key`, and **Remove key**; custom providers (name, base URL, optional key, model ids, optional **Fetch models**).
 - **Provider-aware picker.** Only usable providers' models, grouped, searchable, with a provider badge; the default names its provider. Nothing is preselected: with no stored default the user picks, with `Also make this the default`.
 - **No silent fallback.** No default, a removed provider, a missing key or a gone model opens the required picker with a Rust reason.
 - **Every provider origin is reached without a `net:` card and metered** by the one daily budget, keyless custom providers and Fetch models included.
 
 **Architecture:**
 
-- **Rust owns the registry.** `providers::builtin::BUILTINS` (a `const` table of rows with `auth_methods`; 2g ships `api_key` only) plus `config/providers.json` (custom providers, trusted UI only) derive three things, replaced live on every change: secret bindings (where a credential may go, 1–2 header slots, recording their method; secrets file format 3 seals `{binding, credential}` with a `kind`), model routes (what is reachable without a card and what is metered; `EgressConfig.model_routes`) and the broker's `model:` list.
+- **Rust owns the registry.** `providers::builtin::BUILTINS` (a `const` table of rows with `auth_methods`, generated with the JS factories by `gen-builtins.mjs`; 2g ships `api_key` only) plus `config/providers.json` (custom providers, trusted UI only) derive three things, replaced live on every change: secret bindings (where a credential may go, 1–2 header slots, recording their method; secrets file format 3 seals `{binding, credential}` with a `kind`), model routes (what is reachable without a card and what is metered; `EgressConfig.model_routes`) and the broker's `model:` list.
 - **JS registers, Rust enforces.** Boot and the new runtime function `setProviders` register every shipped factory and every custom provider (`createProvider` + `openAICompletionsApi()`, pi-ai README L1346–1405) with placeholders only; egress enforces origins, header slots, methods, paths and the budget whatever JS registers.
 - **Choices carry the provider.** `AgentChoice {provider, modelId, thinkingLevel}` (policy.db 7); before input is admitted Rust checks model chosen → provider known → usable → model listed, and refuses with `model_unavailable` and a fixed reason.
 
 **Tech Stack:** Rust 1.97.0; runtime-js on Pi Durable, pi-ai, pi-codemode, chord, pi-schema and pi-mcp **1.8.0** (pinned and latest, `npm view` 2026-12-06, spec header); the provider SDKs already installed as pi-ai dependencies: `openai` 7.59.0, `@google/genai` 3.6.1, `@anthropic-ai/sdk` 0.129.0; esbuild 0.28.2 (metafile); Flutter 3.50.1, frb 2.13.0; Kotlin debug mock (`MockServer.kt`). **No new dependency.**
 
-**Spec:** [`2026-12-06-pidroid-v2-phase2g-providers-design.md`](../specs/2026-12-06-pidroid-v2-phase2g-providers-design.md) (binding: Decisions 1–9, controller calls C0–C21, OAuth readiness, Copy, Testing, Review focus), and the architecture spec [`2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md) §7.3 L345–362, L393–418, §7.5 L464–471, §11 L845, Appendix B L1028.
+**Spec:** [`2026-12-06-pidroid-v2-phase2g-providers-design.md`](../specs/2026-12-06-pidroid-v2-phase2g-providers-design.md) (binding: Decisions 1–9, controller calls C0–C23, OAuth readiness, Copy, Testing, Review focus), and the architecture spec [`2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md) §7.3 L345–362, L393–418, §7.5 L464–471, §11 L845, Appendix B L1028.
 
 **Inputs:**
 
@@ -33,32 +33,32 @@
 
 The spec decided the product questions. These are the questions it left to the planner, the conflicts found while planning, and the controller's preflight rulings.
 
-1. **The mid-phase milestone is after Task 10** (the first Flutter screen), not "after the registry and egress tasks" (spec Testing, Constraints). **Why:** controller instruction; the milestone's journeys then cover the new Settings path (J1). **Cost:** an egress defect that only the emulator shows surfaces later.
-2. **Task 1 gates cold boot on a desktop measurement; the milestone confirms it on the emulator.**
-   - **Question:** the spec measures cold boot on the emulator (median of 5), but no task before the milestone runs the emulator.
-   - **Decision:** Task 1 measures `Agent::start` wall time from a fresh data directory, release build, bytecode bundle, median of 5 (`spike_cold_boot_ms`), and applies C17/C15 as ratios against the start commit's bundle. Task 10's milestone records the emulator's `bootMs` (median of 5 cold starts) against the same ratios; the baseline is 5 cold starts of the start commit's debug APK in the same session. Over a ceiling there: required part → the controller stops and asks the owner; optional part → drop the largest optional row (data) and re-measure.
-   - **Cost:** the desktop ratio may understate the phone's; the milestone catches it.
+1. **The mid-phase milestone is after Task 12** (the first Flutter screen), not "after the registry and egress tasks" (spec Testing, Constraints). **Why:** controller instruction; the milestone's journeys then cover the new Settings path (J1). **Cost:** an egress defect that only the emulator shows surfaces later.
+2. **Boot time and bundle size are records, not gates (C23).** Task 1 gated on desktop (`spike_cold_boot_ms`, C17/C15 ratios); C23 drops the limits. Task 5 records the generated build's bytes and desktop median; Task 12's milestone and Task 16 record the emulator's `bootMs` (median of 5 cold starts) of the build and of the Task 1 start commit's debug APK. The owner revisits if the app gets too big. **Cost:** a slow boot is noticed, not stopped.
 3. **The broker's `model:` list holds every provider with a route, not only usable ones** (preflight P3).
    - **Question:** C16 says a saved custom provider without models (or without its key) has a route, needs no card and is not in "the broker's list"; but `default_mode` denies `model:<p>` for any provider not listed (`broker/capability.rs` L530–531), so the route would be refused.
-   - **Decision:** `Defaults.model_providers` = routed providers: built-ins with a usable credential plus every saved custom provider. "Usable" still gates the picker, boot and the no-fallback checks. Task 13 amends the 2g spec (L317–320, L581) to match.
+   - **Decision:** `Defaults.model_providers` = routed providers: built-ins with a usable credential plus every saved custom provider. "Usable" still gates the picker, boot and the no-fallback checks. Task 15 amends the 2g spec (L317–320, L581) to match.
    - **Cost if wrong:** a saved unusable custom provider is `model:`-reachable, which C16's route already allows.
 4. **Rust learns a conversation's provider from a new runtime function `conversationAgent(id)`** (Durable's `pi.agent`, untrusted, C19). Rust runs checks 0–2 before the submit call; the runtime's `checkModel` keeps check 3. **Cost:** one runtime call per admitted input.
 5. **Fetch models goes through `PrivateFetch`** (`egress/mod.rs` L1543+), extended with request headers and manual redirects (`PrivateFetch::open_with`); its audit `ext` is `providers`.
 6. **A row's `api_key` method has one origin** (`origin: &str`; every candidate has one). An OAuth method carries its own `origins` list (C20).
 7. **A custom provider's env name is `PIDROID_PROVIDER_` + the uppercase hex of its name's bytes** (`ollama` → `PIDROID_PROVIDER_4F4C4C414D41`): unique per name and never a built-in's env.
-8. **`ProviderConfig` is deleted in Task 3** (`agent.rs` L150–205) with `builtinModelId` and the Anthropic-only test rewrite (C21). From Task 3 the boot gate is provider-neutral: any stored `provider-*` API-key credential boots; Task 6 refines it to any usable provider (preflight P6, revised). Between Tasks 3 and 6 the runtime boots on the alphabetically first row with a stored key.
+8. **`ProviderConfig` is deleted in Task 3** (`agent.rs` L150–205) with `builtinModelId` and the Anthropic-only test rewrite (C21). From Task 3 the boot gate is provider-neutral: any stored `provider-*` API-key credential boots; Task 8 refines it to any usable provider (preflight P6, revised). Between Tasks 3 and 8 the runtime boots on the alphabetically first row with a stored key.
 9. **Custom status precedence:** `No models` (none added) → `Key needed` (takes a key, none stored) → `Key stored` / `No key needed`.
 10. **Model routes land before the secrets format change** (Task 2 before Task 3), so `provider_of` (`egress/mod.rs` L275–285) is gone before `SecretBinding.provider` is.
-11. **Mock wire formats are hand-written:** pi-ai 1.8.0 ships no test fixtures. Desktop SSE bodies per API live in `core/pidroid-core/tests/fixtures/providers/<api>/` (Task 1). `MockServer.kt` serves every shipped row's API from one neutral script (Task 9), checks each row's own auth shape (preflight P8) and answers `auth <ok|none|wrong>` in its text for the journeys.
+11. **Mock wire formats are hand-written:** pi-ai 1.8.0 ships no test fixtures. Desktop SSE bodies per API live in `core/pidroid-core/tests/fixtures/providers/<api>/` (Task 1). `MockServer.kt` serves every shipped row's API from one neutral script (Task 11), checks each row's own auth shape (preflight P8) and answers `auth <ok|none|wrong>` in its text for the journeys.
 12. **No test or journey assumes a provider** (C21; preflight P4 revised). A desktop test that needs "a keyed built-in" picks a row from `builtin-table.json` (`common::keyed_row()`: the first row; `common::other_row()`: a second row, the case skipped when only one ships); key-removal tests and J39 remove the key of the row the test itself set up. Journeys use rows **A** and **B** chosen by the harness (`--dart-define=PIDROID_JOURNEY_A/B`; default the first two shipped rows that are not Anthropic, then Anthropic, then a keyed custom provider `keyed` on the mock for **B** when fewer than two rows ship).
 13. **The provider methods of `App` live in a new `core/pidroid-core/src/ui/providers.rs`** (an `impl App` block), following the MCP block's running/not-running handling (`app.rs` L1585+, `McpKeys::of`).
-14. **frb:** `UiProviderStatus` and `UiAuthKind` are unit enums (frb's rule bars data enums only); `UiProvider.kind` is a string (`"builtin"`/`"custom"`). `UiProvider.status_text` carries the Rust-worded status beside the enum, so Dart never words a status. Model-type changes are regenerated in Task 5; the provider functions in Task 8.
-15. **No default model** (C5 revised, C21): `UnavailableReason::NoDefault`; the required picker's `Also make this the default` switch sets the default (on) or starts the conversation with that choice only (off), via `new_conversation(agent: Option<UiAgentChoice>)` (Task 5 adds the argument).
+14. **frb:** `UiProviderStatus` and `UiAuthKind` are unit enums (frb's rule bars data enums only); `UiProvider.kind` is a string (`"builtin"`/`"custom"`). `UiProvider.status_text` carries the Rust-worded status beside the enum, so Dart never words a status. Model-type changes are regenerated in Task 7; the provider functions in Task 10.
+15. **No default model** (C5 revised, C21): `UnavailableReason::NoDefault`; the required picker's `Also make this the default` switch sets the default (on) or starts the conversation with that choice only (off), via `new_conversation(agent: Option<UiAgentChoice>)` (Task 7 adds the argument).
 16. **OAuth credentials in 2g** (C20): the `oauth` kind is parsed and round-trip tested; no 2g API writes one (a test-hooks-only `SecretStore::debug_put_credential` does); egress and the registry treat it as no credential.
-17. **The neutrality source check** (C21) is a Rust test, `provider_neutral::no_provider_named_outside_its_row` (Task 10, once Rust and Dart are both done): it scans `core/pidroid-core/src`, `core/pidroid-cli/src` and `ui/lib` (generated `ui/lib/src/rust` included) for `anthropic` in any case, allowing only `providers/builtin.rs` (the row), the API name `anthropic-messages` anywhere, and `jni/mod.rs`'s list-free rewrite (none expected).
-18. **The widened model-id rule is Task 4's** (preflight P1): the custom-provider save rules need it; Task 5 consumes it.
+17. **The neutrality source check** (C21) is a Rust test, `provider_neutral::no_provider_named_outside_its_row` (Task 12, once Rust and Dart are both done): it scans `core/pidroid-core/src`, `core/pidroid-cli/src` and `ui/lib` (generated `ui/lib/src/rust` included) for `anthropic` in any case, allowing only `providers/builtin.rs` and the generated `providers/builtin_table.rs` (the rows), the API name `anthropic-messages` anywhere, and `jni/mod.rs`'s list-free rewrite (none expected).
+18. **The widened model-id rule is Task 4's** (preflight P1): the custom-provider save rules need it; Task 7 consumes it.
 19. **Spike record:** a "Task 1 spike" section of `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (created by Task 1), pointed to from the Entry record.
 20. **Commits name every touched file by explicit path** (preflight P7), whatever a task's `git add` line lists.
+21. **The generated Rust table is a checked-in `.rs` file, not `build.rs`** (C23). **Why:** Cargo builds (CI, `cargo-ndk`) must not need Node or `runtime-js/node_modules`; upstream checks in its own generated catalog (`models.generated.js`); the repo already checks in generated files (`gen-types.mjs`, `write-if-changed.mjs`). Drift fails twice: `gen-builtins.mjs --check` (Node) and `table_matches_fixture` (Rust). **Cost:** a pi-ai upgrade needs `npm run gen:builtins` and a reviewed diff (which is the point: new and skipped rows show).
+22. **The key-note task (C22) is self-contained, Flutter included** (Task 6): two fields on existing frb structs and two existing widgets; it regenerates frb itself, and Task 10 regenerates again. No journey: none stores a non-provider secret on a carded origin, so an assertion is not cheap; Rust and widget tests cover it. **Cost:** the emulator never shows the note in 2g.
+23. **C17's ceiling is kept only as a record** (C23): no test asserts bytes or boot time any more; `bundle_holds_every_shipped_factory` keeps the presence checks, and Task 1's measurements stand in the rulings file as the baseline for "too big". **Cost:** a regression in size is seen in the records, not caught by a test.
 
 ---
 
@@ -67,12 +67,12 @@ The spec decided the product questions. These are the questions it left to the p
 | Area | Checked | Used in |
 |---|---|---|
 | Provider factories | PIAI/README.md L243–265 (`@earendil-works/pi-ai/providers/<id>`); `dist/providers/{anthropic,openai,google,mistral,xai,groq,openrouter}.js` | 1 |
-| Custom provider pattern | PIAI/README.md L1346–1405 (`createProvider`, `openAICompletionsApi()` from `api/openai-completions.lazy`, `envApiKeyAuth`, keyless `resolve: async () => ({auth: {}})`); `dist/auth/helpers.d.ts` L1–8 | 1, 6 |
+| Custom provider pattern | PIAI/README.md L1346–1405 (`createProvider`, `openAICompletionsApi()` from `api/openai-completions.lazy`, `envApiKeyAuth`, keyless `resolve: async () => ({auth: {}})`); `dist/auth/helpers.d.ts` L1–8 | 1, 8 |
 | models.json defaults | pi-coding-agent 1.8.0 `dist/core/provider-composer.js` L84–117 (`modelFromJson`) | 1 |
 | Credentials (C20) | PIAI/dist/auth/types.d.ts L6–10 (`ModelAuth`), L15–30 (`ApiKeyCredential`, `OAuthCredential`), L57–100 (`CredentialStore.modify`), L220–239 (`OAuthAuth`); `auth/resolve.js` L96–116 (5-minute refresh margin) | 3, 4 |
-| Registry | PIAI/dist/models.d.ts L144–221 (`getModels()`, `getModel`, `setProvider` upsert, `deleteProvider`), types.d.ts L669–705 (`Model.type`) | 5, 6 |
-| Cross-provider conversations | PIAI/README.md L1657–1667 | 5 |
-| No default, no fallback (divergences) | pi-coding-agent 1.8.0 `dist/core/model-resolver.js` L382–427; `dist/core/sdk.js` L88–118 | 5 |
+| Registry | PIAI/dist/models.d.ts L144–221 (`getModels()`, `getModel`, `setProvider` upsert, `deleteProvider`), types.d.ts L669–705 (`Model.type`) | 7, 8 |
+| Cross-provider conversations | PIAI/README.md L1657–1667 | 7 |
+| No default, no fallback (divergences) | pi-coding-agent 1.8.0 `dist/core/model-resolver.js` L382–427; `dist/core/sdk.js` L88–118 | 7 |
 
 **Where PiDroid differs:** credentials in a sealed Rust store, never in config or env (upstream `auth.json`); a Rust table decides credential destinations (upstream trusts `model.baseUrl`); OAuth refresh will run in Rust, not JS (C20); no default guessed and no fallback; Fetch models is PiDroid's own (upstream has no generic `/v1/models`, D/custom-provider.md L145–162).
 
@@ -83,16 +83,18 @@ The spec decided the product questions. These are the questions it left to the p
 ### Carried (still binding)
 
 - **The Global Constraints of plans 1a–2f apply unchanged:** exact pins; build Rust from `core/`; the runcloud CLI on API 36 for the emulator, never the MCP upload tools (`CLAUDE.md`); frb API without data enums or `u64`; commits by explicit path, never `git add -A` (Decision 20).
-- **Testing cadence (CLAUDE.md, owner 2026-12-04):** each task runs only the tests named in its steps. The full `scripts/test.sh` and the emulator `ui` suite run at the milestone (Task 10, steps 6–7) and in Task 14; **no other task runs the emulator.** Before any `scripts/test.sh`, Gradle or emulator run: `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
+- **Testing cadence (CLAUDE.md, owner 2026-12-04):** each task runs only the tests named in its steps. The full `scripts/test.sh` and the emulator `ui` suite run at the milestone (Task 12, steps 6–7) and in Task 16; **no other task runs the emulator.** Before any `scripts/test.sh`, Gradle or emulator run: `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
 - **Test-hook tests:** a new file under `core/pidroid-core/tests/` that uses test hooks gets a `[[test]] required-features = ["test-hooks"]` entry in `core/pidroid-core/Cargo.toml`; run with `cd core && cargo nextest run -p pidroid-core --features test-hooks --test <name>`.
-- **Journeys follow UI changes (2e lesson; preflight P5):** a task that changes a control a journey finds greps `ui/integration_test/app_test.dart` and updates the journey in the same task (Task 10: `Provider key` → `Providers`, J1; Task 12: picker, stats line, default tile, J1 and J22).
-- **Review order (2f ruling 2):** the final whole-branch review and its fix wave run after Task 13 and before Task 14.
+- **Journeys follow UI changes (2e lesson; preflight P5):** a task that changes a control a journey finds greps `ui/integration_test/app_test.dart` and updates the journey in the same task (Task 12: `Provider key` → `Providers`, J1; Task 14: picker, stats line, default tile, J1 and J22).
+- **Review order (2f ruling 2):** the final whole-branch review and its fix wave run after Task 15 and before Task 16.
 
 ### From the spec (verbatim values)
 
 - **Rust is the only security boundary.** Keys are entered in trusted UI and go straight to Rust (`set_provider_key`, zeroized). Keys never enter JS or the codemode child. Where a key may go comes from Rust's built-in table or from the custom provider the user saved in trusted UI. Never from pi-ai's `model.baseUrl`, a runtime call, or a server's answer.
 - **No provider is special (C21).** Anthropic is one row like the others: no provider is required, preselected or named outside its own row. Table order is alphabetical by display name and display order only. No row has a default model. The boot gate needs any usable provider. No status, error, onboarding or test text assumes a provider; tests that need a keyed built-in pick a row from the table fixture.
 - **OAuth-ready (C20).** Secrets format 3 seals `{binding, credential}`; `credential.kind` is `api_key` (the only kind 2g writes) or `oauth` (`method`, `access`, `refresh`, `expiresMs`, `account {id?, label?}?`, `scopes?`, `meta?`), parsed and round-trip tested, never written; an `oauth` entry in a 2g build is treated as no credential. Table rows have `auth_methods` (`api_key` shipped; `oauth {flow: auth_code_pkce | device_code | copy_code, authorize_url, token_url, client_id, scopes, redirect, origins, auths}` defined), each with its own origins and header slots; bindings record their `method`. `UiProviderStatus {NoKey, KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired}` (2g never produces the last two); `remove_provider_credential`. "Usable" means "has a usable credential".
+- **Key notes (C22).** Provider keys never ride a card. A `net:` card, and a `net:` grant row in Settings, on an origin bound to a saved non-provider secret (user secrets, MCP server keys; OAuth later) carries a Rust line naming each such secret, never a value; names from the live bindings at card creation (grant rows: current bindings), card-safe cleaned; `provider-*` never listed.
+- **Generated table (C23).** The built-in rows and `BUILTIN_FACTORIES` are generated from pi-ai 1.8.0's catalog; skipped providers are checked in with a reason; no bundle size limit.
 - **No Rust code per provider** (OD-25): a built-in provider is a table row; a custom one is a config entry. The only per-API code is the header preset.
 - **No JS-side check that matters for security** (spec L128).
 - **Trusted UI text.** Provider names, statuses and refusals are Rust text: built-in names from the Rust table, custom names as the user typed and Rust checked them. Model names and anything a server returns (Fetch models) are untrusted and drawn inside `AgentContentFrame`, with card-unsafe characters replaced (2e ruling 10). No runtime model id in trusted chrome (ux-batch final review #2).
@@ -106,9 +108,8 @@ The spec decided the product questions. These are the questions it left to the p
 
 | What | Value |
 |---|---|
-| Bundle baseline | `dist/agent.mjs` at Task 1's start commit (4.36 MB, 4,360,224 bytes, on 2026-12-05) |
-| Required part (C17): `openai` SDK + `openai-completions` path | ≤ +3,000,000 bytes and ≤ +40% cold boot over the baseline |
-| Optional part (C15): all built-in candidates together | ≤ +1,500,000 bytes and ≤ +25% cold boot over the required build; over it, drop the largest marginal candidate and re-measure |
+| Bundle | no size or boot limit (C23); bytes and boot recorded at Tasks 5, 12 and 16 against Task 1's baseline (4,360,224 bytes at the start commit) |
+| Built-in rows (C23) | pi-ai 1.8.0 providers whose chat models all use `anthropic-messages`, `google-generative-ai`, `mistral-conversations`, `openai-completions` or `openai-responses`, on one https origin, with an env API key; the rest in `builtin-skipped.json` with a reason |
 | Table order | alphabetical by display name; display only |
 | Secret names / placeholder | `provider-<pi-ai id>` (`provider-openai`, `provider-custom-ollama`), `mcp-<server>` unchanged / `pidroid-secret:provider-<id>` |
 | Sealed entry (format 3) | `{binding: {name, origins, auths, method}, credential: {kind: "api_key", key} \| {kind: "oauth", method, access, refresh, expiresMs, account?, scopes?, meta?}}` |
@@ -136,7 +137,7 @@ The spec decided the product questions. These are the questions it left to the p
 | Custom row subtitle | `<n> models · <status>` |
 | Add button | `Add custom provider` |
 | Sign-in section (2g, C20) | section `Sign in`; one method row `API key`; no other row is shown in 2g |
-| Built-in page: field / helper | `API key` / `Sent only to <origin host>. Get a key at <key hint>.` |
+| Built-in page: field / helper | `API key` / `Sent only to <origin host>. <key help>` (`Get a key at <key hint>.`, or `Paste your <name> API key.` without an override; C23) |
 | Built-in page: buttons | `Save key`, `Remove key` |
 | Built-in page: models line | `<n> models in PiDroid's built-in list` |
 | Snackbars | `Key saved.` (unchanged, J1) / `Key removed.` / `Provider saved.` / `Provider deleted.` / `Added <n> models.` |
@@ -159,6 +160,7 @@ The spec decided the product questions. These are the questions it left to the p
 | Required picker reasons (Rust) | model gone: `This conversation's model is no longer available; choose another` / `The default model is no longer available; choose another` (both unchanged); no key: `This conversation's provider has no key. Add one in Settings → Providers, or choose another model.` / `The default model's provider has no key. Add one in Settings → Providers, or choose another model.`; removed: `This conversation's provider was removed; choose another model` / `The default model's provider was removed; choose another` |
 | Chat with no provider | `PiDroid: missing_key` / `Add a provider in Settings → Providers.` |
 | Secrets page | provider key row: `Provider key: <name>`; `provider_key` refusal: `This is the <name> provider key; remove it in Settings → Providers` |
+| Key note on a `net:` card and grant row (C22) | `Requests here can use your saved key <name>.` / `Requests here can use your saved keys <a>, <b>.` |
 | Stats line / default tile | `[<provider>] <model> · thinking <level>` / `<provider> · <model>` |
 | Boot status | `missing_key` keeps its name, meaning "no provider is set up" (C14) |
 
@@ -166,9 +168,9 @@ The spec decided the product questions. These are the questions it left to the p
 
 1. **Base URL normalization equals what egress compares** (userinfo, IDN/punycode, IPv6 literal, `:443` on https, trailing `/`, query, fragment, `..`, `%2e`/`%2f`/`%5c`): the stored origin and prefix must be the exact strings the route matcher uses, or a key-free route opens a wider path than the user typed. *Task 4: `base_url_normalization_table`; Task 2: `route_prefix_boundary`, `encoded_dots_never_match`.*
 2. **Redirects and route changes between hops:** a 307 from a custom route to a path outside it, to another origin, or after the route was removed must re-check reach, lose the key cross-origin, and still be metered on a provider origin. *Task 2: `route_redirect_rechecked`, `route_removed_between_hops`.*
-3. **A key removed or a provider deleted while a turn runs:** the next hop is refused, the turn ends with an error, and **Retry** opens the picker with the no-key reason; a `setProviders` failure in the runtime leaves Rust's new routes and bindings in force. *Task 6: `key_removed_mid_turn_fails_next_hop`, `set_providers_failure_still_enforced`.*
-4. **Widened model ids everywhere they travel:** `/`, `@`, `~` in the stats line, the export `Model: <id>` line, the `ModelUnavailable: <id>` parser and the Durable `pi.agent` round trip; 129 characters, U+202E and `//` refused. *Task 4: `valid_model_id_rule`; Task 6: `widened_ids_round_trip`.*
-5. **Runtime-reported provider ids and provider neutrality:** a conversation on `custom-x` after `x` was deleted (refused `removed`), after `x` was re-added on another server (works only because the user re-added it), a forged id (`custom-ghost`, a shipped row with no key), and a data directory without the Anthropic row or without any built-in key: none reaches a key, skips the budget, or names a provider the user did not set up. *Task 5: `runtime_provider_untrusted`; Task 6: `readded_custom_provider_reached_only_by_its_route`, `provider_neutrality`.*
+3. **A key removed or a provider deleted while a turn runs:** the next hop is refused, the turn ends with an error, and **Retry** opens the picker with the no-key reason; a `setProviders` failure in the runtime leaves Rust's new routes and bindings in force. *Task 8: `key_removed_mid_turn_fails_next_hop`, `set_providers_failure_still_enforced`.*
+4. **Widened model ids everywhere they travel:** `/`, `@`, `~` in the stats line, the export `Model: <id>` line, the `ModelUnavailable: <id>` parser and the Durable `pi.agent` round trip; 129 characters, U+202E and `//` refused. *Task 4: `valid_model_id_rule`; Task 8: `widened_ids_round_trip`.*
+5. **Runtime-reported provider ids and provider neutrality:** a conversation on `custom-x` after `x` was deleted (refused `removed`), after `x` was re-added on another server (works only because the user re-added it), a forged id (`custom-ghost`, a shipped row with no key), and a data directory without the Anthropic row or without any built-in key: none reaches a key, skips the budget, or names a provider the user did not set up. *Task 7: `runtime_provider_untrusted`; Task 8: `readded_custom_provider_reached_only_by_its_route`, `provider_neutrality`.*
 
 ---
 
@@ -176,22 +178,24 @@ The spec decided the product questions. These are the questions it left to the p
 
 | Path | Change | Task |
 |---|---|---|
-| `runtime-js/src/providers.ts` (new), `runtime-js/test/providers.test.mjs` (new), `runtime-js/test/fixtures/providers/{builtin-table.json,model-from-json-1.8.0.json}` (new), `runtime-js/scripts/{providers-parity.mjs,bundle-size.mjs}` (new), `runtime-js/test/bundle.test.mjs` | factories, custom provider, parity, budget | 1, 3, 5, 6 |
-| `runtime-js/src/{harness-adapter.ts,entry.ts}` | debug hooks; interim boot; `models()`, `conversationAgent`; boot, `setProviders`, image limits | 1, 3, 5, 6 |
-| `core/pidroid-core/tests/provider_spike.rs` (new), `core/pidroid-core/tests/fixtures/providers/<api>/*.sse` (new) | spike | 1, 3, 6 |
-| `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (new) | spike record, milestone, rulings | 1, 10, 14 |
+| `runtime-js/src/providers.ts` (new), `runtime-js/test/providers.test.mjs` (new), `runtime-js/test/fixtures/providers/{builtin-table.json,model-from-json-1.8.0.json}` (new), `runtime-js/scripts/{providers-parity.mjs,bundle-size.mjs}` (new), `runtime-js/test/bundle.test.mjs` | factories, custom provider, parity, budget | 1, 3, 7, 8 |
+| `runtime-js/src/{harness-adapter.ts,entry.ts}` | debug hooks; interim boot; `models()`, `conversationAgent`; boot, `setProviders`, image limits | 1, 3, 7, 8 |
+| `core/pidroid-core/tests/provider_spike.rs` (new), `core/pidroid-core/tests/fixtures/providers/<api>/*.sse` (new) | spike | 1, 3, 8 |
+| `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (new) | spike record, milestone, rulings | 1, 12, 16 |
 | `core/pidroid-core/src/providers/{mod.rs,builtin.rs}` (new), `src/egress/routes.rs` (new), `src/egress/mod.rs`, `src/gateway.rs`, `src/broker/{capability.rs,approvals.rs}`, `src/lib.rs`, `src/agent.rs`, `core/pidroid-core/tests/{egress_routes.rs (new),providers_table.rs (new),egress.rs,gateway.rs,broker.rs}` | table, routes, metering, broker swap | 2 |
 | `core/pidroid-core/src/{secrets/presets.rs,secrets/file.rs,secrets/mod.rs,egress/secrets.rs,mcp/config.rs,agent.rs,app.rs,ui/app.rs,jni/mod.rs,jni/debug.rs,providers/*}`, `runtime-js/src/harness-adapter.ts`, `core/pidroid-cli/src/main.rs`, `core/pidroid-cli/tests/cli.rs`, `core/pidroid-core/tests/{secrets.rs,adversarial_secrets.rs,common/mod.rs,provider_spike.rs,turn.rs,providers_table.rs}` | format 3 with credential kinds, slots, names, neutral boot gate | 3 |
 | `core/pidroid-core/src/providers/{custom.rs,registry.rs}` (new), `src/ui/providers.rs` (new), `src/ui/{mod.rs,app.rs}`, `src/ui/api/{mod.rs,types.rs}`, `src/app.rs`, `src/agent.rs`, `src/models.rs`, `src/export.rs`, `src/datadir.rs`, `src/mcp/config.rs`, `core/pidroid-core/tests/{providers_config.rs (new),mcp_config.rs,export.rs}`, `core/pidroid-core/tests/fixtures/pi-ai-model-ids.txt` (new), `runtime-js/scripts/model-ids.mjs` (new) | store, rules, C3, C18, model id rule, live apply | 4 |
-| `core/pidroid-core/src/{models.rs,policy/schema.rs,app.rs,ui/app.rs,ui/conversation.rs,ui/export_md.rs,agent.rs}`, `src/ui/api/{mod.rs,types.rs}`, `src/frb_generated.rs`, `ui/lib/src/rust/**`, `runtime-js/src/{providers.ts,harness-adapter.ts,entry.ts}`, `ui/lib/{conversation/model_picker.dart,settings/settings_page.dart,gateway/*.dart}`, `ui/test/{fake_gateway.dart,model_picker_test.dart,settings_test.dart}`, `core/pidroid-core/tests/{models.rs,policy.rs,ui_conversation.rs,export_markdown.rs}` | caps, choices, policy.db 7, reasons, no default | 5 |
-| `core/pidroid-core/src/{agent.rs,app.rs,ui/providers.rs}`, `core/pidroid-core/tests/{providers_runtime.rs (new),provider_spike.rs,turn.rs,common/mod.rs}`, `runtime-js/agent-docs/{README.md,docs/codemode.md}`, `runtime-js/test/agent-docs.test.mjs` | boot, live `setProviders`, usable boot gate, neutrality, agent docs | 6 |
-| `core/pidroid-core/src/providers/fetch.rs` (new), `src/egress/mod.rs` (`PrivateFetch`), `core/pidroid-core/tests/providers_fetch.rs` (new) | Fetch models | 7 |
-| `core/pidroid-core/src/ui/{api/mod.rs,api/types.rs,app.rs}`, `src/frb_generated.rs`, `ui/lib/src/rust/**`, `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/lib/settings/{secrets_page.dart,key_page.dart}`, `ui/test/{fake_gateway.dart,settings_test.dart}`, `core/pidroid-core/tests/app.rs` | frb API | 8 |
-| `ui/android/app/src/debug/java/app/pidroid/debug/{MockServer.kt,MockApi.kt (new)}`, `ui/android/app/src/testDebug/java/app/pidroid/debug/MockApiTest.kt` (new), `core/pidroid-core/src/jni/mod.rs` | mock model for every shipped API | 9 |
-| `ui/lib/settings/{providers_page.dart (new),settings_page.dart,key_page.dart (deleted),secrets_page.dart}`, `ui/lib/shell.dart`, `ui/test/{providers_page_test.dart (new),settings_test.dart,shell_test.dart}`, `core/pidroid-core/tests/provider_neutral.rs` (new), `ui/integration_test/app_test.dart` (J1, journey rows), `docs/testing/user-journeys.md` | Providers screen, built-in page, neutrality check, milestone | 10 |
-| `ui/lib/settings/{custom_provider_page.dart (new),fetch_models_sheet.dart (new),providers_page.dart}`, `ui/test/{custom_provider_page_test.dart (new),providers_page_test.dart}` | custom page, Fetch sheet | 11 |
-| `ui/lib/conversation/model_picker.dart`, `ui/lib/settings/settings_page.dart`, `ui/test/{model_picker_test.dart,settings_test.dart,conversation_test.dart}`, `ui/integration_test/app_test.dart` (J1, J22 finders), `docs/testing/user-journeys.md` | picker, stats line, default tile, reasons | 12 |
-| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md`, `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, `docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md` | J37–J41, spec text | 13 |
+| `runtime-js/scripts/{gen-builtins.mjs,builtin-overrides.json}` (new), `runtime-js/src/providers.generated.ts` (generated), `runtime-js/test/{gen-builtins.test.mjs (new),providers.test.mjs,bundle.test.mjs}`, `runtime-js/test/fixtures/providers/{builtin-table.json,builtin-skipped.json (generated)}`, `core/pidroid-core/src/providers/{builtin.rs,builtin_table.rs (generated)}`, `src/ui/{providers.rs,api/types.rs}`, `core/pidroid-core/tests/{providers_table.rs,provider_spike.rs}` | generated built-in table (C23) | 5 |
+| `core/pidroid-core/src/{egress/secrets.rs,broker/approvals.rs,broker/capability.rs,agent.rs,ui/inbox.rs,ui/app.rs,ui/api/types.rs}`, `src/frb_generated.rs`, `ui/lib/src/rust/**`, `ui/lib/{trusted/approval_card.dart,settings/grants_page.dart}`, `ui/test/{approval_card_test.dart,settings_test.dart,fake_gateway.dart}`, `core/pidroid-core/tests/key_notes.rs` (new) | key notes on `net:` cards and grants (C22) | 6 |
+| `core/pidroid-core/src/{models.rs,policy/schema.rs,app.rs,ui/app.rs,ui/conversation.rs,ui/export_md.rs,agent.rs}`, `src/ui/api/{mod.rs,types.rs}`, `src/frb_generated.rs`, `ui/lib/src/rust/**`, `runtime-js/src/{providers.ts,harness-adapter.ts,entry.ts}`, `ui/lib/{conversation/model_picker.dart,settings/settings_page.dart,gateway/*.dart}`, `ui/test/{fake_gateway.dart,model_picker_test.dart,settings_test.dart}`, `core/pidroid-core/tests/{models.rs,policy.rs,ui_conversation.rs,export_markdown.rs}` | caps, choices, policy.db 7, reasons, no default | 7 |
+| `core/pidroid-core/src/{agent.rs,app.rs,ui/providers.rs}`, `core/pidroid-core/tests/{providers_runtime.rs (new),provider_spike.rs,turn.rs,common/mod.rs}`, `runtime-js/agent-docs/{README.md,docs/codemode.md}`, `runtime-js/test/agent-docs.test.mjs` | boot, live `setProviders`, usable boot gate, neutrality, agent docs | 8 |
+| `core/pidroid-core/src/providers/fetch.rs` (new), `src/egress/mod.rs` (`PrivateFetch`), `core/pidroid-core/tests/providers_fetch.rs` (new) | Fetch models | 9 |
+| `core/pidroid-core/src/ui/{api/mod.rs,api/types.rs,app.rs}`, `src/frb_generated.rs`, `ui/lib/src/rust/**`, `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/lib/settings/{secrets_page.dart,key_page.dart}`, `ui/test/{fake_gateway.dart,settings_test.dart}`, `core/pidroid-core/tests/app.rs` | frb API | 10 |
+| `ui/android/app/src/debug/java/app/pidroid/debug/{MockServer.kt,MockApi.kt (new)}`, `ui/android/app/src/testDebug/java/app/pidroid/debug/MockApiTest.kt` (new), `core/pidroid-core/src/jni/mod.rs` | mock model for every shipped API | 11 |
+| `ui/lib/settings/{providers_page.dart (new),settings_page.dart,key_page.dart (deleted),secrets_page.dart}`, `ui/lib/shell.dart`, `ui/test/{providers_page_test.dart (new),settings_test.dart,shell_test.dart}`, `core/pidroid-core/tests/provider_neutral.rs` (new), `ui/integration_test/app_test.dart` (J1, journey rows), `docs/testing/user-journeys.md` | Providers screen, built-in page, neutrality check, milestone | 12 |
+| `ui/lib/settings/{custom_provider_page.dart (new),fetch_models_sheet.dart (new),providers_page.dart}`, `ui/test/{custom_provider_page_test.dart (new),providers_page_test.dart}` | custom page, Fetch sheet | 13 |
+| `ui/lib/conversation/model_picker.dart`, `ui/lib/settings/settings_page.dart`, `ui/test/{model_picker_test.dart,settings_test.dart,conversation_test.dart}`, `ui/integration_test/app_test.dart` (J1, J22 finders), `docs/testing/user-journeys.md` | picker, stats line, default tile, reasons | 14 |
+| `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md`, `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, `docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md` | J37–J41, spec text | 15 |
 
 ---
 
@@ -214,7 +218,7 @@ The spec decided the product questions. These are the questions it left to the p
   - `bundle-size.mjs`: `node scripts/bundle-size.mjs dist/agent.meta.json` prints bytes in output per group: `openai` (`node_modules/openai/`), each other SDK, each `pi-ai/dist/providers/<id>*`, each `pi-ai/dist/api/<api>*`; inputs shared with the required part count to it.
   - `providers-parity.mjs`: `node scripts/providers-parity.mjs <path to pi-coding-agent 1.8.0>` (checks name and version as `templates-parity.mjs` does) writes `model-from-json-1.8.0.json`: upstream `modelFromJson` on each case of the fixture (id only; with name; with contextWindow 4096; with images).
   - `builtin-table.json`: `[{ "id", "name", "origin", "env", "apis": [...] }]` (the `api_key` method's columns, C20) for the shipped rows, alphabetical by `name` (C21). No default model. Task 2's Rust table must equal it.
-  - The spike record (rulings file, section "Task 1 spike"): per candidate pass/fail with the reason, marginal bytes, total bytes, desktop boot medians; the shipped table; the SDK paths and SSE shapes each API uses (Task 9's mock follows them).
+  - The spike record (rulings file, section "Task 1 spike"): per candidate pass/fail with the reason, marginal bytes, total bytes, desktop boot medians; the shipped table; the SDK paths and SSE shapes each API uses (Task 11's mock follows them).
 
 - [ ] **Step 1: Record the baseline.** Write `spike_cold_boot_ms` in `provider_spike.rs` (`#[ignore]`; starts an `Agent` from a fresh temporary data directory 5 times with the bytecode bundle and prints the median `Agent::start` wall time in ms). At the start commit run `cd runtime-js && npm run build && wc -c dist/agent.mjs` and `cd core && cargo nextest run --release -p pidroid-core --features test-hooks --test provider_spike --run-ignored only -E 'test(spike_cold_boot_ms)' --no-capture`. Write both numbers into the rulings file.
 - [ ] **Step 2: Write the failing Node tests** (`providers.test.mjs`):
@@ -298,8 +302,8 @@ The spec decided the product questions. These are the questions it left to the p
   - `secrets::file::FORMAT = 3`; format 2 refused with the existing text.
   - `validate`: 1–2 slots, slot header names distinct case-insensitively, each a valid header and prefix.
   - `providers`: `pub const PROVIDER_SECRET_PREFIX: &str = "provider-"`; `pub fn secret_name(provider_id: &str) -> String`; `pub fn is_provider_secret(name: &str) -> bool`; `ApiKeyMethod::auth_slots(&self) -> Vec<AuthSlot>` (the presets of `apis`, deduplicated by header, in order); `pub fn builtin_binding(b: &BuiltinProvider) -> Option<SecretBinding>` (the `api_key` method: name `provider-<id>`, origin, slots, `method: "api_key"`); `pub fn oauth_binding(b: &BuiltinProvider, m: &OAuthMethod) -> SecretBinding` (the method's own origins and `auths`, `method: m.id`).
-  - `agent.rs` (Decision 8): `ProviderConfig`, `AgentConfig.provider` and `builtinModelId` deleted; `pub fn store_provider_key(data_dir: &Path, cipher: Arc<dyn SecretCipher>, provider_id: &str, key: &str) -> Result<(), AgentError>` (built-in ids until Task 4); `Agent::start` fails `MissingSecret` (status `missing_key`) unless some `provider-*` `ApiKey` credential is stored, and boots the runtime on the alphabetically first such row (boot JSON `provider`, `apiKeyEnv`, `placeholder` from that row) until Task 6.
-  - `harness-adapter.ts`: `boot` drops the `cfg.provider !== "anthropic"` refusal and registers `BUILTIN_FACTORIES[cfg.provider]()`; with no stored default, `createConversation` uses that provider's first catalog model until Task 5 removes it (interim).
+  - `agent.rs` (Decision 8): `ProviderConfig`, `AgentConfig.provider` and `builtinModelId` deleted; `pub fn store_provider_key(data_dir: &Path, cipher: Arc<dyn SecretCipher>, provider_id: &str, key: &str) -> Result<(), AgentError>` (built-in ids until Task 4); `Agent::start` fails `MissingSecret` (status `missing_key`) unless some `provider-*` `ApiKey` credential is stored, and boots the runtime on the alphabetically first such row (boot JSON `provider`, `apiKeyEnv`, `placeholder` from that row) until Task 8.
+  - `harness-adapter.ts`: `boot` drops the `cfg.provider !== "anthropic"` refusal and registers `BUILTIN_FACTORIES[cfg.provider]()`; with no stored default, `createConversation` uses that provider's first catalog model until Task 7 removes it (interim).
   - `jni/mod.rs`, `jni/debug.rs`: the debug mock rewrite covers every shipped row's origin (`BUILTINS` `api_key` origins), not one provider's (C21); `env_conformance` stores its key for `common`-style first row.
   - `ui/app.rs`: `secrets()` marks `is_provider_secret`; `remove_secret` refuses every `provider-*` name (`AppError::ProviderKey`, text completed in Task 4).
   - CLI: `secrets set <name>` refuses a `provider-*` name with `use 'providers set-key <id>' for a provider key`; new `providers set-key <id>` (key from stdin, a built-in id, `unknown provider <id>` otherwise) calls `store_provider_key`; the CLI boots like the app.
@@ -334,10 +338,10 @@ The spec decided the product questions. These are the questions it left to the p
     - `pub enum ProvidersError { Unsupported(u32), Corrupt(String), Invalid(String), Io(String) }` (`Unsupported` displays the version refusal);
     - `pub struct CustomStore` with `open(config_dir: &Path) -> Result<Self, ProvidersError>`, `providers() -> &[CustomProvider]`, `get(name)`, `prepare(&self, p: CustomProvider, original: Option<&str>, taken: &[(String, String)]) -> Result<PreparedSave, ProvidersError>` (the spec's save order; `taken` = `(origin, owner label)` of built-ins and MCP servers), `commit_prepared(&mut self, PreparedSave) -> Result<(), ProvidersError>` (synced temporary file, rename, directory sync, as `mcp/config.rs` L211–261), `remove(&mut self, name) -> Result<CustomProvider, ProvidersError>`; `PreparedSave.drops_key: bool` (base URL changed, or `key` turned off).
   - `providers::registry`: `pub enum ProviderStatus { NoKey, KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired }` with `text() -> &'static str` (Copy; Decision 9 for custom; 2g never produces `SignedIn` or `Expired`); `pub struct Registry { pub customs: Vec<CustomProvider>, pub credentials: BTreeMap<String, CredentialKind> /* provider id → stored kind */ }` with `has_usable_credential(id) -> bool` (`ApiKey` only in 2g), `usable() -> Vec<String>` (built-ins in table order, then custom by name), `routes() -> Vec<ModelRoute>` (built-ins with a usable credential + every saved custom, C16), `routed() -> Vec<String>` (Decision 3), `status(id) -> Option<ProviderStatus>`, `name(id) -> Option<String>`, `taken_origins(except: Option<&str>) -> Vec<(String, String)>`.
-  - `Agent::apply_providers(&self, reg: &Registry) -> Result<(), AgentError>`: replaces routes and the broker list from `reg` (bindings are written through `AgentSecrets`); Task 6 adds the runtime call.
+  - `Agent::apply_providers(&self, reg: &Registry) -> Result<(), AgentError>`: replaces routes and the broker list from `reg` (bindings are written through `AgentSecrets`); Task 8 adds the runtime call.
   - `App` (in `ui/providers.rs`): `providers(&self) -> Result<Vec<UiProvider>, AppError>`; `set_provider_key(self: &Arc<Self>, provider: &str, key: &str) -> Result<AppStatus, AppError>` (a built-in id or a saved keyed custom id; key rule first; boots a stopped agent through Task 3's gate); `remove_provider_credential(&self, provider: &str) -> Result<(), AppError>` (removes whatever kind is stored; sign-out later, C20); `save_custom_provider(self: &Arc<Self>, input: CustomProvider, original: Option<String>, key: Option<Zeroizing<String>>) -> Result<AppStatus, AppError>` (C18: all rules and `check_key` first; config written; then key written, or removed when `drops_key`, or kept when `key` is `None` or empty; a failed key write → `AppError::Failed("Provider saved, but the key could not be stored: <reason>. Enter it again.")`); `delete_custom_provider(&self, name: &str) -> Result<(), AppError>` (config first, then the key); every change ends with `apply_providers` when running.
-  - `ui/api/types.rs` (exposed over frb in Task 8): `pub enum UiProviderStatus { NoKey, KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired }`; `pub enum UiAuthKind { ApiKey, OAuth }`; `pub struct UiAuthMethod { pub id: String, pub kind: UiAuthKind, pub label: String }` (2g: one, `{id: "api_key", kind: ApiKey, label: "API key"}`); `pub struct UiProvider { pub id: String, pub name: String, pub kind: String, pub status: UiProviderStatus, pub status_text: String, pub methods: Vec<UiAuthMethod>, pub active_method: Option<String>, pub account_label: Option<String>, pub key_hint: Option<String>, pub origin_host: String, pub has_key: bool, pub takes_key: bool, pub model_count: u32, pub base_url: Option<String>, pub local_network: Option<bool>, pub models: Option<Vec<UiCustomModel>> }`; `pub struct UiCustomModel { pub id: String, pub name: Option<String>, pub context_window: Option<u32>, pub images: bool }`.
-  - `ui/api/mod.rs`: `set_provider_key(key)` keeps its frb signature until Task 8 and calls `App::set_provider_key` with `common`-free logic: the alphabetically first shipped row (interim, no provider named).
+  - `ui/api/types.rs` (exposed over frb in Task 10): `pub enum UiProviderStatus { NoKey, KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired }`; `pub enum UiAuthKind { ApiKey, OAuth }`; `pub struct UiAuthMethod { pub id: String, pub kind: UiAuthKind, pub label: String }` (2g: one, `{id: "api_key", kind: ApiKey, label: "API key"}`); `pub struct UiProvider { pub id: String, pub name: String, pub kind: String, pub status: UiProviderStatus, pub status_text: String, pub methods: Vec<UiAuthMethod>, pub active_method: Option<String>, pub account_label: Option<String>, pub key_hint: Option<String>, pub origin_host: String, pub has_key: bool, pub takes_key: bool, pub model_count: u32, pub base_url: Option<String>, pub local_network: Option<bool>, pub models: Option<Vec<UiCustomModel>> }`; `pub struct UiCustomModel { pub id: String, pub name: Option<String>, pub context_window: Option<u32>, pub images: bool }`.
+  - `ui/api/mod.rs`: `set_provider_key(key)` keeps its frb signature until Task 10 and calls `App::set_provider_key` with `common`-free logic: the alphabetically first shipped row (interim, no provider named).
   - `remove_secret` of `provider-*` → `ProviderKey("This is the <name> provider key; remove it in Settings → Providers")`.
   - MCP saves refuse a provider origin: `<provider name> already uses this server; use it, or change the URL`.
   - `export.rs`: `config/providers.json` exported and restored (≤ 256 KiB); its version checked on restore.
@@ -365,7 +369,57 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 5: Caps, choices with a provider, `policy.db` 7, no default, no-fallback reasons
+### Task 5: The built-in table is generated from pi-ai's catalog (C23)
+
+**Files:**
+- Create: `runtime-js/scripts/gen-builtins.mjs`, `runtime-js/scripts/builtin-overrides.json`, `runtime-js/test/gen-builtins.test.mjs`; generated and checked in: `runtime-js/src/providers.generated.ts`, `runtime-js/test/fixtures/providers/builtin-skipped.json`, `core/pidroid-core/src/providers/builtin_table.rs`.
+- Modify: `runtime-js/src/providers.ts` (`BUILTIN_FACTORIES` re-exported from the generated file; the six hand-written imports go), `runtime-js/test/fixtures/providers/builtin-table.json` (now generated), `runtime-js/test/{providers.test.mjs,bundle.test.mjs}`, `runtime-js/package.json` (script `gen:builtins`); `core/pidroid-core/src/providers/builtin.rs` (rows move to `builtin_table.rs`; `key_hint: Option<&'static str>`; `key_help`), `src/ui/providers.rs`, `src/ui/api/types.rs` (`UiProvider.key_help`); `core/pidroid-core/tests/{providers_table.rs,provider_spike.rs}`, `core/pidroid-core/tests/fixtures/providers/<api>/*.sse` (any shipped API without one); `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (section "Generated table").
+
+**Interfaces:**
+- **Consumes:** Task 1's `providers.ts`, fixtures and spike harness; Task 2's `BuiltinProvider`, `AuthMethod`, `ApiKeyMethod`, `BUILTINS`, `table_json`; Task 3's `ApiPreset::from_api`; Task 4's `UiProvider`.
+- **Produces:**
+  - `gen-builtins.mjs` (Decision 21): `node scripts/gen-builtins.mjs [--check]` loads every factory module of the installed `@earendil-works/pi-ai` 1.8.0 (`dist/providers/*.js` exporting a `*Provider` function; the set `providers/all.js` imports) and calls each. **Included** when (a) its `auth.apiKey` resolves its key from one or more env names (recorded as the env answers asked; the first is `env`; other auth entries such as OAuth are ignored, C20); (b) every chat model's `api` is in `SUPPORTED_APIS = ["anthropic-messages", "google-generative-ai", "mistral-conversations", "openai-completions", "openai-responses"]` (each has an `ApiPreset` and is bundled once its factory is imported); (c) the provider's and every model's `baseUrl` share one `https` origin with no `{…}` placeholder; (d) the id does not start with `custom-`. **Otherwise skipped** with the first failing reason, one of `api <api> not supported`, `auth is not an env API key`, `several origins`, `base URL needs account settings`, `not https`. Rows `{id, name, origin, env, apis}` sorted by `name` (case-insensitive, C21). `--check` writes nothing and exits 1 naming each file that would change.
+  - It writes (through `write-if-changed.mjs`): `providers.generated.ts` (`export const BUILTIN_FACTORIES: Readonly<Record<string, () => Provider>>`, one import per included row from `@earendil-works/pi-ai/providers/<module>`); `builtin-table.json` (Task 2's fixture shape, unchanged); `builtin-skipped.json` (`[{id, reason}]` sorted by id); `builtin_table.rs` (`pub const BUILTINS: &[BuiltinProvider] = &[…]`, a `// @generated by runtime-js/scripts/gen-builtins.mjs; do not edit` header).
+  - `builtin-overrides.json`: `{ "<id>": { "keyHint": "<host/path>" } }` for the rows with a known key page (Task 2's seven hints, Google's `aistudio.google.com` included); an override for an id not in the table fails the generator.
+  - Rust: `BuiltinProvider.key_hint: Option<&'static str>`; `BuiltinProvider::key_help(&self) -> String` (`Get a key at <hint>.`, else `Paste your <name> API key.`); `UiProvider.key_help: Option<String>` (built-ins only; Rust text; Task 12's helper line uses it).
+  - Bundle: no size limit (C23, Decision 23). `bundle_within_provider_budget` becomes `bundle_holds_every_shipped_factory` (each generated row's factory module, the `openai` SDK and `openai-completions` in the metafile; the byte size printed, not asserted); `spike_cold_boot_ms` prints its median and asserts nothing.
+- [ ] **Step 1: Write the failing tests.**
+  - `gen-builtins.test.mjs`: `generated_files_up_to_date` (`--check` exits 0); `rules_table` (the rule function on fake factories: an unsupported api → `api x not supported`; models on two origins → `several origins`; a `https://{account}.x.com` base → `base URL needs account settings`; OAuth-only auth → `auth is not an env API key`; an env key on one https origin → included with that env); `skips_have_reasons` (each `builtin-skipped.json` entry has one of the five reasons, no id is both shipped and skipped, shipped + skipped = every factory module); `google_ships` (`google` is a row with `google-generative-ai`); `overrides_name_shipped_rows`.
+  - `providers.test.mjs`: `builtin_parity` now runs over every generated row (unchanged assertions).
+  - `bundle.test.mjs`: `bundle_holds_every_shipped_factory`.
+  - `providers_table.rs`: the Task 2 tests unchanged (`table_matches_fixture` now compares generated data), plus `every_row_api_has_preset`, `key_help_text` (a row with an override → `Get a key at <hint>.`; a row without → `Paste your <name> API key.`).
+  - `provider_spike.rs`: `every_shipped_api_spiked` (each API of each row has `tests/fixtures/providers/<api>/text.sse` and `tool.sse`); `spike_each_row` (table-driven over `builtin-table.json`: one streamed-text turn per row on its mock, the key only in the row's slot, no audit row for another origin).
+- [ ] **Step 2: Run them and confirm they fail.** `cd runtime-js && node --test test/gen-builtins.test.mjs test/providers.test.mjs test/bundle.test.mjs`; `cd core && cargo nextest run -p pidroid-core --features test-hooks --test providers_table --test provider_spike`. Expected: FAIL.
+- [ ] **Step 3: Implement** the generator, run `npm run gen:builtins`, move the Rust rows to the generated file, add any missing SSE fixture (Task 1's record holds Google's shape), then `npm run build`.
+- [ ] **Step 4: Run the tests.** The same commands plus `cd core && cargo nextest run -p pidroid-core --features test-hooks --test egress_routes --test secrets --test providers_config --test turn` (rows are data to them; Decision 12). Record in the rulings file: shipped and skipped counts, the skipped list with reasons, `dist/agent.mjs` bytes and the `spike_cold_boot_ms` median (a record, not a gate).
+- [ ] **Step 5: Commit.** `git add` each file listed under Files that changed, by path (Decision 20), `&& git commit -m "feat(providers): generate the built-in table from pi-ai's catalog; no bundle size limit"`.
+
+---
+
+### Task 6: `net:` cards and grants name the saved keys they let requests use (C22)
+
+**Files:**
+- Create: `core/pidroid-core/tests/key_notes.rs`.
+- Modify: `core/pidroid-core/src/egress/secrets.rs` (`key_note_names`, `keys_note`), `src/broker/approvals.rs` (`PendingApproval.uses_keys`, set where a `net` approval is created), `src/broker/capability.rs` (`KeyNotes`, `Broker::set_key_notes`), `src/agent.rs` (installs the lookup over `EgressSecrets`), `src/ui/inbox.rs` (`approval_view`, `grant_view` and their unit tests), `src/ui/app.rs` (`grants` L1262), `src/ui/api/types.rs` (`UiApproval`, `UiGrant`), `src/frb_generated.rs`, `ui/lib/src/rust/**` (regenerated), `ui/lib/trusted/approval_card.dart`, `ui/lib/settings/grants_page.dart`, `ui/test/{approval_card_test.dart,settings_test.dart,fake_gateway.dart}`, `core/pidroid-core/Cargo.toml` (`[[test]] key_notes`).
+
+**Interfaces:**
+- **Consumes:** Task 3's `SecretBinding`, `is_provider_secret`, `EgressSecrets`; the broker's grant matcher; `card_unsafe` (`broker/capability.rs` L171).
+- **Produces:**
+  - `egress::secrets`: `pub fn key_note_names(bindings: &[SecretBinding], covers: impl Fn(&str) -> bool) -> Vec<String>` (names of bindings with an origin `covers` accepts; `provider-*` excluded; card-unsafe characters replaced as 2e ruling 10; sorted, deduplicated; names only, never a value); `pub fn keys_note(names: &[String]) -> Option<String>` (Copy: `Requests here can use your saved key <name>.` / `Requests here can use your saved keys <a>, <b>.`; `None` when empty).
+  - `broker`: `pub type KeyNotes = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>` (origin → names); `Broker::set_key_notes(&self, f: KeyNotes)`; `PendingApproval.uses_keys: Vec<String>`, filled once when a `net` approval is created (the request's origin), empty for every other capability. `Agent::start` installs it over the live `EgressSecrets`.
+  - `UiApproval.{uses_keys: Vec<String>, keys_note: Option<String>}`; `UiGrant.{uses_keys: Vec<String>, keys_note: Option<String>}` (`App::grants`: for a `net:` grant, the bindings whose origin the grant covers by the broker's own matching, `any` covering all; computed from the current bindings at each call).
+  - Flutter: `ApprovalCard` shows `keys_note` (Rust text, a key icon) under the request fields and above "The agent says"; `GrantsPage` shows it as a second subtitle line. Neither words it.
+  - frb is regenerated in this task for the two struct changes (Task 10 regenerates again for the providers API).
+  - No journey: no journey stores a non-provider secret on an origin a card asks for, so one would need new setup (Decision 22); the count stays 49.
+- [ ] **Step 1: Write the failing tests.** `key_notes.rs` (a running agent, a loopback origin rewritten from `https://svc.test`, `net:` cards from `debug_call` fetches): `net_card_without_binding_has_no_note`; `net_card_one_binding` (a user secret `svc-token` bound to the origin → `uses_keys == ["svc-token"]`, the one-name text); `net_card_two_bindings_sorted` (a user secret and an MCP server key on the origin → both, sorted, the several-names text); `provider_binding_never_listed` (a keyed custom provider on the origin, a `net:` request outside its prefix → a card with no `provider-custom-*` name); `name_cleaned` (a binding stored through a test hook with U+202E in its name → replaced in `uses_keys` and the note); `card_note_fixed_at_creation` (the secret removed while the card waits → the card's note unchanged); `grant_row_follows_bindings` (an Always `net:` grant on the origin lists the key; after the key is removed the row has no note); `grant_any_lists_every_non_provider_key`; `non_net_cards_have_no_note`. `inbox.rs` unit test: `approval_view_carries_keys_note`. `approval_card_test.dart`: `shows_keys_note`, `no_keys_note_without_keys`; `settings_test.dart`: `grant_row_shows_keys_note`.
+- [ ] **Step 2: Run them and confirm they fail.** `cd core && cargo nextest run -p pidroid-core --features test-hooks --test key_notes && cargo nextest run -p pidroid-core --lib inbox`; `cd ui && flutter test test/approval_card_test.dart test/settings_test.dart`. Expected: FAIL.
+- [ ] **Step 3: Implement** the signatures above, regenerate frb (`cd ui && flutter_rust_bridge_codegen generate`), update the fake gateway's `UiApproval`/`UiGrant` constructors and the two widgets.
+- [ ] **Step 4: Run the tests.** The same commands plus `--test broker --test app --test mcp_egress` and `cd ui && flutter analyze && flutter test test/inbox_test.dart`. Expected: PASS.
+- [ ] **Step 5: Commit.** `git add core/pidroid-core/src/egress/secrets.rs core/pidroid-core/src/broker/approvals.rs core/pidroid-core/src/broker/capability.rs core/pidroid-core/src/agent.rs core/pidroid-core/src/ui/inbox.rs core/pidroid-core/src/ui/app.rs core/pidroid-core/src/ui/api/types.rs core/pidroid-core/src/frb_generated.rs core/pidroid-core/Cargo.toml core/pidroid-core/tests/key_notes.rs ui/lib/src/rust ui/lib/trusted/approval_card.dart ui/lib/settings/grants_page.dart ui/test/approval_card_test.dart ui/test/settings_test.dart ui/test/fake_gateway.dart && git commit -m "feat(approvals): net: cards and grants name the saved keys they let requests use"`.
+
+---
+
+### Task 7: Caps, choices with a provider, `policy.db` 7, no default, no-fallback reasons
 
 **Files:**
 - Modify: `core/pidroid-core/src/models.rs` (L21–31, L34–42, L64–117, L119–169 and unit tests), `src/policy/schema.rs` (L19), `src/app.rs` (L270–317 `ModelUnavailable`, `unavailable_model`, `model_unavailable`), `src/ui/app.rs` (L357–379, L408–474 `new_conversation`, `models`, `configure_conversation`, `default_agent`, `set_default_agent`), `src/ui/conversation.rs` (L580–590, L673–681), `src/ui/export_md.rs`, `src/agent.rs` (L1743–1799, L2425–2433, and each input-admitting call: `submit_input`, retry, UI-message submit), `src/ui/api/{mod.rs,types.rs}` (L249–263, L385–431, L526–545), `src/frb_generated.rs`, `ui/lib/src/rust/**`; `runtime-js/src/{providers.ts,harness-adapter.ts,entry.ts}` (L476–481, L574–664), `runtime-js/test/providers.test.mjs`; `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/lib/conversation/model_picker.dart` and `ui/lib/settings/settings_page.dart` (pass `provider` through only), `ui/test/{fake_gateway.dart,model_picker_test.dart,settings_test.dart}` (constructors gain `provider`); `core/pidroid-core/tests/{models.rs,policy.rs,ui_conversation.rs,export_markdown.rs}`.
@@ -393,14 +447,14 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 6: Boot with several providers, live `setProviders`, usable boot gate, neutrality, image limits, agent docs
+### Task 8: Boot with several providers, live `setProviders`, usable boot gate, neutrality, image limits, agent docs
 
 **Files:**
 - Create: `core/pidroid-core/tests/providers_runtime.rs`.
 - Modify: `runtime-js/src/{providers.ts,harness-adapter.ts,entry.ts}` (`BootConfig` L113–140, `boot` L376–456, `configuredModel` L736–742 and callers L400, L801, `debugModelProvider` L1418–1440; the Task 1 `debugUseProviders` deleted), `runtime-js/test/providers.test.mjs`; `core/pidroid-core/src/agent.rs` (boot JSON L2499–2507, `Agent::start` gate L780–799, `apply_providers`), `src/app.rs` (`boot_locked` L956–1015, status docs L27, L221), `src/ui/providers.rs`, `core/pidroid-core/Cargo.toml`, `core/pidroid-core/tests/{turn.rs,common/mod.rs,provider_spike.rs}`; `runtime-js/agent-docs/{README.md,docs/codemode.md}`, `runtime-js/test/agent-docs.test.mjs`.
 
 **Interfaces:**
-- **Consumes:** Task 1's `BUILTIN_FACTORIES`, `customProvider`; Task 4's `Registry`, `Agent::apply_providers`; Task 5's `AgentChoice`, `read_default`, `provider_check`.
+- **Consumes:** Task 1's `BUILTIN_FACTORIES`, `customProvider`; Task 4's `Registry`, `Agent::apply_providers`; Task 7's `AgentChoice`, `read_default`, `provider_check`.
 - **Produces:**
   - JS `providers.ts`: `export type BootProvider = { id: string; kind: "builtin" | "custom"; env?: string; placeholder?: string; baseUrl?: string; name?: string; models?: CustomModelDef[] }`; `export class ProviderSet { constructor(models: MutableModels); apply(list: BootProvider[]): void; env(name: string): string | undefined }` (`apply` upserts every listed provider whose definition changed, deletes custom providers no longer listed, and replaces the env map with the listed `env → placeholder` pairs).
   - `BootConfig` drops `provider`, `apiKeyEnv`, `placeholder`; gains `providers: BootProvider[]` and `default: AgentChoice | null`. `boot` registers every shipped built-in and every saved custom provider through one `ProviderSet`; `authContext.env` = `set.env`.
@@ -418,7 +472,7 @@ The spec decided the product questions. These are the questions it left to the p
     - `key_removed_mid_turn_fails_next_hop`: a turn whose stream is held (`Step::Gate`) on the keyed built-in this test set up (preflight P4 revised); remove its key; release; the next request of the turn is refused (no route), the turn ends with an error; `retry` → `model_unavailable` with the no-key text;
     - `set_providers_failure_still_enforced`: `debug_eval` makes `setProviders` throw; removing a key still refuses the provider's next request at egress;
     - `readded_custom_provider_reached_only_by_its_route`: a conversation on `custom-x`; delete `x`; re-add `x` on another mock; the conversation's next turn reaches the new server only;
-    - `widened_ids_round_trip` (moved from Task 5, preflight P2): a keyless custom provider with model `library/llava@q4` → configure, the stats line item (`UiChatAgent.model_id`), the export's `Model: library/llava@q4` line, and `ModelUnavailable: library/llava@q4` parsed by `unavailable_model`;
+    - `widened_ids_round_trip` (moved from Task 7, preflight P2): a keyless custom provider with model `library/llava@q4` → configure, the stats line item (`UiChatAgent.model_id`), the export's `Model: library/llava@q4` line, and `ModelUnavailable: library/llava@q4` parsed by `unavailable_model`;
     - `image_limits_follow_conversation_model`: `debugConfiguredModel` gives the conversation's provider and model after `configure_conversation`, not the default's;
     - `debug_model_provider_follows_conversation`: with `debug_tools`, the debug provider's request goes to the conversation's provider origin with its header.
   - `agent-docs.test.mjs`: `codemode_doc_names_providers`: `docs/codemode.md` says `models.*` lists every registered provider and that a provider without a stored key fails its request; `README.md` L28 says "Settings → Providers" and names no provider.
@@ -429,7 +483,7 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 7: Fetch models (Rust)
+### Task 9: Fetch models (Rust)
 
 **Files:**
 - Create: `core/pidroid-core/src/providers/fetch.rs`, `core/pidroid-core/tests/providers_fetch.rs`.
@@ -459,20 +513,20 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 8: The providers frb API and the Dart gateway
+### Task 10: The providers frb API and the Dart gateway
 
 **Files:**
-- Modify: `core/pidroid-core/src/ui/api/{mod.rs,types.rs}` (L43, L102–104, L154–156, L535–543, L551–556, L645–653), `src/ui/app.rs` (`secrets` L1328–1343: provider display name), `src/frb_generated.rs`, `ui/lib/src/rust/**` (regenerated), `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/lib/settings/{secrets_page.dart,key_page.dart}` (L98–106; `key_page.dart` passes the first shipped row until Task 10 deletes it), `ui/test/{fake_gateway.dart,settings_test.dart}`, `core/pidroid-core/tests/app.rs`.
+- Modify: `core/pidroid-core/src/ui/api/{mod.rs,types.rs}` (L43, L102–104, L154–156, L535–543, L551–556, L645–653), `src/ui/app.rs` (`secrets` L1328–1343: provider display name), `src/frb_generated.rs`, `ui/lib/src/rust/**` (regenerated), `ui/lib/gateway/{gateway.dart,rust_gateway.dart}`, `ui/lib/settings/{secrets_page.dart,key_page.dart}` (L98–106; `key_page.dart` passes the first shipped row until Task 12 deletes it), `ui/test/{fake_gateway.dart,settings_test.dart}`, `core/pidroid-core/tests/app.rs`.
 
 **Interfaces:**
-- **Consumes:** Task 4's `App` provider methods, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`; Task 7's `fetch_provider_models`, `add_provider_models`.
+- **Consumes:** Task 4's `App` provider methods, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`; Task 9's `fetch_provider_models`, `add_provider_models`.
 - **Produces:**
   - frb: `pub async fn providers() -> Result<Vec<UiProvider>, UiError>`; `pub async fn set_provider_key(provider: String, key: String) -> Result<UiStatus, UiError>` (zeroized); `pub async fn remove_provider_credential(provider: String) -> Result<(), UiError>`; `pub async fn save_custom_provider(input: UiCustomProviderInput, key: Option<String>) -> Result<UiStatus, UiError>` (zeroized); `pub async fn delete_custom_provider(name: String) -> Result<(), UiError>`; `pub async fn fetch_provider_models(name: String) -> Result<UiFetchedModels, UiError>`; `pub async fn add_provider_models(name: String, ids: Vec<String>) -> Result<u32, UiError>`.
   - `pub struct UiCustomProviderInput { pub original: Option<String>, pub name: String, pub base_url: String, pub takes_key: bool, pub local_network: bool, pub models: Vec<UiCustomModel> }`; `pub struct UiFetchedModels { pub ids: Vec<String>, pub unsupported: u32, pub truncated: bool }` (ids cleaned with `card_unsafe`).
   - `UiSecret.provider: Option<String>` (the provider's display name, from the registry).
   - Error codes (no new code): save refusals and `ProvidersError::Invalid` → `invalid`; version and corrupt → `failed` with the refusal text; `remove_secret` of a provider key → `provider_key`; fetch failures → `failed`; over a cap → `limit`.
   - Dart `Gateway`: `providers()`, `setProviderKey(String provider, String key)`, `removeProviderCredential(String provider)`, `saveCustomProvider(UiCustomProviderInput input, {String? key})`, `deleteCustomProvider(String name)`, `fetchProviderModels(String name)`, `addProviderModels(String name, List<String> ids)`; `FakeGateway` implements each over an in-memory list with the Rust statuses and texts.
-  - Secrets page: a provider row reads `Provider key: <name>`; its `provider_key` refusal shows the Rust text (the **Replace key** button is removed; Task 10 links the row to the Providers page).
+  - Secrets page: a provider row reads `Provider key: <name>`; its `provider_key` refusal shows the Rust text (the **Replace key** button is removed; Task 12 links the row to the Providers page).
 - [ ] **Step 1: Write the failing tests.** `app.rs`: `ui_errors_map_codes` (a save refusal → `invalid` with the Copy text; a fetch failure → `failed`; `remove_secret("provider-<keyed_row id>")` → `provider_key` with `This is the <row name> provider key; remove it in Settings → Providers`); `remove_provider_credential_over_api` (status back to `NoKey`); `add_provider_models_over_api` (returns the count; the provider's `models` lists them). `settings_test.dart`: `secrets_page_provider_row_text`.
 - [ ] **Step 2: Run them and confirm they fail.** `cd core && cargo nextest run -p pidroid-core --features test-hooks --test app`; `cd ui && flutter test test/settings_test.dart`. Expected: FAIL.
 - [ ] **Step 3: Implement**, regenerate frb, update the gateway, the fake gateway and every `setProviderKey` caller.
@@ -481,7 +535,7 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 9: The debug mock model serves every shipped API
+### Task 11: The debug mock model serves every shipped API
 
 **Files:**
 - Create: `ui/android/app/src/debug/java/app/pidroid/debug/MockApi.kt`, `ui/android/app/src/testDebug/java/app/pidroid/debug/MockApiTest.kt`.
@@ -501,7 +555,7 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 10: Providers screen, built-in provider page, Chat hint, neutrality check, journey J1, and the milestone run
+### Task 12: Providers screen, built-in provider page, Chat hint, neutrality check, journey J1, and the milestone run
 
 **Files:**
 - Create: `ui/lib/settings/providers_page.dart`, `ui/test/providers_page_test.dart`, `core/pidroid-core/tests/provider_neutral.rs`.
@@ -509,10 +563,10 @@ The spec decided the product questions. These are the questions it left to the p
 - Delete: `ui/lib/settings/key_page.dart`.
 
 **Interfaces:**
-- **Consumes:** Task 8's `Gateway` provider methods, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`; Task 9's mock.
+- **Consumes:** Task 10's `Gateway` provider methods, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`; Task 11's mock.
 - **Produces:**
-  - Settings row `Providers` / `API keys and custom providers` → `ProvidersPage({required Gateway gateway})`: sections `Built-in` (rows in `providers()` order: name, trailing `status_text`) and `Custom` (name, subtitle `<n> models · <status_text>`); Task 11 adds the `Add custom provider` button and the custom rows' pages. Every text is Rust text; Dart never words a status.
-  - `BuiltinProviderPage({required Gateway gateway, required UiProvider provider})`: title `<name>`, trailing `status_text`; section `Sign in` listing `provider.methods` (2g: the one row `API key`, C20), holding the password field `API key`, helper `Sent only to <origin host>. Get a key at <key hint>.`, `Save key` (`FilledButton`) → `setProviderKey(id, key)` → `Key saved.`, and `Remove key` (only with `has_key`) → the Remove key dialog → `removeProviderCredential` → `Key removed.`; line `<n> models in PiDroid's built-in list`. The page reloads its `UiProvider` after each action.
+  - Settings row `Providers` / `API keys and custom providers` → `ProvidersPage({required Gateway gateway})`: sections `Built-in` (rows in `providers()` order: name, trailing `status_text`) and `Custom` (name, subtitle `<n> models · <status_text>`); Task 13 adds the `Add custom provider` button and the custom rows' pages. Every text is Rust text; Dart never words a status.
+  - `BuiltinProviderPage({required Gateway gateway, required UiProvider provider})`: title `<name>`, trailing `status_text`; section `Sign in` listing `provider.methods` (2g: the one row `API key`, C20), holding the password field `API key`, helper `Sent only to <origin host>. <key_help>` (Task 5), `Save key` (`FilledButton`) → `setProviderKey(id, key)` → `Key saved.`, and `Remove key` (only with `has_key`) → the Remove key dialog → `removeProviderCredential` → `Key removed.`; line `<n> models in PiDroid's built-in list`. The page reloads its `UiProvider` after each action.
   - Chat with status `missing_key`: `PiDroid: missing_key` and, below it, `Add a provider in Settings → Providers.`
   - Secrets page: tapping a provider row opens `ProvidersPage`.
   - `provider_neutral.rs` (Decision 17): `no_provider_named_outside_its_row`.
@@ -521,24 +575,24 @@ The spec decided the product questions. These are the questions it left to the p
   - `providers_page_test.dart`: `lists_builtins_then_customs` (sections in order; a custom row's subtitle `2 models · No key needed`); `each_status_shown` (each `status_text` the fake returns, and no Dart-side mapping: a fake status `KeyStored` with `status_text` `Key stored` shows `Key stored`); `sign_in_section_one_method` (`Sign in`, exactly one method row `API key`); `builtin_page_save_key` (`Save key` calls `setProviderKey(<row id>, 'k')`, the field is cleared, `Key saved.`, the page reloads); `builtin_page_helper_and_models_line`; `remove_key_dialog` (the dialog text, `Cancel` keeps and calls nothing, `Remove` calls `removeProviderCredential`, shows `Key removed.`, the button disappears); `remove_hidden_without_key`.
   - `settings_test.dart`: `providers_row_opens_providers_page` (replaces the `Provider key` tests at L69 and L117). `shell_test.dart`: `missing_key_hint`.
   - `provider_neutral.rs`: `no_provider_named_outside_its_row`.
-  - **J1** in `app_test.dart` and `user-journeys.md`: fresh install; Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`; Settings → `Providers` → **A** → `API key` `test-key` → `Save key` → `Key saved.`; Diagnostics shows `running` within 20 s; a new conversation's first send opens the required picker with `No default model yet. Choose a model for this conversation.`; pick an **A** model; Continue; answered; Settings → Default model → the same model (Task 12 replaces this step with the picker's switch).
+  - **J1** in `app_test.dart` and `user-journeys.md`: fresh install; Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`; Settings → `Providers` → **A** → `API key` `test-key` → `Save key` → `Key saved.`; Diagnostics shows `running` within 20 s; a new conversation's first send opens the required picker with `No default model yet. Choose a model for this conversation.`; pick an **A** model; Continue; answered; Settings → Default model → the same model (Task 14 replaces this step with the picker's switch).
 - [ ] **Step 2: Run them and confirm they fail.** `cd ui && flutter test test/providers_page_test.dart test/settings_test.dart test/shell_test.dart`; `cd core && cargo nextest run -p pidroid-core --test provider_neutral`. Expected: FAIL (the neutrality check fails on `key_page.dart` and any remaining name).
 - [ ] **Step 3: Implement** the pages, the Settings row and the Chat hint; delete `key_page.dart`; remove every remaining provider name the check reports.
 - [ ] **Step 4: Run the tests.** The same commands plus `cd ui && flutter analyze` and `grep -rn "Provider key\|Provider API key\|KeyPage" ui/lib ui/integration_test/app_test.dart` (Expected: only `Provider key: ` in `secrets_page.dart`). Expected: PASS.
 - [ ] **Step 5: Commit.** `git add ui/lib/settings/providers_page.dart ui/lib/settings/settings_page.dart ui/lib/settings/secrets_page.dart ui/lib/settings/key_page.dart ui/lib/shell.dart ui/test/providers_page_test.dart ui/test/settings_test.dart ui/test/shell_test.dart core/pidroid-core/tests/provider_neutral.rs core/pidroid-core/Cargo.toml ui/integration_test/app_test.dart docs/testing/user-journeys.md` (plus any file the neutrality fix touched) `&& git commit -m "feat(ui): Settings → Providers with built-in provider pages; journey J1"`.
-- [ ] **Step 6: Milestone (tests).** With the export, run `scripts/test.sh`. Expected: every step passes, the Flutter and Android steps run. A failure is fixed in this task before Task 11.
-- [ ] **Step 7: Milestone (emulator).** With the export, run `scripts/emulator-selftest.sh ui` (run.cloud API 36, runcloud CLI per `CLAUDE.md`). Expected: `failed=0`, J1 (`set_key_boots`) and J22 among the passes, every journey answered through **A**'s API. Record `bootMs` of 5 cold starts of this build and of the Task 1 start commit's debug APK, and compare with Decision 2's ceilings; over a ceiling → the controller acts as Decision 2 says. Write the figures to the rulings file and this plan's Entry record and commit them (`git add docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers.md && git commit -m "docs(plan): phase 2g milestone run"`).
+- [ ] **Step 6: Milestone (tests).** With the export, run `scripts/test.sh`. Expected: every step passes, the Flutter and Android steps run. A failure is fixed in this task before Task 13.
+- [ ] **Step 7: Milestone (emulator).** With the export, run `scripts/emulator-selftest.sh ui` (run.cloud API 36, runcloud CLI per `CLAUDE.md`). Expected: `failed=0`, J1 (`set_key_boots`) and J22 among the passes, every journey answered through **A**'s API. Record `bootMs` of 5 cold starts of this build and of the Task 1 start commit's debug APK, as a record (Decision 2; no ceiling, C23). Write the figures to the rulings file and this plan's Entry record and commit them (`git add docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers.md && git commit -m "docs(plan): phase 2g milestone run"`).
 
 ---
 
-### Task 11: Custom provider page, model form and Fetch models sheet
+### Task 13: Custom provider page, model form and Fetch models sheet
 
 **Files:**
 - Create: `ui/lib/settings/custom_provider_page.dart`, `ui/lib/settings/fetch_models_sheet.dart`, `ui/test/custom_provider_page_test.dart`.
 - Modify: `ui/lib/settings/providers_page.dart`, `ui/test/providers_page_test.dart`.
 
 **Interfaces:**
-- **Consumes:** Task 8's `saveCustomProvider`, `deleteCustomProvider`, `fetchProviderModels`, `addProviderModels`, `UiProvider`, `UiCustomProviderInput`, `UiFetchedModels`; `AgentContentFrame`.
+- **Consumes:** Task 10's `saveCustomProvider`, `deleteCustomProvider`, `fetchProviderModels`, `addProviderModels`, `UiProvider`, `UiCustomProviderInput`, `UiFetchedModels`; `AgentContentFrame`.
 - **Produces:**
   - `CustomProviderPage({required Gateway gateway, UiProvider? provider})`: title `Add custom provider` or `<name>`; fields and helpers per the Copy table; `Name` read-only once saved; `API key` (password) shown only while `Takes a key` is on, sent as `key` only when not empty; `Models` list (each row's model text inside `AgentContentFrame`: display name, id, `images`, context window as `32K`; delete icon); `Add model` opens the model form dialog (`Model id`, `Display name (optional)`, `Context window (optional)`, `Accepts images`); `Fetch models` shown only for a saved provider; `Save` → `saveCustomProvider` → `Provider saved.` (a Rust `invalid` message shown under the form as is; the C18 failure text shown as is); turning `Takes a key` off on a provider with a key asks the Takes-a-key off dialog at Save; `Delete provider` → the Delete dialog → `deleteCustomProvider` → `Provider deleted.` and pop.
   - `showFetchModelsSheet(BuildContext, Gateway, String name) -> Future<int?>`: title `Models on <name>`, the subtitle, each id with a checkbox inside one `AgentContentFrame`, none ticked; `<n> more not shown: id not supported` when `unsupported > 0`; `Showing the first 200` when `truncated`; empty → `The server lists no models you don't already have.`; `Add <n>` → `addProviderModels` → `Added <n> models.`; `Cancel`; a `failed` error shows its Rust text.
@@ -551,13 +605,13 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 12: Provider-aware picker, no-default pick, stats line, default tile, journey finders
+### Task 14: Provider-aware picker, no-default pick, stats line, default tile, journey finders
 
 **Files:**
 - Modify: `ui/lib/conversation/model_picker.dart` (`ChatStatsLine` L24–67, `pickUnavailableModel` L137–162, `withModelPick` L164–188, `_ModelSheet` L218–380), `ui/lib/settings/settings_page.dart` (`DefaultAgentTiles` L142–256), `ui/test/{model_picker_test.dart,settings_test.dart,conversation_test.dart}`, `ui/integration_test/app_test.dart` (J1, J22 L2106–2200 and every other finder the picker change breaks; preflight P5), `docs/testing/user-journeys.md` (J1, J22 L369–386).
 
 **Interfaces:**
-- **Consumes:** Task 5's `UiModel.{provider, provider_name, provider_badge}`, `UiChatAgent.{provider, provider_name}`, `UiAgentChoice.provider`, `newConversation(agent)`, the `model_unavailable` texts; Task 10's `ProvidersPage`.
+- **Consumes:** Task 7's `UiModel.{provider, provider_name, provider_badge}`, `UiChatAgent.{provider, provider_name}`, `UiAgentChoice.provider`, `newConversation(agent)`, the `model_unavailable` texts; Task 12's `ProvidersPage`.
 - **Produces:**
   - `_ModelSheet`: title `Choose model`; a search field (hint `Search models`) matching model name, id and provider name, case-insensitive substring; groups in `models()` order, each header `provider_name` (Rust text) with `provider_badge` (`Custom`) when present; rows (model name and context window) inside `AgentContentFrame`; a `ListView.builder` opened scrolled to the selected row; no match → `No models match`; no models → `No models. Add a key in Settings → Providers.` and `Open Providers` (pushes `ProvidersPage`). A row's identity is `(provider, id)`.
   - Required picker (`pickUnavailableModel`): the `UiError.message` (Rust text) above the sheet; for a new conversation (no conversation id) a switch `Also make this the default`, on: **Continue** calls `setDefaultAgent` (on) or retries with `newConversation(agent: choice)` (off); for an existing conversation **Continue** applies `(provider, modelId)` with `configureConversation`.
@@ -572,13 +626,13 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
-### Task 13: Journeys J37–J41 and the spec text
+### Task 15: Journeys J37–J41 and the spec text
 
 **Files:**
 - Modify: `ui/integration_test/app_test.dart` (J37–J41 new), `docs/testing/user-journeys.md` (J37–J41; coverage table), `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, `docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md` (L317–320, L581: Decision 3).
 
 **Interfaces:**
-- **Consumes:** every earlier task; Task 10's `journeyRows`; Task 9's mock (`auth <ok|none|wrong>`, `/v1/models`, `llm.test`).
+- **Consumes:** every earlier task; Task 12's `journeyRows`; Task 11's mock (`auth <ok|none|wrong>`, `/v1/models`, `llm.test`).
 - **Produces:**
   - Journeys (`user-journeys.md` rows: coverage "not (new in plan 2g; desktop `providers_*.rs`, widget tests in `providers_page_test.dart`, `custom_provider_page_test.dart`, `model_picker_test.dart`)"):
     - **J37** `provider_second_builtin`: Settings → Providers → **B** → `test-key` → Save key (with `b` null: add custom provider `keyed`, `http://llm.test/v1`, local network on, Takes a key on, `test-key`, model `lan-a`); new conversation; the picker shows **B**'s group; pick its first model; send `hi`. **Expected:** the answer contains `auth ok`; the stats line badge is **B**'s name.
@@ -588,21 +642,21 @@ The spec decided the product questions. These are the questions it left to the p
     - **J41** `provider_custom_only`: fresh data (the `export_restore`-style reset the harness already uses); add only custom provider `lan` (as J38); a conversation is answered (`auth none`). **Expected:** Chat, Settings, Providers and the picker show no provider name but `lan` and the built-in rows' own names on the Providers screen.
   - Spec text: architecture spec L359 `model:<provider>` "allow for each provider with a model route"; L395 storage is `keys/secrets.sealed` with credential kinds; L396 a binding has one or two header slots and a method; L398 OAuth later, formats ready (plan 2g, C20); L400 and L914 several providers with API keys, none special (plan 2g); L471 several cloud providers, built-ins from a Rust table, custom OpenAI-compatible providers in Settings; Appendix B L1028 `custom providers (models.json) | Yes (OpenAI-compatible) | Settings → Providers (plan 2g)`; §11 L845 "done in plan 2g". 2g spec L317–320 and L581: the broker's list holds every provider with a route (Decision 3).
 - [ ] **Step 1: Write the journeys** above in `app_test.dart` and `user-journeys.md`.
-- [ ] **Step 2: Check they build** (preflight P9). With the export: `cd ui && flutter analyze` and `flutter build apk --debug -t integration_test/app_test.dart --target-platform android-x64`; `grep -n "provider_second_builtin\|provider_custom_keyless\|provider_no_fallback\|provider_custom_rules\|provider_custom_only" ui/integration_test/app_test.dart` finds five tests. They first run on the emulator in Task 14.
+- [ ] **Step 2: Check they build** (preflight P9). With the export: `cd ui && flutter analyze` and `flutter build apk --debug -t integration_test/app_test.dart --target-platform android-x64`; `grep -n "provider_second_builtin\|provider_custom_keyless\|provider_no_fallback\|provider_custom_rules\|provider_custom_only" ui/integration_test/app_test.dart` finds five tests. They first run on the emulator in Task 16.
 - [ ] **Step 3: Edit the spec text.**
 - [ ] **Step 4: Commit.** `git add ui/integration_test/app_test.dart docs/testing/user-journeys.md docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md && git commit -m "test(android): journeys J37–J41; spec follows plan 2g"`.
 
-*The final whole-branch review and its fix wave run here, before Task 14.*
+*The final whole-branch review and its fix wave run here, before Task 16.*
 
 ---
 
-### Task 14: Full run and records
+### Task 16: Full run and records
 
 **Files:**
 - Modify: `docs/testing/user-journeys.md` ("Last runs"), this plan (Entry record), `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md`.
 
 - [ ] **Step 1: Run the suites.** With the export, `scripts/test.sh`, then `scripts/emulator-selftest.sh ui` and `scripts/emulator-selftest.sh all` (run.cloud, API 36, runcloud CLI per `CLAUDE.md`). Expected: PASS with the Flutter and Android steps run; `ui` `failed=0` with J1, J22 and J37–J41 among the passes (49 tests if none were added elsewhere); `all` every suite OK.
-- [ ] **Step 2: Record** counts, durations, date, commit and the journey rows A and B used in `user-journeys.md`, below, and in the rulings file (with the rulings and owner items of the phase).
+- [ ] **Step 2: Record** counts, durations, date, commit, the journey rows A and B used, `dist/agent.mjs` bytes and the emulator `bootMs` median of 5 cold starts (Decision 2, a record) in `user-journeys.md`, below, and in the rulings file (with the rulings and owner items of the phase).
 - [ ] **Step 3: Commit.** `git add docs/testing/user-journeys.md docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers.md docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md && git commit -m "test(android): phase 2g full run"`.
 
 ---
@@ -610,8 +664,9 @@ The spec decided the product questions. These are the questions it left to the p
 ## Entry record
 
 - Task 1 spike: see "Task 1 spike" in [the rulings file](2026-12-06-pidroid-v2-phase2g-providers-rulings.md) (shipped table, sizes, boot times). *(to be filled)*
-- Milestone (Task 10): *(to be filled: `scripts/test.sh`, emulator `ui`, `bootMs` medians, rows A and B)*
-- Phase end (Task 14): *(to be filled)*
+- Generated table (Task 5): *(to be filled: shipped and skipped counts, bytes, desktop boot median)*
+- Milestone (Task 12): *(to be filled: `scripts/test.sh`, emulator `ui`, `bootMs` medians, rows A and B)*
+- Phase end (Task 16): *(to be filled)*
 
 ---
 
@@ -628,7 +683,9 @@ The spec decided the product questions. These are the questions it left to the p
 - **Built-ins not in the table** need a row and a parity test each.
 - **One budget for all providers** (C13); local traffic counts.
 - **Image limits** come from pi-ai's model data or `Accepts images`.
-- **The bundle grows** by up to 3 MB (required) plus 1.5 MB (optional), parsed at each boot; Task 1 gates it on desktop, the milestone on the emulator (Decision 2).
+- **The bundle grows with pi-ai's catalog** (C23: no limit; `@google/genai` and every generated row's catalog), parsed at each boot; recorded at Tasks 5, 12 and 16 (Decision 2), revisited by the owner if too big.
+- **A key note can name a key the agent never uses** (C22): the card cannot know which header a request will carry.
+- **Generated rows beyond Task 1's spike set** are proven per API (`spike_each_row`, one streamed turn each), not by Task 1's four runs.
 - **A saved custom provider is reachable before it is usable** (C16), and is in the broker's `model:` list (Decision 3).
 - **A failed key write leaves a saved provider needing its key** (C18).
 - **Rust learns a conversation's provider from the runtime** (Decision 4): a forged id only picks a refusal; egress enforces the rest.
@@ -645,32 +702,36 @@ The spec decided the product questions. These are the questions it left to the p
   | Routes (C2, C16), reach, path check, local network, metering (decision 8), broker swap (C19) | 2 |
   | Secret names (C0), binding slots (C1) and method, credential kinds (C20), format 3 (C11), who may write, CLI, neutral boot gate (C21) | 3 |
   | `providers.json`, save rules and order, model id rule, C3, C8, C18, delete, export; statuses incl. `SignedIn`/`Expired`, methods, `remove_provider_credential` (C20) | 4 |
-  | Caps, `ModelInfo`/`AgentChoice` provider, `policy.db` 7, no default (C5), decision 6 checks 0–3 | 5 |
-  | Boot config, registration, `authContext.env`, `setProviders` (C4), image limits (C10), debug provider (C19), usable boot gate (C14, C21), neutrality tests, codemode docs | 6 |
-  | Fetch models (decision 4, C9, C19's 200) | 7 |
-  | UI API (frb), error codes, `UiSecret.provider` | 5, 8 |
-  | Mock for every shipped API, per-row auth, `llm.test` | 9 |
-  | Settings row, Providers screen, built-in page with `Sign in`, Chat hint, neutrality source check | 10 |
-  | Custom page, model form, Fetch sheet, C18 dialogs | 11 |
-  | Picker, search, badge, empty state, required reasons, no-default switch, stats line, default tile | 12 |
-  | Journeys J1, J22, J37–J41 (rows A and B); spec edits | 10, 12, 13 |
+  | Generated built-in table, skipped list, override hints, `key_help`, no size limit (C23) | 5 |
+  | Key notes on `net:` cards and grants (C22) | 6 |
+  | Caps, `ModelInfo`/`AgentChoice` provider, `policy.db` 7, no default (C5), decision 6 checks 0–3 | 7 |
+  | Boot config, registration, `authContext.env`, `setProviders` (C4), image limits (C10), debug provider (C19), usable boot gate (C14, C21), neutrality tests, codemode docs | 8 |
+  | Fetch models (decision 4, C9, C19's 200) | 9 |
+  | UI API (frb), error codes, `UiSecret.provider` | 7, 10 |
+  | Mock for every shipped API, per-row auth, `llm.test` | 11 |
+  | Settings row, Providers screen, built-in page with `Sign in`, Chat hint, neutrality source check | 12 |
+  | Custom page, model form, Fetch sheet, C18 dialogs | 13 |
+  | Picker, search, badge, empty state, required reasons, no-default switch, stats line, default tile | 14 |
+  | Journeys J1, J22, J37–J41 (rows A and B); spec edits | 12, 14, 15 |
   | Testing: full run | 10 (milestone), 14 |
 
 - **Step scan:** each code step names files, signatures and the spec's values; test steps name assertions with the Copy texts. No bodies except where undetermined (Decision 7's env name, the status precedence, the `modelFromJson` defaults by value). Task 1's measuring steps name commands and thresholds.
-- **Type consistency:** `BUILTIN_FACTORIES`, `customProvider`, `customModel`, `CustomModelDef` (1) → 3, 5, 6. `BuiltinProvider`, `AuthMethod`, `ApiKeyMethod`, `OAuthMethod`, `OAuthFlow`, `BUILTINS`, `builtin`, `ModelRoute`, `EgressRoutes`, `builtin_route`, `Broker::set_model_providers`, `common::{keyed_row, other_row}` (2) → 3–6. `AuthSlot`, `SecretBinding.{auths, method}`, `Credential`, `OAuthCredential`, `CredentialKind`, `SecretStore::{list, debug_put_credential}`, `secret_name`, `is_provider_secret`, `builtin_binding`, `oauth_binding`, `store_provider_key(…, provider_id, …)` (3) → 4, 6. `valid_model_id`, `CustomProvider`, `CustomStore`, `Registry`, `ProviderStatus`, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`, `Agent::apply_providers`, `App::{providers, set_provider_key, remove_provider_credential, save_custom_provider, delete_custom_provider}` (4) → 5–8. `AgentChoice{provider,…}`, `UnavailableReason` (incl. `NoDefault`), `provider_check`, `conversationAgent`, `chatModels`, `resolveChoice`, `UiModel.{provider_name, provider_badge}`, `new_conversation(agent)` (5) → 6, 12. `BootProvider`, `ProviderSet`, `setProviders`, `boot_providers` (6). `PrivateFetch::open_with`, `FetchedModels`, `fetch_provider_models`, `add_provider_models` (7) → 8. `UiCustomProviderInput`, `UiFetchedModels`, Dart `Gateway` methods incl. `removeProviderCredential` (8) → 10–12. `MockApi` (9) → 10, 13. `journeyRows` (10) → 12, 13.
-- **Review Focus:** 1 → Tasks 4, 2; 2 → Task 2; 3 → Task 6; 4 → Tasks 4, 6; 5 → Tasks 5, 6.
+- **Type consistency:** `BUILTIN_FACTORIES`, `customProvider`, `customModel`, `CustomModelDef` (1) → 3, 7, 8. `BuiltinProvider`, `AuthMethod`, `ApiKeyMethod`, `OAuthMethod`, `OAuthFlow`, `BUILTINS`, `builtin`, `ModelRoute`, `EgressRoutes`, `builtin_route`, `Broker::set_model_providers`, `common::{keyed_row, other_row}` (2) → 3–8. `AuthSlot`, `SecretBinding.{auths, method}`, `Credential`, `OAuthCredential`, `CredentialKind`, `SecretStore::{list, debug_put_credential}`, `secret_name`, `is_provider_secret`, `builtin_binding`, `oauth_binding`, `store_provider_key(…, provider_id, …)` (3) → 4, 8. `valid_model_id`, `CustomProvider`, `CustomStore`, `Registry`, `ProviderStatus`, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`, `Agent::apply_providers`, `App::{providers, set_provider_key, remove_provider_credential, save_custom_provider, delete_custom_provider}` (4) → 7–10. `AgentChoice{provider,…}`, `UnavailableReason` (incl. `NoDefault`), `provider_check`, `conversationAgent`, `chatModels`, `resolveChoice`, `UiModel.{provider_name, provider_badge}`, `new_conversation(agent)` (7) → 8, 14. `BootProvider`, `ProviderSet`, `setProviders`, `boot_providers` (8). `PrivateFetch::open_with`, `FetchedModels`, `fetch_provider_models`, `add_provider_models` (9) → 10. `UiCustomProviderInput`, `UiFetchedModels`, Dart `Gateway` methods incl. `removeProviderCredential` (10) → 12–14. `MockApi` (11) → 12, 15. `journeyRows` (12) → 14, 15. `gen-builtins.mjs`, `providers.generated.ts`, `builtin_table.rs`, `BuiltinProvider::key_help`, `UiProvider.key_help` (5) → 11, 12. `key_note_names`, `keys_note`, `KeyNotes`, `Broker::set_key_notes`, `PendingApproval.uses_keys`, `UiApproval`/`UiGrant.{uses_keys, keys_note}` (6) → 10.
+- **Review Focus:** 1 → Tasks 4, 2; 2 → Task 2; 3 → Task 8; 4 → Tasks 4, 8; 5 → Tasks 7, 8.
 - **Proportion:** decisions, signatures, caps, copy and test names; no implementation bodies.
 - **Spec gaps and conflicts found:**
-  1. **C16 vs the broker's default deny:** Decision 3; the 2g spec is amended in Task 13 (preflight P3).
+  1. **C16 vs the broker's default deny:** Decision 3; the 2g spec is amended in Task 15 (preflight P3).
   2. **Cold boot on the emulator inside Task 1 vs "no in-task emulator runs":** Decision 2.
   3. **Milestone placement:** Decision 1.
   4. **How Rust learns the conversation's provider:** Decision 4.
   5. **`PrivateFetch` sends no headers and follows redirects:** Decision 5.
   6. **The `api_key` method's single origin, env name format, `ProviderConfig`'s fate, mock formats:** Decisions 6–8, 11.
   7. **Status precedence for a custom provider:** Decision 9.
-  8. **C21 makes every journey run on a harness-chosen row A**, so the mock must speak every shipped API before the milestone: Task 9 (new) does that.
+  8. **C21 makes every journey run on a harness-chosen row A**, so the mock must speak every shipped API before the milestone: Task 11 (new) does that.
   9. **The no-default switch with the switch off** needs a conversation started with a choice but no stored default: `new_conversation(agent)` (Decision 15).
   10. **`UiProviderStatus` as an enum vs "statuses are Rust text":** both, via `status_text` (Decision 14).
-  11. **Preflight P1–P9** applied: P1 Task 4; P2 Tasks 5–6; P3 Decision 3, Task 13; P4 Tasks 6, 13; P5 Tasks 10, 12; P6 Decision 8, Tasks 3, 6; P7 Decision 20; P8 Task 9; P9 Tasks 7, 11, 12, 13 (Task 1's P9 items, a budget-asserting `spike_cold_boot_ms` and one table-driven spike test, are left to Task 1's brief: its text is frozen except for C21).
+  11. **Preflight P1–P9** applied: P1 Task 4; P2 Tasks 7–8; P3 Decision 3, Task 15; P4 Tasks 8, 15; P5 Tasks 12, 14; P6 Decision 8, Tasks 3, 8; P7 Decision 20; P8 Task 11; P9 Tasks 9, 13, 14, 15 (Task 1's P9 items, a budget-asserting `spike_cold_boot_ms` and one table-driven spike test, are left to Task 1's brief: its text is frozen except for C21).
+  12. **C23 lands after Tasks 1–4 are done:** Task 1's budget, Task 2's hand-written rows and their key hints are replaced in Task 5, not edited in place; Task 2's fixture tests keep working on generated data. Decisions 2, 21, 23.
+  13. **C22's notes need the live bindings inside the broker:** a lookup hook installed by `Agent::start` (Task 6, Decision 22).
 
-- **Still for the owner** (decided above; the owner may override): Decisions 1–4, 12, 15.
+- **Still for the owner** (decided above; the owner may override): Decisions 1–4, 12, 15, 21–23.
