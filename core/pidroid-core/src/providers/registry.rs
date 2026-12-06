@@ -12,6 +12,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{json, Value};
+
 use super::custom::{CustomProvider, CUSTOM_ID_PREFIX};
 use super::{builtin, builtin_binding, builtin_route, BUILTINS, PROVIDER_SECRET_PREFIX};
 use crate::egress::routes::ModelRoute;
@@ -185,6 +187,41 @@ impl Registry {
                     .map(|c| (c.origin(), c.name.clone())),
             )
             .collect()
+    }
+
+    /// The providers the runtime registers (boot config and `setProviders`, spec "Boot, runtime
+    /// and the conversation's provider"): every shipped built-in in table order, with its `env`
+    /// and `placeholder` only while it has a usable credential; then every saved custom provider
+    /// by name, with its `name`, `baseUrl` and `models`, its `env` when it takes a key, and its
+    /// `placeholder` while that key is stored. Placeholders and names only: never a key.
+    pub fn boot_providers(&self) -> Vec<Value> {
+        let builtins = BUILTINS.iter().filter_map(|b| {
+            let m = b.api_key()?;
+            let mut p = json!({"id": b.id, "kind": "builtin"});
+            if self.has_usable_credential(b.id) {
+                p["env"] = json!(m.env);
+                p["placeholder"] = json!(builtin_binding(b)?.placeholder());
+            }
+            Some(p)
+        });
+        let customs = self.customs.iter().map(|c| {
+            let id = c.id();
+            let mut p = json!({
+                "id": id,
+                "kind": "custom",
+                "name": c.name,
+                "baseUrl": c.base_url,
+                "models": c.models,
+            });
+            if c.key {
+                p["env"] = json!(c.env());
+                if self.has_usable_credential(&id) {
+                    p["placeholder"] = json!(c.binding().placeholder());
+                }
+            }
+            p
+        });
+        builtins.chain(customs).collect()
     }
 
     fn keyed_builtins(&self) -> impl Iterator<Item = &'static super::BuiltinProvider> + '_ {

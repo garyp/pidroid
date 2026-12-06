@@ -1,5 +1,5 @@
-// The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
-// provider Rust boots it on (any built-in row, C21), working in the VFS (`/workspace`) with the
+// The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations, each on its
+// own provider's model (every built-in and saved custom provider is registered, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
 // `device`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
@@ -13,7 +13,8 @@
 // stays reserved without it (the id sequence starts at 2, `dist/storage/sqlite/migrations.js` `next_id`), and creating it
 // would spend the next ids on its `pi.*` documents. Every visible conversation is a `Harness.createConversation()`
 // one; when none is listed, `boot` creates one (on a fresh data dir: 2).
-// The API key never enters JS: auth resolves `apiKeyEnv` to the placeholder, which Rust egress swaps for the key.
+// No API key enters JS: a keyed provider's auth resolves its own placeholder (`ProviderSet`), which Rust egress swaps
+// for the key only on that provider's route.
 //
 // Parking (spec §7.3): the Harness is opened with `onWake`, so it arms no timer for sleeps; the adapter keeps the
 // latest `Wake` and arms one timer at its `at` that calls `resume()`. A `Wake` that is inactive with no sleep due
@@ -31,7 +32,7 @@
 // `dist/harness/types.d.ts` L918–925) has no way to pause scheduling once `resume()` enabled it, so a task
 // already running goes on until it sleeps, parks or ends, and so does a task whose approval the user answers meanwhile
 // (a user action).
-import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, UserEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { AgentDoc, AssistantEntry, ConversationBusy, Harness, InboxDoc, LiveDoc, ROOT_CONVERSATION_ID, ToolResultEntry, ToolTask, UserEntry, createRegistry, defineExtension, defineTool, hook } from "@earendil-works/pi-durable";
 import type { AgentChange, Conversation, ConversationId, ConversationWindow, Cursor, EntryRecord, HarnessSettings, InputEntry, LiveState, Report, Registry, ReportInfo, Submission, TaskId, UsageState, UserInput, Wake } from "@earendil-works/pi-durable";
 import { createFitImagesExtension } from "@earendil-works/pi-durable/images/fit";
 import { obj, str } from "@earendil-works/pi-schema";
@@ -109,13 +110,14 @@ import { bindRegistry, isInstalledExtension } from "./extensions.ts";
 import { UI_ACTION_KIND, UI_ERROR_KIND, entriesBeforeIn, feedConversation, isParked, setModelDescriber, startUiFeed, stopUiFeed, switchUiFeed } from "./ui-feed.ts";
 import type { FeedEntry } from "./ui-feed.ts";
 import { exportPages } from "./export-md.ts";
-import { BUILTIN_FACTORIES, chatModels, customProvider, resolveChoice } from "./providers.ts";
-import type { AgentChoice, CustomProviderDef, ModelInfo } from "./providers.ts";
+import { ProviderSet, chatModels, resolveChoice } from "./providers.ts";
+import type { AgentChoice, BootProvider, ModelInfo } from "./providers.ts";
 
 /**
- * From Rust's built-in table (the first row with a key stored; plan 2g Task 3 until Task 6): `provider` picks the
- * factory, and pi-ai's auth lookup of `apiKeyEnv` gets `placeholder` (`pidroid-secret:provider-<id>`).
- * `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value); unset keeps its default.
+ * From Rust (`Agent` boot, plan 2g Task 8): `providers` lists every shipped built-in and every saved custom provider
+ * (Rust `Registry::boot_providers`), each keyed one with its placeholder (`pidroid-secret:provider-<id>`); all are
+ * registered ([`ProviderSet`]). `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value);
+ * unset keeps its default.
  */
 export type BootConfig = {
   dbName: string;
@@ -124,17 +126,15 @@ export type BootConfig = {
    * its provider fails Rust's checks: then boot creates none (nothing is guessed, spec C5).
    */
   default: AgentChoice | null;
-  provider: string;
-  apiKeyEnv: string;
-  placeholder: string;
+  providers: BootProvider[];
   retryBaseDelayMs?: number;
   /** Test-only (Rust `AgentConfig::debug_cwd`): every conversation's working directory; default `/workspace`. */
   cwd?: string;
   /** Test-only (Rust `AgentConfig::debug_ui_window_min`): the UI feed's window is `{min, max: 2 * min}`. */
   uiWindowMin?: number;
   /**
-   * Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`, `debug_count`) and registers
-   * `debugModelProvider`.
+   * Test-only (Rust `AgentConfig::debug_tools`): installs `debugTools` (`debug_image`, `debug_count`), registers
+   * `debugModelProvider` and allows `debugFailSetProviders`.
    */
   debugTools?: boolean;
   /** Test-only (Rust `AgentConfig::debug_mcp_off`): the `mcp-http` built-in connects to no server (`startMcp` is skipped). */
@@ -163,9 +163,9 @@ let bootRegistry: Registry | undefined;
  * when boot had one pi-ai lists. `createConversation` replaces the model and level with the choice Rust passes.
  */
 let agentOptions: AgentChange | undefined;
-/** The provider the runtime booted on (Rust picks it; plan 2g Task 3 until Task 8): the debug helpers' default. */
-let bootProvider: string | undefined;
-/** The Harness's models (the model list, clamping, and the attachments' image limits from the boot model). */
+/** The registered providers (`boot`, `setProviders`). */
+let providerSet: ProviderSet | undefined;
+/** The Harness's models (`providerSet.models`: the model list, clamping, and each conversation's image limits). */
 let bootModels: ReturnType<typeof createModels> | undefined;
 /** The UI feed's window (test-only bounds; Durable's default otherwise). */
 let feedWindow: ConversationWindow | undefined;
@@ -374,21 +374,17 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   if (harness) throw new Error("already booted");
   schedulingPaused = cfg.paused === true;
   wakeRecheckMs = cfg.wakeRecheckMs ?? WAKE_RECHECK_MS;
-  // One configured provider until plan 2g Task 6; any shipped built-in (`BUILTIN_FACTORIES`).
-  const factory = BUILTIN_FACTORIES[cfg.provider];
-  if (factory === undefined) throw new Error(`unsupported provider ${cfg.provider}`);
-  debugProvidersOn = cfg.debugTools === true;
-  debugEnv.clear();
-  const models = createModels({
-    authContext: {
-      // Test-only: `debugUseProviders` adds env names it answers with their placeholders.
-      env: async n => (n === cfg.apiKeyEnv ? cfg.placeholder : debugEnv.get(n)),
-      fileExists: async () => false,
-    },
-  });
-  models.setProvider(factory());
+  // Every shipped built-in and every saved custom provider, usable or not (spec "Registration"); Rust's admission
+  // checks and egress decide what is used.
+  const set = new ProviderSet();
+  set.apply(cfg.providers);
+  const models = set.models;
+  debugToolsOn = cfg.debugTools === true;
+  failSetProviders = false;
+  bootSeen = JSON.stringify(cfg);
+  providersSeen = JSON.stringify(cfg.providers);
   // Test-only: a provider of a classifier and an image model, registered as a real one is (codemode `models.*`, Task 5m).
-  if (cfg.debugTools === true) models.setProvider(debugModelProvider(cfg.apiKeyEnv, models.getProvider(cfg.provider)?.baseUrl));
+  if (cfg.debugTools === true) models.setProvider(debugModelProvider());
   const registry = createRegistry();
   bootRegistry = registry;
   // First, so no other extension's hook sees a call before the gate does.
@@ -398,7 +394,11 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   registry.install(createFitImagesExtension(hostImageProcessor));
   // Images stored as references, each request's put back within a budget (Task 11b); right after `fit-images`, so
   // its `afterTool` sees fitted images.
-  registry.install(createImageBudget((path, maxBytes) => refitAttachment(path, maxBytes, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT)));
+  registry.install(
+    createImageBudget(async (path, maxBytes, conversationId) =>
+      refitAttachment(path, maxBytes, await configuredModel(conversationId), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT),
+    ),
+  );
   installBuiltin(registry, "fs-tools", fsToolsPkg, FsTools);
   installBuiltin(registry, "request-grant", requestGrantPkg, RequestGrant);
   installBuiltin(registry, "docs", docsPkg, Docs);
@@ -450,6 +450,7 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
   }
   telemetry = { store: tel, db: telDb };
   settings = s;
+  providerSet = set;
   bootModels = models;
   setModelDescriber((provider, modelId) => {
     const m = models.getModel(provider, modelId);
@@ -480,7 +481,6 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
       ...(defaultAvailable ? resolveChoice(models, stored) : {}),
       cwd: cfg.cwd ?? "/workspace",
     };
-    bootProvider = cfg.provider;
     harness = h;
     bindHarness(h);
     onGatePark(taskId => void recheckAfterPark(taskId).catch(() => {}));
@@ -624,13 +624,14 @@ export async function conversationAgent(id: string): Promise<AgentChoice | null>
 }
 
 /**
- * Test-only: sets conversation `id`'s stored model to `modelId` of `provider` (default: the configured one) unchecked,
- * as a model pi-ai later dropped would be.
+ * Test-only: sets conversation `id`'s stored model to `modelId` of `provider` (default: the conversation's provider, else
+ * the default's) unchecked, as a model pi-ai later dropped would be.
  */
 export async function debugConfigureModel(id: string, modelId: string, provider_?: string): Promise<void> {
   const conversation = await conversationFor(id);
-  if (bootProvider === undefined) throw new Error("not booted");
-  await conversation.configure({ model: { provider: provider_ ?? bootProvider, modelId } }, BACKGROUND_CONTEXT);
+  const provider = provider_ ?? (await conversationAgent(id))?.provider ?? agentOptions?.model?.provider;
+  if (provider === undefined) throw new Error("invalid: no provider to keep");
+  await conversation.configure({ model: { provider, modelId } }, BACKGROUND_CONTEXT);
 }
 
 /**
@@ -644,24 +645,36 @@ export async function debugCreateModelless(): Promise<string> {
   return String(c.id);
 }
 
-/** Whether `boot` ran with `debugTools` (`debugUseProviders` is refused otherwise). */
-let debugProvidersOn = false;
-/** Env names `debugUseProviders` answers, with their placeholders. */
-const debugEnv = new Map<string, string>();
+/** Whether `boot` ran with `debugTools` (`debugFailSetProviders` is refused otherwise). */
+let debugToolsOn = false;
+/** Test-only (`debugFailSetProviders`): `setProviders` throws before changing anything. */
+let failSetProviders = false;
+/** The boot config and the latest provider list as the runtime received them (`debugBootConfig`). */
+let bootSeen: string | undefined;
+let providersSeen: string | undefined;
 
 /**
- * Test-only (`BootConfig.debugTools`, the provider spike): registers each of `list` on the boot `Models`, a built-in
- * factory by `id` (`BUILTIN_FACTORIES`) or the `custom` provider, and makes the boot `authContext.env` answer each
- * listed `env` with its `placeholder`.
+ * Makes the registered providers `list` (Rust `Registry::boot_providers`), live: Rust calls it after every key or
+ * custom provider change (`Agent::apply_providers`, spec C4). A request already sent is unaffected; a turn's next request
+ * resolves the new auth. Rust's routes and bindings are replaced first, so a failure here still leaves egress enforcing
+ * the change.
  */
-export function debugUseProviders(list: { id: string; env?: string; placeholder?: string; custom?: CustomProviderDef }[]): void {
-  if (!debugProvidersOn || !bootModels) throw new Error("invalid: debug only");
-  for (const p of list) {
-    const factory = BUILTIN_FACTORIES[p.id];
-    if (p.custom === undefined && factory === undefined) throw new Error(`invalid: no built-in provider ${p.id}`);
-    bootModels.setProvider(p.custom === undefined ? factory!() : customProvider(p.custom));
-    if (p.env !== undefined && p.placeholder !== undefined) debugEnv.set(p.env, p.placeholder);
-  }
+export function setProviders(list: BootProvider[]): void {
+  if (!providerSet) throw new Error("not booted");
+  if (failSetProviders) throw new Error("debug: setProviders fails");
+  providerSet.apply(list);
+  providersSeen = JSON.stringify(list);
+}
+
+/** Test-only (`BootConfig.debugTools`): makes `setProviders` throw (`on`) or work again. */
+export function debugFailSetProviders(on: boolean): void {
+  if (!debugToolsOn) throw new Error("invalid: debug only");
+  failSetProviders = on === true;
+}
+
+/** Test-only: the boot config and the latest `setProviders` list, as JSON text, as the runtime received them. */
+export function debugBootConfig(): { boot: string | null; providers: string | null } {
+  return { boot: bootSeen ?? null, providers: providersSeen ?? null };
 }
 
 /** `choice` as `configureConversation` would apply it (Rust stores the Settings default this way). */
@@ -752,13 +765,26 @@ async function lastModelError(conversation: Conversation): Promise<string | unde
 }
 
 /**
- * The boot model (the stored default when the runtime booted), for image limits. A conversation configured to another
- * model still gets these limits (preflight Q11): v1 has one provider, whose models in pi-ai 1.8.0 share the image resize
- * limits (2000 px, 4.5 MiB) and differ only in images per request (100 or 600).
+ * Conversation `conversationId`'s model (`pi.agent`), else the stored default's (boot's `agentOptions`), for image
+ * limits (plan 2g C10, superseding preflight Q11): providers' limits differ. `undefined` when pi-ai lists neither.
  */
-function configuredModel() {
-  const ref = agentOptions?.model;
+async function configuredModel(conversationId?: string) {
+  let ref = agentOptions?.model;
+  if (conversationId !== undefined && harness) {
+    try {
+      const state = await harness.snapshot(AgentDoc, conversationIdOf(conversationId), BACKGROUND_CONTEXT);
+      ref = state?.model ?? ref;
+    } catch {
+      // An unknown conversation keeps the default's limits.
+    }
+  }
   return ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
+}
+
+/** Test-only: the model whose image limits conversation `id` gets ([`configuredModel`]), or `null`. */
+export async function debugConfiguredModel(id: string): Promise<{ provider: string; id: string } | null> {
+  const m = await configuredModel(id);
+  return m ? { provider: m.provider, id: m.id } : null;
 }
 
 /**
@@ -818,7 +844,7 @@ export async function submit(
   let entry: InputEntry | undefined;
   if (paths.length > 0 || skill != null || template != null) {
     if (paths.length > 0) {
-      content = await userContent(typed, paths, configuredModel(), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
+      content = await userContent(typed, paths, await configuredModel(String(conversation.id)), new VfsExecutionEnv(DEFAULT_CWD), BACKGROUND_CONTEXT);
     }
     entry = {
       kind: USER_INPUT_KIND,
@@ -1331,7 +1357,7 @@ export async function close(): Promise<void> {
   const h = harness;
   harness = undefined;
   agentOptions = undefined;
-  bootProvider = undefined;
+  providerSet = undefined;
   bootModels = undefined;
   setModelDescriber(undefined);
   feedWindow = undefined;
@@ -1369,7 +1395,8 @@ const DEBUG_COUNT_PATH = "/workspace/debug-count.txt";
  * Test-only (`BootConfig.debugTools`): `debug_image {path}` returns the VFS file at `path` as one image block, as it
  * is, as a screenshot tool would; the `fit-images` extension fits it. `debug_count {}` appends a line to
  * `/workspace/debug-count.txt` and returns the file's line count: a call with an effect, so a test can see how often
- * it ran (it is not replay-safe).
+ * it ran (it is not replay-safe). Its `beforeTool` records the conversation of each codemode model call for the test
+ * provider ([`debugTarget`]).
  */
 const DebugTools = defineExtension({
   name: "debug-tools",
@@ -1404,6 +1431,15 @@ const DebugTools = defineExtension({
       },
     }),
   ],
+  hooks: [
+    // The test provider follows the conversation of the codemode model call it serves (`debugTarget`).
+    hook(ToolTask, {
+      beforeTool: (call, api) => {
+        if (call.name.startsWith("pi.codemode.models.")) debugModelConversation = String(api.conversationId);
+        return undefined;
+      },
+    }),
+  ],
 });
 
 /** The test provider's id. */
@@ -1421,11 +1457,41 @@ function debugUsage(counts: unknown): Usage | undefined {
   return { input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { ...NO_COST, total: 0 } };
 }
 
-/** POSTs `body` as JSON to the test provider's `path` with `apiKey` in `x-api-key`; resolves with the JSON reply. */
-async function debugProviderPost(model: { baseUrl: string }, path: string, body: unknown, apiKey: string | undefined, signal: AbortSignal | undefined): Promise<Record<string, unknown>> {
-  const res = await fetch(`${model.baseUrl}${path}`, {
+/**
+ * The header and prefix each API sends its key in, as Rust's header presets (`secrets/presets.rs` `ApiPreset::slot`):
+ * the test provider sends the conversation's placeholder where that provider's binding accepts it.
+ */
+const DEBUG_SLOTS: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+  "anthropic-messages": ["x-api-key", ""],
+  "google-generative-ai": ["x-goog-api-key", ""],
+  "mistral-conversations": ["authorization", "Bearer "],
+  "openai-completions": ["authorization", "Bearer "],
+  "openai-responses": ["authorization", "Bearer "],
+});
+
+/** Test-only: the conversation of the latest `pi.codemode.models.*` call (`DebugTools`' `beforeTool`). */
+let debugModelConversation: string | undefined;
+
+/**
+ * Where the test provider's next call goes (C19): the provider of the conversation that made it (its `pi.agent`, else
+ * the stored default's), with that provider's base URL, key slot (its model's API) and placeholder.
+ */
+async function debugTarget(): Promise<{ baseUrl: string; header: string; prefix: string; placeholder: string | undefined }> {
+  const choice = debugModelConversation === undefined ? null : await conversationAgent(debugModelConversation).catch(() => null);
+  const ref = choice ? { provider: choice.provider, modelId: choice.modelId } : agentOptions?.model;
+  const model = ref ? bootModels?.getModel(ref.provider, ref.modelId) : undefined;
+  if (!ref || !model) throw new Error("the test provider has no conversation provider to follow");
+  const slot = DEBUG_SLOTS[model.api];
+  if (!slot) throw new Error(`no key slot for ${model.api}`);
+  return { baseUrl: model.baseUrl, header: slot[0], prefix: slot[1], placeholder: providerSet?.placeholder(ref.provider) };
+}
+
+/** POSTs `body` as JSON to [`debugTarget`]'s `path` with its placeholder in its slot; resolves with the JSON reply. */
+async function debugProviderPost(path: string, body: unknown, signal: AbortSignal | undefined): Promise<Record<string, unknown>> {
+  const t = await debugTarget();
+  const res = await fetch(`${t.baseUrl.replace(/\/+$/u, "")}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(apiKey === undefined ? {} : { "x-api-key": apiKey }) },
+    headers: { "content-type": "application/json", ...(t.placeholder === undefined ? {} : { [t.header]: `${t.prefix}${t.placeholder}` }) },
     body: JSON.stringify(body),
     ...(signal === undefined ? {} : { signal }),
   });
@@ -1436,22 +1502,23 @@ async function debugProviderPost(model: { baseUrl: string }, path: string, body:
 /**
  * Test-only (`BootConfig.debugTools`): a pi-ai provider built with `createProvider` (pi-ai 1.8.0 `dist/models.d.ts`
  * L222–263, as `typesafeProvider()` builds its classifier, `dist/providers/typesafe.js`) and registered with
- * `Models.setProvider`, as a built-in factory's provider is: one classifier model and one image model. Its auth is api-key auth on
- * the configured provider's `apiKeyEnv` (as pi-ai's `envApiKeyAuth`, `dist/auth/helpers.js` L7–30), so it gets the
- * placeholder and Rust egress swaps in the key. It POSTs to `<baseUrl>/v1/pidroid-test/{classify,images}` on the
- * configured provider's origin, which its model route in Rust egress reaches, with the call's signal. A classifier reply is
- * `{ answers, usage? }`; an image reply `{ images: [<base64 PNG>], usage? }`.
+ * `Models.setProvider`, as a built-in factory's provider is: one classifier model and one image model. It follows the
+ * calling conversation's provider (spec C19, [`debugTarget`]): it POSTs to `<that provider's model base URL>/v1/
+ * pidroid-test/{classify,images}` with that provider's placeholder in that provider's key slot, which its model route
+ * in Rust egress reaches and its binding substitutes; with the call's signal. Its own auth resolves a fixed non-secret
+ * marker (the key travels only in the request it builds). A classifier reply is `{ answers, usage? }`; an image reply
+ * `{ images: [<base64 PNG>], usage? }`.
  */
-function debugModelProvider(apiKeyEnv: string, baseUrl: string | undefined): Provider {
-  if (baseUrl === undefined) throw new Error("the configured provider has no base URL");
+function debugModelProvider(): Provider {
   const auth: ApiKeyAuth = {
-    name: "PiDroid test key",
-    resolve: async ({ ctx, signal }) => {
+    name: "PiDroid test provider",
+    resolve: async ({ signal }) => {
       signal.throwIfAborted();
-      const value = await ctx.env(apiKeyEnv);
-      return value ? { auth: { apiKey: value }, source: apiKeyEnv } : undefined;
+      return { auth: { apiKey: "follows-the-conversation" }, source: "debug" };
     },
   };
+  // Never sent: each call goes to the conversation's provider.
+  const baseUrl = "https://pidroid-test.invalid";
   const base = { provider: DEBUG_PROVIDER, baseUrl, cost: NO_COST };
   const classifier: ClassifierModel<string> = {
     ...base,
@@ -1480,7 +1547,7 @@ function debugModelProvider(apiKeyEnv: string, baseUrl: string | undefined): Pro
     classifiers: {
       [DEBUG_CLASSIFIER_API]: {
         classify: async (model, context, options): Promise<ClassifierResult> => {
-          const reply = await debugProviderPost(model, "/v1/pidroid-test/classify", context, options?.apiKey, options?.signal);
+          const reply = await debugProviderPost("/v1/pidroid-test/classify", context, options?.signal);
           const usage = debugUsage(reply.usage);
           return {
             api: model.api,
@@ -1497,7 +1564,7 @@ function debugModelProvider(apiKeyEnv: string, baseUrl: string | undefined): Pro
     images: {
       [DEBUG_IMAGE_API]: {
         generateImages: async (model, context, options): Promise<AssistantImages> => {
-          const reply = await debugProviderPost(model, "/v1/pidroid-test/images", context, options?.apiKey, options?.signal);
+          const reply = await debugProviderPost("/v1/pidroid-test/images", context, options?.signal);
           const usage = debugUsage(reply.usage);
           const images = Array.isArray(reply.images) ? reply.images.filter((d): d is string => typeof d === "string") : [];
           return {

@@ -24,9 +24,10 @@
 //! process start (a kill recovered by the alarm, a boot) would cancel the backstop alarm and
 //! stop the service before the agent had looked at its work. A plan that runs the service (the
 //! resumed work reported itself active) is applied at once; a status other than `Starting` or
-//! `Running` settles the boot (`MissingKey` and `Failed` disarm). Meanwhile each such pass arms a
-//! backstop alarm [`HEARTBEAT_MS`] ahead ([`Platform::backstop`]), so a crash before the boot
-//! settles (in [`Agent::start`], say) is still recovered (spec §7.1: always one exact alarm).
+//! `Running` settles the boot (`MissingKey`, no usable provider, and `Failed` disarm).
+//! Meanwhile each such pass arms a backstop alarm [`HEARTBEAT_MS`] ahead
+//! ([`Platform::backstop`]), so a crash before the boot settles (in [`Agent::start`], say) is
+//! still recovered (spec §7.1: always one exact alarm).
 //! A resume task that panics still settles the boot and ends its flight. On Android the alarm
 //! receiver also holds the wakelock (capped at [`HEARTBEAT_MS`]) before it starts the service,
 //! so an alarm-started boot is not put to sleep while unsettled; the first plan applied renews
@@ -218,8 +219,10 @@ pub enum AppStatus {
     Paused,
     Starting,
     Running,
-    /// No provider has a key stored (C14: "no provider is set up"); [`App::set_provider_key`]
-    /// boots the agent.
+    /// No provider is usable (C14: the name is kept and means "no provider is set up"): no
+    /// built-in has a key, and no custom provider has a model and its key or none needed. The
+    /// first usable provider boots the agent ([`App::set_provider_key`],
+    /// [`App::save_custom_provider`]).
     MissingKey,
     /// The agent failed to start; [`App::app_opened`] tries again.
     Failed(String),

@@ -8,9 +8,11 @@
 //! row's header slots, on the row's model route only. A row with a stored key, and every saved
 //! custom provider (`config/providers.json`), is reached through `model:<id>` on its route
 //! ([`crate::providers::registry::Registry`]); every other origin needs a `net:` grant. The agent
-//! starts only while some built-in has a key, and (until plan 2g Task 6) boots the runtime on the
-//! first such row in table order. A secret changed through [`Agent::secrets`] applies to egress
-//! from its next hop (a fetch already under way may finish with the old value).
+//! starts only while some provider is usable (a built-in with a key, or a custom provider with a
+//! model and its key or none needed: plan 2g Decision 8), and the runtime registers every shipped
+//! built-in and saved custom provider ([`Registry::boot_providers`]). A secret changed through
+//! [`Agent::secrets`] applies to egress from its next hop (a fetch already under way may finish
+//! with the old value); [`Agent::apply_providers`] also tells the runtime (`setProviders`).
 //!
 //! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
 //! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
@@ -84,7 +86,7 @@ use crate::runtime::{
 };
 use crate::providers::custom::{CustomProvider, CustomStore};
 use crate::providers::registry::Registry;
-use crate::providers::{builtin, builtin_binding, BuiltinProvider};
+use crate::providers::{builtin, builtin_binding};
 use crate::secrets::{CredentialKind, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
@@ -637,9 +639,6 @@ struct Settings {
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
-    /// The provider the runtime boots on (plan 2g Decision 8, until Task 6): the first row in
-    /// table order with a key stored when the agent started; a restarted runtime keeps it.
-    boot_provider: &'static BuiltinProvider,
     origin_rewrites: Vec<(String, String)>,
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
@@ -829,16 +828,16 @@ impl Agent {
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
-        // Any provider with a key boots (C21); none is required. An unreadable
+        // Any usable provider boots (C21, Decision 8); none is required. An unreadable
         // `providers.json` fails the start rather than leave a provider's reach unknown.
         let bindings = secrets.bindings_with_values()?;
         let customs = CustomStore::open(&data_dir.config_dir())?
             .providers()
             .to_vec();
         let registry = registry_of(customs, &bindings);
-        let Some(boot_provider) = registry.usable().iter().find_map(|id| builtin(id)) else {
+        if registry.usable().is_empty() {
             return Err(AgentError::MissingSecret);
-        };
+        }
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
         // extensions, with a notice; it never fails the start.
@@ -907,7 +906,6 @@ impl Agent {
             model_routes,
             customs: Arc::new(std::sync::RwLock::new(registry.customs)),
             data_dir,
-            boot_provider,
             origin_rewrites: cfg.origin_rewrites,
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
@@ -1363,19 +1361,26 @@ impl Agent {
         }
     }
 
-    /// Applies the providers of `reg` (a provider saved or deleted, C4): the agent's custom
-    /// providers become `reg.customs`, and the model routes and the broker's list are rebuilt
-    /// from them and the keys stored now, as every key change rebuilds them. Credentials are
-    /// read again from the store (under egress's secrets lock), so a key change made meanwhile
-    /// is never undone; keys themselves are written through [`Agent::secrets`]. No restart: an
-    /// in-flight request's next hop sees the change.
-    pub fn apply_providers(&self, reg: &Registry) -> Result<(), AgentError> {
+    /// Applies the providers of `reg` (a key saved or removed, a provider saved or deleted, C4):
+    /// the agent's custom providers become `reg.customs`, and the model routes and the broker's
+    /// list are rebuilt from them and the keys stored now, as every key change rebuilds them.
+    /// Credentials are read again from the store (under egress's secrets lock), so a key change
+    /// made meanwhile is never undone; keys themselves are written through [`Agent::secrets`].
+    /// Then the runtime's providers are replaced (`setProviders` with
+    /// [`Registry::boot_providers`] of the registry as it is now). No restart: an in-flight
+    /// request's next hop sees the change. A runtime failure is logged, not returned: egress
+    /// already enforces the new routes and bindings, and the next boot registers the list anew.
+    pub async fn apply_providers(&self, reg: &Registry) -> Result<(), AgentError> {
         *self
             .settings
             .customs
             .write()
             .unwrap_or_else(|e| e.into_inner()) = reg.customs.clone();
         self.secrets().refresh()?;
+        let list = current_registry(&self.settings)?.boot_providers();
+        if let Err(e) = self.call("setProviders", json!([list])).await {
+            log::error!(target: "pidroid::agent", "setProviders: {e}");
+        }
         Ok(())
     }
 
@@ -2593,13 +2598,14 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
-    let provider = settings.boot_provider;
     // A conversation boot creates (none listed) starts from the stored default. Boot creates
     // none (`null`) without one (nothing is guessed, C5), while its provider fails the
     // no-fallback checks 1–2, or (the runtime's check) while pi-ai does not list its model.
     let registry = current_registry(settings)?;
     let default = read_default(&settings.policy)
         .filter(|c| provider_check(&registry, &c.provider).is_ok());
+    // Every shipped built-in and saved custom provider, each keyed one with its placeholder.
+    let providers = registry.boot_providers();
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
     let wake_recheck_ms = settings.wake_recheck_ms;
@@ -2666,15 +2672,10 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             )
             .into());
         }
-        let (Some(binding), Some(key)) = (builtin_binding(provider), provider.api_key()) else {
-            return Err(AgentError::UnknownProvider(provider.id.to_string()));
-        };
         let mut cfg = json!({
             "dbName": HARNESS_DB,
             "default": default,
-            "provider": provider.id,
-            "apiKeyEnv": key.env,
-            "placeholder": binding.placeholder(),
+            "providers": providers,
         });
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);

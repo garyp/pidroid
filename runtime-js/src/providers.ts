@@ -9,13 +9,15 @@
 //
 // Custom providers follow upstream's recommended pattern (pi-ai 1.8.0 README L1346–1405): `createProvider` with the lazy
 // `openai-completions` API, `envApiKeyAuth` for a keyed provider and an auth that resolves no key for a keyless one.
-import { clampThinkingLevel, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
-import type { Models, Provider } from "@earendil-works/pi-ai/models";
+import { clampThinkingLevel, createModels, createProvider, getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import type { Models, MutableModels, Provider } from "@earendil-works/pi-ai/models";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { Credential, CredentialStore, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 
-export { BUILTIN_FACTORIES } from "./providers.generated.ts";
+import { BUILTIN_FACTORIES } from "./providers.generated.ts";
+
+export { BUILTIN_FACTORIES };
 
 /** A custom model as Rust stores it (`providers.json`); absent fields take upstream's defaults ([`customModel`]). */
 export type CustomModelDef = { id: string; name?: string; contextWindow?: number; input?: ("text" | "image")[] };
@@ -77,6 +79,128 @@ export function customProvider(p: CustomProviderDef): Provider {
     models: p.models.map(m => customModel(p.id, p.baseUrl, m)),
     api: openAICompletionsApi(),
   });
+}
+
+/**
+ * One provider as Rust's boot config and `setProviders` list it (Rust `Registry::boot_providers`): every shipped
+ * built-in, and every saved custom provider with its `name`, `baseUrl` and `models`. `env` and `placeholder`
+ * (`pidroid-secret:provider-<id>`) are there only while the provider's key is stored; a custom provider that takes a
+ * key has its `env` even while none is stored, so it fails its requests rather than send none.
+ */
+export type BootProvider = {
+  id: string;
+  kind: "builtin" | "custom";
+  env?: string;
+  placeholder?: string;
+  baseUrl?: string;
+  name?: string;
+  models?: CustomModelDef[];
+};
+
+/** Why the credential store refuses a write: keys are Rust's (`set_provider_key`), never pi-ai's. */
+const READ_ONLY = "read-only: provider keys are stored in Settings → Providers";
+
+/**
+ * The runtime's providers (plan 2g Task 8, spec "Boot, runtime and the conversation's provider"): one pi-ai `Models`
+ * with every listed provider registered, and each keyed provider's placeholder.
+ *
+ * A key reaches pi-ai as the provider's **stored credential**, never through an env name: pi-ai reads the credential
+ * store by provider id before any ambient source ("A stored credential owns the provider: ambient/env is consulted
+ * only when nothing is stored", pi-ai 1.8.0 `dist/auth/resolve.js` L4–36, through `Models.getAuth`, `dist/models.js`
+ * L348–354, which every request calls, L437), and `envApiKeyAuth` and the built-in resolvers return
+ * `credential.key` first (`dist/auth/helpers.js` L16–19, `dist/providers/anthropic.js` L17–19). So two providers that
+ * ask the same env name (pi-ai's `moonshotai` and `moonshotai-cn` both ask `MOONSHOT_API_KEY`) each get their own
+ * placeholder, and a provider without a stored key resolves none. The ambient env answers nothing ([`ProviderSet.env`]).
+ */
+export class ProviderSet {
+  readonly models: MutableModels;
+  /** Provider id → the placeholder of its stored key. */
+  #placeholders = new Map<string, string>();
+  /** Registered custom provider id → its definition as last applied (JSON), to skip unchanged ones. */
+  #customs = new Map<string, string>();
+
+  constructor() {
+    const placeholders = this.#placeholders;
+    const credentials: CredentialStore = {
+      read: async id => {
+        const key = placeholders.get(id);
+        return key === undefined ? undefined : ({ type: "api_key", key } satisfies Credential);
+      },
+      list: async () => [...placeholders.keys()].map(providerId => ({ providerId, type: "api_key" as const })),
+      modify: async () => {
+        throw new Error(READ_ONLY);
+      },
+      delete: async () => {
+        throw new Error(READ_ONLY);
+      },
+    };
+    this.models = createModels({ credentials, authContext: { env: n => this.env(n), fileExists: async () => false } });
+  }
+
+  /**
+   * Makes the runtime's providers `list`: registers each listed built-in not registered yet (a key change does not
+   * re-register one), upserts each listed custom provider whose definition changed (`Models.setProvider`, pi-ai 1.8.0
+   * `dist/models.d.ts` L208–213), deletes each custom provider no longer listed (`deleteProvider`), and replaces the
+   * stored keys with the listed placeholders. The whole list is checked first: a bad entry (`invalid: …`) changes
+   * nothing.
+   */
+  apply(list: BootProvider[]): void {
+    if (!Array.isArray(list)) throw new Error("invalid: providers must be a list");
+    const customs = new Map<string, { def: CustomProviderDef; json: string }>();
+    const builtins: string[] = [];
+    const placeholders = new Map<string, string>();
+    for (const p of list) {
+      if (typeof p?.id !== "string") throw new Error("invalid: a provider needs an id");
+      if (p.placeholder !== undefined && p.placeholder !== `pidroid-secret:provider-${p.id}`) {
+        throw new Error(`invalid: bad placeholder for ${p.id}`);
+      }
+      if (p.kind === "builtin") {
+        if (!Object.hasOwn(BUILTIN_FACTORIES, p.id)) throw new Error(`invalid: no built-in provider ${p.id}`);
+        builtins.push(p.id);
+      } else if (p.kind === "custom") {
+        if (!p.id.startsWith("custom-") || typeof p.name !== "string" || typeof p.baseUrl !== "string" || !Array.isArray(p.models)) {
+          throw new Error(`invalid: bad custom provider ${p.id}`);
+        }
+        const def: CustomProviderDef = {
+          id: p.id,
+          name: p.name,
+          baseUrl: p.baseUrl,
+          models: p.models,
+          ...(p.env === undefined ? {} : { env: p.env }),
+        };
+        customs.set(p.id, { def, json: JSON.stringify(def) });
+      } else {
+        throw new Error(`invalid: bad provider kind for ${p.id}`);
+      }
+      if (p.placeholder !== undefined) placeholders.set(p.id, p.placeholder);
+    }
+    for (const id of builtins) {
+      if (this.models.getProvider(id) === undefined) this.models.setProvider(BUILTIN_FACTORIES[id]!());
+    }
+    for (const id of [...this.#customs.keys()]) {
+      if (!customs.has(id)) {
+        this.models.deleteProvider(id);
+        this.#customs.delete(id);
+      }
+    }
+    for (const [id, { def, json }] of customs) {
+      if (this.#customs.get(id) === json) continue;
+      this.models.setProvider(customProvider(def));
+      this.#customs.set(id, json);
+    }
+    this.#placeholders.clear();
+    for (const [id, placeholder] of placeholders) this.#placeholders.set(id, placeholder);
+  }
+
+  /** The ambient env pi-ai's resolvers ask: nothing. Keys are stored credentials (see the class doc). */
+  async env(_name: string): Promise<string | undefined> {
+    return undefined;
+  }
+
+  /** Provider `id`'s placeholder while its key is stored. */
+  placeholder(id: string): string | undefined {
+    return this.#placeholders.get(id);
+  }
 }
 
 /** A conversation's provider, model and thinking level (pi-durable `AgentState.model` and `thinkingLevel`). */

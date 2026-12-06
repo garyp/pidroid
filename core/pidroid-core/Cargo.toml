@@ -131,6 +131,10 @@ name = "turn"
 required-features = ["test-hooks"]
 
 [[test]]
+name = "providers_runtime"
+required-features = ["test-hooks"]
+
+[[test]]
 name = "agent_lifecycle"
 required-features = ["test-hooks"]
 

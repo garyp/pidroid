@@ -17,7 +17,7 @@ const modelsBundled = path.join(work, "models.mjs");
 for (const [entry, outfile] of [["src/providers.ts", bundled], ["@earendil-works/pi-ai/models", modelsBundled]]) {
   await build({ entryPoints: [entry], outfile, bundle: true, format: "esm", platform: "node", logLevel: "silent" });
 }
-const { BUILTIN_FACTORIES, chatModels, customModel, customProvider, resolveChoice } = await import(pathToFileURL(bundled).href);
+const { BUILTIN_FACTORIES, ProviderSet, chatModels, customModel, customProvider, resolveChoice } = await import(pathToFileURL(bundled).href);
 const { createModels, createProvider } = await import(pathToFileURL(modelsBundled).href);
 test.after(() => fs.rmSync(work, { recursive: true, force: true }));
 
@@ -144,4 +144,79 @@ test("resolve_choice_uses_choice_provider", () => {
   assert.throws(() => resolveChoice(models, { provider: "custom-b", modelId: "m2", thinkingLevel: "off" }), /^Error: UnknownModel: m2$/);
   assert.throws(() => resolveChoice(models, { provider: "custom-ghost", modelId: "m1", thinkingLevel: "off" }), /^Error: UnknownModel: m1$/);
   assert.throws(() => resolveChoice(models, { modelId: "m1", thinkingLevel: "off" }), /^Error: invalid: bad agent choice$/);
+});
+
+/** A built-in boot entry for table row `id`, keyed when `keyed` (its env and its own placeholder). */
+function builtinEntry(id, keyed) {
+  const row = TABLE.find(r => r.id === id);
+  return keyed ? { id, kind: "builtin", env: row.env, placeholder: `pidroid-secret:provider-${id}` } : { id, kind: "builtin" };
+}
+
+test("provider_set_upsert_and_delete", () => {
+  const set = new ProviderSet();
+  const first = TABLE[0].id;
+  const x = { id: "custom-x", kind: "custom", name: "x", baseUrl: "http://192.168.1.20:11434/v1", models: [{ id: "m1" }] };
+  set.apply([builtinEntry(first, false), x]);
+  assert.deepEqual(set.models.getProvider("custom-x").getModels().map(m => m.id), ["m1"]);
+  const builtin = set.models.getProvider(first);
+  assert.ok(builtin, "the built-in is registered");
+  // A changed definition is upserted; an unchanged one is left as it is.
+  set.apply([builtinEntry(first, true), { ...x, models: [{ id: "m1" }, { id: "m2", input: ["text", "image"] }] }]);
+  assert.deepEqual(set.models.getProvider("custom-x").getModels().map(m => [m.id, m.input]), [
+    ["m1", ["text"]],
+    ["m2", ["text", "image"]],
+  ]);
+  assert.equal(set.models.getProvider(first), builtin, "a key change does not re-register a built-in");
+  // A custom provider no longer listed is deleted.
+  set.apply([builtinEntry(first, false)]);
+  assert.equal(set.models.getProvider("custom-x"), undefined);
+  assert.equal(set.models.getModel("custom-x", "m1"), undefined);
+  // A bad list changes nothing.
+  assert.throws(() => set.apply([x, { id: "no-such-row", kind: "builtin" }]), /^Error: invalid: no built-in provider no-such-row$/);
+  assert.throws(() => set.apply([{ ...x, id: "x" }]), /^Error: invalid: /);
+  assert.equal(set.models.getProvider("custom-x"), undefined);
+});
+
+test("env_answers_only_stored_keys", async () => {
+  const set = new ProviderSet();
+  const [a, b] = TABLE;
+  const keyed = { id: "custom-k", kind: "custom", name: "k", baseUrl: "http://192.168.1.20:8080/v1", env: "PIDROID_PROVIDER_6B", placeholder: "pidroid-secret:provider-custom-k", models: [{ id: "m" }] };
+  const needsKey = { id: "custom-n", kind: "custom", name: "n", baseUrl: "http://192.168.1.21:8080/v1", env: "PIDROID_PROVIDER_6E", models: [{ id: "m" }] };
+  const keyless = { id: "custom-l", kind: "custom", name: "l", baseUrl: "http://192.168.1.22:8080/v1", models: [{ id: "m" }] };
+  set.apply([builtinEntry(a.id, true), builtinEntry(b.id, false), keyed, needsKey, keyless]);
+  const key = async id => (await set.models.getAuth(id))?.auth?.apiKey;
+  assert.equal(await key(a.id), `pidroid-secret:provider-${a.id}`);
+  assert.equal(await key(b.id), undefined, "a built-in without a stored key resolves nothing");
+  assert.equal(await key("custom-k"), "pidroid-secret:provider-custom-k");
+  assert.equal(await key("custom-n"), undefined, "a custom provider that takes a key and has none resolves nothing");
+  assert.equal(await key("custom-l"), "keyless");
+  // No ambient env: a provider's key env name answers nothing, whoever asks.
+  for (const name of [a.env, b.env, keyed.env]) assert.equal(await set.env(name), undefined, name);
+  assert.equal(set.placeholder(a.id), `pidroid-secret:provider-${a.id}`);
+  assert.equal(set.placeholder(b.id), undefined);
+  // Removing a key: the next resolution has none.
+  set.apply([builtinEntry(a.id, false), builtinEntry(b.id, true), keyed, needsKey, keyless]);
+  assert.equal(await key(a.id), undefined);
+  assert.equal(await key(b.id), `pidroid-secret:provider-${b.id}`);
+  // Keys are Rust's: pi-ai cannot store or delete one.
+  await assert.rejects(set.models.logout(a.id), e => /read-only/.test(String(e.cause)));
+});
+
+test("shared_env_names_get_own_placeholders", async () => {
+  // Rows that ask the same env name (moonshotai and moonshotai-cn both ask MOONSHOT_API_KEY in pi-ai 1.8.0), else a
+  // synthetic pair of custom providers given one env name.
+  const byEnv = new Map();
+  for (const r of TABLE) byEnv.set(r.env, [...(byEnv.get(r.env) ?? []), r.id]);
+  const pair = [...byEnv.values()].find(ids => ids.length > 1);
+  const set = new ProviderSet();
+  const entries = pair
+    ? pair.slice(0, 2).map(id => builtinEntry(id, true))
+    : ["p", "q"].map((n, i) => ({ id: `custom-${n}`, kind: "custom", name: n, baseUrl: `http://192.168.1.${30 + i}:8080/v1`, env: "SHARED", placeholder: `pidroid-secret:provider-custom-${n}`, models: [{ id: "m" }] }));
+  set.apply(entries);
+  for (const e of entries) {
+    assert.equal((await set.models.getAuth(e.id))?.auth?.apiKey, e.placeholder, `${e.id} carries its own placeholder`);
+  }
+  // With only the first keyed, the second resolves nothing (never the first's placeholder).
+  set.apply([entries[0], { ...entries[1], placeholder: undefined, ...(entries[1].kind === "builtin" ? { env: undefined } : {}) }]);
+  assert.equal((await set.models.getAuth(entries[1].id))?.auth?.apiKey, undefined);
 });

@@ -5,7 +5,9 @@
 //!
 //! As for MCP servers (`app.rs`, "Settings → MCP servers"), every call holds `boot_lock`: with
 //! the agent running, its own secret store is changed and [`Agent::apply_providers`] applies the
-//! change live (C4); otherwise the data directory's, opened meanwhile so no boot takes it.
+//! change live (C4: egress, the broker's list and the runtime's `setProviders`); otherwise the
+//! data directory's, opened meanwhile so no boot takes it. The first usable provider (a key
+//! saved, or a custom provider saved usable) boots a stopped agent (Decision 8).
 
 use std::sync::Arc;
 
@@ -59,11 +61,12 @@ impl App {
 
     /// Stores `key` as provider `provider`'s API key: a built-in id, or a saved custom
     /// provider that takes a key (`custom-<name>`). The key's rule is checked first. With the
-    /// agent running egress uses it from its next hop; otherwise it is stored and the agent
-    /// booted (Task 3's gate), even while paused (the UI calls [`App::app_opened`] first,
-    /// which unpauses). While `Failed` it first recovers as [`App::app_opened`] does; if that
-    /// cannot close the failed agent in time it stores nothing and returns
-    /// [`AgentError::CloseTimeout`].
+    /// agent running it is applied live ([`Agent::apply_providers`]: egress uses it from its
+    /// next hop, the runtime's provider gets its placeholder); otherwise it is stored and the
+    /// agent booted (the gate: any usable provider), even while paused (the UI calls
+    /// [`App::app_opened`] first, which unpauses). While `Failed` it first recovers as
+    /// [`App::app_opened`] does; if that cannot close the failed agent in time it stores
+    /// nothing and returns [`AgentError::CloseTimeout`].
     pub async fn set_provider_key(
         self: &Arc<Self>,
         provider: &str,
@@ -94,6 +97,7 @@ impl App {
                     }
                 };
                 keys.set_token(binding, key, local)?;
+                self.apply(slot.as_ref(), &customs, &keys).await?;
                 slot.is_some()
             };
             if running {
@@ -106,7 +110,9 @@ impl App {
     }
 
     /// Removes provider `provider`'s credential, whatever its kind (a key now; a sign-in later,
-    /// C20). A running agent's egress stops using it from its next hop.
+    /// C20). A running agent applies it live: its egress stops using the key from its next hop,
+    /// and the runtime's provider loses its placeholder. The last usable provider's removal does
+    /// not stop the agent; new turns meet the no-key check.
     pub async fn remove_provider_credential(&self, provider: &str) -> Result<(), AppError> {
         let _boot = self.boot_lock.lock().await;
         let slot = self.agent.read().await;
@@ -117,7 +123,9 @@ impl App {
         if !known {
             return Err(no_provider(provider));
         }
-        keys.remove_token(&secret_name(provider))
+        let removed = keys.remove_token(&secret_name(provider));
+        self.apply(slot.as_ref(), &customs, &keys).await?;
+        removed
     }
 
     /// Adds custom provider `input` (`original` is `None`) or replaces provider `original`,
@@ -128,7 +136,9 @@ impl App {
     /// the provider takes none, or kept when none is given; a dropped key is removed before a
     /// new one is written. A failed key write or removal leaves the provider saved (`Key
     /// needed`) and returns `Provider saved, but the key could not be stored: <reason>. Enter
-    /// it again.` A running agent applies the change either way.
+    /// it again.` A running agent applies the change either way; a stopped one boots once the
+    /// saved provider makes some provider usable (Decision 8), even while paused, as
+    /// [`App::set_provider_key`] does.
     pub async fn save_custom_provider(
         self: &Arc<Self>,
         input: CustomProvider,
@@ -139,9 +149,33 @@ impl App {
         if let Some(k) = &key {
             check_key(k)?;
         }
-        let _boot = self.boot_lock.lock().await;
-        let slot = self.agent.read().await;
-        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let boot_lock = self.boot_lock.lock().await;
+        let boot = {
+            let slot = self.agent.read().await;
+            let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+            let (store, key_write) = self.save_custom(&keys, input, original, key)?;
+            self.apply(slot.as_ref(), &store, &keys).await?;
+            key_write?;
+            slot.is_none() && !self.registry(&store, &keys)?.usable().is_empty()
+        };
+        if boot {
+            self.boot_locked().await;
+            drop(boot_lock);
+            self.wake();
+        }
+        Ok(self.status())
+    }
+
+    /// [`App::save_custom_provider`]'s writes, in its order: the checks, `providers.json`, then
+    /// the key. The store as saved, and the key write's outcome (the provider is saved either
+    /// way).
+    fn save_custom(
+        &self,
+        keys: &McpKeys<'_>,
+        input: CustomProvider,
+        original: Option<String>,
+        key: Option<Zeroizing<String>>,
+    ) -> Result<(CustomStore, Result<(), AppError>), AppError> {
         let mut store = CustomStore::open(&self.config_dir())?;
         let mut taken =
             Registry::new(store.providers().to_vec(), Vec::new()).taken_origins(Some(&input.name));
@@ -178,9 +212,7 @@ impl App {
                 .map_err(not_stored),
             _ => Ok(()),
         });
-        self.apply(slot.as_ref(), &store, &keys)?;
-        key_write?;
-        Ok(self.status())
+        Ok((store, key_write))
     }
 
     /// Deletes custom provider `name`: `providers.json` first, then its key. A running agent
@@ -192,7 +224,7 @@ impl App {
         let mut store = CustomStore::open(&self.config_dir())?;
         let gone = store.remove(name)?;
         let removed = keys.remove_token(&secret_name(&gone.id()));
-        self.apply(slot.as_ref(), &store, &keys)?;
+        self.apply(slot.as_ref(), &store, &keys).await?;
         removed
     }
 
@@ -201,15 +233,16 @@ impl App {
         Ok(Registry::new(store.providers().to_vec(), keys.list()?))
     }
 
-    /// Applies `store`'s providers to a running `agent` (C4); nothing without one.
-    fn apply(
+    /// Applies `store`'s providers and the keys stored now to a running `agent` (C4); nothing
+    /// without one.
+    async fn apply(
         &self,
         agent: Option<&Agent>,
         store: &CustomStore,
         keys: &McpKeys<'_>,
     ) -> Result<(), AppError> {
         if let Some(agent) = agent {
-            agent.apply_providers(&self.registry(store, keys)?)?;
+            agent.apply_providers(&self.registry(store, keys)?).await?;
         }
         Ok(())
     }

@@ -44,7 +44,6 @@ test("codemode_doc_matches_pidroid", () => {
   assert.ok(!page.includes("Phase 2"), "no Phase 2 note");
   assert.ok(!page.includes("codemode.mode"), "no codemode.mode paragraph");
   assert.ok(page.includes("\n## Models\n"), "upstream's Models section stays");
-  assert.ok(page.includes("In PiDroid the catalog lists the models of the providers PiDroid is set up with"));
   assert.ok(
     page.includes(
       "A call that needs the user's approval waits for it: the approval card appears in the chat under the codemode " +
@@ -217,4 +216,22 @@ test("prompt_templates_doc_listed_and_linked", () => {
     assert.ok(page.includes(needle), needle);
   }
   assert.ok(!page.includes("/reload") && !page.includes(".pi/prompts"));
+});
+
+// Plan 2g Task 8 (C21): `models.*` sees every registered provider, and a provider without a key fails its request; the
+// README sends the user to Settings → Providers and names no provider.
+test("codemode_doc_names_providers", () => {
+  const page = fs.readFileSync("agent-docs/docs/codemode.md", "utf8");
+  assert.ok(page.includes("In PiDroid, `models.*` lists the models of every provider PiDroid registers"));
+  assert.ok(page.includes("A call to a provider without a stored key fails its request"));
+  assert.ok(!page.includes("Today that is Anthropic"));
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  const line = readme.split("\n").find(l => l.includes("API keys"));
+  assert.ok(line?.includes("Settings → Providers"), "the README's key line names Settings → Providers");
+  const table = JSON.parse(fs.readFileSync("test/fixtures/providers/builtin-table.json", "utf8"));
+  for (const { id, name } of table) {
+    for (const word of new Set([id, name])) {
+      assert.ok(!new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(line), `the key line names ${word}`);
+    }
+  }
 });

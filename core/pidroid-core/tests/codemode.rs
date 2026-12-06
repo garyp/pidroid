@@ -437,8 +437,8 @@ fn script_json(text: &str, key: &str) -> Value {
         .unwrap_or_else(|e| panic!("{e}: {text}"))
 }
 
-/// With only Anthropic configured (no test provider), a script sees upstream's catalog: chat
-/// models, no classifier and no image model. `classify()` of a chat model and `generateImages()`
+/// With only Anthropic keyed (no test provider), a script sees upstream's catalog: available chat
+/// models, no available classifier (keyless providers' classifiers are listed) and no image model. `classify()` of a chat model and `generateImages()`
 /// of an unknown model reject with upstream's errors, which the script catches; the script
 /// completes, no card is asked, its child is gone, and the next turn runs.
 #[tokio::test(flavor = "multi_thread")]
@@ -447,7 +447,8 @@ async fn models_with_only_anthropic() {
     let dir = tempfile::tempdir().unwrap();
     let code = format!(
         r#"const chat = await models.getAvailableOfType("chat");
-const classifiers = await models.getModelsOfType("classifier");
+const classifiers = await models.getAvailableOfType("classifier");
+const listed = await models.getModelsOfType("classifier");
 const images = await models.getAvailableOfType("image");
 const errors = [];
 for (const call of [
@@ -456,7 +457,7 @@ for (const call of [
 ]) {{
   try {{ await call(); errors.push("resolved"); }} catch (e) {{ errors.push(e.message); }}
 }}
-text(JSON.stringify({{ chat: chat.length, classifiers: classifiers.length, images: images.length, errors }}));"#
+text(JSON.stringify({{ chat: chat.length, classifiers: classifiers.length, listed: listed.length, images: images.length, errors }}));"#
     );
     let server = models_server(&[&codemode_sse(&code)], vec![], vec![]).await;
     let agent = start_with(dir.path(), &server, false).await;
@@ -469,7 +470,10 @@ text(JSON.stringify({{ chat: chat.length, classifiers: classifiers.length, image
     assert!(text.starts_with("Script completed"), "{text}");
     let seen = script_json(text, "chat");
     assert!(seen["chat"].as_u64().unwrap() > 0, "{seen}");
+    // Every provider is registered, so keyless providers' classifiers are
+    // listed, but only a provider with a stored key is available.
     assert_eq!(seen["classifiers"], 0, "{seen}");
+    assert!(seen["listed"].as_u64().unwrap() > 0, "{seen}");
     assert_eq!(seen["images"], 0, "{seen}");
     let errors = seen["errors"].as_array().unwrap();
     assert!(

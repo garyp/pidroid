@@ -201,9 +201,10 @@ export async function fitRequestImages(
 
 /**
  * The `image-budget` extension: tool results' images stored as references (`afterTool`, after `fit-images`), and
- * [fitRequestImages] before every request, re-fitting attachments with `refit`.
+ * [fitRequestImages] before every request, re-fitting attachments with `refit` for the request's conversation (the
+ * hook's `api.conversationId`, pi-durable 1.8.0 `HookApi`), so they fit that conversation's model (plan 2g C10).
  */
-export function createImageBudget(refit: Refit) {
+export function createImageBudget(refit: (path: string, maxBytes: number, conversationId: string) => ReturnType<Refit>) {
   return defineExtension({
     name: "image-budget",
     hooks: [
@@ -223,8 +224,8 @@ export function createImageBudget(refit: Refit) {
         },
       }),
       hook(GenerationTask, {
-        beforeRequest: async ({ messages }) => {
-          const fitted = await fitRequestImages(messages, refit);
+        beforeRequest: async ({ messages }, api) => {
+          const fitted = await fitRequestImages(messages, (path, maxBytes) => refit(path, maxBytes, String(api.conversationId)));
           return fitted === undefined ? undefined : { messages: fitted };
         },
       }),

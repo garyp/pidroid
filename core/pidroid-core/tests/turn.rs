@@ -1,4 +1,5 @@
-//! A headless Anthropic turn through Pi Durable, against a mocked SSE server (Task 8).
+//! A headless turn on the keyed built-in row through Pi Durable, against a mocked SSE server
+//! (Task 8). The boot gate's per-row test is `providers_runtime.rs` (`first_key_of_any_row_boots`).
 
 mod common;
 
@@ -8,12 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{
-    builtin_rows, config_without_key, keyed_row, row_models, test_cipher, test_config, TEST_KEY,
-};
+use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
 use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
-use pidroid_core::models::AgentChoice;
-use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::runtime::{
     AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits,
@@ -410,57 +407,4 @@ async fn boot_from_source_and_bytecode_agree() {
         pairs(&[("user", "hello"), ("assistant", "Hello there.")])
     );
     assert_eq!(transcripts[0], transcripts[1]);
-}
-
-/// C21, Decision 8: no provider is required. With only one shipped row's key stored (each row in
-/// turn, a fresh data directory each), the agent boots and a turn reaches that row's mock with
-/// the key in one of the row's header slots; with no key stored it does not start.
-#[tokio::test]
-async fn boot_gate_any_stored_key() {
-    for row in builtin_rows() {
-        let b = builtin(&row.id).expect("a shipped row");
-        let slots = builtin_binding(b).expect("a keyed row").auths;
-        // Any path: the mock answers 404 for paths it has no script for, after recording them.
-        let server = ScriptedServer::start(vec![]).await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = config_without_key(dir.path(), &server.origin());
-        cfg.retry_base_delay_ms = Some(1);
-        let res = Agent::start(cfg.clone()).await;
-        assert!(
-            matches!(res, Err(AgentError::MissingSecret)),
-            "{}: {:?}",
-            row.id,
-            res.err()
-        );
-        store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, TEST_KEY).unwrap();
-        let agent = within("start", Agent::start(cfg)).await.unwrap_or_else(|e| {
-            panic!("{}: {e}", row.id);
-        });
-        // No default is stored (C5): the conversation starts on a pick of the row's first model.
-        let pick = AgentChoice {
-            provider: row.id.clone(),
-            model_id: row_models(&row.id).remove(0).id,
-            thinking_level: "off".into(),
-        };
-        let conv = within("new", agent.create_conversation(Some(&pick)))
-            .await
-            .unwrap_or_else(|e| panic!("{}: {e}", row.id));
-        // The mock's 404 fails the turn; only its request matters here.
-        let _ = within("submit", agent.submit("hello", "r1", Some(&conv))).await;
-        within("close", agent.close()).await.unwrap();
-        let reqs = server.requests();
-        assert!(!reqs.is_empty(), "{}: no request reached the mock", row.id);
-        for r in &reqs {
-            let keyed = slots.iter().any(|s| {
-                r.headers
-                    .contains(&(s.header.clone(), format!("{}{TEST_KEY}", s.prefix)))
-            });
-            assert!(keyed, "{}: no key in a slot: {:?}", row.id, r.headers);
-            assert!(
-                !format!("{:?}", r.headers).contains("pidroid-secret:"),
-                "{}: a placeholder was sent",
-                row.id
-            );
-        }
-    }
 }

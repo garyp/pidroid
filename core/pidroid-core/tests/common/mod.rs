@@ -118,6 +118,41 @@ pub fn other_row() -> Option<Row> {
         .find(|r| keyed.as_ref() != Some(r))
 }
 
+/// The `text.sse` mock answer (the text `Spike answer.`) of each API a shipped row may use, from
+/// the provider spike's fixtures (`fixtures/providers/<api>/text.sse`).
+pub fn text_sse(api: &str) -> &'static str {
+    match api {
+        "anthropic-messages" => include_str!("../fixtures/providers/anthropic-messages/text.sse"),
+        "google-generative-ai" => {
+            include_str!("../fixtures/providers/google-generative-ai/text.sse")
+        }
+        "mistral-conversations" => {
+            include_str!("../fixtures/providers/mistral-conversations/text.sse")
+        }
+        "openai-completions" => include_str!("../fixtures/providers/openai-completions/text.sse"),
+        "openai-responses" => include_str!("../fixtures/providers/openai-responses/text.sse"),
+        other => panic!("no text fixture for {other}"),
+    }
+}
+
+/// The answer text of every [`text_sse`] fixture.
+pub const TEXT_ANSWER: &str = "Spike answer.";
+
+/// The path model `m` of a shipped row posts a chat request to on its origin: the model's base
+/// path and the API's own suffix (as the spike's wire shapes).
+pub fn chat_path(m: &RowModel) -> String {
+    let suffix = match m.api.as_str() {
+        "anthropic-messages" => "/v1/messages".to_owned(),
+        "google-generative-ai" => format!("/models/{}:streamGenerateContent", m.id),
+        "mistral-conversations" => "/v1/chat/completions".to_owned(),
+        "openai-completions" => "/chat/completions".to_owned(),
+        "openai-responses" => "/responses".to_owned(),
+        other => panic!("no wire shape for {other}"),
+    };
+    let base = url::Url::parse(&m.base_url).expect("a model base URL");
+    format!("{}{suffix}", base.path().trim_end_matches('/'))
+}
+
 /// A `FileKeyCipher` keyed in `<dir>/keys`, as the CLI uses.
 pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
     Arc::new(FileKeyCipher::open_or_create(&dir.join("keys"), &PlainKey).unwrap())

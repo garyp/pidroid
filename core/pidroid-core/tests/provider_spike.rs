@@ -2,14 +2,14 @@
 //! Task 5 (C23) a streamed-text turn for every row of the generated table (`spike_each_row`).
 //!
 //! Each built-in provider row and a custom `openai-completions` provider (keyed and keyless) runs on the real runtime
-//! (QuickJS, the fetch shim, Rust egress) against a loopback mock: `origin_rewrites` maps the row's origin to the mock,
-//! the key `test-key` is bound to the row's header and origin, the runtime registers the provider with
-//! `debugUseProviders` (the factory the bundle ships, or `customProvider`), and `net:<origin>` is granted so the
-//! pre-2g single model origin does not matter. Every row is an ordinary row: the agent boots with the pre-2g provider
-//! configuration (its boot gate still needs that key), then that key is removed for every other row, so a row passes
-//! only on its own key and origin. Four turns per row: streamed text, a tool call and its result, an abort mid-stream,
-//! and an image input when the row's model takes images. The SSE bodies are hand-written per API
-//! (`tests/fixtures/providers/<api>/`, plan Decision 11: pi-ai 1.8.0 ships no test fixtures).
+//! (QuickJS, the fetch shim, Rust egress) against a loopback mock, on the real boot path (plan 2g Task 8): a fresh data
+//! directory whose only provider is the row's, set up as Settings does (`App::set_provider_key` with `test-key`, or
+//! `App::save_custom_provider` for the custom one), which boots the stopped app; the runtime registers it from the boot
+//! config, and its requests reach the mock through the row's model route (`origin_rewrites` maps the row's origin to
+//! the mock), with no `net:` grant. Every row is an ordinary row, and a row passes only on its own key and origin.
+//! Four turns per row: streamed text, a tool call and its result, an abort mid-stream, and an image input when the
+//! row's model takes images. The SSE bodies are hand-written per API (`tests/fixtures/providers/<api>/`, plan Decision
+//! 11: pi-ai 1.8.0 ships no test fixtures).
 //!
 //! `spike_each_row` runs one streamed-text turn per row and API of `builtin-table.json`, on the model
 //! `builtin-models.json` lists for it (the first of that API in pi-ai's catalog), with the same key and audit checks.
@@ -22,18 +22,17 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{builtin_rows, keyed_row, row_models, test_config, tool_results, within};
+use common::{builtin_rows, config_without_key, row_models, test_config, tool_results, within};
 use pidroid_core::agent::Agent;
-use pidroid_core::broker::capability::{Capability, Mode};
-use pidroid_core::broker::{GrantScope, GrantSpec, Target};
+use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::models::AgentChoice;
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
-use pidroid_core::providers::registry::Registry;
-use pidroid_core::providers::{builtin, builtin_binding, secret_name};
+use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::secrets::ApiPreset;
-use serde_json::json;
+use pidroid_core::waker::RecordingPlatform;
 use test_support::{Recorded, ScriptedServer, Step};
+use zeroize::Zeroizing;
 
 /// The dummy key; never a real one.
 const KEY: &str = common::TEST_KEY;
@@ -103,11 +102,10 @@ fn api_named(name: &str) -> Option<&'static Api> {
 /// How the row authenticates.
 #[derive(Clone, Copy)]
 enum Auth {
-    /// The key in `header`, after `prefix`, toward the row's origin; `env` is what pi-ai asks for it. `others`: the
-    /// row's other header slots, where the key may go instead (pi-ai sends GitHub Copilot's `anthropic-messages` key
-    /// as `authorization: Bearer`, `dist/api/anthropic-messages.js` `createClient`); never in two at once.
+    /// The key in `header`, after `prefix`, toward the row's origin. `others`: the row's other header slots, where
+    /// the key may go instead (pi-ai's `anthropic-messages` client sends a key as `authorization: Bearer` when the
+    /// provider asks for it, `dist/api/anthropic-messages.js` `createClient`); never in two at once.
     Keyed {
-        env: &'static str,
         header: &'static str,
         prefix: &'static str,
         others: &'static [(&'static str, &'static str)],
@@ -120,7 +118,7 @@ enum Auth {
 struct Row {
     /// The label in the results; for a built-in, the pi-ai provider id (with the API when one provider has two).
     label: &'static str,
-    /// The pi-ai provider id `debugUseProviders` registers.
+    /// The pi-ai provider id.
     provider: &'static str,
     /// The row's origin; `None`: the mock's own (a custom provider at `<mock>/v1`).
     origin: Option<&'static str>,
@@ -135,9 +133,8 @@ struct Row {
     custom: bool,
 }
 
-const fn keyed(env: &'static str, header: &'static str, prefix: &'static str) -> Auth {
+const fn keyed(header: &'static str, prefix: &'static str) -> Auth {
     Auth::Keyed {
-        env,
         header,
         prefix,
         others: &[],
@@ -152,7 +149,7 @@ const ROWS: &[Row] = &[
         label: "anthropic",
         provider: "anthropic",
         origin: Some("https://api.anthropic.com"),
-        auth: keyed("ANTHROPIC_API_KEY", "x-api-key", ""),
+        auth: keyed("x-api-key", ""),
         api: &ANTHROPIC_MESSAGES,
         model: "claude-haiku-5-5",
         path: "/v1/messages",
@@ -163,7 +160,7 @@ const ROWS: &[Row] = &[
         label: "google",
         provider: "google",
         origin: Some("https://generativelanguage.googleapis.com"),
-        auth: keyed("GEMINI_API_KEY", "x-goog-api-key", ""),
+        auth: keyed("x-goog-api-key", ""),
         api: &GOOGLE_GENERATIVE_AI,
         model: "gemini-2.5-flash",
         path: "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
@@ -174,7 +171,7 @@ const ROWS: &[Row] = &[
         label: "groq",
         provider: "groq",
         origin: Some("https://api.groq.com"),
-        auth: keyed("GROQ_API_KEY", "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &OPENAI_COMPLETIONS,
         model: "openai/gpt-oss-120b",
         path: "/openai/v1/chat/completions",
@@ -185,7 +182,7 @@ const ROWS: &[Row] = &[
         label: "mistral",
         provider: "mistral",
         origin: Some("https://api.mistral.ai"),
-        auth: keyed("MISTRAL_API_KEY", "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &MISTRAL_CONVERSATIONS,
         model: "mistral-medium-latest",
         path: "/v1/chat/completions",
@@ -196,7 +193,7 @@ const ROWS: &[Row] = &[
         label: "openai",
         provider: "openai",
         origin: Some("https://api.openai.com"),
-        auth: keyed("OPENAI_API_KEY", "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &OPENAI_RESPONSES,
         model: "gpt-6.2-sol",
         path: "/v1/responses",
@@ -207,7 +204,7 @@ const ROWS: &[Row] = &[
         label: "openrouter/anthropic-messages",
         provider: "openrouter",
         origin: Some("https://openrouter.ai"),
-        auth: keyed("OPENROUTER_API_KEY", "x-api-key", ""),
+        auth: keyed("x-api-key", ""),
         api: &ANTHROPIC_MESSAGES,
         model: "anthropic/claude-fable-5",
         path: "/api/v1/messages",
@@ -218,7 +215,7 @@ const ROWS: &[Row] = &[
         label: "openrouter/openai-completions",
         provider: "openrouter",
         origin: Some("https://openrouter.ai"),
-        auth: keyed("OPENROUTER_API_KEY", "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &OPENAI_COMPLETIONS,
         model: "moonshotai/kimi-k2.7-code",
         path: "/api/v1/chat/completions",
@@ -229,7 +226,7 @@ const ROWS: &[Row] = &[
         label: "xai",
         provider: "xai",
         origin: Some("https://api.x.ai"),
-        auth: keyed("XAI_API_KEY", "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &OPENAI_RESPONSES,
         model: "grok-4.7",
         path: "/v1/responses",
@@ -240,7 +237,7 @@ const ROWS: &[Row] = &[
         label: "custom-keyed",
         provider: "custom-spike",
         origin: None,
-        auth: keyed(CUSTOM_ENV, "authorization", "Bearer "),
+        auth: keyed("authorization", "Bearer "),
         api: &OPENAI_COMPLETIONS,
         model: "spike-model",
         path: "/v1/chat/completions",
@@ -259,15 +256,6 @@ const ROWS: &[Row] = &[
         custom: true,
     },
 ];
-
-/// The custom provider's env name: `PIDROID_PROVIDER_` + the hex of its name `spike` (plan Decision 7).
-const CUSTOM_ENV: &str = "PIDROID_PROVIDER_7370696B65";
-
-/// The provider whose key `test_config` stores (the keyed row, plan Decision 12): the agent boots on it, and its key is
-/// removed for every other row once the agent has booted.
-fn boot_provider() -> String {
-    keyed_row().expect("a built-in ships").id
-}
 
 fn row(label: &str) -> &'static Row {
     ROWS.iter().find(|r| r.label == label).unwrap()
@@ -449,40 +437,31 @@ async fn run(r: &Row, deep: bool) -> Result<(), String> {
     let origin = r.origin.map_or_else(|| mock.clone(), str::to_string);
 
     let dir = tempfile::tempdir().unwrap();
-    let mut cfg = test_config(dir.path(), &mock);
-    cfg.debug_tools = true;
-    cfg.origin_rewrites = r
-        .origin
-        .map(|o| vec![(o.to_string(), mock.clone())])
-        .unwrap_or_default();
-    let agent = within("start", Agent::start(cfg))
+    let app = running(r, dir.path(), &mock).await?;
+    let outcome = app
+        .with_agent(async |agent| {
+            if deep {
+                turns(agent, r, &server, dir.path()).await
+            } else {
+                text_turn(agent, r).await
+            }
+        })
         .await
-        .map_err(|e| format!("start: {e}"))?;
-
-    let outcome = if deep {
-        turns(&agent, r, &server, &origin, dir.path()).await
-    } else {
-        match setup(&agent, r, &origin).await {
-            Ok(()) => text_turn(&agent, r).await,
-            Err(e) => Err(e),
-        }
-    };
+        .map_err(|e| format!("agent: {e}"))
+        .and_then(|o| o);
     gate.notify_one();
-    within("close", agent.close())
+    within("shutdown", app.shutdown())
         .await
-        .map_err(|e| format!("close: {e}"))?;
+        .map_err(|e| format!("shutdown: {e}"))?;
     outcome?;
     check_requests(r, &server.requests())?;
     check_audit(dir.path(), &origin)
 }
 
-/// Binds the row's key (keyed rows): a built-in's as the app does (`provider-<id>`, the row's origin and header slots),
-/// the custom provider's to its header and the mock's origin. Removes the boot provider's key for every other row,
-/// grants `net:<origin>`, and registers the provider in the runtime.
-async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
-    let mut provider = json!({"id": r.provider});
-    // The custom provider as Settings saves it (Rust's checks admit input only to a saved one).
-    let spike = r.custom.then(|| CustomProvider {
+/// The custom provider as Settings saves it, at `<origin>/v1` on the local network, with the row's model (taking
+/// images), taking a key when the row is keyed.
+fn spike_provider(r: &Row, origin: &str) -> CustomProvider {
+    CustomProvider {
         name: "spike".into(),
         base_url: format!("{origin}/v1"),
         local_network: true,
@@ -493,66 +472,40 @@ async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
             context_window: None,
             input: Some(vec!["text".into(), "image".into()]),
         }],
-    });
-    if let Auth::Keyed { env, .. } = r.auth {
-        let binding = if let Some(spike) = &spike {
-            spike.binding()
-        } else {
-            builtin(r.provider)
-                .and_then(builtin_binding)
-                .ok_or_else(|| format!("{} is not a keyed built-in", r.provider))?
-        };
-        provider["placeholder"] = binding.placeholder().into();
-        agent
-            .secrets()
-            .set(binding, KEY)
-            .map_err(|e| format!("binding: {e}"))?;
-        provider["env"] = env.into();
     }
-    if let Some(spike) = spike {
-        agent
-            .apply_providers(&Registry::new(vec![spike], Vec::new()))
-            .map_err(|e| format!("saving the custom provider: {e}"))?;
-    }
-    let boot = boot_provider();
-    if r.provider != boot {
-        agent
-            .secrets()
-            .remove(&secret_name(&boot))
-            .map_err(|e| format!("removing the boot key: {e}"))?;
-    }
-    if r.custom {
-        let mut custom = json!({
-            "id": r.provider,
-            "name": "spike",
-            "baseUrl": format!("{origin}/v1"),
-            "models": [{"id": r.model, "input": ["text", "image"]}],
-        });
-        if let Auth::Keyed { env, .. } = r.auth {
-            custom["env"] = env.into();
-        }
-        provider["custom"] = custom;
-    }
-    agent
-        .grants()
-        .set(GrantSpec {
-            capability: Capability::Net {
-                origin: origin.to_string(),
-            },
-            target: Target::Any,
-            mode: Mode::Allow,
-            scope: GrantScope::Always,
-        })
-        .map_err(|e| format!("grant: {e}"))?;
-    agent
-        .debug_call(
-            "agent",
-            "debugUseProviders",
-            &json!([[provider]]).to_string(),
+}
+
+/// An app over the fresh data directory `dir` whose only provider is `r`'s, set up as Settings does it: a built-in
+/// row's key stored with `App::set_provider_key`, or the custom provider saved with `App::save_custom_provider` (with
+/// its key when keyed). Either boots the stopped app (the gate: any usable provider); `r`'s origin is rewritten to
+/// `mock`.
+async fn running(r: &Row, dir: &std::path::Path, mock: &str) -> Result<Arc<App>, String> {
+    let mut cfg = config_without_key(dir, mock);
+    cfg.debug_tools = true;
+    cfg.origin_rewrites = r
+        .origin
+        .map(|o| vec![(o.to_string(), mock.to_string())])
+        .unwrap_or_default();
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    let started = within("start", app.start(false)).await;
+    ensure(started == AppStatus::MissingKey, || {
+        format!("start without a provider: {started:?}")
+    })?;
+    let status = if r.custom {
+        let key = matches!(r.auth, Auth::Keyed { .. }).then(|| Zeroizing::new(KEY.to_owned()));
+        within(
+            "save",
+            app.save_custom_provider(spike_provider(r, mock), None, key),
         )
         .await
-        .map_err(|e| format!("debugUseProviders: {e}"))?;
-    Ok(())
+    } else {
+        within("key", app.set_provider_key(r.provider, KEY)).await
+    }
+    .map_err(|e| format!("setting up the provider: {e}"))?;
+    ensure(status == AppStatus::Running, || {
+        format!("not running after setup: {status:?}")
+    })?;
+    Ok(app)
 }
 
 /// Turn 1: streamed text; the transcript has the answer.
@@ -566,15 +519,13 @@ async fn text_turn(agent: &Agent, r: &Row) -> Result<(), String> {
     })
 }
 
-/// The four turns (the image turn only when the model takes images), after [`setup`].
+/// The four turns (the image turn only when the model takes images).
 async fn turns(
     agent: &Agent,
     r: &Row,
     server: &ScriptedServer,
-    origin: &str,
     data_dir: &std::path::Path,
 ) -> Result<(), String> {
-    setup(agent, r, origin).await?;
     text_turn(agent, r).await?;
 
     // 2: a tool call, its result, and the answer from a second request that carries it.
@@ -680,15 +631,14 @@ async fn spike_openrouter_two_headers() {
         let origin = r.origin.unwrap();
         let server = ScriptedServer::start(vec![(r.path, vec![script(r.api.text, None)])]).await;
         let dir = tempfile::tempdir().unwrap();
-        let mut cfg = test_config(dir.path(), &server.origin());
-        cfg.debug_tools = true;
-        cfg.origin_rewrites = vec![(origin.to_string(), server.origin())];
-        let agent = within("start", Agent::start(cfg)).await.unwrap();
-        let res = match setup(&agent, r, origin).await {
-            Ok(()) => text_turn(&agent, r).await,
-            Err(e) => Err(e),
-        };
-        within("close", agent.close()).await.unwrap();
+        let app = running(r, dir.path(), &server.origin())
+            .await
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let res = app
+            .with_agent(async |agent| text_turn(agent, r).await)
+            .await
+            .unwrap();
+        within("shutdown", app.shutdown()).await.unwrap();
         res.unwrap_or_else(|e| panic!("{label}: {e}"));
         let recs = server.requests();
         check_requests(r, &recs).unwrap_or_else(|e| panic!("{label}: {e}"));
@@ -790,7 +740,6 @@ async fn spike_each_row() {
                 provider: leak(row.id.clone()),
                 origin: Some(leak(row.origin.clone())),
                 auth: Auth::Keyed {
-                    env: leak(row.env.clone()),
                     header: leak(slot.header.clone()),
                     prefix: leak(slot.prefix.clone()),
                     others: Box::leak(
