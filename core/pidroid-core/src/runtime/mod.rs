@@ -237,6 +237,11 @@ pub const NOT_A_CHUNK: &str = "not an agent chunk";
 ///
 /// A chunk loads as its embedded bytecode (or, in a test-hooks source boot, its source); the
 /// runtime's bytecode guard then admits it only under its own name.
+///
+/// The bundle has non-literal `import(` sites (pi-ai's OAuth and Node module loaders); each is
+/// called with a literal, but a shared-realm extension could steer one by patching built-ins.
+/// That gains nothing: the result is either a manifest chunk (the bundle's own bytecode) or a
+/// name the wrapped source serves, which the extension could import itself (final review, T16).
 pub struct AgentChunks<M: ModuleSource> {
     inner: M,
     /// Serve [`crate::agent::BUNDLE_CHUNK_SOURCES`] instead of the bytecode.
@@ -439,5 +444,94 @@ impl RuntimeFactory for QuickJsFactory {
         Ok(Arc::new(RuntimeHandle::spawn_with_modules(
             limits, host, modules,
         )?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wrapped source that resolves like a plain path loader: an absolute name from the root,
+    /// a relative one against `base`'s directory, clamped at the root.
+    struct Paths;
+
+    impl ModuleSource for Paths {
+        fn resolve(&self, base: &str, name: &str) -> Result<String, String> {
+            if let Some(abs) = name.strip_prefix('/') {
+                return Ok(abs.to_string());
+            }
+            if !(name.starts_with("./") || name.starts_with("../")) {
+                return Ok(name.to_string());
+            }
+            let mut parts: Vec<&str> = base.split('/').collect();
+            parts.pop();
+            for seg in name.split('/') {
+                match seg {
+                    "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    s => parts.push(s),
+                }
+            }
+            Ok(parts.join("/"))
+        }
+
+        fn load(&self, name: &str) -> Result<ModuleCode, String> {
+            Err(format!("no {name}"))
+        }
+    }
+
+    /// The chunk resolver as a table (final review, T16): every base the bundle, a chunk or an
+    /// extension has, against names that try to reach a chunk sideways.
+    #[test]
+    fn chunk_resolution_table() {
+        let chunks = AgentChunks::new(Paths);
+        let real = crate::agent::BUNDLE_CHUNKS
+            .first()
+            .expect("the bundle has chunks")
+            .0;
+        let file = real.strip_prefix("chunks/").expect("a chunks/ name");
+        let ext = "ext:g@1/index.ts";
+        let refused = |name: &str| Err::<String, String>(format!("{NOT_A_CHUNK}: {name}"));
+        let ok = |s: &str| Ok::<String, String>(s.to_string());
+        let cases: Vec<(&str, String, Result<String, String>)> = vec![
+            // The bundle's own imports.
+            ("agent", format!("./{real}"), ok(real)),
+            (real, format!("./{file}"), ok(real)),
+            (real, format!("../{real}"), ok(real)),
+            // An unknown chunk, from the bundle or a chunk.
+            ("agent", "./chunks/x-0000.mjs".into(), refused("./chunks/x-0000.mjs")),
+            (real, "./chunks/x-0000.mjs".into(), refused("./chunks/x-0000.mjs")),
+            (real, "./x-0000.mjs".into(), refused("./x-0000.mjs")),
+            // An extension's own `chunks/` directory is its own (Lazy chunks Decision 3).
+            (ext, "./chunks/x-0000.mjs".into(), ok("ext:g@1/chunks/x-0000.mjs")),
+            // Climbing out of `chunks/` and back.
+            ("agent", "./chunks/../agent".into(), ok("agent")),
+            (real, "./chunks/../agent".into(), refused("./chunks/../agent")),
+            // `..` above the root: not a chunk path, so the wrapped source resolves it, and a
+            // result named like a chunk is refused.
+            ("agent", format!("../{real}"), refused(&format!("../{real}"))),
+            (ext, format!("../{real}"), refused(&format!("../{real}"))),
+            ("agent", format!("../../{real}"), refused(&format!("../../{real}"))),
+            (real, format!("../../{real}"), refused(&format!("../../{real}"))),
+            (ext, format!("../../{real}"), refused(&format!("../../{real}"))),
+            // Absolute, and with a query.
+            ("agent", format!("/{real}"), refused(&format!("/{real}"))),
+            (ext, format!("/{real}"), refused(&format!("/{real}"))),
+            ("agent", format!("{real}?q"), refused(&format!("{real}?q"))),
+            (real, format!("{real}?q"), refused(&format!("{real}?q"))),
+            (ext, format!("{real}?q"), refused(&format!("{real}?q"))),
+            // A chunk's bare manifest name, from an extension.
+            (ext, real.to_string(), refused(real)),
+        ];
+        for (base, name, want) in cases {
+            assert_eq!(chunks.resolve(base, &name), want, "{base} imports {name}");
+        }
+        assert!(named_like_chunk(real));
+        assert!(named_like_chunk(&format!("ext:g@1/{real}")));
+        assert!(!named_like_chunk(&format!("x{real}")));
+        assert_eq!(chunk_path("agent", "../x"), None);
+        assert_eq!(chunk_path(ext, &format!("./{real}")), None);
     }
 }

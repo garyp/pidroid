@@ -97,10 +97,7 @@ async fn boot_loads_no_api_chunk() {
 /// API's, each once.
 #[tokio::test]
 async fn turn_loads_only_its_api_chunk() {
-    let Some(row) = keyed_row() else {
-        eprintln!("no keyed built-in ships; the custom-provider case covers the load");
-        return;
-    };
+    let row = keyed_row().expect("a keyed built-in row ships");
     let m = row_models(&row.id).remove(0);
     let server = ScriptedServer::start(vec![(
         Box::leak(chat_path(&m).into_boxed_str()) as &str,
