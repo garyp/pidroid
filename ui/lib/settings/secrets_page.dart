@@ -5,12 +5,13 @@ import 'package:flutter/material.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
+import 'providers_page.dart';
 import 'settings_page.dart';
 
 /// Settings → Secrets: each sealed secret's name, the origins it is sent to and its header
 /// (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
 /// provider key (code `provider_key`) and the page shows its text; a provider's row reads
-/// `Provider key: <name>`.
+/// `Provider key: <name>`, and tapping it opens Settings → Providers ([ProvidersPage]).
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway});
 
@@ -81,6 +82,15 @@ class _SecretsPageState extends State<SecretsPage> {
     await _load();
   }
 
+  Future<void> _openProviders() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ProvidersPage(gateway: widget.gateway),
+      ),
+    );
+    if (mounted) await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final secrets = _secrets;
@@ -100,12 +110,20 @@ class _SecretsPageState extends State<SecretsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      s.provider == null
-                          ? s.name
-                          : 'Provider key: ${s.provider}',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
+                    if (s.provider case final provider?)
+                      // A provider's key is managed in Settings → Providers.
+                      InkWell(
+                        onTap: _openProviders,
+                        child: Text(
+                          'Provider key: $provider',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      )
+                    else
+                      Text(
+                        s.name,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
                     const SizedBox(height: 4),
                     Text(
                       s.origins.isEmpty

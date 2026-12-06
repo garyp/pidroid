@@ -563,7 +563,9 @@ UiProvider fakeProvider(
   String? baseUrl,
   bool? localNetwork,
   List<UiCustomModel>? models,
+  int? modelCount,
 }) {
+  final builtin = kind == 'builtin';
   final noModels = kind == 'custom' && (models?.isEmpty ?? true);
   final (status, text) = switch ((takesKey, hasKey)) {
     _ when noModels => (UiProviderStatus.noModels, 'No models'),
@@ -585,10 +587,12 @@ UiProvider fakeProvider(
       UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
     ],
     activeMethod: hasKey ? 'api_key' : null,
+    keyHelp: builtin ? 'Get a key at https://$id.example.test/keys.' : null,
     originHost: kind == 'custom' ? 'example.test' : '$id.example.test',
     hasKey: hasKey,
     takesKey: takesKey,
-    modelCount: models?.length ?? 0,
+    // A built-in's count is its models in the running agent's list.
+    modelCount: modelCount ?? models?.length ?? (builtin ? 7 : 0),
     baseUrl: baseUrl,
     localNetwork: localNetwork,
     models: models,
@@ -605,4 +609,5 @@ UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
   baseUrl: p.baseUrl,
   localNetwork: p.localNetwork,
   models: p.models,
+  modelCount: p.modelCount,
 );

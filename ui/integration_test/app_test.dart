@@ -40,12 +40,14 @@ import 'package:pidroid/conversation/conversation_page.dart';
 import 'package:pidroid/conversation/inline_surface.dart';
 import 'package:pidroid/conversation/model_picker.dart';
 import 'package:pidroid/conversation/tool_row.dart';
+import 'package:pidroid/gateway/gateway.dart';
 import 'package:pidroid/gateway/rust_gateway.dart';
 import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/inbox/inbox_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/package_review_page.dart';
+import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/settings/skill_review_page.dart';
 import 'package:pidroid/settings/skills_page.dart';
@@ -899,6 +901,37 @@ Future<void> back(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 400));
 }
 
+/// The journey rows **A** and **B** (plan 2g Decision 12, spec C21): built-in ids from the
+/// defines `PIDROID_JOURNEY_A` / `PIDROID_JOURNEY_B` (default `ant-ling` and `baseten`, the first
+/// two shipped rows that are not Anthropic, rulings Task 1 decision 7); a row the table does not
+/// ship falls back to the next built-in in table order, Anthropic last. `b` is null when fewer
+/// than two built-ins ship: a keyed custom provider stands in for it.
+Future<({UiProvider a, UiProvider? b})> journeyRows(Gateway g) async {
+  final builtins = [
+    for (final p in await g.providers())
+      if (p.kind == 'builtin') p,
+  ];
+  final ordered = [
+    for (final id in [_journeyA, _journeyB])
+      ...builtins.where((p) => p.id == id),
+    ...builtins.where((p) => p.id != 'anthropic'),
+    ...builtins.where((p) => p.id == 'anthropic'),
+  ];
+  final a = ordered.firstOrNull;
+  if (a == null) throw StateError('no built-in provider ships');
+  final b = ordered.where((p) => p.id != a.id).firstOrNull;
+  return (a: a, b: b);
+}
+
+const _journeyA = String.fromEnvironment(
+  'PIDROID_JOURNEY_A',
+  defaultValue: 'ant-ling',
+);
+const _journeyB = String.fromEnvironment(
+  'PIDROID_JOURNEY_B',
+  defaultValue: 'baseten',
+);
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   configureLiveBinding(binding);
@@ -931,23 +964,84 @@ void main() {
   }
 
   pidroidTest('set_key_boots', (tester) async {
-    // For `attachments_pick_and_send`, long before its picker opens: the photo in the gallery.
+    // J1. For `attachments_pick_and_send`, long before its picker opens: the photo in the
+    // gallery.
     drive('upload ui/integration_test/fixtures/photo-journey.jpg');
     await startApp(tester);
-    // First run: no key yet, so Chat says what is missing instead of a conversation.
+    // First run: no provider yet, so Chat says what is missing instead of a conversation.
     await goTo(tester, 'Chat');
     await waitFor(tester, anyText('missing_key'));
-    await openSettings(tester, 'Provider key');
-    final field = find.widgetWithText(TextField, 'Provider API key');
+    await waitFor(
+      tester,
+      find.text('Add a provider in Settings → Providers.'),
+      timeout: const Duration(seconds: 5),
+    );
+    final a = (await journeyRows(RustGateway())).a;
+    await openSettings(tester, 'Providers');
+    final providers = find.byType(ProvidersPage);
+    final row = find.descendant(of: providers, matching: find.text(a.name));
+    await waitFor(tester, providers, timeout: const Duration(seconds: 5));
+    await scrollTo(tester, row, providers);
+    await tap(tester, row);
+    final field = find.widgetWithText(TextField, 'API key');
     await waitFor(tester, field, timeout: const Duration(seconds: 5));
     setText(tester, field, 'test-key');
-    await tap(tester, find.widgetWithText(FilledButton, 'Save'));
+    await tap(tester, find.widgetWithText(FilledButton, 'Save key'));
     await waitFor(tester, find.text('Key saved.'));
-    await back(tester);
+    await back(tester); // the provider's page
+    await back(tester); // Providers
     // The list builds only the rows on screen (MCP servers pushed Diagnostics below them).
     await scrollTo(tester, find.text('Diagnostics'), find.byType(SettingsPage));
     await tap(tester, find.text('Diagnostics'));
-    await waitFor(tester, find.text('running'));
+    await waitFor(
+      tester,
+      find.text('running'),
+      timeout: const Duration(seconds: 20),
+    );
+    await back(tester);
+    // No default model yet (C5): the first send asks for one, never guesses.
+    final model = (await RustGateway().models())
+        .where((m) => m.provider == a.id)
+        .firstOrNull;
+    if (model == null) throw StateError('no model of ${a.id} is listed');
+    final level = model.thinkingLevels.first;
+    await goTo(tester, 'Chat');
+    await waitUntil(tester, () => _conv != null, 'a conversation shown');
+    final before = _answers().length;
+    await send(tester, 'hello');
+    await waitFor(
+      tester,
+      inSheet(
+        find.text(
+          'No default model yet. Choose a model for this conversation.',
+        ),
+      ),
+    );
+    await pickModel(tester, model.name, level);
+    await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    // The mock's plain answer is `Hello there.` and what it checked (contains, not equals).
+    await waitAnswer(tester, before, 'Hello there.');
+    // Settings → Default model: the same model, so later conversations start from it.
+    // (Task 14 replaces this step with the required picker's `Also make this the default`.)
+    await goTo(tester, 'Settings');
+    final tile = find.ancestor(
+      of: find.text('Default model'),
+      matching: find.byType(ListTile),
+    );
+    await waitUntil(
+      tester,
+      () =>
+          tile.evaluate().isNotEmpty &&
+          tester.widget<ListTile>(tile.first).enabled,
+      'the Default model row enabled',
+    );
+    await tap(tester, tile);
+    await pickModel(tester, model.name, level);
+    await closeSheet(tester);
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: anyText(model.name)),
+    );
   });
 
   pidroidTest('home_shows_pinned_surface', (tester) async {

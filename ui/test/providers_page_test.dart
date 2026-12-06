@@ -1,0 +1,189 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/settings/providers_page.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
+
+import 'fake_gateway.dart';
+import 'settings_test.dart' show pumpPage;
+
+const _model = UiCustomModel(
+  id: 'llama3',
+  name: 'Llama 3',
+  contextWindow: 128000,
+  images: false,
+);
+
+/// [p] with another status (as Rust words it).
+UiProvider _withStatus(UiProvider p, UiProviderStatus status, String text) =>
+    UiProvider(
+      id: p.id,
+      name: p.name,
+      kind: p.kind,
+      status: status,
+      statusText: text,
+      methods: p.methods,
+      activeMethod: p.activeMethod,
+      accountLabel: p.accountLabel,
+      keyHint: p.keyHint,
+      keyHelp: p.keyHelp,
+      originHost: p.originHost,
+      hasKey: p.hasKey,
+      takesKey: p.takesKey,
+      modelCount: p.modelCount,
+      baseUrl: p.baseUrl,
+      localNetwork: p.localNetwork,
+      models: p.models,
+    );
+
+Future<void> _openAlpha(WidgetTester tester, FakeGateway gateway) async {
+  await pumpPage(tester, ProvidersPage(gateway: gateway));
+  await tester.tap(find.text('Alpha AI'));
+  await tester.pumpAndSettle();
+  expect(find.byType(BuiltinProviderPage), findsOneWidget);
+}
+
+void main() {
+  testWidgets('lists_builtins_then_customs', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider('prov-a', 'Alpha AI', 'builtin'),
+        fakeProvider('prov-b', 'Beta AI', 'builtin', hasKey: true),
+        fakeProvider(
+          'custom-lan',
+          'lan',
+          'custom',
+          takesKey: false,
+          models: const [_model, _model],
+        ),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    expect(find.text('Providers'), findsOneWidget);
+    double y(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(y('Built-in'), lessThan(y('Alpha AI')));
+    expect(y('Alpha AI'), lessThan(y('Beta AI')));
+    expect(y('Beta AI'), lessThan(y('Custom')));
+    expect(y('Custom'), lessThan(y('lan')));
+    expect(find.text('2 models · No key needed'), findsOneWidget);
+    // A built-in row's status is its trailing text.
+    final beta = tester.widget<ListTile>(
+      find.ancestor(of: find.text('Beta AI'), matching: find.byType(ListTile)),
+    );
+    expect((beta.trailing! as Text).data, 'Key stored');
+  });
+
+  testWidgets('each_status_shown', (tester) async {
+    // Every text is Rust's: the page shows `status_text` as it comes, whatever the enum says.
+    final gateway = FakeGateway()
+      ..providerRows = [
+        _withStatus(
+          fakeProvider('prov-a', 'Alpha AI', 'builtin'),
+          UiProviderStatus.keyStored,
+          'Key stored',
+        ),
+        _withStatus(
+          fakeProvider('prov-b', 'Beta AI', 'builtin'),
+          UiProviderStatus.noKey,
+          'No key',
+        ),
+        _withStatus(
+          fakeProvider('prov-c', 'Gamma AI', 'builtin'),
+          UiProviderStatus.keyStored,
+          'Rust says so',
+        ),
+        fakeProvider('custom-k', 'k', 'custom', models: const [_model]),
+        fakeProvider('custom-e', 'e', 'custom'),
+      ];
+    await pumpPage(tester, ProvidersPage(gateway: gateway));
+    expect(find.text('Key stored'), findsOneWidget);
+    expect(find.text('No key'), findsOneWidget);
+    expect(find.text('Rust says so'), findsOneWidget);
+    expect(find.text('1 models · Key needed'), findsOneWidget);
+    expect(find.text('0 models · No models'), findsOneWidget);
+  });
+
+  testWidgets('sign_in_section_one_method', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    expect(find.text('Sign in'), findsOneWidget);
+    expect(
+      find.ancestor(of: find.text('API key'), matching: find.byType(ListTile)),
+      findsOneWidget,
+    );
+    expect(find.byType(ListTile), findsOneWidget);
+  });
+
+  testWidgets('builtin_page_save_key', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    expect(find.text('Alpha AI'), findsOneWidget); // the title
+    expect(find.text('No key'), findsOneWidget);
+    final field = find.widgetWithText(TextField, 'API key');
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.enterText(field, 'k');
+    final before = gateway.calls.where((c) => c == 'providers').length;
+    await tester.tap(find.widgetWithText(FilledButton, 'Save key'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('setProviderKey(prov-a, k)'));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.text('Key saved.'), findsOneWidget);
+    expect(
+      gateway.calls.where((c) => c == 'providers').length,
+      greaterThan(before),
+    );
+    // Reloaded: the new status and the Remove key button.
+    expect(find.text('Key stored'), findsOneWidget);
+    expect(find.text('Remove key'), findsOneWidget);
+  });
+
+  testWidgets('builtin_page_helper_and_models_line', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    expect(
+      find.text(
+        'Sent only to prov-a.example.test. '
+        'Get a key at https://prov-a.example.test/keys.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text("7 models in PiDroid's built-in list"), findsOneWidget);
+  });
+
+  testWidgets('remove_key_dialog', (tester) async {
+    final gateway = FakeGateway()
+      ..providerRows = [
+        fakeProvider('prov-a', 'Alpha AI', 'builtin', hasKey: true),
+      ];
+    await _openAlpha(tester, gateway);
+    await tester.tap(find.text('Remove key'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Remove the Alpha AI key? Conversations that use Alpha AI will ask you '
+        'to choose another model.',
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(
+      gateway.calls.where((c) => c.startsWith('removeProviderCredential')),
+      isEmpty,
+    );
+    expect(find.text('Remove key'), findsOneWidget);
+    await tester.tap(find.text('Remove key'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, contains('removeProviderCredential(prov-a)'));
+    expect(find.text('Key removed.'), findsOneWidget);
+    expect(find.text('Remove key'), findsNothing);
+    expect(find.text('No key'), findsOneWidget);
+  });
+
+  testWidgets('remove_hidden_without_key', (tester) async {
+    final gateway = FakeGateway();
+    await _openAlpha(tester, gateway);
+    expect(find.text('Remove key'), findsNothing);
+  });
+}

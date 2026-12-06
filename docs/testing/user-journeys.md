@@ -65,14 +65,20 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ## Journeys
 
-### J1. First run: set the provider key
+### J1. First run: set up a provider
 
-- **Preconditions:** fresh install (debug build), no key.
-- **Steps:** open the app; the drawer → Chat says what is missing; the drawer → Settings →
-  Provider key; paste the key; Save; Settings → Diagnostics.
-- **Expected:** Chat shows `PiDroid: missing_key`; after Save, `Key saved.`; Diagnostics shows
-  `running` within 20 s.
-- **Crosses:** UI → frb → core (sealed secret store, Keystore-wrapped key file) → JS boot.
+- **Preconditions:** fresh install (debug build), no provider set up. **A** is the harness's first journey row
+  (plan 2g Decision 12, spec C21: `PIDROID_JOURNEY_A`, default `ant-ling`; `journeyRows` in `app_test.dart`).
+- **Steps:** open the app; the drawer → Chat says what is missing; the drawer → Settings → Providers → **A** →
+  `API key` `test-key` → Save key; Settings → Diagnostics; back in Chat, send a message (the first send of the new
+  conversation); in the required picker pick an **A** model and a level; Continue; Settings → Default model → the
+  same model (Task 14 replaces this step with the required picker's `Also make this the default`).
+- **Expected:** Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`; after Save key,
+  `Key saved.`; Diagnostics shows `running` within 20 s; the send opens the required picker with
+  `No default model yet. Choose a model for this conversation.`; after Continue the message is answered (the mock's
+  answer holds `Hello there.`); the Default model row shows the picked model.
+- **Crosses:** UI → frb → core (sealed secret store, Keystore-wrapped key file, the provider table) → JS boot →
+  the mock model through **A**'s API.
 
 ### J2. Chat a turn and get an answer
 
@@ -690,7 +696,7 @@ pass. Before, after the UX batch: `ui` 32 of 32, `all`
 
 | Journey | Before | After (test) |
 |---|---|---|
-| J1 First run, key | fully: `ui:set_key_boots` | `ui:set_key_boots` (now also checks Chat's `missing_key` first) |
+| J1 First run, provider | fully: `ui:set_key_boots` | `ui:set_key_boots` (phase 2g: Settings → Providers → **A**, Chat's hint, the required picker's first pick, the default) |
 | J2 Chat a turn | fully: `ui:approval_inline_allow_once`, `ui:new_conversation_isolated` (answers shown) | same |
 | J3 Card: Allow once / Always / Deny | partly: Allow once only (`ui:approval_inline_allow_once`) | `ui:approval_inline_allow_once`, `ui:approval_always_and_revoke`, `ui:approval_deny_inline` |
 | J4 Notification approvals | partly: `all/notify` builds the actions and answers through a fresh `ApprovalReceiver` intent; no shade, no turn from the background | `ui:approval_from_notification` (the shade's Allow once, tap → Inbox); the JVM `ApprovalActionTest` (every action's answer); `all/notify` `approvalActionsRequireUnlock` (the three actions) |

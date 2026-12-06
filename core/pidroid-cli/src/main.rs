@@ -22,7 +22,7 @@
 //!
 //! A built-in provider's key is the secret `provider-<id>` sealed in `<dir>/keys/secrets.sealed`
 //! (key file `<dir>/keys/secret.key`); `providers set-key <id>` stores one. For each built-in
-//! whose environment name (as pi-ai reads it, e.g. `ANTHROPIC_API_KEY`) is set and not empty, it
+//! whose environment name (as pi-ai reads it, e.g. `MOONSHOT_API_KEY`) is set and not empty, it
 //! is imported as that secret before the agent starts; a name more than one built-in reads (both
 //! Moonshot rows read `MOONSHOT_API_KEY`) is imported for none of them. The agent boots like the app: when any
 //! provider has a key, on none in particular. `turn` and `resume` print the transcript as JSON lines

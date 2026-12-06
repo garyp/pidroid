@@ -9,8 +9,8 @@ import 'package:pidroid/settings/diagnostics_page.dart';
 import 'package:pidroid/settings/folders_page.dart';
 import 'package:pidroid/settings/grants_page.dart';
 import 'package:pidroid/settings/instructions_page.dart';
-import 'package:pidroid/settings/key_page.dart';
 import 'package:pidroid/settings/activity_page.dart';
+import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/settings/secrets_page.dart';
 import 'package:pidroid/settings/settings_page.dart';
 import 'package:pidroid/shell.dart';
@@ -47,75 +47,21 @@ const _secret = UiSecret(
 );
 
 void main() {
-  testWidgets('key_saved_and_cleared', (tester) async {
+  testWidgets('providers_row_opens_providers_page', (tester) async {
     final gateway = FakeGateway();
-    await pumpPage(tester, KeyPage(gateway: gateway));
-    expect(find.text('No key stored'), findsOneWidget);
-    await tester.enterText(find.byType(TextField), 'test-key');
-    gateway.nextSecrets = [
-      const UiSecret(
-        name: 'anthropic',
-        origins: ['https://api.anthropic.com'],
-        header: 'x-api-key',
-        provider: 'Alpha AI',
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: false),
       ),
-    ];
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-    expect(gateway.calls, contains('setProviderKey(prov-a, test-key)'));
-    final field = tester.widget<TextField>(find.byType(TextField));
-    expect(field.controller!.text, isEmpty);
-    expect(field.obscureText, isTrue);
-    expect(find.text('test-key'), findsNothing);
-    expect(find.text('Key stored'), findsOneWidget);
-  });
-
-  testWidgets('key_page_without_core', (tester) async {
-    final gateway = FakeGateway()
-      ..failOn['secrets'] = const UiError(
-        code: 'not_running',
-        message: 'PiDroid is not running.',
-      );
-    await pumpPage(tester, KeyPage(gateway: gateway));
-    // Not running and not `missing_key`: whether a key is stored is not known.
-    expect(find.text('No key stored'), findsNothing);
-    expect(
-      find.text('Key status unknown (PiDroid is not running)'),
-      findsOneWidget,
     );
-    expect(find.text('PiDroid is not running.'), findsNothing);
-  });
-
-  testWidgets('key_page_missing_key', (tester) async {
-    final gateway = FakeGateway()
-      ..current = const UiStatus(status: 'missing_key', service: false)
-      ..failOn['secrets'] = const UiError(
-        code: 'not_running',
-        message: 'PiDroid is not running.',
-      );
-    await pumpPage(tester, KeyPage(gateway: gateway));
-    expect(find.text('No key stored'), findsOneWidget);
-  });
-
-  testWidgets('key_stored_is_rust_flag', (tester) async {
-    // A secret named like a provider is not the key unless Rust marks it.
-    final gateway = FakeGateway()
-      ..nextSecrets = [
-        const UiSecret(
-          name: 'anthropic',
-          origins: [],
-          header: 'x-api-key',
-          provider: null,
-        ),
-        const UiSecret(
-          name: 'openai',
-          origins: [],
-          header: 'authorization',
-          provider: 'Alpha AI',
-        ),
-      ];
-    await pumpPage(tester, KeyPage(gateway: gateway));
-    expect(find.text('Key stored'), findsOneWidget);
+    expect(find.text('Provider key'), findsNothing);
+    expect(find.text('API keys and custom providers'), findsOneWidget);
+    await tester.tap(find.text('Providers'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
+    expect(find.text('Alpha AI'), findsOneWidget);
+    expect(find.text('Beta AI'), findsOneWidget);
   });
 
   testWidgets('revoke_grant', (tester) async {
@@ -314,6 +260,27 @@ void main() {
     expect(find.text('Replace key'), findsNothing);
   });
 
+  testWidgets('secrets_provider_row_opens_providers', (tester) async {
+    final gateway = FakeGateway()
+      ..nextSecrets = [
+        _secret,
+        const UiSecret(
+          name: 'provider-prov-a',
+          origins: [],
+          header: 'x-api-key',
+          provider: 'Alpha AI',
+        ),
+      ];
+    await pumpPage(tester, SecretsPage(gateway: gateway));
+    // Another secret's name opens nothing.
+    await tester.tap(find.text('weather'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsNothing);
+    await tester.tap(find.text('Provider key: Alpha AI'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
+  });
+
   testWidgets('folders_pick_and_forget', (tester) async {
     final host = FakeHost()..nextFolders = ['Photos'];
     await pumpPage(tester, FoldersPage(host: host));
@@ -497,7 +464,7 @@ void main() {
       ),
     );
     for (final title in [
-      'Provider key',
+      'Providers',
       'Permissions',
       'Activity',
       'Budgets',

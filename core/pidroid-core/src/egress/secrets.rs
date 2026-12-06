@@ -345,8 +345,8 @@ mod tests {
     fn bindings() -> Vec<(SecretBinding, String)> {
         vec![(
             SecretBinding {
-                name: "anthropic".into(),
-                origins: vec!["https://api.anthropic.com:443/".into()],
+                name: "provider-a".into(),
+                origins: vec!["https://api.provider-a.test:443/".into()],
                 auths: vec![slot("x-api-key", "")],
                 method: "api_key".into(),
             },
@@ -375,15 +375,15 @@ mod tests {
     #[test]
     fn substitutes_bound_header_case_insensitively() {
         let mut r = req(
-            "https://api.anthropic.com/v1/messages",
-            &[("X-API-Key", "pidroid-secret:anthropic")],
+            "https://api.provider-a.test/v1/messages",
+            &[("X-API-Key", "pidroid-secret:provider-a")],
             None,
         );
         check_and_substitute(&mut r, &bindings()).unwrap();
         assert_eq!(r.headers[0].value, "sk-secret");
         assert_eq!(
             r.headers[0].secret_origins,
-            Some(vec!["https://api.anthropic.com".to_string()])
+            Some(vec!["https://api.provider-a.test".to_string()])
         );
         assert!(!format!("{r:?}").contains("sk-secret"));
         // Idempotent on a second scan.
@@ -394,37 +394,37 @@ mod tests {
     #[test]
     fn refuses_misplaced_placeholders() {
         let b = bindings();
-        let url = "https://api.anthropic.com/";
+        let url = "https://api.provider-a.test/";
         let cases = [
             req(
-                "https://api.anthropic.com/?k=pidroid-secret:anthropic",
+                "https://api.provider-a.test/?k=pidroid-secret:provider-a",
                 &[],
                 None,
             ),
-            req(url, &[], Some(b"{\"k\":\"pidroid-secret:anthropic\"}")),
-            req(url, &[("x-other", "pidroid-secret:anthropic")], None),
+            req(url, &[], Some(b"{\"k\":\"pidroid-secret:provider-a\"}")),
+            req(url, &[("x-other", "pidroid-secret:provider-a")], None),
             req(
                 url,
-                &[("x-api-key", "Bearer pidroid-secret:anthropic")],
+                &[("x-api-key", "Bearer pidroid-secret:provider-a")],
                 None,
             ),
-            req(url, &[("x-api-key", "pidroid-secret:anthropicx")], None),
-            req(url, &[("pidroid-secret:anthropic", "v")], None),
+            req(url, &[("x-api-key", "pidroid-secret:provider-ax")], None),
+            req(url, &[("pidroid-secret:provider-a", "v")], None),
             req(
                 "https://evil.example/",
-                &[("x-api-key", "pidroid-secret:anthropic")],
+                &[("x-api-key", "pidroid-secret:provider-a")],
                 None,
             ),
             req(
-                "http://api.anthropic.com/",
-                &[("x-api-key", "pidroid-secret:anthropic")],
+                "http://api.provider-a.test/",
+                &[("x-api-key", "pidroid-secret:provider-a")],
                 None,
             ),
         ];
         for mut c in cases {
             let msg = code(check_and_substitute(&mut c, &b));
             assert!(
-                msg.starts_with("PlaceholderMisuse: pidroid-secret:anthropic"),
+                msg.starts_with("PlaceholderMisuse: pidroid-secret:provider-a"),
                 "{msg}"
             );
         }
@@ -432,13 +432,13 @@ mod tests {
         let mut twice = req(
             url,
             &[
-                ("x-api-key", "pidroid-secret:anthropic"),
-                ("X-Api-Key", "pidroid-secret:anthropic"),
+                ("x-api-key", "pidroid-secret:provider-a"),
+                ("X-Api-Key", "pidroid-secret:provider-a"),
             ],
             None,
         );
         assert!(code(check_and_substitute(&mut twice, &b))
-            .starts_with("PlaceholderMisuse: pidroid-secret:anthropic"));
+            .starts_with("PlaceholderMisuse: pidroid-secret:provider-a"));
         assert!(twice.headers.iter().all(|h| h.secret_origins.is_none()));
         let mut m = req(url, &[], None);
         m.method = "pidroid-secret:x".into();
@@ -449,23 +449,23 @@ mod tests {
     fn prefix_must_match_exactly() {
         let b = vec![(
             SecretBinding {
-                name: "anthropic".into(),
-                origins: vec!["https://api.anthropic.com".into()],
+                name: "provider-a".into(),
+                origins: vec!["https://api.provider-a.test".into()],
                 auths: vec![slot("Authorization", "Bearer ")],
                 method: "api_key".into(),
             },
             "sk-secret".into(),
         )];
         let mut ok = req(
-            "https://api.anthropic.com/",
-            &[("authorization", "Bearer pidroid-secret:anthropic")],
+            "https://api.provider-a.test/",
+            &[("authorization", "Bearer pidroid-secret:provider-a")],
             None,
         );
         check_and_substitute(&mut ok, &b).unwrap();
         assert_eq!(ok.headers[0].value, "Bearer sk-secret");
         let mut bad = req(
-            "https://api.anthropic.com/",
-            &[("authorization", "pidroid-secret:anthropic")],
+            "https://api.provider-a.test/",
+            &[("authorization", "pidroid-secret:provider-a")],
             None,
         );
         assert!(code(check_and_substitute(&mut bad, &b)).starts_with("PlaceholderMisuse:"));

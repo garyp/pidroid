@@ -990,7 +990,7 @@ mod tests {
         );
         assert_eq!(
             code(AppError::ProviderKey(
-                "\"anthropic\" is the provider key".into()
+                "\"prov-a\" is the provider key".into()
             ))
             .0,
             "provider_key"

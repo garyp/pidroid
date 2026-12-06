@@ -17,8 +17,8 @@ import 'extensions_page.dart';
 import 'folders_page.dart';
 import 'grants_page.dart';
 import 'instructions_page.dart';
-import 'key_page.dart';
 import 'mcp_servers_page.dart';
+import 'providers_page.dart';
 import 'secrets_page.dart';
 import 'skills_page.dart';
 
@@ -50,9 +50,9 @@ class SettingsPage extends StatelessWidget {
     final tiles = <(IconData, String, String, WidgetBuilder)>[
       (
         Icons.key_outlined,
-        'Provider key',
-        'The model provider\'s API key',
-        (_) => KeyPage(gateway: gateway),
+        'Providers',
+        'API keys and custom providers',
+        (_) => ProvidersPage(gateway: gateway),
       ),
       (
         Icons.verified_user_outlined,

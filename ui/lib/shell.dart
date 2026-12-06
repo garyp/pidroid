@@ -538,7 +538,7 @@ class _PidroidShellState extends State<PidroidShell> {
 }
 
 /// Chat while the runtime is not running (spec §7.6: conversations after it starts):
-/// `Starting…`, or the status and its error.
+/// `Starting…`, or the status and its error; `missing_key` adds where to set up a provider.
 class _StatusPlaceholder extends StatelessWidget {
   const _StatusPlaceholder({required this.status});
 
@@ -558,6 +558,12 @@ class _StatusPlaceholder extends StatelessWidget {
                 : 'PiDroid: ${status.status}',
             style: theme.textTheme.titleMedium,
           ),
+          // C14: `missing_key` means no provider is set up yet.
+          if (status.status == 'missing_key')
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('Add a provider in Settings → Providers.'),
+            ),
           if (status.error case final error?)
             Padding(
               padding: const EdgeInsets.only(top: 8),

@@ -1099,7 +1099,7 @@ mod tests {
     fn broker(dir: &std::path::Path) -> Arc<Broker> {
         let store = PolicyStore::open(&dir.join("policy.db")).unwrap();
         let defaults = Defaults {
-            model_providers: std::sync::RwLock::new(Arc::new(vec!["anthropic".into()])),
+            model_providers: std::sync::RwLock::new(Arc::new(vec!["prov-a".into()])),
             ..Defaults::default()
         };
         Broker::new(store, defaults, Arc::new(SystemClock))
@@ -1173,7 +1173,7 @@ mod tests {
             "pi.codemode.models.classify",
             "pi.codemode.models.generateImages",
         ] {
-            let v = check(&b, tool, tool, json!({"kind": "model", "provider": "anthropic"}));
+            let v = check(&b, tool, tool, json!({"kind": "model", "provider": "prov-a"}));
             assert_eq!(v["verdict"], "allow", "{tool}: {v}");
         }
         let v = check(&b, "t", "pi.codemode.models.classify", files_write());
