@@ -186,6 +186,44 @@ Future<String> waitAnswer(
   return _answers().last;
 }
 
+/// Waits until the shown conversation has more than [before] answers and its newest tool call
+/// failed (the runtime's error result), then until the UI shows a `Failed` row. Not the
+/// answer's text: the mock model says `Tool error:` only on a wire that flags a tool error
+/// (Anthropic's `is_error`); openai-completions, the journey rows' API, carries no such flag,
+/// so its answer reads `Tool result:` for a failure too.
+Future<void> waitToolFailed(
+  WidgetTester tester,
+  int before, {
+  Duration timeout = const Duration(seconds: 30),
+}) async {
+  bool failed() {
+    final tools = [
+      for (final i in _conv?.items ?? const <UiItem>[])
+        if (i.tool != null) i.tool!,
+    ];
+    return tools.isNotEmpty && tools.last.done && tools.last.isError;
+  }
+
+  try {
+    await waitUntil(
+      tester,
+      () => _answers().length > before && failed(),
+      'an answer after a failed tool call',
+      timeout: timeout,
+    );
+  } on TimeoutException catch (e) {
+    throw TimeoutException(
+      '${e.message} (answers now: ${_answers().skip(before).toList()})',
+      e.duration,
+    );
+  }
+  await waitFor(
+    tester,
+    find.byTooltip('Failed'),
+    timeout: const Duration(seconds: 5),
+  );
+}
+
 /// Sends `pidroid-call:<tool> <args>`: the mock calls [tool] with [args]; returns the
 /// conversation's answer count before it.
 Future<int> callTool(
@@ -1305,11 +1343,10 @@ void journeys() {
       'content': 'never',
     });
     await answerCard(tester, await cardWith(tester, path), 'Deny');
-    await waitAnswer(tester, before, 'Tool error:');
-    await waitFor(tester, find.byTooltip('Failed'));
+    await waitToolFailed(tester, before);
     // Nothing was written.
     before = await callTool(tester, 'read', {'path': path});
-    await waitAnswer(tester, before, 'Tool error:');
+    await waitToolFailed(tester, before);
     if (find.byType(ApprovalCard).evaluate().isNotEmpty) {
       throw StateError('a card is still showing after the read');
     }
@@ -2689,7 +2726,7 @@ void journeys() {
     const write = '/shared/testdocs/meadow/new.txt';
     before = await callTool(tester, 'write', {'path': write, 'content': 'x'});
     await answerCard(tester, await cardWith(tester, write), 'Deny');
-    await waitAnswer(tester, before, 'Tool error:');
+    await waitToolFailed(tester, before);
     if (File('$_testdocs/meadow/new.txt').existsSync()) {
       throw StateError('the denied write happened');
     }
@@ -2711,8 +2748,7 @@ void journeys() {
               )
               .evaluate()
               .isNotEmpty ||
-          (_answers().length > before &&
-              _answers().last.contains('Tool error:')),
+          _answers().length > before,
       'the forgotten folder refused',
       timeout: const Duration(seconds: 30),
     );
@@ -2721,7 +2757,7 @@ void journeys() {
       matching: find.byType(ApprovalCard),
     );
     if (ask.evaluate().isNotEmpty) await answerCard(tester, ask.first, 'Deny');
-    await waitAnswer(tester, before, 'Tool error:');
+    await waitToolFailed(tester, before);
   });
 
   pidroidTest('attachments_pick_and_send', (tester) async {
