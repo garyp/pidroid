@@ -289,6 +289,8 @@ void main() {
     expect(gateway.calls, [
       'sendUiMessage(notes)',
       'models',
+      // A default is stored: no `Also make this the default` switch.
+      'defaultAgent',
       'configureConversation(7, claude-haiku-5-5, off)',
       'sendUiMessage(notes)',
     ]);

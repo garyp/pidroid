@@ -72,12 +72,13 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   (plan 2g Decision 12, spec C21: `PIDROID_JOURNEY_A`, default `ant-ling`; `journeyRows` in `app_test.dart`).
 - **Steps:** open the app; the drawer → Chat says what is missing; the drawer → Settings → Providers → **A** →
   `API key` `test-key` → Save key; Settings → Diagnostics; back in Chat, send a message (the first send of the new
-  conversation); in the required picker pick an **A** model and a level; Continue; Settings → Default model → the
-  same model (Task 14 replaces this step with the required picker's `Also make this the default`).
+  conversation); in the required picker pick an **A** model and a level, with `Also make this the default` on;
+  Continue.
 - **Expected:** Chat shows `PiDroid: missing_key` and `Add a provider in Settings → Providers.`; after Save key,
   `Key saved.`; Diagnostics shows `running` within 20 s; the send opens the required picker with
-  `No default model yet. Choose a model for this conversation.`; after Continue the message is answered (the mock's
-  answer holds `Hello there.`); the Default model row shows the picked model.
+  `No default model yet. Choose a model for this conversation.` and the switch `Also make this the default`, on;
+  after Continue the message is answered (the mock's answer holds `Hello there.`) and the picked **A** model is the
+  stored default (no Settings detour).
 - **Crosses:** UI → frb → core (sealed secret store, Keystore-wrapped key file, the provider table) → JS boot →
   the mock model through **A**'s API.
 
@@ -375,18 +376,20 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
 
 ### J22. Model picker, stats line and the default model
 
-- **Preconditions:** key set; the built-in default (`Claude Haiku 5.5`, thinking `off`).
-- **Steps:** in a new conversation, tap the stats line (or `Choose model` before it reports);
-  pick `Claude Sonnet 5.5`, then `high`; send probes for `claude-sonnet-5-5` and
-  `"effort":"high"`. Then a conversation whose model pi-ai no longer lists (debug hook): Send.
-  Then Settings → **Default model** → `Claude Sonnet 5.5`, `medium`; a new conversation.
-- **Expected:** the line reads `Claude Sonnet 5.5 · thinking high`; both probes are found in the
-  request; after the answer the line ends `/ 1M`. The unlisted model never falls back: Send opens
-  the required picker with Rust's reason (`This conversation's model is no longer available;
-  choose another`); after a pick and **Continue** the message is sent. Settings showed
-  `Claude Haiku 5.5` (the chat pickers changed only their conversations); after the pick it
-  shows `Claude Sonnet 5.5` and `medium`, and the new conversation's request names
-  `claude-sonnet-5-5`.
+- **Preconditions:** key set for **A**; the default J1 stored (**A**'s first listed model). No model id is fixed:
+  the journeys take **A**'s models from `models()` (C21: no provider is special).
+- **Steps:** in a new conversation, tap the stats line (or `Choose model` before it reports); the sheet
+  `Choose model` groups the models by provider; search for **A**'s second model, pick it, then its last thinking
+  level; send a probe for its id. Then a conversation whose model pi-ai no longer lists (debug hook): Send; pick
+  the same **A** model. Then Settings → **Default model** → another **A** model and its last level; a new
+  conversation.
+- **Expected:** the sheet shows **A**'s name as a group header; the line reads
+  `<model> · thinking <level>` with the badge `<A name>` before it; the probe is found in the request; after the
+  answer the line ends `/ <the model's context window>`. The unlisted model never falls back: Send opens the
+  required picker with Rust's reason (`This conversation's model is no longer available; choose another`); after
+  a pick and **Continue** the message is sent. Settings showed `<A name> · <J1's model>` (the chat pickers changed
+  only their conversations); after the pick it shows the new model and level, and the new conversation's request
+  names its id.
 - **Crosses:** UI (`ChatStatsLine`, the model sheets, `withModelPick`, `DefaultAgentTiles`) → frb
   (`models`, `configure_conversation`, `set_default_agent`, `watch_live`) → core (`policy.db`
   settings row, `model_unavailable`) → JS (pi-ai models, Durable `Conversation.configure`) → mock

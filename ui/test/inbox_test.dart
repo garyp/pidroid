@@ -301,6 +301,8 @@ void main() {
     expect(gateway.calls, [
       'retryNotice(9)',
       'models',
+      // A default is stored: no `Also make this the default` switch.
+      'defaultAgent',
       'configureConversation(4, claude-sonnet-5-5, medium)',
       'retryNotice(9)',
     ]);

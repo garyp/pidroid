@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pidroid/agent_frame.dart';
 import 'package:pidroid/conversation/model_picker.dart';
+import 'package:pidroid/settings/providers_page.dart';
 import 'package:pidroid/shell.dart';
 import 'package:pidroid/trusted/notice_card.dart' show retryFailure;
 import 'package:pidroid/src/rust/ui/api.dart';
+import 'package:pidroid/src/rust/ui/api/types.dart';
 
 import 'chat_fixtures.dart';
 import 'conversation_test.dart' show pumpChat;
@@ -22,6 +24,51 @@ const _gone = UiError(
 /// The stats line's text (one `Text` in the agent box).
 Finder statsText(String text) =>
     find.descendant(of: find.byType(ChatStatsLine), matching: find.text(text));
+
+/// [finder] inside the open bottom sheet.
+Finder inSheet(Finder finder) =>
+    find.descendant(of: find.byType(BottomSheet), matching: finder);
+
+/// Whether [finder] (one widget) sits inside an [AgentContentFrame].
+bool framed(Finder finder) => find
+    .ancestor(of: finder, matching: find.byType(AgentContentFrame))
+    .evaluate()
+    .isNotEmpty;
+
+/// The sheet's radio group.
+RadioGroup<ModelKey> radios(WidgetTester tester) =>
+    tester.widget<RadioGroup<ModelKey>>(find.byType(RadioGroup<ModelKey>));
+
+const _noDefault = UiError(
+  code: 'model_unavailable',
+  message: 'No default model yet. Choose a model for this conversation.',
+);
+
+/// A model of provider [provider] (display name [providerName]).
+UiModel model(
+  String provider,
+  String providerName,
+  String id, {
+  String? name,
+  String? badge,
+  int contextWindow = 128000,
+}) => UiModel(
+  provider: provider,
+  providerName: providerName,
+  providerBadge: badge,
+  id: id,
+  name: name ?? id,
+  contextWindow: contextWindow,
+  thinkingLevels: const ['off', 'high'],
+);
+
+/// No default stored (`defaultAgent`'s empty answer).
+const _unset = UiAgentChoice(
+  provider: '',
+  modelId: '',
+  thinkingLevel: 'off',
+  available: false,
+);
 
 void main() {
   test('format_tokens', () {
@@ -79,12 +126,7 @@ void main() {
     await pumpChat(tester, gateway, conv: conversation([]));
     await tester.tap(find.widgetWithText(ActionChip, 'Choose model'));
     await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
-          .groupValue,
-      isNull,
-    );
+    expect(radios(tester).groupValue, isNull);
     // No level is known: the model pick only selects; the level pick sends both.
     await tester.tap(find.text('Claude Sonnet 5.5'));
     await tester.pumpAndSettle();
@@ -121,8 +163,8 @@ void main() {
     );
     expect(
       tester
-          .widget<RadioListTile<String>>(
-            find.widgetWithText(RadioListTile<String>, 'Claude Haiku 5.5'),
+          .widget<RadioListTile<ModelKey>>(
+            find.widgetWithText(RadioListTile<ModelKey>, 'Claude Haiku 5.5'),
           )
           .enabled,
       isFalse,
@@ -148,7 +190,10 @@ void main() {
     );
     final texts = tester.widgetList<Text>(
       find.descendant(
-        of: find.byType(ChatStatsLine),
+        of: find.descendant(
+          of: find.byType(ChatStatsLine),
+          matching: find.byType(AgentContentFrame),
+        ),
         matching: find.byType(Text),
       ),
     );
@@ -169,16 +214,14 @@ void main() {
     );
     await tester.tap(find.byType(ChatStatsLine));
     await tester.pumpAndSettle();
-    expect(find.text('Model'), findsOneWidget);
+    expect(find.text('Choose model'), findsOneWidget);
     expect(find.text('Thinking'), findsOneWidget);
     expect(find.text('Claude Haiku 5.5'), findsOneWidget);
     expect(find.text('Claude Sonnet 5.5'), findsOneWidget);
-    expect(
-      tester
-          .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
-          .groupValue,
-      'claude-haiku-5-5',
-    );
+    expect(radios(tester).groupValue, (
+      provider: 'anthropic',
+      id: 'claude-haiku-5-5',
+    ));
     expect(find.widgetWithText(ChoiceChip, 'off'), findsOneWidget);
 
     await tester.tap(find.text('Claude Sonnet 5.5'));
@@ -231,12 +274,10 @@ void main() {
       findsOneWidget,
     );
     // The selection goes back to the model the conversation has.
-    expect(
-      tester
-          .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
-          .groupValue,
-      'claude-haiku-5-5',
-    );
+    expect(radios(tester).groupValue, (
+      provider: 'anthropic',
+      id: 'claude-haiku-5-5',
+    ));
   });
 
   testWidgets('picker_flags_unlisted_model', (tester) async {
@@ -257,12 +298,7 @@ void main() {
     await tester.tap(find.byType(ChatStatsLine));
     await tester.pumpAndSettle();
     expect(find.text('This model is no longer available'), findsOneWidget);
-    expect(
-      tester
-          .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
-          .groupValue,
-      isNull,
-    );
+    expect(radios(tester).groupValue, isNull);
   });
 
   // Owner: never fall back silently. A refused New conversation (the default model is gone)
@@ -343,6 +379,8 @@ void main() {
     expect(gateway.calls, [
       'submit(hello)',
       'models',
+      // Whether a default is stored: it is, so no `Also make this the default` switch.
+      'defaultAgent',
       'configureConversation(1, claude-haiku-5-5, low)',
       'submit(hello)',
     ]);
@@ -371,8 +409,379 @@ void main() {
     expect(gateway.calls, [
       'retryConversation(1)',
       'models',
+      'defaultAgent',
       'configureConversation(1, claude-sonnet-5-5, medium)',
       'retryConversation(1)',
     ]);
+  });
+
+  // Plan 2g Task 14: the sheet groups the models by provider, in models() order; the header
+  // and the `Custom` badge are Rust text (outside the frame), the rows runtime text (inside).
+  testWidgets('groups_with_headers_and_custom_badge', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        haikuModel,
+        sonnetModel,
+        model('custom-ollama', 'ollama', 'qwen:7b', badge: 'Custom'),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    expect(inSheet(find.text('Choose model')), findsOneWidget);
+    final anthropic = inSheet(find.text('Anthropic'));
+    final ollama = inSheet(find.text('ollama'));
+    final badge = inSheet(find.text('Custom'));
+    expect(anthropic, findsOneWidget);
+    expect(ollama, findsOneWidget);
+    expect(badge, findsOneWidget);
+    expect(framed(anthropic), isFalse);
+    expect(framed(ollama), isFalse);
+    expect(framed(badge), isFalse);
+    final haiku = inSheet(find.text('Claude Haiku 5.5'));
+    final qwen = inSheet(find.text('qwen:7b'));
+    expect(framed(haiku), isTrue);
+    expect(framed(qwen), isTrue);
+    // The context window goes with the row, inside the frame too.
+    expect(framed(inSheet(find.text('128k'))), isTrue);
+    // In models() order: Anthropic's header, its rows, then ollama's header and its row.
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    expect(y(anthropic), lessThan(y(haiku)));
+    expect(y(inSheet(find.text('Claude Sonnet 5.5'))), lessThan(y(ollama)));
+    expect(y(ollama), lessThan(y(qwen)));
+    expect(inSheet(find.byType(ListView)), findsOneWidget);
+  });
+
+  testWidgets('search_matches_name_id_and_provider', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        haikuModel,
+        sonnetModel,
+        model('custom-local', 'Local-AI', 'qwen:7b', badge: 'Custom'),
+        model('openrouter', 'Router', 'gpt-x', name: 'GPT Ten'),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    final search = inSheet(find.widgetWithText(TextField, 'Search models'));
+    expect(search, findsOneWidget);
+    Future<void> type(String q) async {
+      await tester.enterText(search, q);
+      await tester.pumpAndSettle();
+    }
+
+    // A model by id (its name differs).
+    await type('gpt-x');
+    expect(inSheet(find.text('GPT Ten')), findsOneWidget);
+    expect(inSheet(find.text('Router')), findsOneWidget);
+    expect(inSheet(find.text('Claude Haiku 5.5')), findsNothing);
+    expect(inSheet(find.text('qwen:7b')), findsNothing);
+    // A custom provider by its name.
+    await type('local');
+    expect(inSheet(find.text('qwen:7b')), findsOneWidget);
+    expect(inSheet(find.text('Local-AI')), findsOneWidget);
+    expect(inSheet(find.text('GPT Ten')), findsNothing);
+    expect(inSheet(find.text('Anthropic')), findsNothing);
+    // A model name typed in upper case.
+    await type('CLAUDE SONNET');
+    expect(inSheet(find.text('Claude Sonnet 5.5')), findsOneWidget);
+    expect(inSheet(find.text('Claude Haiku 5.5')), findsNothing);
+    expect(inSheet(find.text('Anthropic')), findsOneWidget);
+  });
+
+  testWidgets('no_match_text', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      inSheet(find.widgetWithText(TextField, 'Search models')),
+      'zzz',
+    );
+    await tester.pumpAndSettle();
+    expect(inSheet(find.text('No models match')), findsOneWidget);
+    expect(inSheet(find.text('Claude Haiku 5.5')), findsNothing);
+  });
+
+  testWidgets('empty_state_opens_providers', (tester) async {
+    final gateway = FakeGateway();
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    expect(
+      inSheet(find.text('No models. Add a key in Settings → Providers.')),
+      findsOneWidget,
+    );
+    await tester.tap(
+      inSheet(find.widgetWithText(FilledButton, 'Open Providers')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ProvidersPage), findsOneWidget);
+  });
+
+  // The list is lazy and opens scrolled to the selected row.
+  testWidgets('selected_row_visible_on_open', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        for (var i = 0; i < 200; i++)
+          model('anthropic', 'Anthropic', 'm$i', name: 'Model $i'),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(
+        agent: chatAgent(modelId: 'm150', modelName: 'Model 150'),
+      ),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    final row = inSheet(find.text('Model 150'));
+    expect(row, findsOneWidget);
+    final list = tester.getRect(inSheet(find.byType(ListView)));
+    final rect = tester.getRect(row);
+    expect(list.top, lessThanOrEqualTo(rect.top));
+    expect(list.bottom, greaterThanOrEqualTo(rect.bottom));
+    // Lazy: the first rows are not built.
+    expect(inSheet(find.text('Model 0')), findsNothing);
+    expect(radios(tester).groupValue, (provider: 'anthropic', id: 'm150'));
+  });
+
+  // A row is (provider, id): the same id under two providers stays two rows, and the pick
+  // sends the provider of the row tapped, not the first that lists the id.
+  testWidgets('same_id_two_providers_distinct', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        model('custom-b', 'b', 'gpt-x', name: 'GPT X', badge: 'Custom'),
+        model('custom-a', 'a', 'gpt-x', name: 'GPT X', badge: 'Custom'),
+      ];
+    await pumpChat(
+      tester,
+      gateway,
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    await tester.tap(find.byType(ChatStatsLine));
+    await tester.pumpAndSettle();
+    final rows = inSheet(find.text('GPT X'));
+    expect(rows, findsNWidgets(2));
+    // custom-a's row is the second (its group follows custom-b's).
+    await tester.tap(rows.at(1));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'configureConversation(1, gpt-x, off)');
+    expect(gateway.lastProvider, 'custom-a');
+    expect(radios(tester).groupValue, (provider: 'custom-a', id: 'gpt-x'));
+    final tiles = tester.widgetList<RadioListTile<ModelKey>>(
+      inSheet(find.byType(RadioListTile<ModelKey>)),
+    );
+    expect([for (final t in tiles) t.value.provider], ['custom-b', 'custom-a']);
+  });
+
+  testWidgets('required_picker_is_required', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOn['newConversation'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openDrawer(tester);
+    await tester.tap(inDrawer('New conversation'));
+    await tester.pumpAndSettle();
+    expect(inSheet(find.text(_noDefault.message)), findsOneWidget);
+    final cont = inSheet(find.widgetWithText(FilledButton, 'Continue'));
+    expect(tester.widget<FilledButton>(cont).onPressed, isNull);
+    // A tap outside does not close it.
+    await tester.tapAt(const Offset(400, 10));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    // Continue waits for a row (and its level).
+    await tester.tap(inSheet(find.text('Claude Haiku 5.5')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(cont).onPressed, isNull);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'low'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(cont).onPressed, isNotNull);
+    // Back closes it without a pick.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(gateway.calls, ['newConversation', 'models']);
+    expect(find.text(_noDefault.message), findsOneWidget);
+  });
+
+  testWidgets('no_default_switch_on_sets_default', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOnce['newConversation'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openDrawer(tester);
+    await tester.tap(inDrawer('New conversation'));
+    await tester.pumpAndSettle();
+    final toggle = inSheet(
+      find.widgetWithText(SwitchListTile, 'Also make this the default'),
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(inSheet(find.text('Claude Sonnet 5.5')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'newConversation',
+      'models',
+      'setDefaultAgent(claude-sonnet-5-5, high)',
+      'newConversation',
+    ]);
+    expect(gateway.lastProvider, 'anthropic');
+    // The retry starts from the default just stored.
+    expect(gateway.lastNewConversationAgent, isNull);
+    expect(appBarText('Chat'), findsOneWidget);
+  });
+
+  testWidgets('no_default_switch_off_starts_with_choice', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [
+        haikuModel,
+        model('custom-a', 'a', 'gpt-x', name: 'GPT X', badge: 'Custom'),
+      ]
+      ..failOnce['newConversation'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    await openDrawer(tester);
+    await tester.tap(inDrawer('New conversation'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      inSheet(
+        find.widgetWithText(SwitchListTile, 'Also make this the default'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The test screen is short: the list shows its second group once scrolled.
+    await tester.ensureVisible(inSheet(find.text('GPT X')));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.text('GPT X')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, ['newConversation', 'models', 'newConversation']);
+    expect(
+      gateway.lastNewConversationAgent,
+      const UiAgentChoice(
+        provider: 'custom-a',
+        modelId: 'gpt-x',
+        thinkingLevel: 'high',
+        available: true,
+      ),
+    );
+    expect(appBarText('Chat'), findsOneWidget);
+  });
+
+  testWidgets('existing_conversation_continue_configures', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..modelsResult = [
+        haikuModel,
+        model('custom-a', 'a', 'gpt-x', name: 'GPT X', badge: 'Custom'),
+      ]
+      ..failOnce['submit'] = _gone;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    await tester.pump();
+    gateway.calls.clear();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    // A default is stored: the pick is this conversation's only.
+    expect(
+      find.widgetWithText(SwitchListTile, 'Also make this the default'),
+      findsNothing,
+    );
+    await tester.tap(inSheet(find.text('GPT X')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'submit(hello)',
+      'models',
+      'defaultAgent',
+      'configureConversation(1, gpt-x, high)',
+      'submit(hello)',
+    ]);
+    expect(gateway.lastProvider, 'custom-a');
+  });
+
+  // A conversation's first send with no default stored (J1): the switch is offered there
+  // too, so one pick sets the conversation's model and the default.
+  testWidgets('existing_conversation_no_default_offers_switch', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..nextDefaultAgent = _unset
+      ..failOnce['submit'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: '1'));
+    await tester.pump();
+    gateway.calls.clear();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    final toggle = inSheet(
+      find.widgetWithText(SwitchListTile, 'Also make this the default'),
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(inSheet(find.text('Claude Sonnet 5.5')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'submit(hello)',
+      'models',
+      'defaultAgent',
+      'configureConversation(1, claude-sonnet-5-5, high)',
+      'setDefaultAgent(claude-sonnet-5-5, high)',
+      'submit(hello)',
+    ]);
+  });
+
+  // The provider name is Rust text: a badge outside the frame; the model text inside it.
+  testWidgets('stats_line_badge', (tester) async {
+    await pumpChat(
+      tester,
+      FakeGateway(),
+      conv: conversation([]),
+      state: live(agent: chatAgent()),
+    );
+    final badge = find.descendant(
+      of: find.byType(ChatStatsLine),
+      matching: find.text('Anthropic'),
+    );
+    expect(badge, findsOneWidget);
+    expect(framed(badge), isFalse);
+    final text = statsText('Claude Haiku 5.5 · thinking off · 12.3k / 1M');
+    expect(framed(text), isTrue);
+    expect(tester.getTopLeft(badge).dx, lessThan(tester.getTopLeft(text).dx));
   });
 }

@@ -240,15 +240,25 @@ Future<void> openModelPicker(WidgetTester tester) async {
             matching: find.byType(InkWell),
           ),
   );
-  await waitFor(tester, inSheet(find.text('Model')));
+  await waitFor(tester, inSheet(find.text('Choose model')));
 }
 
-/// In the open model sheet: picks [model], then [level], each once the sheet takes picks
-/// (a pick being applied disables them).
-Future<void> pickModel(WidgetTester tester, String model, String level) async {
-  final tile = inSheet(find.text(model));
-  await waitFor(tester, inSheet(find.byType(RadioListTile<String>)));
-  await scrollTo(tester, tile, find.byType(BottomSheet));
+/// In the open model sheet: searches for [model]'s id, picks its row (the row of its
+/// provider: a row is (provider, model id), plan 2g Task 14), then [level], each once the
+/// sheet takes picks (a pick being applied disables them).
+Future<void> pickModel(WidgetTester tester, UiModel model, String level) async {
+  await waitFor(tester, inSheet(find.byType(RadioListTile<ModelKey>)));
+  // The search field filters from its controller, so setting its text is enough.
+  setText(tester, inSheet(find.byType(TextField)), model.id);
+  await tester.pump();
+  final tile = inSheet(
+    find.byWidgetPredicate(
+      (w) =>
+          w is RadioListTile<ModelKey> &&
+          w.value == (provider: model.provider, id: model.id),
+    ),
+  );
+  await waitFor(tester, tile);
   await tap(tester, tile);
   final chip = inSheet(find.widgetWithText(ChoiceChip, level));
   bool enabled() =>
@@ -262,6 +272,25 @@ Future<void> pickModel(WidgetTester tester, String model, String level) async {
     'the $level chip picked',
   );
 }
+
+/// The listed models of journey row **A** (C21: no provider is special), in catalog order;
+/// at least [count] of them.
+Future<List<UiModel>> aModels({int count = 2}) async {
+  final g = RustGateway();
+  final a = (await journeyRows(g)).a;
+  final models = [
+    for (final m in await g.models())
+      if (m.provider == a.id) m,
+  ];
+  if (models.length < count) {
+    throw StateError('${a.id} lists ${models.length} models; need $count');
+  }
+  return models;
+}
+
+/// The stats line's provider badge reading [name] (Rust text, outside the frame).
+Finder statsBadge(String name) =>
+    find.descendant(of: find.byType(ChatStatsLine), matching: find.text(name));
 
 /// Closes the open (dismissible) sheet with a tap on its barrier.
 Future<void> closeSheet(WidgetTester tester) async {
@@ -1017,31 +1046,26 @@ void main() {
         ),
       ),
     );
-    await pickModel(tester, model.name, level);
+    // No default yet: the picker offers `Also make this the default`, on, so this one pick
+    // also sets the default later conversations start from (C5).
+    final makeDefault = inSheet(
+      find.widgetWithText(SwitchListTile, 'Also make this the default'),
+    );
+    await waitFor(tester, makeDefault);
+    if (!tester.widget<SwitchListTile>(makeDefault).value) {
+      throw StateError('Also make this the default is off');
+    }
+    await pickModel(tester, model, level);
     await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
     // The mock's plain answer is `Hello there.` and what it checked (contains, not equals).
     await waitAnswer(tester, before, 'Hello there.');
-    // Settings → Default model: the same model, so later conversations start from it.
-    // (Task 14 replaces this step with the required picker's `Also make this the default`.)
-    await goTo(tester, 'Settings');
-    final tile = find.ancestor(
-      of: find.text('Default model'),
-      matching: find.byType(ListTile),
-    );
-    await waitUntil(
-      tester,
-      () =>
-          tile.evaluate().isNotEmpty &&
-          tester.widget<ListTile>(tile.first).enabled,
-      'the Default model row enabled',
-    );
-    await tap(tester, tile);
-    await pickModel(tester, model.name, level);
-    await closeSheet(tester);
-    await waitFor(
-      tester,
-      find.descendant(of: tile, matching: anyText(model.name)),
-    );
+    final stored = await RustGateway().defaultAgent();
+    if (stored.provider != a.id || stored.modelId != model.id) {
+      throw StateError(
+        'the default is ${stored.provider}/${stored.modelId}, '
+        'not ${a.id}/${model.id}',
+      );
+    }
   });
 
   pidroidTest('home_shows_pinned_surface', (tester) async {
@@ -2198,30 +2222,35 @@ void journeys() {
   });
 
   pidroidTest('model_picker_reaches_model', (tester) async {
-    // J22: the chat's stats line opens the model picker; the pick reaches the model's requests,
-    // and the line shows the model's context window after an answer.
+    // J22: the chat's stats line opens the model picker; the pick (an **A** model other than the
+    // default J1 set) reaches the model's requests, and the line shows A's badge and, after an
+    // answer, the model's context window.
+    final a = (await journeyRows(RustGateway())).a;
+    final model = (await aModels())[1];
+    final level = model.thinkingLevels.last;
     await startApp(tester);
     await openNewConversation(tester);
     await openModelPicker(tester);
-    await pickModel(tester, 'Claude Sonnet 5.5', 'high');
+    // Grouped by provider: A's header (Rust text) heads its rows.
+    await waitFor(tester, inSheet(find.text(a.name)));
+    await pickModel(tester, model, level);
     await closeSheet(tester);
     await waitFor(
       tester,
-      anyText('Claude Sonnet 5.5 · thinking high'),
+      anyText('${model.name} · thinking $level'),
       timeout: const Duration(seconds: 10),
     );
-    var before = _answers().length;
-    await send(tester, 'pidroid-probe:claude-sonnet-5-5');
+    await waitFor(tester, statsBadge(a.name));
+    final before = _answers().length;
+    await send(tester, 'pidroid-probe:${model.id}');
     await waitAnswer(tester, before, 'Probe found');
-    before = _answers().length;
-    await send(tester, 'pidroid-probe:"effort":"high"');
-    await waitAnswer(tester, before, 'Probe found');
+    final window = formatTokens(model.contextWindow.toInt());
     await waitFor(
       tester,
       find.descendant(
         of: find.byType(ChatStatsLine),
         matching: find.byWidgetPredicate(
-          (w) => w is Text && (w.data?.endsWith('/ 1M') ?? false),
+          (w) => w is Text && (w.data?.endsWith('/ $window') ?? false),
         ),
       ),
       timeout: const Duration(seconds: 10),
@@ -2231,13 +2260,15 @@ void journeys() {
   pidroidTest('model_unavailable_requires_pick', (tester) async {
     // J22: a conversation whose model pi-ai no longer lists (set to an unknown id by a debug
     // hook): Send opens the required picker with Rust's reason (never a silent fallback);
-    // after a pick, the message is sent.
+    // after a pick of an **A** model, the message is sent.
+    final model = (await aModels())[1];
+    final level = model.thinkingLevels.last;
     await startApp(tester);
     await openNewConversation(tester);
     final id = _conv!.conversationId;
     final out = await _debug.invokeMethod<String>('debugCall', {
       'op': 'configureModelUnchecked',
-      'args': jsonEncode({'conversationId': id, 'modelId': 'claude-gone'}),
+      'args': jsonEncode({'conversationId': id, 'modelId': 'model-gone'}),
     });
     if (out == null || out.contains('"error"')) {
       throw StateError('configureModelUnchecked: $out');
@@ -2252,51 +2283,69 @@ void journeys() {
         ),
       ),
     );
-    await pickModel(tester, 'Claude Sonnet 5.5', 'medium');
+    await pickModel(tester, model, level);
     await tap(tester, inSheet(find.widgetWithText(FilledButton, 'Continue')));
     await waitAnswer(tester, before, 'Hello there.');
     await waitFor(
       tester,
-      anyText('Claude Sonnet 5.5 · thinking medium'),
+      anyText('${model.name} · thinking $level'),
       timeout: const Duration(seconds: 10),
     );
   });
 
   pidroidTest('settings_default_model', (tester) async {
-    // J22: Settings → Default model; the chat pickers above changed only their conversations,
-    // and a new conversation starts from the default picked here.
+    // J22: Settings → Default model reads `<A> · <the default J1 set>` (the chat pickers above
+    // changed only their conversations); another **A** model picked here is what a new
+    // conversation starts from.
+    final a = (await journeyRows(RustGateway())).a;
+    final models = await aModels();
+    final stored = await RustGateway().defaultAgent();
+    final current = models
+        .where((m) => m.id == stored.modelId && m.provider == stored.provider)
+        .firstOrNull;
+    if (current == null) {
+      throw StateError(
+        'the default ${stored.provider}/${stored.modelId} is not an A model',
+      );
+    }
+    final next = models.firstWhere((m) => m.id != current.id);
+    final level = next.thinkingLevels.last;
     await startApp(tester);
     await goTo(tester, 'Settings');
-    final model = find.ancestor(
+    final tile = find.ancestor(
       of: find.text('Default model'),
       matching: find.byType(ListTile),
     );
-    final level = find.ancestor(
+    final levelTile = find.ancestor(
       of: find.text('Default thinking level'),
       matching: find.byType(ListTile),
     );
     await waitFor(
       tester,
-      find.descendant(of: model, matching: anyText('Claude Haiku 5.5')),
+      find.descendant(of: tile, matching: find.text(current.name)),
     );
-    await tap(tester, model);
-    await pickModel(tester, 'Claude Sonnet 5.5', 'medium');
+    await waitFor(
+      tester,
+      find.descendant(of: tile, matching: find.text(a.name)),
+    );
+    await tap(tester, tile);
+    await pickModel(tester, next, level);
     await closeSheet(tester);
     await waitFor(
       tester,
-      find.descendant(of: model, matching: anyText('Claude Sonnet 5.5')),
+      find.descendant(of: tile, matching: find.text(next.name)),
     );
     await waitFor(
       tester,
-      find.descendant(of: level, matching: find.text('medium')),
+      find.descendant(of: levelTile, matching: find.text(level)),
     );
     await openNewConversation(tester);
     final before = _answers().length;
-    await send(tester, 'pidroid-probe:claude-sonnet-5-5');
+    await send(tester, 'pidroid-probe:${next.id}');
     await waitAnswer(tester, before, 'Probe found');
     await waitFor(
       tester,
-      anyText('Claude Sonnet 5.5 · thinking medium'),
+      anyText('${next.name} · thinking $level'),
       timeout: const Duration(seconds: 10),
     );
   });

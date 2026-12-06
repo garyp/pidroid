@@ -1,6 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pidroid/agent_frame.dart';
+import 'package:pidroid/conversation/model_picker.dart' show ModelKey;
 import 'package:pidroid/home/home_page.dart';
 import 'package:pidroid/host.dart';
 import 'package:pidroid/settings/backup_page.dart';
@@ -638,5 +640,84 @@ void main() {
       isFalse,
     );
     expect(gateway.calls, isEmpty);
+  });
+
+  // Plan 2g Task 14: `<provider> · <model>`, the provider name as Rust text (outside the
+  // frame), the model name framed.
+  testWidgets('default_tile_names_provider', (tester) async {
+    final gateway = FakeGateway()..modelsResult = [haikuModel, sonnetModel];
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: true),
+      ),
+    );
+    final tile = find.widgetWithText(ListTile, 'Default model');
+    final provider = find.descendant(
+      of: tile,
+      matching: find.text('Anthropic'),
+    );
+    final model = find.descendant(
+      of: tile,
+      matching: find.text('Claude Haiku 5.5'),
+    );
+    expect(provider, findsOneWidget);
+    expect(model, findsOneWidget);
+    expect(
+      find.ancestor(of: provider, matching: find.byType(AgentContentFrame)),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(of: model, matching: find.byType(AgentContentFrame)),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: tile, matching: find.text('·')), findsOneWidget);
+    expect(
+      tester.getTopLeft(provider).dx,
+      lessThan(tester.getTopLeft(model).dx),
+    );
+  });
+
+  // C5: no default stored shows `Not set`, and the row still opens the picker.
+  testWidgets('default_tile_not_set', (tester) async {
+    final gateway = FakeGateway()
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..nextDefaultAgent = const UiAgentChoice(
+        provider: '',
+        modelId: '',
+        thinkingLevel: 'off',
+        available: false,
+      );
+    await pumpPage(
+      tester,
+      Scaffold(
+        body: SettingsPage(gateway: gateway, host: FakeHost(), running: true),
+      ),
+    );
+    final tile = find.widgetWithText(ListTile, 'Default model');
+    expect(
+      find.descendant(of: tile, matching: find.text('Not set')),
+      findsOneWidget,
+    );
+    expect(
+      find.text('The default model is no longer available; choose another'),
+      findsNothing,
+    );
+    expect(tester.widget<ListTile>(tile).enabled, isTrue);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('Choose model'), findsOneWidget);
+    expect(
+      tester
+          .widget<RadioGroup<ModelKey>>(find.byType(RadioGroup<ModelKey>))
+          .groupValue,
+      isNull,
+    );
+    await tester.tap(find.text('Claude Sonnet 5.5'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    expect(gateway.calls.last, 'setDefaultAgent(claude-sonnet-5-5, high)');
+    expect(gateway.lastProvider, 'anthropic');
   });
 }

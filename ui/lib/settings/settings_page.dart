@@ -142,10 +142,11 @@ class SettingsPage extends StatelessWidget {
 /// `Default model` and `Default thinking level` (owner answer A1): the default new
 /// conversations start from ([Gateway.defaultAgent]); either row opens the picker
 /// ([showDefaultModelPicker]), and the rows read the default again when it closes and each time
-/// the tab is shown (the required picker can set it from a new conversation). A default
-/// pi-ai no longer lists is flagged; a new conversation then asks for a pick too. Disabled
-/// while the runtime is not running (preflight Q10). The model's name is pi-ai's (runtime)
-/// text, so it sits in an [AgentContentFrame].
+/// the tab is shown (the required picker can set it from a new conversation). The model row
+/// reads `<provider> · <model>`: the provider's name is Rust text, the model's name pi-ai's
+/// (runtime) text in an [AgentContentFrame]. With no default stored it reads `Not set` (C5); a
+/// default that cannot be used is flagged, and a new conversation then asks for a pick too.
+/// Disabled while the runtime is not running (preflight Q10).
 class DefaultAgentTiles extends StatefulWidget {
   const DefaultAgentTiles({
     super.key,
@@ -217,25 +218,47 @@ class _DefaultAgentTilesState extends State<DefaultAgentTiles> {
       model = level = Text(e, style: error);
     } else if (choice == null) {
       model = level = const Text('Loading…');
+    } else if (choice.modelId.isEmpty) {
+      model = level = const Text('Not set');
+    } else if (!choice.available) {
+      model = Text(
+        'The default model is no longer available; choose another',
+        style: error,
+      );
+      level = Text(choice.thinkingLevel);
     } else {
-      final name = _models
-          .where((m) => m.id == choice.modelId)
-          .firstOrNull
-          ?.name;
-      model = choice.available
-          ? AgentContentFrame(
+      final listed = _models
+          .where((m) => m.provider == choice.provider && m.id == choice.modelId)
+          .firstOrNull;
+      model = Row(
+        children: [
+          if (listed != null) ...[
+            Flexible(
+              child: Text(
+                listed.providerName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: Text('·'),
+            ),
+          ],
+          Flexible(
+            flex: 2,
+            child: AgentContentFrame(
               capped: false,
               child: Text(
-                name ?? choice.modelId,
+                listed?.name ?? choice.modelId,
                 maxLines: 1,
                 softWrap: false,
                 overflow: TextOverflow.ellipsis,
               ),
-            )
-          : Text(
-              'The default model is no longer available; choose another',
-              style: error,
-            );
+            ),
+          ),
+        ],
+      );
       level = Text(choice.thinkingLevel);
     }
     return Column(
