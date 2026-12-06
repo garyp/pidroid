@@ -277,7 +277,7 @@ Exported from PiDroid on <yyyy-mm-dd hh:mm>. Model: <model id>.
   - It checks the id, calls the runtime, re-checks the 8 MiB cap and cleans the file name.
   - It writes the text to a staging file `cache/export/<name>.md`, clearing that directory first, and returns the
     path and name.
-  - It needs the runtime running. Otherwise it fails `Unavailable`, and the menu item shows `Starting…`.
+  - It needs the runtime running. Otherwise it fails `NotRunning`, and the menu item shows `Starting…`.
 - **Android (pigeon):**
   - `pickSaveTarget(mime, suggestedName)` generalizes `pickExportTarget`. `MainActivity.kt` L39 registers
     `CreateDocument("application/octet-stream")`; it gains a `text/markdown` contract.
@@ -433,7 +433,7 @@ oldest dropped), so the worst case is 8 × 16 MiB = **128 MiB** of memory.
     the fence rule against content with `~~~`; the 8 MiB cap; paging past 100 entries.
 - **Rust (focused `cargo nextest`).**
   - The template list caps and name check, and submit with a template.
-  - `ui_export_markdown`: caps, file-name cleaning, staging cleared, `Unavailable` without a runtime.
+  - `ui_export_markdown`: caps, file-name cleaning, staging cleared, `NotRunning` without a runtime.
   - Package reading: `.tgz` and `.zip` layouts; scoped and odd npm names shown, never used as a path;
     `pi.skills`/`pi.prompts` with globs and exclusions; conventional directories.
   - Whole-archive refusals: over 16 MiB compressed, 4096 entries or 64 MiB of content (a gzip bomb), more than

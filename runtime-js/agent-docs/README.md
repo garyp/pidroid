@@ -4,7 +4,7 @@
 
 PiDroid is an AI assistant for Android, built on Pi Durable, a minimal, extensible agent harness.
 
-Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md), and reaches the user's [MCP servers](docs/mcp.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
+Adapt PiDroid to the user's work, not the other way around. PiDroid is extended with [extensions](docs/extensions.md) and [skills](docs/skills.md), and reaches the user's [MCP servers](docs/mcp.md). The user can also keep [prompt templates](docs/prompt-templates.md). Its own features (file tools, generated UI, web fetch, sharing and notifications) are built-in extensions written against the same Pi Durable API as any other extension.
 
 The user talks to PiDroid in the app: Home shows surfaces they pinned, Inbox shows approvals and notices, and each conversation shows its turns with tool calls as rows and generated UI inline. Work keeps going while the app is in the background, and a turn that waits for the user (an approval) holds no process until they answer.
 

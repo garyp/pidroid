@@ -203,3 +203,18 @@ test("mcp_doc_listed_and_linked", () => {
   assert.ok(doc.includes("{ kind: \"mcp\", server, tool, args? }"), "extensions.md row has args");
   assert.ok(doc.includes("Tool names starting `mcp__` are reserved."));
 });
+
+// Plan 2f Task 9: the prompt templates page is listed in the README and describes PiDroid's templates.
+test("prompt_templates_doc_listed_and_linked", () => {
+  const readme = fs.readFileSync("agent-docs/README.md", "utf8");
+  assert.ok(readme.includes("(docs/prompt-templates.md)"), "README links docs/prompt-templates.md");
+  const page = fs.readFileSync("agent-docs/docs/prompt-templates.md", "utf8");
+  assert.equal(
+    page.split("\n")[0],
+    "> Adapted from the pi-coding-agent 1.8.0 documentation by Mario Zechner (MIT; see /resources/LICENSE-pi-coding-agent.md).",
+  );
+  for (const needle of ["/files/prompts/", "argument-hint", "$1", "$@", "${1:-default}", "${@:N:L}", "picks it from the composer"]) {
+    assert.ok(page.includes(needle), needle);
+  }
+  assert.ok(!page.includes("/reload") && !page.includes(".pi/prompts"));
+});

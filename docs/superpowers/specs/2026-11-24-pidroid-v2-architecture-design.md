@@ -436,6 +436,7 @@ An append-only table, viewable in Settings → Activity, records:
   - `policy.db`: grants, approvals, audit, secrets, pins. **Never opened through any facade.**
   - `config/mcp.json`: the MCP servers the user configured in Settings (name, endpoint URL, options); outside the VFS, written only by trusted UI. It is exported; tokens are not.
   - `config/skills.json`: the review record for skills (which skill directories the user has reviewed, by hash, and whether each is on); not a database, outside the VFS, written only by trusted UI.
+  - `<cache>/export/`: the last Markdown export only (cleared before each); not exported.
 - **SQL lockdown.** The facade is untrusted SQL from the runtime.
   - Each facade connection opens exactly one database file.
   - A SQLite authorizer (`sqlite3_set_authorizer`) denies `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension` (also disabled at build time) and every pragma except a short allowlist (e.g. `user_version`, `table_info`).
@@ -507,7 +508,7 @@ An append-only table, viewable in Settings → Activity, records:
   - **Inline surface state is ephemeral.** Edits a user makes in an inline surface (form fields, toggles) are not stored; on reload the surface shows the stored data again. State that must last goes through an `action` (a new turn), a pin to Home, or extension storage (`db:`).
   - **Model-generated UI** goes through the a2ui built-in's **`render_ui`** tool: the model passes Express as the tool's argument, the extension compiles and validates it, and stores the resulting A2UI **wire messages** in that call's `details`. The UI renders a surface by replaying the wire messages of its `render_ui` calls in transcript order; it never recompiles Express. Failed attempts that the repair loop rejected carry no wire messages and are skipped.
   - **Approvals** waiting on a tool call show the trusted approval card inline.
-  - **Composer:** on every screen. Text (including the system keyboard's dictation), attachments, share-in and a visible model picker.
+  - **Composer:** on every screen. Text (including the system keyboard's dictation), attachments, share-in, a visible model picker and a `/` sheet of prompts and skills.
   - **Settings:** models, extensions (enable, declared capabilities, versions, rollback), grants and activity, budgets, accounts, export/restore.
 - **Rendering:**
   - `a2ui_core` + `a2ui_flutter` (not `genui`), with the Basic Catalog plus a small PiDroid catalog (e.g. Markdown, FileCard) that grows as abilities need it.
@@ -524,7 +525,7 @@ An append-only table, viewable in Settings → Activity, records:
 - **Extensions are standard Pi Durable extensions (OD-21).** An extension is a directory with a standard **`package.json`** (OD-23):
   - required: `name`, `version`, and a **`"pidroid"` key** with `extensions` (entry paths of Pi Durable extensions), declared capabilities (with concrete parameters where known), `toolViews`, and `test` (the test entry);
   - optional and ignored by the loader: `description`, `type`, `exports`, `dependencies`.
-  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. PiDroid reads only `pi.skills` (an extension's skills, plan 2d; and, when importing a Pi package later, the package's) ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
+  - Pi's own `"pi"` key is **not** used for entry points: in Pi packages, `pi.extensions` names pi-coding-agent extensions, a different API. PiDroid reads only `pi.skills` (an extension's skills, plan 2d) and, when importing a Pi package file, `pi.skills` and `pi.prompts` (plan 2f) ([catalog](../../../egm-review/context/research-pi-coding-agent-feature-catalog.md)).
 
   The code is multi-file TypeScript (ES modules) that calls `defineExtension` from `@earendil-works/pi-durable`. It may import `pidroid:*` host modules, `@a2ui/agent`, vendored packages and its own files.
 
@@ -839,11 +840,11 @@ After the spikes, Phase 3 delivers the passing engine(s), the catalog and downlo
 
 From the pi-coding-agent comparison ([Appendix B](#appendix-b-pi-coding-agent-features-and-built-in-extensions)):
 
-- prompt templates as quick actions;
+- prompt templates as quick actions (done in plan 2f);
 - a virtual-model router in the gateway (cloud/on-device routing, useful from Phase 3);
-- a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension);
-- Markdown export of a conversation;
-- importing Pi packages (their `pi.skills` only).
+- a custom-provider settings UI (pi-ai providers by configuration; trusted-UI work, not an extension; moved to plan 2g with "Several AI providers");
+- Markdown export of a conversation (done in plan 2f);
+- importing Pi packages (their `pi.skills` and `pi.prompts`; done in plan 2f).
 
 ### Phase 4: release readiness
 
@@ -1022,12 +1023,12 @@ Summary of the [full comparison](../../../egm-review/context/research-pi-coding-
 | settings | Partial | App settings feed Durable's settings |
 | extension UI (dialogs, widgets, commands) | No | Approvals via signals; UI via A2UI; commands become app actions |
 | extension discovery and reload | Partial | PiDroid loader with the `"pi"` manifest |
-| prompt templates | No | Follow-up |
+| prompt templates | Yes | /files/prompts, the composer's / sheet (plan 2f) |
 | virtual models (routing) | No | Follow-up, in the gateway |
 | custom providers (models.json) | Partial | Follow-up settings UI |
-| export/import | No | Follow-up Markdown export |
+| export/import | Partial | Markdown export from the conversation menu (plan 2f); no JSONL/HTML, no conversation import |
 | subagents, plan mode | Patterns only | Follow-up |
-| Pi packages | No | Follow-up import of skills |
+| Pi packages | Partial | Import of a package file's skills and prompts in Settings → Skills (plan 2f); no extensions or themes |
 | themes, keybindings, TUI, print/JSON/RPC modes, share, cache warming, labels, project trust, self-update | No | Skip |
 
 ## Appendix C: Sources
