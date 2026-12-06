@@ -110,19 +110,26 @@ fn shown(s: &str) -> String {
 
 /// The runtime's `models()` result as Rust passes it on. Entries with an invalid id, a provider
 /// that is not [valid](valid_provider_id) in `reg`, or a context window that is not a
-/// non-negative integer are dropped; names are cut and cleaned, levels filtered. Past
-/// [`MAX_MODELS_PER_PROVIDER`] of one provider or [`MAX_MODELS_TOTAL`] in all, the rest are
-/// dropped in catalog order; every drop is logged. `None` when `v` is not an array.
+/// non-negative integer are dropped; names are cut and cleaned, levels filtered. Then only the
+/// [usable](Registry::usable) providers' models are kept, and only those count toward the caps
+/// (spec: "Rust filters to usable providers … and caps"): past [`MAX_MODELS_PER_PROVIDER`] of
+/// one provider or [`MAX_MODELS_TOTAL`] in all, the rest are dropped in catalog order. Every
+/// drop is logged. `None` when `v` is not an array.
 pub(crate) fn parse_models(v: &Value, reg: &Registry) -> Option<Vec<ModelInfo>> {
     let list = v.as_array()?;
+    let usable: std::collections::HashSet<String> = reg.usable().into_iter().collect();
     let mut out: Vec<ModelInfo> = Vec::new();
     let mut per_provider = std::collections::HashMap::<String, usize>::new();
-    let (mut invalid, mut capped) = (0usize, 0usize);
+    let (mut invalid, mut unusable, mut capped) = (0usize, 0usize, 0usize);
     for m in list {
         let Some(info) = model_info(m, reg) else {
             invalid += 1;
             continue;
         };
+        if !usable.contains(&info.provider) {
+            unusable += 1;
+            continue;
+        }
         let n = per_provider.entry(info.provider.clone()).or_default();
         if *n >= MAX_MODELS_PER_PROVIDER || out.len() >= MAX_MODELS_TOTAL {
             capped += 1;
@@ -133,6 +140,9 @@ pub(crate) fn parse_models(v: &Value, reg: &Registry) -> Option<Vec<ModelInfo>> 
     }
     if invalid > 0 {
         log::warn!(target: "pidroid::models", "dropped {invalid} models with a bad id, provider or field");
+    }
+    if unusable > 0 {
+        log::debug!(target: "pidroid::models", "dropped {unusable} models of providers not usable now");
     }
     if capped > 0 {
         log::warn!(
@@ -226,8 +236,21 @@ mod tests {
     /// Every catalog id of every pi-ai 1.8.0 provider (`runtime-js/scripts/model-ids.mjs`).
     const PI_AI_MODEL_IDS: &str = include_str!("../tests/fixtures/pi-ai-model-ids.txt");
 
-    /// A registry of one saved custom provider `x` (`custom-x`) and no keys.
+    /// A registry of one saved custom provider `x` (`custom-x`, keyless, so usable) and a key
+    /// for every built-in that takes one.
     fn registry() -> Registry {
+        let keyed: Vec<&str> = BUILTINS.iter().map(|b| b.id).collect();
+        registry_keyed(&keyed)
+    }
+
+    /// The custom provider `x` and keys for the built-ins `keyed` only.
+    fn registry_keyed(keyed: &[&str]) -> Registry {
+        let stored = BUILTINS
+            .iter()
+            .filter(|b| keyed.contains(&b.id))
+            .filter_map(crate::providers::builtin_binding)
+            .map(|b| (b, crate::secrets::CredentialKind::ApiKey))
+            .collect();
         Registry::new(
             vec![CustomProvider {
                 name: "x".into(),
@@ -241,7 +264,7 @@ mod tests {
                     input: None,
                 }],
             }],
-            Vec::new(),
+            stored,
         )
     }
 
@@ -358,8 +381,7 @@ mod tests {
     #[test]
     fn caps_per_provider_and_total() {
         let reg = registry();
-        let ids: Vec<&str> = BUILTINS.iter().take(4).map(|b| b.id).collect();
-        assert_eq!(ids.len(), 4, "four built-ins ship");
+        let ids = keyable(4);
         // 1001 of one provider: the first 1000 kept, in catalog order.
         let one: Vec<Value> = (0..=MAX_MODELS_PER_PROVIDER)
             .map(|i| model(ids[0], &format!("m-{i}")))
@@ -377,6 +399,42 @@ mod tests {
         assert!(out.iter().all(|m| m.provider != ids[3]), "the fourth is past the total cap");
         assert_eq!(out[0].provider, ids[0]);
         assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[2]);
+    }
+
+    /// The first `n` built-ins that take an API key, in table order.
+    fn keyable(n: usize) -> Vec<&'static str> {
+        let ids: Vec<&str> = BUILTINS
+            .iter()
+            .filter(|b| crate::providers::builtin_binding(b).is_some())
+            .take(n)
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids.len(), n, "{n} keyable built-ins ship");
+        ids
+    }
+
+    #[test]
+    fn unusable_providers_filtered_before_caps() {
+        // Four keyable built-ins, the first without a key: its 1000 models come first in the
+        // catalog but are dropped before the caps, so the other three's 3000 all fit.
+        let ids = keyable(4);
+        let reg = registry_keyed(&ids[1..]);
+        let four: Vec<Value> = ids
+            .iter()
+            .flat_map(|p| (0..MAX_MODELS_PER_PROVIDER).map(move |i| model(p, &format!("m-{i}"))))
+            .collect();
+        let out = parse_models(&Value::Array(four), &reg).unwrap();
+        assert_eq!(out.len(), MAX_MODELS_TOTAL);
+        assert!(out.iter().all(|m| m.provider != ids[0]), "the unkeyed provider is not usable");
+        assert_eq!(out[0].provider, ids[1]);
+        assert_eq!(out[MAX_MODELS_TOTAL - 1].provider, ids[3]);
+        // A keyless custom provider with no models is not usable either.
+        let base = registry_keyed(&[]);
+        let x = base.custom("custom-x").unwrap().clone();
+        let empty = Registry::new(vec![CustomProvider { models: vec![], ..x }], vec![]);
+        assert!(parse_models(&Value::Array(vec![model("custom-x", "c")]), &empty)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

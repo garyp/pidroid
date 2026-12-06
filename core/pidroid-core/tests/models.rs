@@ -681,3 +681,96 @@ async fn no_default_requires_pick() {
     assert!(b[1].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[1]);
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+/// An A2UI v1.0 action from surface `form` of conversation `conversation`.
+fn ui_action(conversation: &str) -> pidroid_core::ui::api::types::UiRendererMessage {
+    let action = serde_json::json!({"version": "1.0", "action": {
+        "name": "save", "surfaceId": "form", "sourceComponentId": "saveButton",
+        "timestamp": "2026-11-28T10:00:00.000Z", "context": {}
+    }});
+    pidroid_core::ui::api::types::UiRendererMessage {
+        surface_key: "form".into(),
+        conversation_id: Some(conversation.into()),
+        message_json: action.to_string(),
+        render_id: None,
+    }
+}
+
+/// Review fix 4: checks 0–2 guard every way input is admitted, not only the composer. A retry
+/// and a surface action are refused for a conversation with no model (check 0), on a removed
+/// provider (check 1) and on one without a key (check 2); no request reaches the provider. Fix
+/// 3: a model id the runtime reports that fails the id rule is not carried in the refusal.
+#[tokio::test]
+async fn admission_checks_cover_retry_and_ui_messages() {
+    let server = server(script(HELLO)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path(), &server).await;
+    let model = row_models(&p()).remove(0).id;
+
+    // Check 1: a removed provider.
+    force_model(&app, FIRST, &model, "custom-ghost").await;
+    assert_eq!(
+        unavailable(app.retry_conversation(FIRST).await),
+        (model.clone(), false, UnavailableReason::ProviderRemoved)
+    );
+    assert_eq!(
+        unavailable(app.submit_ui_message(ui_action(FIRST)).await),
+        (model.clone(), false, UnavailableReason::ProviderRemoved)
+    );
+
+    // Check 2: a provider without a key.
+    if let Some(other) = other_row() {
+        let other_model = row_models(&other.id).remove(0).id;
+        force_model(&app, FIRST, &other_model, &other.id).await;
+        assert_eq!(
+            unavailable(app.retry_conversation(FIRST).await),
+            (other_model.clone(), false, UnavailableReason::NoKey)
+        );
+        assert_eq!(
+            unavailable(app.submit_ui_message(ui_action(FIRST)).await),
+            (other_model, false, UnavailableReason::NoKey)
+        );
+    }
+
+    // Fix 3: a card-unsafe id from the runtime is dropped from the refusal.
+    force_model(&app, FIRST, "bad id\u{202E}", "custom-ghost").await;
+    assert_eq!(
+        unavailable(app.submit_text("hi", vec![]).await),
+        (String::new(), false, UnavailableReason::ProviderRemoved)
+    );
+    assert_eq!(
+        unavailable(app.retry_conversation(FIRST).await),
+        (String::new(), false, UnavailableReason::ProviderRemoved)
+    );
+
+    // Check 0: a listed conversation with no model.
+    let out = app
+        .with_agent(async |a| a.debug_call("agent", "debugCreateModelless", "[]").await)
+        .await
+        .unwrap()
+        .unwrap();
+    let bare: String = serde_json::from_str(&out).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !app.watch_conversations().borrow().iter().any(|c| c.id == bare) {
+        assert!(std::time::Instant::now() < deadline, "{bare} never listed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        unavailable(app.retry_conversation(&bare).await),
+        (String::new(), false, UnavailableReason::NoDefault)
+    );
+    assert_eq!(
+        unavailable(app.submit_ui_message(ui_action(&bare)).await),
+        (String::new(), false, UnavailableReason::NoDefault)
+    );
+    assert_eq!(
+        ui_error(app.retry_conversation(&bare).await),
+        (
+            "model_unavailable".to_owned(),
+            "No default model yet. Choose a model for this conversation.".to_owned()
+        )
+    );
+
+    assert!(bodies(&server).is_empty(), "a request reached the provider");
+    within("shutdown", app.shutdown()).await.unwrap();
+}

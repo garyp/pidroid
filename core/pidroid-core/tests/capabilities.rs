@@ -16,6 +16,7 @@ fn defaults() -> Defaults {
             "github".into(),
             "search_issues".into(),
         )]),
+        ..Defaults::default()
     }
 }
 

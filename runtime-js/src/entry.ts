@@ -41,6 +41,7 @@ export {
   configureConversation,
   conversationAgent,
   debugConfigureModel,
+  debugCreateModelless,
   debugUseProviders,
   selectConversation,
   setConversationMeta,

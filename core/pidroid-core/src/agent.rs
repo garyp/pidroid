@@ -1917,8 +1917,12 @@ impl Agent {
         };
         match self.conversation_agent(&id).await? {
             None => Err(refused(String::new(), UnavailableReason::NoDefault)),
+            // The id is the runtime's (untrusted): shown only when it passes the id rule.
             Some(c) => provider_check(&current_registry(&self.settings)?, &c.provider)
-                .map_err(|reason| refused(c.model_id, reason)),
+                .map_err(|reason| {
+                    let shown = Some(c.model_id).filter(|m| crate::models::valid_model_id(m));
+                    refused(shown.unwrap_or_default(), reason)
+                }),
         }
     }
 

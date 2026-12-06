@@ -633,6 +633,17 @@ export async function debugConfigureModel(id: string, modelId: string, provider_
   await conversation.configure({ model: { provider: provider_ ?? bootProvider, modelId } }, BACKGROUND_CONTEXT);
 }
 
+/**
+ * Test-only: a new ownerless conversation (listed by `conversationCreated`) with the boot options but no model, as
+ * check 0 of the no-fallback order meets it (Rust's `admit_model`). Its id.
+ */
+export async function debugCreateModelless(): Promise<string> {
+  const { harness } = booted();
+  const { model: _model, ...rest } = agentOptions ?? {};
+  const c = await harness.createConversation({ ownership: { kind: "ownerless" }, agent: rest }, BACKGROUND_CONTEXT);
+  return String(c.id);
+}
+
 /** Whether `boot` ran with `debugTools` (`debugUseProviders` is refused otherwise). */
 let debugProvidersOn = false;
 /** Env names `debugUseProviders` answers, with their placeholders. */
