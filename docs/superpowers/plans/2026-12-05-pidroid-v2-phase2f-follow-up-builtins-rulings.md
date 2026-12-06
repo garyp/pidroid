@@ -2,8 +2,8 @@
 
 Plan: `2026-12-05-pidroid-v2-phase2f-follow-up-builtins.md`. Commits c2dfcd2..56b2ab5 plus the Task 10 records. Nine
 tasks with reviews (Task 4 took two fix rounds, Tasks 6 and 7 one each), a final whole-branch review (With fixes) and
-one fix wave (all six findings addressed, scoped re-review clean). Task 10 results are in the plan's Entry record and
-`docs/testing/user-journeys.md`.
+one fix wave (all six findings addressed, scoped re-review clean). Task 10 at 56b2ab5: `scripts/test.sh` all steps passed (core 187 + 1297, Flutter 346, Android);
+emulator `ui` 44/44 and `all` 44/44.
 
 The spec and plan were written and adopted without owner review (CLAUDE.md autonomy). The spec's Decisions 1–9 and
 controller calls C0–C5, and the plan's Decisions, stand as written except where a ruling below overrides them.
@@ -24,6 +24,8 @@ controller calls C0–C5, and the plan's Decisions, stand as written except wher
    resolution time (≈77 s → ≈2 s in a debug build), format characters in export file names, an empty document left by
    a refused save, export errors showing runtime text, and one missing test assertion. The rest stay (below). Cost: a
    later cleanup pass.
+7. **Task 10: the controller finished the run itself** (its agent could not wait on its own background runs); the
+   first emulator `ui` run stopped on the known J9 picker flake and was re-run once (44/44). Cost: none.
 
 ## Beyond the plan (reviewed)
 
