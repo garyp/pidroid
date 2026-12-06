@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The user stores keys for several AI providers and adds OpenAI-compatible custom providers in Settings → Providers, then picks the provider and model per conversation. Rust stays the only place credentials live and the only place that decides where one may go. No provider is special (C21), and every format and interface takes OAuth later without a breaking change (C20). The built-in table is generated from pi-ai's catalog with no bundle size limit (C23), and a `net:` card names the saved keys its approval lets requests use (C22).
+**Goal:** The user stores keys for several AI providers and adds OpenAI-compatible custom providers in Settings → Providers, then picks the provider and model per conversation. Rust stays the only place credentials live and the only place that decides where one may go. No provider is special (C21), and every format and interface takes OAuth later without a breaking change (C20). The built-in table is generated from pi-ai's catalog with no bundle size limit (C23), and a `net:` card names the saved keys its approval lets requests use (C22). Provider SDKs load as lazy chunks on first use (C24).
 
 - **Providers screen.** Built-in providers from a Rust table generated from pi-ai's catalog (every provider on a supported API with an env API key, alphabetical; C23), each with a Rust-worded status, a `Sign in` section showing one method, `API key`, and **Remove key**; custom providers (name, base URL, optional key, model ids, optional **Fetch models**).
 - **Provider-aware picker.** Only usable providers' models, grouped, searchable, with a provider badge; the default names its provider. Nothing is preselected: with no stored default the user picks, with `Also make this the default`.
@@ -17,7 +17,7 @@
 
 **Tech Stack:** Rust 1.97.0; runtime-js on Pi Durable, pi-ai, pi-codemode, chord, pi-schema and pi-mcp **1.8.0** (pinned and latest, `npm view` 2026-12-06, spec header); the provider SDKs already installed as pi-ai dependencies: `openai` 7.59.0, `@google/genai` 3.6.1, `@anthropic-ai/sdk` 0.129.0; esbuild 0.28.2 (metafile); Flutter 3.50.1, frb 2.13.0; Kotlin debug mock (`MockServer.kt`). **No new dependency.**
 
-**Spec:** [`2026-12-06-pidroid-v2-phase2g-providers-design.md`](../specs/2026-12-06-pidroid-v2-phase2g-providers-design.md) (binding: Decisions 1–9, controller calls C0–C23, OAuth readiness, Copy, Testing, Review focus), and the architecture spec [`2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md) §7.3 L345–362, L393–418, §7.5 L464–471, §11 L845, Appendix B L1028.
+**Spec:** [`2026-12-06-pidroid-v2-phase2g-providers-design.md`](../specs/2026-12-06-pidroid-v2-phase2g-providers-design.md) (binding: Decisions 1–9, controller calls C0–C24, OAuth readiness, Copy, Testing, Review focus), and the architecture spec [`2026-11-24-pidroid-v2-architecture-design.md`](../specs/2026-11-24-pidroid-v2-architecture-design.md) §7.3 L345–362, L393–418, §7.5 L464–471, §11 L845, Appendix B L1028.
 
 **Inputs:**
 
@@ -34,7 +34,7 @@
 The spec decided the product questions. These are the questions it left to the planner, the conflicts found while planning, and the controller's preflight rulings.
 
 1. **The mid-phase milestone is after Task 12** (the first Flutter screen), not "after the registry and egress tasks" (spec Testing, Constraints). **Why:** controller instruction; the milestone's journeys then cover the new Settings path (J1). **Cost:** an egress defect that only the emulator shows surfaces later.
-2. **Boot time and bundle size are records, not gates (C23).** Task 1 gated on desktop (`spike_cold_boot_ms`, C17/C15 ratios); C23 drops the limits. Task 5 records the generated build's bytes and desktop median; Task 12's milestone and Task 16 record the emulator's `bootMs` (median of 5 cold starts) of the build and of the Task 1 start commit's debug APK. The owner revisits if the app gets too big. **Cost:** a slow boot is noticed, not stopped.
+2. **Boot time and bundle size are records, not gates (C23).** Task 1 gated on desktop (`spike_cold_boot_ms`, C17/C15 ratios); C23 drops the limits. Task 5 records the generated build's bytes and desktop median; Task 12's milestone and Task 17 record the emulator's `bootMs` (median of 5 cold starts) of the build and of the Task 1 start commit's debug APK. The owner revisits if the app gets too big. **Cost:** a slow boot is noticed, not stopped.
 3. **The broker's `model:` list holds every provider with a route, not only usable ones** (preflight P3).
    - **Question:** C16 says a saved custom provider without models (or without its key) has a route, needs no card and is not in "the broker's list"; but `default_mode` denies `model:<p>` for any provider not listed (`broker/capability.rs` L530–531), so the route would be refused.
    - **Decision:** `Defaults.model_providers` = routed providers: built-ins with a usable credential plus every saved custom provider. "Usable" still gates the picker, boot and the no-fallback checks. Task 15 amends the 2g spec (L317–320, L581) to match.
@@ -59,6 +59,7 @@ The spec decided the product questions. These are the questions it left to the p
 21. **The generated Rust table is a checked-in `.rs` file, not `build.rs`** (C23). **Why:** Cargo builds (CI, `cargo-ndk`) must not need Node or `runtime-js/node_modules`; upstream checks in its own generated catalog (`models.generated.js`); the repo already checks in generated files (`gen-types.mjs`, `write-if-changed.mjs`). Drift fails twice: `gen-builtins.mjs --check` (Node) and `table_matches_fixture` (Rust). **Cost:** a pi-ai upgrade needs `npm run gen:builtins` and a reviewed diff (which is the point: new and skipped rows show).
 22. **The key-note task (C22) is self-contained, Flutter included** (Task 6): two fields on existing frb structs and two existing widgets; it regenerates frb itself, and Task 10 regenerates again. No journey: none stores a non-provider secret on a carded origin, so an assertion is not cheap; Rust and widget tests cover it. **Cost:** the emulator never shows the note in 2g.
 23. **C17's ceiling is kept only as a record** (C23): no test asserts bytes or boot time any more; `bundle_holds_every_shipped_factory` keeps the presence checks, and Task 1's measurements stand in the rulings file as the baseline for "too big". **Cost:** a regression in size is seen in the records, not caught by a test.
+24. **Lazy chunks reuse the runtime's existing loader and the build's bytecode** (C24). **Question:** where do chunks come from, and in what form? **Decision:** `build.rs` already compiles `dist/agent.mjs` to bytecode and embeds it (L65–98), and the guard admits only those bytes; it now compiles every manifest chunk the same way and embeds them, so the APK packaging is unchanged (no assets) and no source is ever loaded in release. `ModuleSource::load` returns `ModuleCode` so a chunk loads as bytecode. **Why:** upstream already marks the split (pi-ai's `api/*.lazy.js` `import()`), and QuickJS's dynamic `import()` goes through the host loader set at `quickjs.rs` L437. **Cost:** a chunk's first load adds its parse time to that provider's first turn.
 
 ---
 
@@ -83,10 +84,10 @@ The spec decided the product questions. These are the questions it left to the p
 ### Carried (still binding)
 
 - **The Global Constraints of plans 1a–2f apply unchanged:** exact pins; build Rust from `core/`; the runcloud CLI on API 36 for the emulator, never the MCP upload tools (`CLAUDE.md`); frb API without data enums or `u64`; commits by explicit path, never `git add -A` (Decision 20).
-- **Testing cadence (CLAUDE.md, owner 2026-12-04):** each task runs only the tests named in its steps. The full `scripts/test.sh` and the emulator `ui` suite run at the milestone (Task 12, steps 6–7) and in Task 16; **no other task runs the emulator.** Before any `scripts/test.sh`, Gradle or emulator run: `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
+- **Testing cadence (CLAUDE.md, owner 2026-12-04):** each task runs only the tests named in its steps. The full `scripts/test.sh` and the emulator `ui` suite run at the milestone (Task 12, steps 6–7) and in Task 17; **no other task runs the emulator.** Before any `scripts/test.sh`, Gradle or emulator run: `export PATH=$HOME/.cache/pidroid-flutter/3.50.1/flutter/bin:$PATH ANDROID_HOME=/opt/android-sdk ANDROID_NDK_HOME=/opt/android-sdk/ndk/30.0.16248370`.
 - **Test-hook tests:** a new file under `core/pidroid-core/tests/` that uses test hooks gets a `[[test]] required-features = ["test-hooks"]` entry in `core/pidroid-core/Cargo.toml`; run with `cd core && cargo nextest run -p pidroid-core --features test-hooks --test <name>`.
 - **Journeys follow UI changes (2e lesson; preflight P5):** a task that changes a control a journey finds greps `ui/integration_test/app_test.dart` and updates the journey in the same task (Task 12: `Provider key` → `Providers`, J1; Task 14: picker, stats line, default tile, J1 and J22).
-- **Review order (2f ruling 2):** the final whole-branch review and its fix wave run after Task 15 and before Task 16.
+- **Review order (2f ruling 2):** the final whole-branch review and its fix wave run after Task 16 and before Task 17.
 
 ### From the spec (verbatim values)
 
@@ -95,6 +96,7 @@ The spec decided the product questions. These are the questions it left to the p
 - **OAuth-ready (C20).** Secrets format 3 seals `{binding, credential}`; `credential.kind` is `api_key` (the only kind 2g writes) or `oauth` (`method`, `access`, `refresh`, `expiresMs`, `account {id?, label?}?`, `scopes?`, `meta?`), parsed and round-trip tested, never written; an `oauth` entry in a 2g build is treated as no credential. Table rows have `auth_methods` (`api_key` shipped; `oauth {flow: auth_code_pkce | device_code | copy_code, authorize_url, token_url, client_id, scopes, redirect, origins, auths}` defined), each with its own origins and header slots; bindings record their `method`. `UiProviderStatus {NoKey, KeyStored, NoKeyNeeded, KeyNeeded, NoModels, SignedIn, Expired}` (2g never produces the last two); `remove_provider_credential`. "Usable" means "has a usable credential".
 - **Key notes (C22).** Provider keys never ride a card. A `net:` card, and a `net:` grant row in Settings, on an origin bound to a saved non-provider secret (user secrets, MCP server keys; OAuth later) carries a Rust line naming each such secret, never a value; names from the live bindings at card creation (grant rows: current bindings), card-safe cleaned; `provider-*` never listed.
 - **Generated table (C23).** The built-in rows and `BUILTIN_FACTORIES` are generated from pi-ai 1.8.0's catalog; skipped providers are checked in with a reason; no bundle size limit.
+- **Lazy provider chunks (C24).** The agent bundle is split (esbuild `splitting`); each API's implementation and SDK is a chunk loaded on first use; the runtime serves only the build's own manifest chunks, as embedded bytecode, and refuses any other chunk name or a chunk import from an extension.
 - **No Rust code per provider** (OD-25): a built-in provider is a table row; a custom one is a config entry. The only per-API code is the header preset.
 - **No JS-side check that matters for security** (spec L128).
 - **Trusted UI text.** Provider names, statuses and refusals are Rust text: built-in names from the Rust table, custom names as the user typed and Rust checked them. Model names and anything a server returns (Fetch models) are untrusted and drawn inside `AgentContentFrame`, with card-unsafe characters replaced (2e ruling 10). No runtime model id in trusted chrome (ux-batch final review #2).
@@ -108,7 +110,7 @@ The spec decided the product questions. These are the questions it left to the p
 
 | What | Value |
 |---|---|
-| Bundle | no size or boot limit (C23); bytes and boot recorded at Tasks 5, 12 and 16 against Task 1's baseline (4,360,224 bytes at the start commit) |
+| Bundle | no size or boot limit (C23); split into an entry and per-API chunks (C24); bytes and boot recorded at Tasks 5, 12, 16 and 17 against Task 1's baseline (4,360,224 bytes at the start commit) |
 | Built-in rows (C23) | pi-ai 1.8.0 providers whose chat models all use `anthropic-messages`, `google-generative-ai`, `mistral-conversations`, `openai-completions` or `openai-responses`, on one https origin, with an env API key; the rest in `builtin-skipped.json` with a reason |
 | Table order | alphabetical by display name; display only |
 | Secret names / placeholder | `provider-<pi-ai id>` (`provider-openai`, `provider-custom-ollama`), `mcp-<server>` unchanged / `pidroid-secret:provider-<id>` |
@@ -181,7 +183,7 @@ The spec decided the product questions. These are the questions it left to the p
 | `runtime-js/src/providers.ts` (new), `runtime-js/test/providers.test.mjs` (new), `runtime-js/test/fixtures/providers/{builtin-table.json,model-from-json-1.8.0.json}` (new), `runtime-js/scripts/{providers-parity.mjs,bundle-size.mjs}` (new), `runtime-js/test/bundle.test.mjs` | factories, custom provider, parity, budget | 1, 3, 7, 8 |
 | `runtime-js/src/{harness-adapter.ts,entry.ts}` | debug hooks; interim boot; `models()`, `conversationAgent`; boot, `setProviders`, image limits | 1, 3, 7, 8 |
 | `core/pidroid-core/tests/provider_spike.rs` (new), `core/pidroid-core/tests/fixtures/providers/<api>/*.sse` (new) | spike | 1, 3, 8 |
-| `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (new) | spike record, milestone, rulings | 1, 12, 16 |
+| `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (new) | spike record, milestone, rulings | 1, 12, 17 |
 | `core/pidroid-core/src/providers/{mod.rs,builtin.rs}` (new), `src/egress/routes.rs` (new), `src/egress/mod.rs`, `src/gateway.rs`, `src/broker/{capability.rs,approvals.rs}`, `src/lib.rs`, `src/agent.rs`, `core/pidroid-core/tests/{egress_routes.rs (new),providers_table.rs (new),egress.rs,gateway.rs,broker.rs}` | table, routes, metering, broker swap | 2 |
 | `core/pidroid-core/src/{secrets/presets.rs,secrets/file.rs,secrets/mod.rs,egress/secrets.rs,mcp/config.rs,agent.rs,app.rs,ui/app.rs,jni/mod.rs,jni/debug.rs,providers/*}`, `runtime-js/src/harness-adapter.ts`, `core/pidroid-cli/src/main.rs`, `core/pidroid-cli/tests/cli.rs`, `core/pidroid-core/tests/{secrets.rs,adversarial_secrets.rs,common/mod.rs,provider_spike.rs,turn.rs,providers_table.rs}` | format 3 with credential kinds, slots, names, neutral boot gate | 3 |
 | `core/pidroid-core/src/providers/{custom.rs,registry.rs}` (new), `src/ui/providers.rs` (new), `src/ui/{mod.rs,app.rs}`, `src/ui/api/{mod.rs,types.rs}`, `src/app.rs`, `src/agent.rs`, `src/models.rs`, `src/export.rs`, `src/datadir.rs`, `src/mcp/config.rs`, `core/pidroid-core/tests/{providers_config.rs (new),mcp_config.rs,export.rs}`, `core/pidroid-core/tests/fixtures/pi-ai-model-ids.txt` (new), `runtime-js/scripts/model-ids.mjs` (new) | store, rules, C3, C18, model id rule, live apply | 4 |
@@ -195,6 +197,7 @@ The spec decided the product questions. These are the questions it left to the p
 | `ui/lib/settings/{providers_page.dart (new),settings_page.dart,key_page.dart (deleted),secrets_page.dart}`, `ui/lib/shell.dart`, `ui/test/{providers_page_test.dart (new),settings_test.dart,shell_test.dart}`, `core/pidroid-core/tests/provider_neutral.rs` (new), `ui/integration_test/app_test.dart` (J1, journey rows), `docs/testing/user-journeys.md` | Providers screen, built-in page, neutrality check, milestone | 12 |
 | `ui/lib/settings/{custom_provider_page.dart (new),fetch_models_sheet.dart (new),providers_page.dart}`, `ui/test/{custom_provider_page_test.dart (new),providers_page_test.dart}` | custom page, Fetch sheet | 13 |
 | `ui/lib/conversation/model_picker.dart`, `ui/lib/settings/settings_page.dart`, `ui/test/{model_picker_test.dart,settings_test.dart,conversation_test.dart}`, `ui/integration_test/app_test.dart` (J1, J22 finders), `docs/testing/user-journeys.md` | picker, stats line, default tile, reasons | 14 |
+| `runtime-js/{build.mjs,scripts/bundle-size.mjs,test/bundle.test.mjs}`, `core/pidroid-core/{build.rs,src/runtime/mod.rs,src/runtime/quickjs.rs,src/runtime/sandbox.rs,src/agent.rs}`, `core/pidroid-core/tests/{lazy_chunks.rs (new),provider_spike.rs}`, `scripts/{test.sh,build-android-libs.sh}` | lazy provider chunks (C24) | 16 |
 | `ui/integration_test/app_test.dart`, `docs/testing/user-journeys.md`, `docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md`, `docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md` | J37–J41, spec text | 15 |
 
 ---
@@ -642,15 +645,39 @@ The spec decided the product questions. These are the questions it left to the p
     - **J41** `provider_custom_only`: fresh data (the `export_restore`-style reset the harness already uses); add only custom provider `lan` (as J38); a conversation is answered (`auth none`). **Expected:** Chat, Settings, Providers and the picker show no provider name but `lan` and the built-in rows' own names on the Providers screen.
   - Spec text: architecture spec L359 `model:<provider>` "allow for each provider with a model route"; L395 storage is `keys/secrets.sealed` with credential kinds; L396 a binding has one or two header slots and a method; L398 OAuth later, formats ready (plan 2g, C20); L400 and L914 several providers with API keys, none special (plan 2g); L471 several cloud providers, built-ins from a Rust table, custom OpenAI-compatible providers in Settings; Appendix B L1028 `custom providers (models.json) | Yes (OpenAI-compatible) | Settings → Providers (plan 2g)`; §11 L845 "done in plan 2g". 2g spec L317–320 and L581: the broker's list holds every provider with a route (Decision 3).
 - [ ] **Step 1: Write the journeys** above in `app_test.dart` and `user-journeys.md`.
-- [ ] **Step 2: Check they build** (preflight P9). With the export: `cd ui && flutter analyze` and `flutter build apk --debug -t integration_test/app_test.dart --target-platform android-x64`; `grep -n "provider_second_builtin\|provider_custom_keyless\|provider_no_fallback\|provider_custom_rules\|provider_custom_only" ui/integration_test/app_test.dart` finds five tests. They first run on the emulator in Task 16.
+- [ ] **Step 2: Check they build** (preflight P9). With the export: `cd ui && flutter analyze` and `flutter build apk --debug -t integration_test/app_test.dart --target-platform android-x64`; `grep -n "provider_second_builtin\|provider_custom_keyless\|provider_no_fallback\|provider_custom_rules\|provider_custom_only" ui/integration_test/app_test.dart` finds five tests. They first run on the emulator in Task 17.
 - [ ] **Step 3: Edit the spec text.**
 - [ ] **Step 4: Commit.** `git add ui/integration_test/app_test.dart docs/testing/user-journeys.md docs/superpowers/specs/2026-11-24-pidroid-v2-architecture-design.md docs/superpowers/specs/2026-12-06-pidroid-v2-phase2g-providers-design.md && git commit -m "test(android): journeys J37–J41; spec follows plan 2g"`.
 
-*The final whole-branch review and its fix wave run here, before Task 16.*
+---
+
+### Task 16: Lazy provider chunks (C24)
+
+**Files:**
+- Modify: `runtime-js/build.mjs` (the agent build L169–200: `splitting: true`, `outdir: "dist/agent"`, `entryNames: "agent"`, `chunkNames: "chunks/[name]-[hash]"`, `metafile`; writes `dist/agent/manifest.json`; the prelude and banned-input checks run over every output), `runtime-js/scripts/bundle-size.mjs` (per chunk), `runtime-js/test/bundle.test.mjs`; `core/pidroid-core/build.rs` (`embed_bundle` L39–63 and `compile_bundle` L65–98 over the manifest: each chunk checked complete, compiled to bytecode under its own module name, `OUT_DIR/agent_chunks.rs` written), `src/runtime/mod.rs` (`AgentChunks`), `src/runtime/quickjs.rs` (the bytecode guard L593–614; the loader L437), `src/agent.rs` (L96 `BUNDLE_BYTECODE`, L327, L664, L2563), `src/runtime/sandbox.rs` (L124), `core/pidroid-core/tests/{lazy_chunks.rs (new),provider_spike.rs}`, `core/pidroid-core/Cargo.toml` (`[[test]] lazy_chunks`); `scripts/test.sh` and `scripts/build-android-libs.sh` (paths from `dist/agent.mjs` to `dist/agent/`); `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (boot record).
+
+**Interfaces:**
+- **Consumes:** Task 5's generated `BUILTIN_FACTORIES` (each factory reaches its API through pi-ai's `api/*.lazy.js` `import()`); the runtime's `SourceResolver`/`SourceLoader` over a `ModuleSource` (`runtime/quickjs.rs` L437); `ext/loader.rs` `ExtModules`.
+- **Produces:**
+  - Build: `dist/agent/agent.mjs` (entry) plus `dist/agent/chunks/*.mjs`; `dist/agent/manifest.json` = `{ "entry": "agent.mjs", "chunks": ["chunks/<name>-<hash>.mjs", …] }` from the metafile's outputs. Each API implementation and its SDK (`openai`, `@google/genai`, `@anthropic-ai/sdk`, Mistral's wrapper) lands in its own chunk because pi-ai imports it with `import()` (Decision 24).
+  - Rust: `OUT_DIR/agent_chunks.rs` = `pub const BUNDLE_CHUNKS: &[(&str, &[u8])]` (manifest name → bytecode; test-hooks builds also `BUNDLE_CHUNK_SOURCES: &[(&str, &str)]` for the source boot); `pub struct AgentChunks<M: ModuleSource>` wrapping the runtime's other source: `resolve(base, name)` maps a relative import from `agent` or from a chunk onto a manifest name, and refuses (`not an agent chunk`) any chunk name not in the manifest and any chunk import whose `base` is neither `agent` nor a chunk (extensions cannot load or shadow a chunk; an extension module named like a chunk is refused at install); every other name goes to the wrapped source unchanged.
+  - `ModuleSource::load` returns `ModuleCode` (`Source(String)` or `Bytecode(&'static [u8])`); the bytecode guard accepts only `BUNDLE_BYTECODE` under `agent` and each `BUNDLE_CHUNKS` entry under its own name (byte-identical, as today).
+  - `#[cfg(feature = "test-hooks")] AgentChunks::loaded(&self) -> Vec<String>` (chunk names in load order).
+  - Every runtime that loads the agent bytecode (agent, sandbox) installs `AgentChunks`.
+- [ ] **Step 1: Write the failing tests.**
+  - `bundle.test.mjs`: `chunks_split_per_api` (the manifest lists one chunk holding each shipped API's `pi-ai/dist/api/<api>.js` and its SDK, none of them in the entry); `bundle_holds_every_shipped_factory` reads every output; `prelude_in_no_chunk`.
+  - `lazy_chunks.rs` (real runtime, Decision 12 rows): `boot_loads_no_api_chunk` (after boot `loaded()` holds no API chunk); `turn_loads_only_its_api_chunk` (a turn on `common::keyed_row()` loads that row's API chunk(s) and no other API's); `custom_turn_loads_openai_completions_only`; `unknown_chunk_refused` (`debug_eval` of `import("./chunks/x-0000.mjs")` → `not an agent chunk`); `extension_cannot_import_chunk` (an installed extension importing a manifest chunk name → refused; an extension module named like a chunk → refused at install); `bytecode_only_from_manifest` (a chunk's bytes under another chunk's name → refused).
+  - `provider_spike.rs`: `spike_cold_boot_ms` run before the change and after; both medians written to the rulings file (a record, not a gate; Decision 2).
+- [ ] **Step 2: Run them and confirm they fail.** `cd runtime-js && npm run build && node --test test/bundle.test.mjs`; `cd core && cargo nextest run -p pidroid-core --features test-hooks --test lazy_chunks`. Expected: FAIL.
+- [ ] **Step 3: Implement** the build change, `build.rs`, `AgentChunks`, the `ModuleCode` load path and the guard; update the scripts' paths.
+- [ ] **Step 4: Run the tests.** The same commands plus `--test provider_spike --test providers_runtime --test codemode --test turn --test extensions` and `cd core && cargo build -p pidroid-core --release`; record the after median (`--release`, Task 1's command). Expected: PASS.
+- [ ] **Step 5: Commit.** `git add` each file listed under Files that changed, by path (Decision 20), `&& git commit -m "perf(runtime): provider SDKs load as lazy chunks on first use"`.
+
+*The final whole-branch review and its fix wave run here, before Task 17.*
 
 ---
 
-### Task 16: Full run and records
+### Task 17: Full run and records
 
 **Files:**
 - Modify: `docs/testing/user-journeys.md` ("Last runs"), this plan (Entry record), `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md`.
@@ -666,7 +693,8 @@ The spec decided the product questions. These are the questions it left to the p
 - Task 1 spike: see "Task 1 spike" in [the rulings file](2026-12-06-pidroid-v2-phase2g-providers-rulings.md) (shipped table, sizes, boot times). *(to be filled)*
 - Generated table (Task 5): *(to be filled: shipped and skipped counts, bytes, desktop boot median)*
 - Milestone (Task 12): *(to be filled: `scripts/test.sh`, emulator `ui`, `bootMs` medians, rows A and B)*
-- Phase end (Task 16): *(to be filled)*
+- Lazy chunks (Task 16): *(to be filled: chunk list, desktop boot median before and after)*
+- Phase end (Task 17): *(to be filled)*
 
 ---
 
@@ -683,8 +711,9 @@ The spec decided the product questions. These are the questions it left to the p
 - **Built-ins not in the table** need a row and a parity test each.
 - **One budget for all providers** (C13); local traffic counts.
 - **Image limits** come from pi-ai's model data or `Accepts images`.
-- **The bundle grows with pi-ai's catalog** (C23: no limit; `@google/genai` and every generated row's catalog), parsed at each boot; recorded at Tasks 5, 12 and 16 (Decision 2), revisited by the owner if too big.
+- **The bundle grows with pi-ai's catalog** (C23: no limit; `@google/genai` and every generated row's catalog), parsed at each boot; recorded at Tasks 5, 12 and 17 (Decision 2), revisited by the owner if too big.
 - **A key note can name a key the agent never uses** (C22): the card cannot know which header a request will carry.
+- **A provider's first turn pays its chunk's parse time** (C24).
 - **Generated rows beyond Task 1's spike set** are proven per API (`spike_each_row`, one streamed turn each), not by Task 1's four runs.
 - **A saved custom provider is reachable before it is usable** (C16), and is in the broker's `model:` list (Decision 3).
 - **A failed key write leaves a saved provider needing its key** (C18).
@@ -713,10 +742,11 @@ The spec decided the product questions. These are the questions it left to the p
   | Custom page, model form, Fetch sheet, C18 dialogs | 13 |
   | Picker, search, badge, empty state, required reasons, no-default switch, stats line, default tile | 14 |
   | Journeys J1, J22, J37–J41 (rows A and B); spec edits | 12, 14, 15 |
+  | Lazy provider chunks, chunk allowlist, extension isolation, boot record (C24) | 16 |
   | Testing: full run | 10 (milestone), 14 |
 
 - **Step scan:** each code step names files, signatures and the spec's values; test steps name assertions with the Copy texts. No bodies except where undetermined (Decision 7's env name, the status precedence, the `modelFromJson` defaults by value). Task 1's measuring steps name commands and thresholds.
-- **Type consistency:** `BUILTIN_FACTORIES`, `customProvider`, `customModel`, `CustomModelDef` (1) → 3, 7, 8. `BuiltinProvider`, `AuthMethod`, `ApiKeyMethod`, `OAuthMethod`, `OAuthFlow`, `BUILTINS`, `builtin`, `ModelRoute`, `EgressRoutes`, `builtin_route`, `Broker::set_model_providers`, `common::{keyed_row, other_row}` (2) → 3–8. `AuthSlot`, `SecretBinding.{auths, method}`, `Credential`, `OAuthCredential`, `CredentialKind`, `SecretStore::{list, debug_put_credential}`, `secret_name`, `is_provider_secret`, `builtin_binding`, `oauth_binding`, `store_provider_key(…, provider_id, …)` (3) → 4, 8. `valid_model_id`, `CustomProvider`, `CustomStore`, `Registry`, `ProviderStatus`, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`, `Agent::apply_providers`, `App::{providers, set_provider_key, remove_provider_credential, save_custom_provider, delete_custom_provider}` (4) → 7–10. `AgentChoice{provider,…}`, `UnavailableReason` (incl. `NoDefault`), `provider_check`, `conversationAgent`, `chatModels`, `resolveChoice`, `UiModel.{provider_name, provider_badge}`, `new_conversation(agent)` (7) → 8, 14. `BootProvider`, `ProviderSet`, `setProviders`, `boot_providers` (8). `PrivateFetch::open_with`, `FetchedModels`, `fetch_provider_models`, `add_provider_models` (9) → 10. `UiCustomProviderInput`, `UiFetchedModels`, Dart `Gateway` methods incl. `removeProviderCredential` (10) → 12–14. `MockApi` (11) → 12, 15. `journeyRows` (12) → 14, 15. `gen-builtins.mjs`, `providers.generated.ts`, `builtin_table.rs`, `BuiltinProvider::key_help`, `UiProvider.key_help` (5) → 11, 12. `key_note_names`, `keys_note`, `KeyNotes`, `Broker::set_key_notes`, `PendingApproval.uses_keys`, `UiApproval`/`UiGrant.{uses_keys, keys_note}` (6) → 10.
+- **Type consistency:** `BUILTIN_FACTORIES`, `customProvider`, `customModel`, `CustomModelDef` (1) → 3, 7, 8. `BuiltinProvider`, `AuthMethod`, `ApiKeyMethod`, `OAuthMethod`, `OAuthFlow`, `BUILTINS`, `builtin`, `ModelRoute`, `EgressRoutes`, `builtin_route`, `Broker::set_model_providers`, `common::{keyed_row, other_row}` (2) → 3–8. `AuthSlot`, `SecretBinding.{auths, method}`, `Credential`, `OAuthCredential`, `CredentialKind`, `SecretStore::{list, debug_put_credential}`, `secret_name`, `is_provider_secret`, `builtin_binding`, `oauth_binding`, `store_provider_key(…, provider_id, …)` (3) → 4, 8. `valid_model_id`, `CustomProvider`, `CustomStore`, `Registry`, `ProviderStatus`, `UiProvider`, `UiProviderStatus`, `UiAuthMethod`, `UiAuthKind`, `UiCustomModel`, `Agent::apply_providers`, `App::{providers, set_provider_key, remove_provider_credential, save_custom_provider, delete_custom_provider}` (4) → 7–10. `AgentChoice{provider,…}`, `UnavailableReason` (incl. `NoDefault`), `provider_check`, `conversationAgent`, `chatModels`, `resolveChoice`, `UiModel.{provider_name, provider_badge}`, `new_conversation(agent)` (7) → 8, 14. `BootProvider`, `ProviderSet`, `setProviders`, `boot_providers` (8). `PrivateFetch::open_with`, `FetchedModels`, `fetch_provider_models`, `add_provider_models` (9) → 10. `UiCustomProviderInput`, `UiFetchedModels`, Dart `Gateway` methods incl. `removeProviderCredential` (10) → 12–14. `MockApi` (11) → 12, 15. `journeyRows` (12) → 14, 15. `gen-builtins.mjs`, `providers.generated.ts`, `builtin_table.rs`, `BuiltinProvider::key_help`, `UiProvider.key_help` (5) → 11, 12. `key_note_names`, `keys_note`, `KeyNotes`, `Broker::set_key_notes`, `PendingApproval.uses_keys`, `UiApproval`/`UiGrant.{uses_keys, keys_note}` (6) → 10. `dist/agent/manifest.json`, `BUNDLE_CHUNKS`, `AgentChunks`, `ModuleSource::load → ModuleCode` (16).
 - **Review Focus:** 1 → Tasks 4, 2; 2 → Task 2; 3 → Task 8; 4 → Tasks 4, 8; 5 → Tasks 7, 8.
 - **Proportion:** decisions, signatures, caps, copy and test names; no implementation bodies.
 - **Spec gaps and conflicts found:**
@@ -733,5 +763,6 @@ The spec decided the product questions. These are the questions it left to the p
   11. **Preflight P1–P9** applied: P1 Task 4; P2 Tasks 7–8; P3 Decision 3, Task 15; P4 Tasks 8, 15; P5 Tasks 12, 14; P6 Decision 8, Tasks 3, 8; P7 Decision 20; P8 Task 11; P9 Tasks 9, 13, 14, 15 (Task 1's P9 items, a budget-asserting `spike_cold_boot_ms` and one table-driven spike test, are left to Task 1's brief: its text is frozen except for C21).
   12. **C23 lands after Tasks 1–4 are done:** Task 1's budget, Task 2's hand-written rows and their key hints are replaced in Task 5, not edited in place; Task 2's fixture tests keep working on generated data. Decisions 2, 21, 23.
   13. **C22's notes need the live bindings inside the broker:** a lookup hook installed by `Agent::start` (Task 6, Decision 22).
+  14. **C24 needs bytecode chunks:** the bytecode guard admits only the embedded bundle under `agent`, and `ModuleSource::load` returns source only; Task 16 widens both to the manifest's chunks (Decision 24).
 
-- **Still for the owner** (decided above; the owner may override): Decisions 1–4, 12, 15, 21–23.
+- **Still for the owner** (decided above; the owner may override): Decisions 1–4, 12, 15, 21–24.

@@ -643,6 +643,16 @@ C23. **The built-in table is generated from pi-ai's catalog; no bundle size limi
      ceiling becomes a record. Google Gemini ships. Journey rows A and B stay harness-chosen.
    - **Why:** owner direction; upstream's catalog is the source of truth, and a hand-kept list drifts.
    - **Cost if wrong:** a larger bundle and slower boot, revisited when noticed; more rows to scroll.
+C24. **Provider SDKs load lazily, as chunks of the agent bundle** (owner, 2026-12-06: "Add it to the end of phase 2g").
+   - **Question:** with no size limit (C23), every bundled SDK is parsed at boot. Can boot pay only for what it uses?
+   - **Decision:** the agent bundle is built with esbuild `splitting` into an entry and chunks; pi-ai's
+     `api/*.lazy.js` `import()`s put each API's implementation and SDK in its own chunk, loaded on a provider's first
+     request through QuickJS's dynamic `import()` and the host loader (`runtime/quickjs.rs` L437). The runtime serves
+     only the build's own chunks: an allowlist from the build manifest, hashed names, each compiled to bytecode by
+     `build.rs` and embedded like the bundle; any other chunk name is refused, and extensions can neither import nor
+     shadow a chunk. Cold boot before and after is recorded, not gated. Plan Task 16, before the full run.
+   - **Why:** owner direction; upstream already marks the split points, and the loader exists.
+   - **Cost if wrong:** a provider's first turn pays its chunk's parse time; one more loader path to keep closed.
 ## Copy
 
 | Where | Text |
@@ -766,6 +776,10 @@ C23. **The built-in table is generated from pi-ai's catalog; no bundle size limi
 - **Generated table (C23).** Regenerating from the installed pi-ai gives byte-identical files (staleness test); every
   generated row passes the parity test; each skipped provider has a reason; every shipped API has a spike fixture.
 
+- **Lazy chunks (C24).** A turn on one provider loads only its API's chunk (a loader record); boot loads none; an
+  unknown chunk name is refused; an extension cannot import or shadow a chunk; only manifest chunk bytecode loads;
+  cold boot median before and after recorded.
+
 ## Review focus
 
 The inputs most likely to bite, for the task reviews and the phase review:
@@ -810,6 +824,7 @@ The inputs most likely to bite, for the task reviews and the phase review:
 - **One budget for all providers** (C13).
 - **Image limits** come from pi-ai's model data for built-ins and from `Accepts images` for custom models; a wrong
   catalog entry sends an image a model refuses.
+- **A provider's first turn pays its chunk's parse time** (C24).
 - **The bundle grows with pi-ai's catalog** (C23: no size limit; every shipped API's SDK, `@google/genai` included, and
   every generated row's catalog), parsed at each boot. Sizes and boot times are recorded at the milestone and phase
   end; if the app gets too big, the owner revisits.
