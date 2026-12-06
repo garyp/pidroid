@@ -518,7 +518,12 @@ The owner asked for phases to be planned and started without review (`CLAUDE.md`
 
 ## Entry record
 
-- (Task 10 fills this in: date, commit, `scripts/test.sh` duration and counts, `ui` and `all` results.)
+- 2026-12-06, at 56b2ab5 (code; the records follow): `scripts/test.sh` all steps passed in 17m21s, the Flutter and
+  Android steps included (core 187 without test hooks and 1297 with them, 2 skipped; Flutter 346; Android unit tests,
+  x86_64 APKs and library checks; runtime-js build, conformance and typecheck).
+- Emulator (run.cloud API 36): `ui` 44 of 44 (failed=0, 18 drives OK, 12m47s), J34, J35 and J36 among the passes; its
+  first run stopped at drive 14, the known J9 picker flake (`"plan.txt" still shows after 3 taps`), and was re-run
+  once. `all` 44 of 44 (failed=0, both drives OK, 4m46s). Every emulator was released.
 
 ---
 

@@ -623,7 +623,10 @@ Before: what the emulator tests covered when Phase 1 was built (`ui` suite of pl
 native suites). After: the test that walks the journey now. `ui:` is a test in
 `ui/integration_test/app_test.dart`; `all/<suite>:` a native self-test in `SelfTest.kt`.
 
-Last runs (2026-12-06, run.cloud API 36, plan 2f Task 8): `ui` 44 of 44 (failed=0, expected=44), all 18 drives OK;
+Last runs (2026-12-06, run.cloud API 36, plan 2f Task 10, at 56b2ab5): `ui` 44 of 44 (failed=0, expected=44), all 18
+drives OK, J34, J35 and J36 pass; its first run stopped at drive 14 on the known J9 picker flake and was re-run once.
+`all` 44 of 44 (failed=0), both drives OK. `scripts/test.sh` passed with the Flutter and Android steps.
+Before (2026-12-06, run.cloud API 36, plan 2f Task 8): `ui` 44 of 44 (failed=0, expected=44), all 18 drives OK;
 J29, J31, J35 (`conversation_save_markdown`, its first run) and J36 (`pi_package_import`) pass. The task's
 first run got 42 of 44: J31 and J36 timed out looking for a skill's row in Settings → Skills, which the new
 Import caption row had pushed below the screen (the list builds only the rows on screen); both now scroll
