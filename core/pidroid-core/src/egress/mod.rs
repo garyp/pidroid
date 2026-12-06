@@ -738,6 +738,11 @@ struct OpenArgs {
     /// `"follow"` (default) or `"manual"`; anything else is `Network("bad redirect mode")`.
     #[serde(default, deserialize_with = "lenient")]
     redirect: Option<String>,
+    /// Rust only ([`PrivateFetch::open_with`] without redirects; never from JS): with `manual`,
+    /// a 3xx is returned as it is, its `Location` neither checked nor made absolute, since
+    /// nothing will follow it or read it.
+    #[serde(skip)]
+    unchecked_3xx: bool,
 }
 
 /// `{id}` of an open fetch body; a mismatch is `BadHandle`.
@@ -1179,6 +1184,7 @@ impl Inner {
             Some("manual") => true,
             Some(_) => return Err(EgressError::Network("bad redirect mode".into())),
         };
+        let unchecked_3xx = a.unchecked_3xx;
         let url =
             Url::parse(&a.url).map_err(|e| EgressError::Network(format!("invalid URL: {e}")))?;
         let mut headers = Vec::new();
@@ -1236,7 +1242,9 @@ impl Inner {
                 break resp;
             }
             if manual {
-                hop = Some(self.manual_location(&req.url, &location, &origin, who)?);
+                if !unchecked_3xx {
+                    hop = Some(self.manual_location(&req.url, &location, &origin, who)?);
+                }
                 break resp;
             }
             drop(resp);
@@ -1593,8 +1601,10 @@ impl PrivateFetch {
 
     /// Sends `method url` with `headers` (no body) and waits for the response's head. Every
     /// header goes through the placeholder rule as a runtime fetch's does, so a binding's
-    /// placeholder is substituted only where egress allows it. `follow_redirects: false` is the
-    /// Fetch standard's `manual` mode: a 3xx comes back as it is and nothing more is sent.
+    /// placeholder is substituted only where egress allows it. `follow_redirects: false`: a 3xx
+    /// comes back as it is and nothing more is sent; unlike the runtime's `manual` mode its
+    /// `Location` is not checked (so an unusable one is still the 3xx, never a refusal), and
+    /// the head's `location` is the server's raw value, which the caller must not follow.
     /// Audit rows and refusals carry `ext`.
     pub async fn open_with(
         &self,
@@ -1612,6 +1622,7 @@ impl PrivateFetch {
             request_id: None,
             call: None,
             redirect: (!follow_redirects).then(|| "manual".to_owned()),
+            unchecked_3xx: !follow_redirects,
         };
         let (inner, bodies) = (self.egress.inner.clone(), self.bodies.clone());
         self.on_io(async move {

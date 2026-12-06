@@ -20,7 +20,9 @@ use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, PrivateFetch};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
 use pidroid_core::providers::custom::{CustomModel, CustomProvider};
-use pidroid_core::providers::fetch::{fetch_models, FetchedModels, MAX_FETCHED_IDS};
+use pidroid_core::providers::fetch::{
+    fetch_models, FetchedModels, MAX_FETCHED_IDS, MAX_FETCH_BODY,
+};
 use pidroid_core::ui::api::UiError;
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::json;
@@ -209,8 +211,30 @@ async fn slow_server() {
     steps.extend(list(&["a"]));
     let s = server(steps).await;
     let f = fixture(provider(&s, false, &[]), None);
+    let start = tokio::time::Instant::now();
     let r = fetch_models(&f.fetch, &f.p, None).await;
+    let elapsed = start.elapsed();
     assert_eq!(r.unwrap_err(), "timed out");
+    assert!(
+        elapsed >= Duration::from_secs(15) && elapsed < Duration::from_secs(16),
+        "{elapsed:?}"
+    );
+}
+
+/// A `Content-Length` over 1 MiB is refused from the head: the body (held forever here) is
+/// never read, else this would time out.
+#[tokio::test(flavor = "multi_thread")]
+async fn content_length_over_1_mib() {
+    let never = Arc::new(tokio::sync::Notify::new());
+    let steps = vec![
+        Step::Header("content-length", (MAX_FETCH_BODY + 1).to_string()),
+        Step::Gate(never),
+        Step::End,
+    ];
+    assert_eq!(
+        fetch_once(steps).await.unwrap_err(),
+        "the answer is over 1 MiB"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -220,6 +244,21 @@ async fn redirect_not_followed() {
     let r = fetch_once(vec![Step::Redirect(302, to), Step::End]).await;
     assert_eq!(r.unwrap_err(), "HTTP 302");
     assert!(target.requests().is_empty(), "the redirect was followed");
+}
+
+/// A 3xx whose `Location` egress could not use is still `HTTP 302`: no server text in the
+/// reason, nothing checked or followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn redirect_unusable_location() {
+    let long_scheme = format!("{}:x", "a".repeat(4000));
+    for location in [
+        long_scheme,
+        "http://[bad".to_string(),
+        "pidroid-secret:provider-custom-x".into(),
+    ] {
+        let r = fetch_once(vec![Step::Redirect(302, location.clone()), Step::End]).await;
+        assert_eq!(r.unwrap_err(), "HTTP 302", "{:.40}", location);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
