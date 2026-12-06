@@ -358,9 +358,28 @@ pub async fn within<T>(what: &str, f: impl std::future::Future<Output = T>) -> T
         .unwrap_or_else(|_| panic!("{what} did not finish within 120 s"))
 }
 
-/// The steps of a scripted SSE answer: one chunk per event, then the end.
+/// The model the shared Anthropic fixtures' `message_start` names (`fixtures/anthropic_*.sse`).
+const FIXTURE_MODEL: &str = "claude-haiku-5-5";
+
+/// `fixture` answering as the model [`test_config`] stores as the default (the keyed row's first),
+/// as a real server names the model that was asked for. pi-ai continues a provider thread only
+/// after a reply from the requested model: one naming another model counts as a server-side
+/// fallback, which is not stored (pi-ai 1.8.0 `dist/api/anthropic-messages.js`
+/// `recordThreadReply`), so the next request would resend the whole conversation.
+pub fn as_default_model(fixture: &str) -> String {
+    match keyed_row() {
+        Some(row) => fixture.replace(
+            &format!("\"model\":\"{FIXTURE_MODEL}\""),
+            &format!("\"model\":\"{}\"", row_models(&row.id).remove(0).id),
+        ),
+        None => fixture.to_string(),
+    }
+}
+
+/// The steps of a scripted SSE answer: one chunk per event, then the end. The answer names the
+/// default model ([`as_default_model`]).
 pub fn script(fixture: &str) -> Vec<test_support::Step> {
-    let mut steps: Vec<test_support::Step> = fixture
+    let mut steps: Vec<test_support::Step> = as_default_model(fixture)
         .split_inclusive("\n\n")
         .map(|ev| test_support::Step::Chunk(ev.as_bytes().to_vec()))
         .collect();

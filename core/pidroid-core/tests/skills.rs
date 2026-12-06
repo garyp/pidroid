@@ -1090,14 +1090,9 @@ fn builtin_skills() -> Vec<Value> {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-/// A fixture as one `Chunk` per SSE event, then `End`.
+/// A fixture as one `Chunk` per SSE event, then `End` ([`common::script`]).
 fn script(fixture: &str) -> Vec<test_support::Step> {
-    let mut steps: Vec<test_support::Step> = fixture
-        .split_inclusive("\n\n")
-        .map(|ev| test_support::Step::Chunk(ev.as_bytes().to_vec()))
-        .collect();
-    steps.push(test_support::Step::End);
-    steps
+    common::script(fixture)
 }
 
 /// One Anthropic SSE answer that makes `calls`, in order, each a `tool_use` block of its own.
