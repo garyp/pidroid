@@ -11,7 +11,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'composer.dart';
 import 'conversation/conversation_list_page.dart' show ConversationTitle;
 import 'conversation/conversation_page.dart';
-import 'conversation/model_picker.dart' show withModelPick;
+import 'conversation/model_picker.dart'
+    show newConversationWithPick, withModelPick;
 import 'gateway/gateway.dart';
 import 'home/home_page.dart';
 import 'host.dart';
@@ -125,6 +126,10 @@ class _PidroidShellState extends State<PidroidShell> {
   /// The conversation Rust shows (`null` before its first value): attachments are imported
   /// for it, and staged ones are dropped when it changes (they belong to their conversation).
   String? _shown;
+
+  /// Rust's last push showed no conversation (an empty id): with no default model stored, boot
+  /// creates none (spec C5), so the first send starts one ([_send]).
+  bool _noneShown = false;
   late final AppLifecycleListener _lifecycle;
 
   Gateway get _gateway => widget.gateway;
@@ -192,6 +197,7 @@ class _PidroidShellState extends State<PidroidShell> {
       if (c.conversationId.isNotEmpty && c.conversationId != _current) {
         setState(() => _current = c.conversationId);
       }
+      _noneShown = c.conversationId.isEmpty;
       _showing(c.conversationId);
     }, onError: (Object _) {});
     _conversationsSub = _gateway.conversations().listen(
@@ -302,7 +308,9 @@ class _PidroidShellState extends State<PidroidShell> {
   /// input was admitted returns normally (nothing to send again: no duplicate) and is
   /// reported with fixed text: its reason is runtime text, shown in the feed inside an
   /// `AgentContentFrame` (Task 12's rule, as for Retry). A model pi-ai no longer lists asks
-  /// for another for the conversation shown first, then sends again ([withModelPick]).
+  /// for another for the conversation shown first, then sends again ([withModelPick]). With no
+  /// conversation shown at all (first run, spec C5), the send starts one first, through the
+  /// required picker when no default is stored ([newConversationWithPick]), and goes to it.
   Future<void> _send(
     String text,
     List<StagedAttachment> files,
@@ -310,7 +318,7 @@ class _PidroidShellState extends State<PidroidShell> {
     String? template,
   ) async {
     setState(() => _tab = ShellTab.chat);
-    final shown = _shown;
+    var shown = _shown;
     Future<UiSubmitResult> submit() => _gateway.submit(
       text,
       attachments: [for (final f in files) f.vfsPath],
@@ -319,6 +327,11 @@ class _PidroidShellState extends State<PidroidShell> {
     );
     final UiSubmitResult result;
     try {
+      if (shown == null && _noneShown) {
+        shown = await newConversationWithPick(context, _gateway);
+        _showing(shown);
+        if (!mounted) return;
+      }
       result = shown == null
           ? await submit()
           : await withModelPick(

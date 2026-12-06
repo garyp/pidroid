@@ -766,6 +766,61 @@ void main() {
     ]);
   });
 
+  // First run (C5, J1): no default, so Rust shows no conversation. A send from Chat starts one
+  // through the required picker (switch on), then sends to it.
+  testWidgets('no_conversation_send_starts_one_with_pick', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOnce['newConversation'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: ''));
+    await tester.pump();
+    gateway.calls.clear();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(inSheet(find.text(_noDefault.message)), findsOneWidget);
+    final toggle = inSheet(
+      find.widgetWithText(SwitchListTile, 'Also make this the default'),
+    );
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.tap(inSheet(find.text('Claude Sonnet 5.5')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, 'high'));
+    await tester.pumpAndSettle();
+    await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Continue')));
+    await tester.pumpAndSettle();
+    expect(gateway.calls, [
+      'newConversation',
+      'models',
+      'setDefaultAgent(claude-sonnet-5-5, high)',
+      'newConversation',
+      'submit(hello)',
+    ]);
+    expect(gateway.lastNewConversationAgent, isNull);
+  });
+
+  // Cancelling that picker sends nothing and keeps the text in the composer.
+  testWidgets('no_conversation_send_cancelled_keeps_text', (tester) async {
+    final gateway = FakeGateway()
+      ..current = const UiStatus(status: 'running', service: true)
+      ..modelsResult = [haikuModel, sonnetModel]
+      ..failOn['newConversation'] = _noDefault;
+    await tester.pumpWidget(PidroidApp(gateway: gateway, host: FakeHost()));
+    gateway.conversationController.add(conversation([], conversationId: ''));
+    await tester.pump();
+    gateway.calls.clear();
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(gateway.calls, ['newConversation', 'models']);
+    expect(find.widgetWithText(TextField, 'hello'), findsOneWidget);
+  });
+
   // The provider name is Rust text: a badge outside the frame; the model text inside it.
   testWidgets('stats_line_badge', (tester) async {
     await pumpChat(
