@@ -401,7 +401,10 @@ async fn redirect_to_other_scheme_not_followed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn redirect_with_userinfo_not_followed() {
     let s = ScriptedServer::start_with(|origin| {
-        let to = format!("{}/v1/models/", origin.replacen("http://", "http://u:p@", 1));
+        let to = format!(
+            "{}/v1/models/",
+            origin.replacen("http://", "http://u:p@", 1)
+        );
         vec![
             (MODELS, vec![vec![Step::Redirect(302, to), Step::End]]),
             ("/v1/models/", vec![list(&["a"])]),
