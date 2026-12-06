@@ -125,9 +125,10 @@ impl App {
     /// save rule ([`CustomStore::prepare`], with the built-ins' and MCP servers' origins, C3)
     /// are checked; `providers.json` is written; then the key is written, or removed when it is
     /// not the provider's any more ([`crate::providers::custom::PreparedSave::drops_key`]) or
-    /// the provider takes none, or kept when none is given. A failed key write leaves the
-    /// provider saved (`Key needed`) and returns `Provider saved, but the key could not be
-    /// stored: <reason>. Enter it again.` A running agent applies the change either way.
+    /// the provider takes none, or kept when none is given; a dropped key is removed before a
+    /// new one is written. A failed key write or removal leaves the provider saved (`Key
+    /// needed`) and returns `Provider saved, but the key could not be stored: <reason>. Enter
+    /// it again.` A running agent applies the change either way.
     pub async fn save_custom_provider(
         self: &Arc<Self>,
         input: CustomProvider,
@@ -158,17 +159,25 @@ impl App {
         let saved = prepared.provider.clone();
         store.commit_prepared(prepared)?;
         let secret = secret_name(&saved.id());
-        let key_write = match &key {
+        let not_stored = |e: AppError| {
+            AppError::Failed(format!(
+                "Provider saved, but the key could not be stored: {e}. Enter it again."
+            ))
+        };
+        // A dropped key goes before a new one is written: a custom binding depends only on the
+        // origin, so an old key left by a failed write would still be bound to the new route
+        // (C8, C18).
+        let key_write = if drops_key || !saved.key {
+            keys.remove_token(&secret).map_err(not_stored)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| match &key {
             Some(k) if saved.key => keys
                 .set_token(saved.binding(), k, saved.local_network)
-                .map_err(|e| {
-                    AppError::Failed(format!(
-                        "Provider saved, but the key could not be stored: {e}. Enter it again."
-                    ))
-                }),
-            _ if drops_key || !saved.key => keys.remove_token(&secret),
+                .map_err(not_stored),
             _ => Ok(()),
-        };
+        });
         self.apply(slot.as_ref(), &store, &keys)?;
         key_write?;
         Ok(self.status())

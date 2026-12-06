@@ -9,6 +9,7 @@ use common::{config_without_key, keyed_row, other_row, test_cipher, test_config,
 use common::{Unwritable, TEST_KEY};
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
@@ -21,7 +22,7 @@ use pidroid_core::providers::custom::{
 };
 use pidroid_core::providers::registry::Registry;
 use pidroid_core::providers::{builtin, builtin_binding};
-use pidroid_core::secrets::{Credential, OAuthCredential, SecretStore};
+use pidroid_core::secrets::{Credential, OAuthCredential, SecretCipher, SecretError, SecretStore};
 use pidroid_core::ui::api::types::{
     UiAuthKind, UiAuthMethod, UiMcpServerInput, UiProvider, UiProviderStatus,
 };
@@ -744,6 +745,78 @@ async fn failed_key_write_leaves_key_needed() {
     assert_eq!((x.status, x.has_key), (UiProviderStatus::KeyNeeded, false));
     assert_eq!(x.status_text, "Key needed");
     assert!(routes(&app).await.iter().any(|r| r.provider == "custom-x"));
+    app.shutdown().await.unwrap();
+}
+
+/// A cipher that seals with `inner` until `fail` is set, then refuses to seal; opening always
+/// works. A key write then fails while a removal (no sealing) still succeeds.
+struct SealGate {
+    inner: Arc<dyn SecretCipher>,
+    fail: Arc<AtomicBool>,
+}
+
+impl SecretCipher for SealGate {
+    fn seal(&self, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(SecretError::Cipher("sealing refused (test)".into()));
+        }
+        self.inner.seal(plain, aad)
+    }
+
+    fn open(&self, sealed: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
+        self.inner.open(sealed, aad)
+    }
+}
+
+/// C8, C18: an edit that moves a keyed provider to another base path on the same origin drops
+/// its key before the new one is written, so a failed write leaves no key (`Key needed`), not
+/// the old key still bound to the origin and sent on the new route.
+#[tokio::test]
+async fn failed_key_write_on_base_path_edit_drops_old_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut cfg = test_config(dir.path(), NO_SERVER);
+    cfg.cipher = Arc::new(SealGate {
+        inner: cfg.cipher.clone(),
+        fail: fail.clone(),
+    });
+    let app = App::new(AppConfig::new(cfg, RecordingPlatform::new()));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app.save_custom_provider(keyed("x", "https://x.example/v1"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+    fail.store(true, Ordering::SeqCst);
+    let r = app
+        .save_custom_provider(
+            keyed("x", "https://x.example/v2"),
+            Some("x".into()),
+            key("new-key"),
+        )
+        .await;
+    fail.store(false, Ordering::SeqCst);
+    match r {
+        Err(AppError::Failed(m)) => {
+            assert!(
+                m.starts_with("Provider saved, but the key could not be stored: "),
+                "{m}"
+            );
+            assert!(m.ends_with(". Enter it again."), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let x = ui(&app, "custom-x").await;
+    assert_eq!(x.base_url.as_deref(), Some("https://x.example/v2"));
+    assert_eq!((x.status, x.has_key), (UiProviderStatus::KeyNeeded, false));
+    assert!(
+        !secret_names(&app)
+            .await
+            .contains(&"provider-custom-x".to_string()),
+        "the old key is gone"
+    );
     app.shutdown().await.unwrap();
 }
 
