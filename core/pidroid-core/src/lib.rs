@@ -40,6 +40,7 @@ frb_hidden! {
     pub mod models;
     #[cfg(target_os = "android")]
     mod jni;
+    pub mod pi_package;
     pub mod policy;
     pub mod resources;
     pub mod runtime;

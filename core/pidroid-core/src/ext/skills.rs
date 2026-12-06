@@ -10,12 +10,15 @@
 //!   each entry that is not a pattern resolves inside the package (`collectFilesFromManifestEntries`,
 //!   L2137–2146: a glob is expanded, L157–164, skipping hidden paths), a directory is scanned and a
 //!   `SKILL.md` names its directory (`collectFilesFromPaths`, L2243–2261); then the `!`, `+` and `-`
-//!   patterns filter them (`applyPatterns`, L592–633, with `matchesAnyPattern`, L515–537, and
+//!   patterns filter them (`applyPatterns`, L590–633, with `matchesAnyPattern`, L515–537, and
 //!   `matchesAnyExactPattern`, L542–561). Otherwise the conventional `skills/` directory is scanned.
 //! - **The scan** (`collectSkillEntries`, L222–288): a directory holding a `SKILL.md` file is a
 //!   skill and is not searched further; names starting with `.` and `node_modules` are skipped.
 //! - **Name clashes** inside one extension (`loadSkills`, `skills.js` L321–358): the first wins
 //!   (here, by path) and every later one gets a `collision` diagnostic.
+//! - **Prompts** (plan 2f Task 6, [`resolve_prompt_files`]): the same manifest rules with
+//!   `pi.prompts`, or the conventional `prompts/` directory, collected by `collectFiles`
+//!   (L178–218): `.md` files, recursively, hidden names and `node_modules` skipped.
 //!
 //! Where PiDroid differs (plan 2d "Where PiDroid differs from Pi"):
 //!
@@ -24,7 +27,10 @@
 //!   own root is not a skill (its directory would be the extension's code);
 //! - no `.gitignore`/`.ignore` files (L227), no symlinks (a snapshot has none);
 //! - an entry outside the package, or one that matches no skill, refuses the extension (upstream
-//!   skips it silently), so the card never lists less than the author meant;
+//!   skips it silently), so the card never lists less than the author meant; a Pi package's
+//!   import ([`crate::pi_package`], plan 2f Task 6) shows it as a skipped item instead (C2):
+//!   the resolvers ([`resolve_skill_roots`], [`resolve_prompt_files`]) return it as a [`Note`]
+//!   and each caller decides;
 //! - globs use `globset` with `*` not crossing `/`, as minimatch's does.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,11 +76,13 @@ impl ExtSkills {
 /// `pi.skills` entry is outside the package or matches no skill, or a skill's `SKILL.md` is not
 /// UTF-8 (Rust reads its name and description).
 pub fn extension_skills(snapshot: &Snapshot, manifest: &Manifest) -> Result<ExtSkills, String> {
-    let tree = Tree::new(snapshot);
-    let roots: Vec<String> = match &manifest.pi_skills {
-        None => tree.scan("skills"),
-        Some(entries) => explicit(&tree, entries)?,
-    };
+    let paths: BTreeSet<String> = snapshot.files.keys().cloned().collect();
+    let resolved = resolve_skill_roots(&paths, manifest.pi_skills.as_deref());
+    // An extension is refused on its first note (module docs); a package skips the entry.
+    if let Some(note) = resolved.notes.into_iter().next() {
+        return Err(note.text);
+    }
+    let roots = resolved.found;
     let mut out = ExtSkills::default();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     for root in roots {
@@ -117,30 +125,126 @@ pub fn extension_skills(snapshot: &Snapshot, manifest: &Manifest) -> Result<ExtS
     Ok(out)
 }
 
-/// The snapshot's files and directories, for the scan and the globs.
-struct Tree<'a> {
-    files: &'a BTreeMap<String, Vec<u8>>,
+/// What a resolver found: the items by path, once each, and a note per manifest entry that is
+/// outside the package or matches nothing (upstream skips those silently; module docs).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resolved {
+    pub found: Vec<String>,
+    pub notes: Vec<Note>,
+}
+
+/// A manifest entry left out, with the text the card or the review screen shows
+/// (`pi.skills: <entry> is outside the package`, `… matches no skill`; `pi.prompts: …`,
+/// `… matches no prompt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub entry: String,
+    pub text: String,
+}
+
+/// The skill roots among `paths` (a package's or snapshot's file paths, `/`-separated,
+/// relative to the package): the conventional `skills/` directory when `entries` is `None`,
+/// else what the `pi.skills` entries name (module docs). Sorted by path.
+pub fn resolve_skill_roots(paths: &BTreeSet<String>, entries: Option<&[String]>) -> Resolved {
+    let tree = Tree::from_paths(paths);
+    match entries {
+        None => Resolved {
+            found: tree.scan("skills"),
+            notes: Vec::new(),
+        },
+        Some(entries) => explicit(&tree, entries, Kind::Skills),
+    }
+}
+
+/// The prompt files among `paths`, as upstream collects them (pi-coding-agent 1.8.0
+/// `package-manager.js`): with no manifest entries, every `.md` file below the conventional
+/// `prompts/` directory, recursively, skipping names that start with `.` and `node_modules`
+/// (`collectResourceFiles` L479–487 → `collectFiles` L178–218 with `FILE_PATTERNS.prompts`
+/// `/\.md$/`, L87–92); else what the `pi.prompts` entries name (`addManifestEntries`,
+/// L2125–2136): a directory is collected the same way, a file counts only when its name ends
+/// `.md` (upstream takes any file there, `collectFilesFromPaths` L2243–2261, and the template
+/// loader then reads only `.md` ones, `prompt-templates.js` L248), a glob expands over visible
+/// paths, then `!`, `+` and `-` filter (`applyPatterns`, L590–633). Sorted by path.
+pub fn resolve_prompt_files(paths: &BTreeSet<String>, entries: Option<&[String]>) -> Resolved {
+    let tree = Tree::from_paths(paths);
+    match entries {
+        None => Resolved {
+            found: tree.collect_md("prompts"),
+            notes: Vec::new(),
+        },
+        Some(entries) => explicit(&tree, entries, Kind::Prompts),
+    }
+}
+
+/// Which resource a manifest list names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Skills,
+    Prompts,
+}
+
+impl Kind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Skills => "pi.skills",
+            Self::Prompts => "pi.prompts",
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Skills => "skill",
+            Self::Prompts => "prompt",
+        }
+    }
+
+    /// The file upstream's patterns see for an item: a skill is its `<root>/SKILL.md`.
+    fn file(self, item: &str) -> String {
+        match self {
+            Self::Skills => format!("{item}/SKILL.md"),
+            Self::Prompts => item.to_owned(),
+        }
+    }
+}
+
+/// A package's files and directories, for the scans and the globs.
+pub struct Tree<'a> {
+    files: &'a BTreeSet<String>,
     dirs: BTreeSet<String>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(snapshot: &'a Snapshot) -> Self {
+    /// The tree of `paths` (files, `/`-separated): every proper prefix is a directory.
+    pub fn from_paths(paths: &'a BTreeSet<String>) -> Self {
         let mut dirs = BTreeSet::new();
-        for p in snapshot.files.keys() {
+        for p in paths {
             let mut at = p.as_str();
             while let Some((parent, _)) = at.rsplit_once('/') {
                 dirs.insert(parent.to_owned());
                 at = parent;
             }
         }
-        Self {
-            files: &snapshot.files,
-            dirs,
-        }
+        Self { files: paths, dirs }
     }
 
     fn is_root(&self, dir: &str) -> bool {
-        !dir.is_empty() && self.files.contains_key(&format!("{dir}/SKILL.md"))
+        !dir.is_empty() && self.files.contains(&format!("{dir}/SKILL.md"))
+    }
+
+    /// The prefix of paths below `dir` (`""` is the package).
+    fn below(dir: &str) -> String {
+        if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        }
+    }
+
+    /// Whether `rel` (a path below a scanned directory) has a segment upstream's walks skip: a
+    /// name starting with `.`, or `node_modules`.
+    fn skipped(rel: &str) -> bool {
+        rel.split('/')
+            .any(|s| s.starts_with('.') || s == "node_modules")
     }
 
     /// `collectSkillEntries` over `dir` (`""` is the package): the skill directories in it, by
@@ -150,21 +254,10 @@ impl<'a> Tree<'a> {
         if self.is_root(dir) {
             return vec![dir.to_owned()];
         }
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
+        let prefix = Self::below(dir);
         let mut out = Vec::new();
         for d in self.dirs.iter().filter(|d| d.starts_with(&prefix)) {
-            let below = &d[prefix.len()..];
-            if below
-                .split('/')
-                .any(|s| s.starts_with('.') || s == "node_modules")
-            {
-                continue;
-            }
-            if !self.is_root(d) {
+            if Self::skipped(&d[prefix.len()..]) || !self.is_root(d) {
                 continue;
             }
             // Not inside another skill: an ancestor below `dir` that is a root hides it.
@@ -187,16 +280,46 @@ impl<'a> Tree<'a> {
         out
     }
 
-    /// The skills a resolved path names: a directory is scanned, a `SKILL.md` file names its
-    /// directory, anything else names none (`collectFilesFromPaths`).
-    fn resolve(&self, path: &str) -> Vec<String> {
-        if path.is_empty() || self.dirs.contains(path) {
-            return self.scan(path);
+    /// `collectFiles(dir, /\.md$/)`: the `.md` files below `dir`, recursively, by path, hidden
+    /// names and `node_modules` below `dir` skipped.
+    fn collect_md(&self, dir: &str) -> Vec<String> {
+        let prefix = Self::below(dir);
+        if !dir.is_empty() && !self.dirs.contains(dir) {
+            return Vec::new();
         }
-        if self.files.contains_key(path) {
-            if let Some((dir, "SKILL.md")) = path.rsplit_once('/') {
-                if self.is_root(dir) {
-                    return vec![dir.to_owned()];
+        self.files
+            .iter()
+            .filter(|f| {
+                f.strip_prefix(&prefix)
+                    .is_some_and(|rel| !Self::skipped(rel) && rel.ends_with(".md"))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The items a resolved path names (`collectFilesFromPaths`): a directory is scanned (skills)
+    /// or collected (prompts); a skill's `SKILL.md` file names its directory, a prompt file
+    /// counts when it ends `.md`; anything else names none.
+    fn resolve(&self, path: &str, kind: Kind) -> Vec<String> {
+        if path.is_empty() || self.dirs.contains(path) {
+            return match kind {
+                Kind::Skills => self.scan(path),
+                Kind::Prompts => self.collect_md(path),
+            };
+        }
+        if self.files.contains(path) {
+            match kind {
+                Kind::Skills => {
+                    if let Some((dir, "SKILL.md")) = path.rsplit_once('/') {
+                        if self.is_root(dir) {
+                            return vec![dir.to_owned()];
+                        }
+                    }
+                }
+                Kind::Prompts => {
+                    if path.ends_with(".md") {
+                        return vec![path.to_owned()];
+                    }
                 }
             }
         }
@@ -204,29 +327,45 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// `addManifestEntries`: the skills named by the non-pattern entries, in entry order, then
-/// filtered by the `!`, `+` and `-` patterns; returned by path, once each.
-fn explicit(tree: &Tree<'_>, entries: &[String]) -> Result<Vec<String>, String> {
-    let outside = |e: &str| format!("pi.skills: {e} is outside the package");
-    let none = |e: &str| format!("pi.skills: {e} matches no skill");
+/// `addManifestEntries`: the items named by the non-pattern entries, in entry order, then
+/// filtered by the `!`, `+` and `-` patterns; returned by path, once each. An entry outside
+/// the package or matching nothing gives a note and names nothing.
+fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
+    let field = kind.field();
+    let outside = |e: &str| Note {
+        entry: e.to_owned(),
+        text: format!("{field}: {e} is outside the package"),
+    };
+    let none = |e: &str| Note {
+        entry: e.to_owned(),
+        text: format!("{field}: {e} matches no {}", kind.noun()),
+    };
+    let mut notes = Vec::new();
     let mut all: Vec<String> = Vec::new();
     for e in entries.iter().filter(|e| !is_override(e)) {
+        let Some(path) = inside(e) else {
+            notes.push(outside(e));
+            continue;
+        };
         let found = if e.contains(['*', '?']) {
-            let pattern = inside(e).ok_or_else(|| outside(e))?;
-            let glob = matcher(&pattern).map_err(|_| none(e))?;
+            let Ok(glob) = matcher(&path) else {
+                notes.push(none(e));
+                continue;
+            };
             let mut found = Vec::new();
             // Globs see visible paths only (`expandPackageGlob`, L157–164).
-            for p in tree.files.keys().chain(tree.dirs.iter()) {
+            for p in tree.files.iter().chain(tree.dirs.iter()) {
                 if glob.is_match(p) && !p.split('/').any(|s| s.starts_with('.')) {
-                    found.extend(tree.resolve(p));
+                    found.extend(tree.resolve(p, kind));
                 }
             }
             found
         } else {
-            tree.resolve(&inside(e).ok_or_else(|| outside(e))?)
+            tree.resolve(&path, kind)
         };
         if found.is_empty() {
-            return Err(none(e));
+            notes.push(none(e));
+            continue;
         }
         for r in found {
             if !all.contains(&r) {
@@ -239,10 +378,10 @@ fn explicit(tree: &Tree<'_>, entries: &[String]) -> Result<Vec<String>, String> 
         .map(String::as_str)
         .filter(|e| is_override(e))
         .collect();
-    let mut kept = apply_patterns(&all, &patterns)?;
-    kept.sort();
-    kept.dedup();
-    Ok(kept)
+    let mut found = apply_patterns(&all, &patterns, kind, &mut notes);
+    found.sort();
+    found.dedup();
+    Resolved { found, notes }
 }
 
 fn is_override(e: &str) -> bool {
@@ -276,44 +415,68 @@ fn matcher(pattern: &str) -> Result<GlobMatcher, globset::Error> {
         .compile_matcher())
 }
 
-/// `applyPatterns` over the skills `roots` (each the file `<root>/SKILL.md` upstream):
-/// excludes (`!`), then force-includes (`+`, exact), then force-excludes (`-`, exact).
-fn apply_patterns(roots: &[String], patterns: &[&str]) -> Result<Vec<String>, String> {
+/// `applyPatterns` over `items` (skill roots, each the file `<root>/SKILL.md` upstream, or
+/// prompt files): excludes (`!`), then force-includes (`+`, exact), then force-excludes (`-`,
+/// exact). A pattern outside the package, or an exclusion that is no glob, gives a note and
+/// is left out (upstream's would match nothing).
+fn apply_patterns(
+    items: &[String],
+    patterns: &[&str],
+    kind: Kind,
+    notes: &mut Vec<Note>,
+) -> Vec<String> {
+    let field = kind.field();
     let mut excludes = Vec::new();
     let mut force_in = Vec::new();
     let mut force_out = Vec::new();
     for p in patterns {
-        let (kind, rest) = p.split_at(1);
-        let normalized = inside(rest).ok_or_else(|| format!("pi.skills: {p} is outside the package"))?;
-        match kind {
-            "!" => excludes.push(
-                matcher(&normalized).map_err(|e| format!("pi.skills: {p}: {e}"))?,
-            ),
+        let (sign, rest) = p.split_at(1);
+        let Some(normalized) = inside(rest) else {
+            notes.push(Note {
+                entry: (*p).to_owned(),
+                text: format!("{field}: {p} is outside the package"),
+            });
+            continue;
+        };
+        match sign {
+            "!" => match matcher(&normalized) {
+                Ok(g) => excludes.push(g),
+                Err(e) => notes.push(Note {
+                    entry: (*p).to_owned(),
+                    text: format!("{field}: {p}: {e}"),
+                }),
+            },
             "+" => force_in.push(normalized),
             _ => force_out.push(normalized),
         }
     }
-    // `matchesAnyPattern`: the file's relative path or name, or its directory's path or name.
-    let matches_any = |root: &str| {
-        let name = root.rsplit('/').next().unwrap_or(root);
-        let file = format!("{root}/SKILL.md");
+    // `matchesAnyPattern` (L515–537): the file's relative path or name; for a `SKILL.md`, also
+    // its directory's path or name.
+    let matches_any = |item: &str| {
+        let file = kind.file(item);
+        let name = file.rsplit('/').next().unwrap_or(&file);
         excludes.iter().any(|g| {
-            g.is_match(&file) || g.is_match("SKILL.md") || g.is_match(root) || g.is_match(name)
+            g.is_match(&file)
+                || g.is_match(name)
+                || (kind == Kind::Skills
+                    && (g.is_match(item) || g.is_match(item.rsplit('/').next().unwrap_or(item))))
         })
     };
-    // `matchesAnyExactPattern`: the file's relative path, or its directory's.
-    let exact = |root: &str, list: &[String]| {
-        let file = format!("{root}/SKILL.md");
-        list.iter().any(|p| *p == file || p == root)
+    // `matchesAnyExactPattern` (L542–561): the file's relative path; for a `SKILL.md`, also
+    // its directory's.
+    let exact = |item: &str, list: &[String]| {
+        let file = kind.file(item);
+        list.iter()
+            .any(|p| *p == file || (kind == Kind::Skills && p == item))
     };
-    let mut out: Vec<String> = roots.iter().filter(|r| !matches_any(r)).cloned().collect();
-    for r in roots {
+    let mut out: Vec<String> = items.iter().filter(|r| !matches_any(r)).cloned().collect();
+    for r in items {
         if !out.contains(r) && exact(r, &force_in) {
             out.push(r.clone());
         }
     }
     out.retain(|r| !exact(r, &force_out));
-    Ok(out)
+    out
 }
 
 #[cfg(test)]

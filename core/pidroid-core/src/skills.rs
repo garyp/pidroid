@@ -778,7 +778,7 @@ pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
     let rules = SKILL_RULES;
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut tops: Vec<String> = Vec::new();
-    let mut total = 0u64;
+    let mut reader = EntryReader::new(rules);
     for i in 0..zip.len() {
         let mut f = zip.by_index(i).map_err(|e| format!("entry {i}: {e}"))?;
         let raw = String::from_utf8_lossy(f.name_raw()).into_owned();
@@ -816,33 +816,8 @@ pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
         if files.contains_key(&rel) {
             return Err(format!("{rel} appears twice"));
         }
-        if files.len() == rules.max_files {
-            return Err(format!("{rel}: more than {} files", rules.max_files));
-        }
         let declared = f.size();
-        if declared > rules.max_file_bytes {
-            return Err(format!(
-                "{rel}: {declared} bytes; a file may have at most {}",
-                rules.max_file_bytes
-            ));
-        }
-        let mut bytes = Vec::with_capacity(declared as usize);
-        std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, declared + 1), &mut bytes)
-            .map_err(|e| format!("{rel}: {e}"))?;
-        let len = bytes.len() as u64;
-        if len > declared {
-            return Err(format!("{rel} holds more than the {declared} bytes it declares"));
-        }
-        if len < declared {
-            return Err(format!("{rel} holds fewer than the {declared} bytes it declares"));
-        }
-        total += len;
-        if total > rules.max_total_bytes {
-            return Err(format!(
-                "{rel}: the files reach {total} bytes; at most {} in total",
-                rules.max_total_bytes
-            ));
-        }
+        let bytes = reader.read(&rel, declared, &mut f)?;
         if !tops.contains(&top) {
             tops.push(top);
         }
@@ -874,6 +849,66 @@ pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
         return Err("the archive has no SKILL.md".into());
     }
     Ok(Snapshot { files: inner })
+}
+
+/// The per-file rules of a skill archive's entries ([`read_archive`]; a Pi package's skill
+/// roots, [`crate::pi_package`]): at most `rules.max_files` files, each declaring at most
+/// `rules.max_file_bytes` before it is read, read to at most one byte past its declared size
+/// and holding exactly that, and at most `rules.max_total_bytes` together. The errors name the
+/// file (`rel`) and the cap.
+pub(crate) struct EntryReader {
+    rules: Rules,
+    files: usize,
+    total: u64,
+}
+
+impl EntryReader {
+    pub(crate) fn new(rules: Rules) -> Self {
+        Self {
+            rules,
+            files: 0,
+            total: 0,
+        }
+    }
+
+    /// Reads the file `rel`, which declares `declared` bytes, from `r`.
+    pub(crate) fn read(
+        &mut self,
+        rel: &str,
+        declared: u64,
+        r: &mut impl Read,
+    ) -> Result<Vec<u8>, String> {
+        let rules = &self.rules;
+        if self.files == rules.max_files {
+            return Err(format!("{rel}: more than {} files", rules.max_files));
+        }
+        if declared > rules.max_file_bytes {
+            return Err(format!(
+                "{rel}: {declared} bytes; a file may have at most {}",
+                rules.max_file_bytes
+            ));
+        }
+        let mut bytes = Vec::with_capacity(declared as usize);
+        r.take(declared + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("{rel}: {e}"))?;
+        let len = bytes.len() as u64;
+        if len > declared {
+            return Err(format!("{rel} holds more than the {declared} bytes it declares"));
+        }
+        if len < declared {
+            return Err(format!("{rel} holds fewer than the {declared} bytes it declares"));
+        }
+        self.total += len;
+        if self.total > rules.max_total_bytes {
+            return Err(format!(
+                "{rel}: the files reach {} bytes; at most {} in total",
+                self.total, rules.max_total_bytes
+            ));
+        }
+        self.files += 1;
+        Ok(bytes)
+    }
 }
 
 /// Where a skill comes from.

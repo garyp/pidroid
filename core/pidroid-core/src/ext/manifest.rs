@@ -87,18 +87,13 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
         ));
     }
     let description = string(&top, "description", "description")?.map(str::to_owned);
-    let mut pi_skills = None;
-    if let Some(pi) = top.get("pi") {
-        if pi.get("extensions").is_some() {
-            return Err(
-                "pi.extensions: PiDroid does not read it; list the entries in pidroid.extensions"
-                    .into(),
-            );
-        }
-        if PI_RESOURCES.iter().any(|k| pi.get(*k).is_some()) {
-            pi_skills = Some(skill_entries(pi.get("skills"))?);
-        }
+    if top.get("pi").is_some_and(|pi| pi.get("extensions").is_some()) {
+        return Err(
+            "pi.extensions: PiDroid does not read it; list the entries in pidroid.extensions"
+                .into(),
+        );
     }
+    let pi_skills = pi_resources(top.get("pi"))?.skills;
     let Some(Value::Object(pidroid)) = top.get("pidroid") else {
         return Err("pidroid: missing or not an object".into());
     };
@@ -132,30 +127,69 @@ pub fn parse_manifest(package_json: &[u8]) -> Result<Manifest, String> {
 }
 
 /// The resource keys of upstream's `pi` manifest (`RESOURCE_TYPES`, `package-manager.js` L86).
-const PI_RESOURCES: [&str; 4] = ["extensions", "skills", "prompts", "themes"];
+pub const PI_RESOURCES: [&str; 4] = ["extensions", "skills", "prompts", "themes"];
 
 /// Most entries in `pi.skills`.
 pub const MAX_SKILL_ENTRIES: usize = 64;
+/// Most entries in `pi.prompts` (plan 2f Task 6).
+pub const MAX_PROMPT_ENTRIES: usize = 64;
 
-/// `pi.skills`: a list of strings (paths, globs, `!`/`+`/`-` patterns), or nothing when absent.
-fn skill_entries(v: Option<&Value>) -> Result<Vec<String>, String> {
+/// What a `package.json`'s `pi` key lists, as upstream reads it (pi-coding-agent 1.8.0
+/// `package-manager.js` `collectPackageResources`, L2016–2061).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PiResources {
+    /// `pi.skills` as written; `Some` exactly when `pi` lists any of [`PI_RESOURCES`]
+    /// (`hasManifestResourceFields`, L490–492): the skills are then exactly what it names (none
+    /// when it is absent). `None`: the conventional `skills/` directory.
+    pub skills: Option<Vec<String>>,
+    /// `pi.prompts`, the same way (the conventional directory is `prompts/`).
+    pub prompts: Option<Vec<String>>,
+    /// Whether `pi.extensions` is present.
+    pub extensions: bool,
+    /// Whether `pi.themes` is present.
+    pub themes: bool,
+}
+
+/// Reads the `pi` key (`None` when `package.json` has none). Refuses a `pi.skills` or
+/// `pi.prompts` that is not a list of at most 64 path or pattern strings (1-512 bytes each).
+/// Needs no `pidroid` key and no extension name: a Pi package's import reads it too (plan 2f
+/// Task 6); [`parse_manifest`] adds its own rules.
+pub fn pi_resources(pi: Option<&Value>) -> Result<PiResources, String> {
+    let Some(pi) = pi else {
+        return Ok(PiResources::default());
+    };
+    let listed = PI_RESOURCES.iter().any(|k| pi.get(*k).is_some());
+    let entries = |key: &str, max: usize| -> Result<Option<Vec<String>>, String> {
+        if !listed {
+            return Ok(None);
+        }
+        resource_entries(&format!("pi.{key}"), pi.get(key), max).map(Some)
+    };
+    Ok(PiResources {
+        skills: entries("skills", MAX_SKILL_ENTRIES)?,
+        prompts: entries("prompts", MAX_PROMPT_ENTRIES)?,
+        extensions: pi.get("extensions").is_some(),
+        themes: pi.get("themes").is_some(),
+    })
+}
+
+/// `pi.<key>` (`field`): a list of strings (paths, globs, `!`/`+`/`-` patterns), or nothing
+/// when absent.
+fn resource_entries(field: &str, v: Option<&Value>, max: usize) -> Result<Vec<String>, String> {
     let Some(v) = v else {
         return Ok(Vec::new());
     };
     let Value::Array(list) = v else {
-        return Err("pi.skills: not a list of strings".into());
+        return Err(format!("{field}: not a list of strings"));
     };
-    if list.len() > MAX_SKILL_ENTRIES {
-        return Err(format!(
-            "pi.skills: {} entries; at most {MAX_SKILL_ENTRIES}",
-            list.len()
-        ));
+    if list.len() > max {
+        return Err(format!("{field}: {} entries; at most {max}", list.len()));
     }
     list.iter()
         .enumerate()
         .map(|(i, e)| match e {
             Value::String(s) if !s.is_empty() && s.len() <= 512 => Ok(s.clone()),
-            _ => Err(format!("pi.skills[{i}]: not a path or pattern string")),
+            _ => Err(format!("{field}[{i}]: not a path or pattern string")),
         })
         .collect()
 }
