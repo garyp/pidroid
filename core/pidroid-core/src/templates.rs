@@ -47,15 +47,18 @@ pub fn is_template_name(name: &str) -> bool {
 
 /// How many templates the user has: the regular files directly in `<files_root>/prompts` named
 /// `<name>.md` with [`is_template_name`] names (what the list counts toward [`MAX_TEMPLATES`]).
-/// No `prompts/` is 0.
+/// A `prompts` that is absent or not a real folder (a file, or a symbolic link, which is not
+/// followed, as [`write_new_template`] does not write through one) has none: 0.
 pub fn user_template_count(files_root: &Path) -> std::io::Result<usize> {
-    let entries = match std::fs::read_dir(files_root.join("prompts")) {
-        Ok(e) => e,
+    let dir = files_root.join("prompts");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Ok(0),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e),
-    };
+    }
     let mut n = 0;
-    for e in entries {
+    for e in std::fs::read_dir(&dir)? {
         let e = e?;
         let name = e.file_name();
         let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
@@ -70,10 +73,13 @@ pub fn user_template_count(files_root: &Path) -> std::io::Result<usize> {
 
 /// Writes `text` as the new template `<files_root>/prompts/<name>.md`, never replacing one (plan
 /// 2f Decision 2, controller call C0): `prompts/` is created if absent (and must be a real
-/// folder), the text written and synced to the hidden `.pidroid-new-<name>.md`, which is then
-/// hard-linked to `<name>.md` (`link(2)` fails [`std::io::ErrorKind::AlreadyExists`] on an
-/// existing name) and removed. Where the platform refuses hard links (`EPERM`/`EACCES`), the
-/// temporary file is renamed with `RENAME_NOREPLACE` instead, which is just as create-only.
+/// folder, not a symbolic link); the text is written and synced to a new hidden temporary file
+/// with a random name ending `.tmp` (never a template name, never a file of the user's: it is
+/// created exclusively), which is then hard-linked to `<name>.md` (`link(2)` fails
+/// [`std::io::ErrorKind::AlreadyExists`] on an existing name) and removed. Where the platform
+/// refuses hard links (`EPERM`/`EACCES`), it is renamed with `RENAME_NOREPLACE` instead
+/// ([`crate::ext::snapshot::rename_no_replace`]), also create-only; a file system with neither
+/// fails the write rather than risk replacing.
 pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io::Result<()> {
     let invalid = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
     if !is_template_name(name) {
@@ -87,30 +93,25 @@ pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io:
         Err(e) => return Err(e),
     }
     if !std::fs::symlink_metadata(&dir)?.is_dir() {
-        return Err(std::io::Error::other(format!("{PROMPTS_DIR} is not a folder")));
+        return Err(std::io::Error::other(format!(
+            "{PROMPTS_DIR} is not a folder"
+        )));
     }
     let target = dir.join(format!("{name}.md"));
-    let tmp = dir.join(format!(".pidroid-new-{name}.md"));
-    match std::fs::remove_file(&tmp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        match std::fs::hard_link(&tmp, &target) {
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                crate::ext::snapshot::rename_no_replace(&tmp, &target)
-            }
-            r => r,
+    // Removed on drop, whatever happens below.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".pidroid-new-")
+        .suffix(".tmp")
+        .tempfile_in(&dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    match std::fs::hard_link(tmp.path(), &target) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            crate::ext::snapshot::rename_no_replace(tmp.path(), &target)?;
         }
-    })();
-    let _ = std::fs::remove_file(&tmp);
-    written?;
+        r => r?,
+    }
+    drop(tmp);
     crate::datadir::sync_dir(&dir)
 }
 
@@ -177,7 +178,10 @@ pub fn cap_templates(v: &Value) -> Result<Vec<UiTemplate>, String> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     if out.len() > MAX_TEMPLATES {
-        notes.push(format!("{} templates; listed the first {MAX_TEMPLATES}", out.len()));
+        notes.push(format!(
+            "{} templates; listed the first {MAX_TEMPLATES}",
+            out.len()
+        ));
         out.truncate(MAX_TEMPLATES);
     }
     for note in notes.iter().take(MAX_LOGGED_DIAGNOSTICS) {
@@ -202,7 +206,10 @@ mod tests {
             Some(TemplatesError::TooLarge(limit.into()))
         );
         assert_eq!(runtime_refusal("NotFound: no skill named x is on"), None);
-        assert_eq!(runtime_refusal("provider said NotFound: no prompt named x"), None);
+        assert_eq!(
+            runtime_refusal("provider said NotFound: no prompt named x"),
+            None
+        );
     }
 
     #[test]

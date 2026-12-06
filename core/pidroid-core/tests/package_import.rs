@@ -798,3 +798,70 @@ async fn staged_file_cap_16_mib() {
     assert!(data.join("vfs/files/prompts/bp.md").is_file());
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+// ---------------------------------------------------------------- fix round 1
+
+#[test]
+fn users_hidden_template_never_touched() {
+    let data = Data::new();
+    let skills = data.skills();
+    // `.pidroid-new-p.md` is a template name: the user's own, which an earlier temporary-file
+    // name would have removed.
+    std::fs::create_dir_all(data.files().join("prompts")).unwrap();
+    std::fs::write(data.prompt(".pidroid-new-p"), "mine").unwrap();
+    assert_eq!(user_template_count(&data.files()).unwrap(), 1);
+    let review = package(&skills, &pack(&[("prompts/p.md", s("theirs"))]));
+    let r = skills.approve_package(&review.id).unwrap();
+    assert_eq!(results(&r), [ok("prompt", "p")]);
+    assert_eq!(
+        std::fs::read(data.prompt(".pidroid-new-p")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(std::fs::read(data.prompt("p")).unwrap(), b"theirs");
+    assert_eq!(user_template_count(&data.files()).unwrap(), 2);
+    let mut names: Vec<String> = std::fs::read_dir(data.files().join("prompts"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".pidroid-new-p.md", "p.md"]);
+}
+
+#[test]
+fn prompts_not_a_folder_fails_prompts_only() {
+    let data = Data::new();
+    let skills = data.skills();
+    // Before the review: a regular file where the folder goes.
+    std::fs::write(data.files().join("prompts"), "a file").unwrap();
+    assert_eq!(user_template_count(&data.files()).unwrap(), 0);
+    let review = package(
+        &skills,
+        &pack(&[
+            ("skills/k/SKILL.md", s(&md("k", "K."))),
+            ("prompts/p.md", s("p")),
+        ]),
+    );
+    assert_eq!((review.skills.len(), review.prompts.len()), (1, 1));
+    let r = skills.approve_package(&review.id).unwrap();
+    assert_eq!(results(&r)[0], ok("skill", "k"));
+    assert!(r[1].error.is_some(), "{r:?}");
+    assert_eq!(skills.state(&SkillKey::User("k".into())), SkillState::On);
+    assert_eq!(
+        std::fs::read(data.files().join("prompts")).unwrap(),
+        b"a file"
+    );
+}
+
+#[test]
+fn symlinked_prompts_neither_counted_nor_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let elsewhere = tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("t.md"), "t").unwrap();
+    let files = tmp.path().join("files");
+    std::fs::create_dir(&files).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, files.join("prompts")).unwrap();
+    assert_eq!(user_template_count(&files).unwrap(), 0);
+    assert!(write_new_template(&files, "n", "n").is_err());
+    assert!(!elsewhere.join("n.md").exists());
+}

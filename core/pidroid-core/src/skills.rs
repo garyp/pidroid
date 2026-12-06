@@ -72,14 +72,14 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use crate::broker::capability::card_unsafe;
-use crate::ext::manifest::{is_name, is_version};
-use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
-use crate::ext::snapshot::EXTENSION_RULES;
-use crate::ext::proposal::CardSkill;
-use crate::ext::{ExtSkill, ExtensionStore, Snapshot};
 use crate::broker::capability::FsOp;
-use crate::runtime::{json_host_fn, HostFn, HostTable};
+use crate::ext::manifest::{is_name, is_version};
+use crate::ext::proposal::CardSkill;
+use crate::ext::snapshot::EXTENSION_RULES;
+use crate::ext::snapshot::{check_path_within, is_segment, read_with, ReadError, Rules};
+use crate::ext::{ExtSkill, ExtensionStore, Snapshot};
 use crate::pi_package::{read_import, Import, ImportRefusal, PackageRead};
+use crate::runtime::{json_host_fn, HostFn, HostTable};
 use crate::templates::{user_template_count, write_new_template, MAX_TEMPLATES};
 use crate::ui::api::types::{
     UiImportResult, UiPackagePrompt, UiPackageReview, UiPackageSkill, UiSkill, UiSkillFile,
@@ -258,7 +258,8 @@ impl FromStr for SkillKey {
             Some(("user", name)) if is_segment(name) => Ok(Self::User(name.into())),
             Some(("ext", rest)) => {
                 let (extension, skill) = rest.split_once('/').ok_or_else(bad)?;
-                if !is_name(extension) || check_path_within(skill, EXTENSION_RULES.max_depth).is_err()
+                if !is_name(extension)
+                    || check_path_within(skill, EXTENSION_RULES.max_depth).is_err()
                 {
                     return Err(bad());
                 }
@@ -532,7 +533,8 @@ fn parse_record(bytes: &[u8]) -> Result<BTreeMap<SkillKey, Entry>, SkillsError> 
             if !is_version(&version) {
                 return Err(corrupt(format!("{key}: {version:?} is not a version")));
             }
-            let h = unhex(&h).ok_or_else(|| corrupt(format!("{key}: a hash is not SHA-256 hex")))?;
+            let h =
+                unhex(&h).ok_or_else(|| corrupt(format!("{key}: a hash is not SHA-256 hex")))?;
             hashes.insert(version, h);
         }
         out.insert(parsed, Entry { hashes, on: e.on });
@@ -627,7 +629,10 @@ fn review_view(dir: &str, snapshot: &Snapshot, hash: [u8; 32], replaces: bool) -
         id: String::new(),
         key: SkillKey::User(dir.to_owned()).to_string(),
         name: clean(name.trim(), MAX_NAME_CHARS),
-        description: clean(fm.description.unwrap_or_default().trim(), MAX_DESCRIPTION_CHARS),
+        description: clean(
+            fm.description.unwrap_or_default().trim(),
+            MAX_DESCRIPTION_CHARS,
+        ),
         skill_md,
         skill_md_more_bytes: more as i64,
         files: snapshot
@@ -734,10 +739,7 @@ fn scalar(first: &str, more: &[&str]) -> Option<String> {
             .filter(|l| !l.trim().is_empty())
             .map(|l| l.len() - l.trim_start().len())
             .min()?;
-        let body: Vec<&str> = more
-            .iter()
-            .map(|l| l.get(indent..).unwrap_or(""))
-            .collect();
+        let body: Vec<&str> = more.iter().map(|l| l.get(indent..).unwrap_or("")).collect();
         let text = if style == '|' {
             body.join("\n")
         } else {
@@ -801,7 +803,11 @@ fn scalar(first: &str, more: &[&str]) -> Option<String> {
     if !first.is_empty() {
         parts.push(plain(first));
     }
-    parts.extend(more.iter().filter(|l| !l.trim().is_empty()).map(|l| plain(l)));
+    parts.extend(
+        more.iter()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| plain(l)),
+    );
     let text = parts.join(" ");
     if text.is_empty() || matches!(text.as_str(), "~" | "null" | "Null" | "NULL") {
         return None;
@@ -894,7 +900,11 @@ pub fn read_archive(archive: &[u8]) -> Result<Snapshot, String> {
     if tops.len() > 1 {
         return Err(format!(
             "the archive holds more than one folder ({})",
-            tops.iter().take(5).map(String::as_str).collect::<Vec<_>>().join(", ")
+            tops.iter()
+                .take(5)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     let prefix = format!("{}/", tops.first().map_or("", String::as_str));
@@ -955,10 +965,14 @@ impl EntryReader {
             .map_err(|e| format!("{rel}: {e}"))?;
         let len = bytes.len() as u64;
         if len > declared {
-            return Err(format!("{rel} holds more than the {declared} bytes it declares"));
+            return Err(format!(
+                "{rel} holds more than the {declared} bytes it declares"
+            ));
         }
         if len < declared {
-            return Err(format!("{rel} holds fewer than the {declared} bytes it declares"));
+            return Err(format!(
+                "{rel} holds fewer than the {declared} bytes it declares"
+            ));
         }
         self.total += len;
         if self.total > rules.max_total_bytes {
@@ -1216,7 +1230,9 @@ impl Skills {
     /// Whether `root` is a skill of `extension`'s active version `version`.
     fn is_active_root(&self, extension: &str, version: &str, root: &str) -> bool {
         self.active_extensions().iter().any(|a| {
-            a.extension == extension && a.version == version && a.skills.iter().any(|s| s.root == root)
+            a.extension == extension
+                && a.version == version
+                && a.skills.iter().any(|s| s.root == root)
         })
     }
 
@@ -1393,9 +1409,7 @@ impl Skills {
     pub fn import(&self, archive: &[u8]) -> Result<ImportReview, SkillsError> {
         match read_import(archive) {
             Ok(Import::Skill(snapshot)) => self.import_skill(snapshot).map(ImportReview::Skill),
-            Ok(Import::Package(package)) => {
-                self.import_package(package).map(ImportReview::Package)
-            }
+            Ok(Import::Package(package)) => self.import_package(package).map(ImportReview::Package),
             Err(ImportRefusal::NotImportable(r)) => Err(SkillsError::NotImportable(r)),
             Err(ImportRefusal::Refused(t)) => Err(SkillsError::PackageRefused(t)),
         }
@@ -1408,7 +1422,10 @@ impl Skills {
     /// description. Every refusal is [`SkillsError::NotASkill`].
     fn import_skill(&self, snapshot: Snapshot) -> Result<UiSkillReview, SkillsError> {
         let not = |m: &str| SkillsError::NotASkill(m.into());
-        let md = snapshot.files.get("SKILL.md").expect("read_archive checks it");
+        let md = snapshot
+            .files
+            .get("SKILL.md")
+            .expect("read_archive checks it");
         let md = std::str::from_utf8(md).map_err(|_| not("SKILL.md is not UTF-8 text"))?;
         let fm = frontmatter(md);
         let name = fm
@@ -1494,7 +1511,11 @@ impl Skills {
                 skip(&s.root, &reason);
                 continue;
             }
-            let md = s.snapshot.files.get("SKILL.md").map_or(&[][..], Vec::as_slice);
+            let md = s
+                .snapshot
+                .files
+                .get("SKILL.md")
+                .map_or(&[][..], Vec::as_slice);
             if skills.len() >= MAX_PACKAGE_SKILLS || !fits(md.len()) {
                 skip(&s.root, NOT_SHOWN);
                 continue;
@@ -1520,8 +1541,12 @@ impl Skills {
         }
 
         let files_root = self.vfs_root.join("files");
-        let have = user_template_count(&files_root)
-            .map_err(|e| SkillsError::Io(format!("reading {}: {e}", crate::templates::PROMPTS_DIR)))?;
+        // A `prompts` that cannot be read takes no new prompt either: count none here, and each
+        // prompt's write fails on its own at Import (C4), so the skills still import.
+        let have = user_template_count(&files_root).unwrap_or_else(|e| {
+            log::info!(target: LOG, "counting {}: {e}", crate::templates::PROMPTS_DIR);
+            0
+        });
         let mut prompts: Vec<(String, String)> = Vec::new();
         let mut shown_prompts: Vec<UiPackagePrompt> = Vec::new();
         for p in package.prompts {
@@ -1587,8 +1612,12 @@ impl Skills {
 
     /// Whether `/files/prompts/<name>.md` is there, of any type (C0).
     fn prompt_exists(&self, name: &str) -> bool {
-        std::fs::symlink_metadata(self.vfs_root.join("files/prompts").join(format!("{name}.md")))
-            .is_ok()
+        std::fs::symlink_metadata(
+            self.vfs_root
+                .join("files/prompts")
+                .join(format!("{name}.md")),
+        )
+        .is_ok()
     }
 
     /// Keeps a skill review under a fresh id ([`Skills::stage`]).
@@ -1833,8 +1862,7 @@ impl Skills {
             .files
             .get("SKILL.md")
             .ok_or_else(|| format!("{path}: the draft has no SKILL.md"))?;
-        let md = std::str::from_utf8(md)
-            .map_err(|_| format!("{path}/SKILL.md: not UTF-8 text"))?;
+        let md = std::str::from_utf8(md).map_err(|_| format!("{path}/SKILL.md: not UTF-8 text"))?;
         let fm = frontmatter(md);
         match fm.name.as_deref().map(str::trim) {
             Some(n) if n == name => {}
@@ -1866,9 +1894,12 @@ impl Skills {
                 Ok(s) => (s.files, None),
                 Err(e) => {
                     log::warn!(target: LOG, "proposal of {name}: {}", self.vfs_text(&e.to_string()));
-                    (BTreeMap::new(), Some(format!(
-                        "(Your skill {name} could not be read, so every file shows as new.)"
-                    )))
+                    (
+                        BTreeMap::new(),
+                        Some(format!(
+                            "(Your skill {name} could not be read, so every file shows as new.)"
+                        )),
+                    )
                 }
             }
         } else {
@@ -1918,7 +1949,10 @@ impl Skills {
 
     /// The skill proposals waiting for an answer, oldest first.
     pub fn proposals(&self) -> Vec<UiSkillProposal> {
-        lock(&self.proposals).iter().map(|(p, _)| p.clone()).collect()
+        lock(&self.proposals)
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
     }
 
     /// Moves on every proposal staged or answered.
@@ -2051,31 +2085,34 @@ impl Skills {
             if !seen.insert(dir.as_str()) {
                 continue;
             }
-            let (name, hashed, state_of): (&str, Hashed, Box<dyn Fn(Option<[u8; 32]>) -> SkillState>) =
-                match user_dir(dir) {
-                    Some(name) => {
-                        let key = SkillKey::User(name.into());
-                        (
-                            name,
-                            self.hash_user(name),
-                            Box::new(move |h| lock(&self.record).state(&key, USER_VERSION, h)),
-                        )
-                    }
-                    None => {
-                        let (extension, version, root) =
-                            ext_dir(dir).expect("checked by the host function");
-                        let key = SkillKey::Ext {
-                            extension: extension.into(),
-                            skill: root.into(),
-                        };
-                        let version = version.to_owned();
-                        (
-                            root.rsplit('/').next().unwrap_or(root),
-                            self.hash(&self.ext_path(extension, &version, root)),
-                            Box::new(move |h| self.ext_state(&key, &version, h)),
-                        )
-                    }
-                };
+            let (name, hashed, state_of): (
+                &str,
+                Hashed,
+                Box<dyn Fn(Option<[u8; 32]>) -> SkillState>,
+            ) = match user_dir(dir) {
+                Some(name) => {
+                    let key = SkillKey::User(name.into());
+                    (
+                        name,
+                        self.hash_user(name),
+                        Box::new(move |h| lock(&self.record).state(&key, USER_VERSION, h)),
+                    )
+                }
+                None => {
+                    let (extension, version, root) =
+                        ext_dir(dir).expect("checked by the host function");
+                    let key = SkillKey::Ext {
+                        extension: extension.into(),
+                        skill: root.into(),
+                    };
+                    let version = version.to_owned();
+                    (
+                        root.rsplit('/').next().unwrap_or(root),
+                        self.hash(&self.ext_path(extension, &version, root)),
+                        Box::new(move |h| self.ext_state(&key, &version, h)),
+                    )
+                }
+            };
             let (hash, md) = match hashed {
                 Hashed::Hash(h, md) => (Some(h), md),
                 Hashed::TooLarge(_) => (None, None),
@@ -2136,7 +2173,8 @@ impl Skills {
                 if !self.is_active_root(&extension, &version, &dir) {
                     return Err(SkillsError::NotOn(shown()));
                 }
-                let Hashed::Hash(h, Some(md)) = self.hash(&self.ext_path(&extension, &version, &dir))
+                let Hashed::Hash(h, Some(md)) =
+                    self.hash(&self.ext_path(&extension, &version, &dir))
                 else {
                     return Err(SkillsError::NotOn(shown()));
                 };
@@ -2161,8 +2199,13 @@ impl Skills {
 
     /// Whether `/resources/skills/<dir>/SKILL.md` is a regular file on disk.
     fn builtin_exists(&self, dir: &str) -> bool {
-        std::fs::symlink_metadata(self.vfs_root.join("resources/skills").join(dir).join("SKILL.md"))
-            .is_ok_and(|m| m.is_file())
+        std::fs::symlink_metadata(
+            self.vfs_root
+                .join("resources/skills")
+                .join(dir)
+                .join("SKILL.md"),
+        )
+        .is_ok_and(|m| m.is_file())
     }
 
     /// Hashes `/files/skills/<name>`, through the cache.
@@ -2331,7 +2374,11 @@ fn stamps(dir: &Path, racy: Duration) -> Option<Vec<Stamp>> {
         }
         let m = entry.metadata().ok()?;
         let at = |s: i64, ns: i64| {
-            UNIX_EPOCH + Duration::new(u64::try_from(s).unwrap_or(0), ns.clamp(0, 999_999_999) as u32)
+            UNIX_EPOCH
+                + Duration::new(
+                    u64::try_from(s).unwrap_or(0),
+                    ns.clamp(0, 999_999_999) as u32,
+                )
         };
         let newest = at(m.mtime(), m.mtime_nsec()).max(at(m.ctime(), m.ctime_nsec()));
         if newest + racy > now {
@@ -2368,7 +2415,8 @@ fn ext_dir(dir: &str) -> Option<(&str, &str, &str)> {
 
 /// The `<dir>` of `/resources/skills/<dir>`, if `dir` is that.
 fn builtin_dir(dir: &str) -> Option<&str> {
-    dir.strip_prefix("/resources/skills/").filter(|d| is_segment(d))
+    dir.strip_prefix("/resources/skills/")
+        .filter(|d| is_segment(d))
 }
 
 /// Refuses a caller other than the `skills` built-in (plan 2d F16, as `ext_propose` does).
@@ -2415,7 +2463,9 @@ fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
             }
             let mut list = Vec::with_capacity(dirs.len());
             for d in dirs {
-                let d = d.as_str().ok_or("BadHandle: skills_check needs dirs: [string]")?;
+                let d = d
+                    .as_str()
+                    .ok_or("BadHandle: skills_check needs dirs: [string]")?;
                 if user_dir(d).is_none() && ext_dir(d).is_none() {
                     return Err(format!(
                         "invalid: {:?} is not a {USER_SKILLS}/<dir> directory",
@@ -2428,9 +2478,7 @@ fn skills_check_fn(skills: Arc<Skills>) -> HostFn {
             let check = skills.clone();
             let refused = blocking("skills_check", move || {
                 list.iter()
-                    .find(|d| {
-                        ext_dir(d).is_some_and(|(e, v, r)| !check.is_active_root(e, v, r))
-                    })
+                    .find(|d| ext_dir(d).is_some_and(|(e, v, r)| !check.is_active_root(e, v, r)))
                     .cloned()
                     .map_or(Ok(list), Err)
             })
@@ -2556,10 +2604,9 @@ fn listed(a: ListedArg) -> Result<Listed, String> {
         Some(t) => Some(match t.source.as_str() {
             "builtin" => TakenBy::Builtin,
             "user" => TakenBy::User(clean(t.name.as_deref().unwrap_or(""), MAX_NAME_CHARS)),
-            "extension" => TakenBy::Extension(clean(
-                t.extension.as_deref().unwrap_or(""),
-                MAX_NAME_CHARS,
-            )),
+            "extension" => {
+                TakenBy::Extension(clean(t.extension.as_deref().unwrap_or(""), MAX_NAME_CHARS))
+            }
             other => {
                 return Err(format!(
                     "BadHandle: ui_skills takenBy source {:?} is not builtin, user or extension",

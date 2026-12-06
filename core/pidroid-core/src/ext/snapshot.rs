@@ -157,7 +157,9 @@ pub fn read_with(dir: &Path, rules: &Rules) -> Result<Snapshot, ReadError> {
             continue;
         }
         if !ft.is_file() {
-            return Err(rule(format!("{rel}: only regular files are allowed (no symlinks)")));
+            return Err(rule(format!(
+                "{rel}: only regular files are allowed (no symlinks)"
+            )));
         }
         if let Some(types) = file_types {
             if !types.iter().any(|t| rel.ends_with(t)) {
@@ -279,10 +281,10 @@ impl Snapshot {
     /// naming the first in path order with the read's own messages.
     pub fn check_types(&self, roots: &[String]) -> Result<(), String> {
         for (rel, bytes) in &self.files {
-            if roots
-                .iter()
-                .any(|r| rel.strip_prefix(r.as_str()).is_some_and(|t| t.starts_with('/')))
-            {
+            if roots.iter().any(|r| {
+                rel.strip_prefix(r.as_str())
+                    .is_some_and(|t| t.starts_with('/'))
+            }) {
                 continue;
             }
             if !FILE_TYPES.iter().any(|t| rel.ends_with(t)) {
@@ -376,8 +378,8 @@ impl Snapshot {
 
     /// [`Snapshot::write_to`] for a target that must stay the user's if it appears (plan 2f
     /// Decision 2, controller call C0: a package import never replaces anything). The tree is
-    /// written and synced into the hidden `.pidroid-new-<name>` beside `dir` (as
-    /// [`Snapshot::replace_at`] does), then renamed to `dir` only if `dir` is absent:
+    /// written and synced into the hidden `.pidroid-new-<name>.<random>` beside `dir`, then
+    /// renamed to `dir` only if `dir` is absent:
     /// [`std::io::ErrorKind::AlreadyExists`] otherwise, and the temporary tree is removed. The
     /// absence is checked first and then again by the rename itself ([`rename_no_replace`]), so
     /// a folder that appears in between, even an empty one, which a plain `rename(2)` would
@@ -387,10 +389,34 @@ impl Snapshot {
         if fs::symlink_metadata(dir).is_ok() {
             return Err(exists());
         }
-        let new = hidden(dir, "new")?;
-        let written = self
-            .write_tree(&new, rules)
-            .and_then(|()| rename_no_replace(&new, dir));
+        // A random suffix, so the temporary tree is never a folder the user named (write_tree
+        // removes what is at its path first).
+        let mut suffix = [0u8; 8];
+        getrandom::fill(&mut suffix).map_err(std::io::Error::other)?;
+        let mut new = hidden(dir, "new")?.into_os_string();
+        new.push(format!(".{}", crate::skills::hex(&suffix)));
+        let new = PathBuf::from(new);
+        let written = self.write_tree(&new, rules).and_then(|()| {
+            match rename_no_replace(&new, dir) {
+                // No no-replace rename on this file system: check, then rename. A folder that
+                // appears in the instant between the two is replaced only if it is empty
+                // (`rename(2)` refuses a non-empty one); app storage (ext4, f2fs) has the flag.
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                    if fs::symlink_metadata(dir).is_ok() {
+                        return Err(exists());
+                    }
+                    match fs::rename(&new, dir) {
+                        Err(e)
+                            if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY)) =>
+                        {
+                            Err(exists())
+                        }
+                        r => r,
+                    }
+                }
+                r => r,
+            }
+        });
         if let Err(e) = written {
             let _ = fs::remove_dir_all(&new);
             return Err(e);
@@ -439,27 +465,22 @@ fn hidden(dir: &Path, what: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Renames `from` to `to` only if `to` does not exist: `renameat2(RENAME_NOREPLACE)`, atomic,
-/// failing [`std::io::ErrorKind::AlreadyExists`]. A file system without that flag (`EINVAL`)
-/// gets a check, then a plain `rename(2)`, whose `EEXIST`/`ENOTEMPTY` for a non-empty target
-/// is also `AlreadyExists`.
+/// failing [`std::io::ErrorKind::AlreadyExists`] (also for a non-empty target). A file system
+/// without that flag (`EINVAL`, `ENOSYS`) fails [`std::io::ErrorKind::Unsupported`]: no
+/// replacing rename is tried here ([`Snapshot::create_at`] decides what to do for a folder).
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     use rustix::io::Errno;
-    let exists = || std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already exists");
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         Ok(()) => Ok(()),
-        Err(Errno::EXIST) | Err(Errno::NOTEMPTY) => Err(exists()),
-        Err(Errno::INVAL) | Err(Errno::NOSYS) => {
-            if fs::symlink_metadata(to).is_ok() {
-                return Err(exists());
-            }
-            match fs::rename(from, to) {
-                Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY)) => {
-                    Err(exists())
-                }
-                r => r,
-            }
-        }
+        Err(Errno::EXIST) | Err(Errno::NOTEMPTY) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "already exists",
+        )),
+        Err(Errno::INVAL) | Err(Errno::NOSYS) => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the file system cannot rename without replacing",
+        )),
         Err(e) => Err(e.into()),
     }
 }
