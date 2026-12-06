@@ -2202,19 +2202,26 @@ fn model_providers_swap_atomic() {
     let cd = vec!["c".to_string(), "d".to_string()];
     f.broker.set_model_providers(ab.clone());
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The swaps start once the reader is reading: under load they could all finish before the
+    // reader thread first ran.
+    let reading = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader = {
-        let (broker, done) = (f.broker.clone(), done.clone());
+        let (broker, done, reading) = (f.broker.clone(), done.clone(), reading.clone());
         let (ab, cd) = (ab.clone(), cd.clone());
         std::thread::spawn(move || {
             let mut reads = 0u64;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
                 let list = broker.model_providers();
+                reading.store(true, std::sync::atomic::Ordering::Relaxed);
                 assert!(*list == ab || *list == cd, "half an update: {list:?}");
                 reads += 1;
             }
             reads
         })
     };
+    while !reading.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::yield_now();
+    }
     let model = |p: &str| {
         CapabilityRequest::new(
             Capability::Model {
