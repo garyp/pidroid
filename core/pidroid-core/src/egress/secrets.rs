@@ -2,8 +2,9 @@
 //!
 //! JS only ever sees the placeholder `pidroid-secret:<name>`. [`check_and_substitute`] swaps
 //! it for `<prefix><value>` when, and only when, all of these hold:
-//! - the header name matches the binding's header (case-insensitive);
-//! - the header value is exactly `<prefix>pidroid-secret:<name>`;
+//! - the header name matches one of the binding's slot headers (case-insensitive);
+//! - the header value is exactly `<slot prefix>pidroid-secret:<name>`;
+//! - no other header of the request holds the same placeholder (C1: never in both slots);
 //! - the request origin is one of the binding's origins.
 //!
 //! The substring `pidroid-secret:` anywhere else (method, URL, any other header name or value,
@@ -19,6 +20,18 @@ use super::{origin_of, EgressError};
 /// Marks a placeholder; `pidroid-secret:<name>` stands for the secret bound as `<name>`.
 pub const PLACEHOLDER_MARKER: &str = "pidroid-secret:";
 
+/// Most header slots one binding has (C1: OpenRouter's `x-api-key` and `authorization`).
+pub const MAX_AUTH_SLOTS: usize = 2;
+
+/// A header that may carry a secret, and the text before it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthSlot {
+    /// The header name, matched case-insensitively.
+    pub header: String,
+    /// Text before the placeholder in the header value (e.g. `"Bearer "`), kept on substitution.
+    pub prefix: String,
+}
+
 /// Where a named secret may be sent. Sealed with its value in `keys/secrets.sealed`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretBinding {
@@ -26,20 +39,36 @@ pub struct SecretBinding {
     pub name: String,
     /// Origins (`scheme://host[:port]`) the secret may be sent to.
     pub origins: Vec<String>,
-    /// The only header that may carry it, matched case-insensitively.
-    pub header: String,
-    /// Text before the placeholder in the header value (e.g. `"Bearer "`), kept on substitution.
-    pub prefix: String,
-    /// `Some(provider)` marks a model-provider credential; its origins fall under the model
-    /// gateway's daily budget (Task 15).
-    #[serde(default)]
-    pub provider: Option<String>,
+    /// The 1–[`MAX_AUTH_SLOTS`] headers that may carry it, one per request.
+    pub auths: Vec<AuthSlot>,
+    /// How the credential was obtained (C20): the auth method's id; `"api_key"` in 2g.
+    pub method: String,
 }
 
 impl SecretBinding {
     /// The placeholder JS uses for this secret.
     pub fn placeholder(&self) -> String {
         format!("{PLACEHOLDER_MARKER}{}", self.name)
+    }
+
+    /// The slot header `name: value` fills: the header matches (case-insensitively) and the
+    /// value is exactly the slot's prefix and this binding's placeholder.
+    pub fn slot_for(&self, name: &str, value: &str) -> Option<&AuthSlot> {
+        let placeholder = self.placeholder();
+        self.auths.iter().find(|s| {
+            name.eq_ignore_ascii_case(&s.header)
+                && value
+                    .strip_prefix(s.prefix.as_str())
+                    .is_some_and(|rest| rest == placeholder)
+        })
+    }
+
+    /// The provider whose key this is: `<id>` for the secret `provider-<id>`
+    /// ([`crate::providers::is_provider_secret`]).
+    pub(super) fn provider(&self) -> Option<&str> {
+        self.name
+            .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+            .filter(|_| crate::providers::is_provider_secret(&self.name))
     }
 }
 
@@ -55,8 +84,8 @@ pub struct PreparedHeader {
     /// `mcp-<name>`): the exact endpoint URL (no fragment) it may be sent to. Egress drops the
     /// header on a later hop to any other URL, a pinned hop, or once the server is off.
     pub mcp_token: Option<(Url, String)>,
-    /// `Some(provider)` once the value holds a model provider's key (a binding marked
-    /// `provider`): egress drops the header on a later hop that matches none of that
+    /// `Some(provider)` once the value holds a model provider's key (the secret
+    /// `provider-<provider>`): egress drops the header on a later hop that matches none of that
     /// provider's model routes.
     pub provider_key: Option<String>,
 }
@@ -113,29 +142,24 @@ fn placeholder_in(hay: &[u8]) -> Option<String> {
     Some(format!("{PLACEHOLDER_MARKER}{name}"))
 }
 
-/// Refuses a provider key's placeholder (a binding marked `provider`) in a header of `req`
-/// unless `on_route(provider)`: the hop matches one of that provider's model routes. A
-/// provider's key goes only on its route (spec "Model routes and egress"), whatever `net:`
-/// grants the hop has.
+/// Refuses a provider key's placeholder (the secret `provider-<id>`) in a header of `req`
+/// unless `on_route(id)`: the hop matches one of that provider's model routes. A provider's key
+/// goes only on its route (spec "Model routes and egress"), whatever `net:` grants the hop has.
 pub(super) fn check_provider_keys(
     req: &PreparedRequest,
     bindings: &[(SecretBinding, String)],
     on_route: impl Fn(&str) -> bool,
 ) -> Result<(), EgressError> {
     for h in req.headers.iter().filter(|h| h.secret_origins.is_none()) {
-        let off_route = bindings.iter().find(|(b, _)| {
-            b.provider.as_deref().is_some_and(|p| !on_route(p))
-                && h.name.eq_ignore_ascii_case(&b.header)
-                && h.value == format!("{}{}", b.prefix, b.placeholder())
+        let off_route = bindings.iter().find_map(|(b, _)| {
+            let provider = b.provider().filter(|p| !on_route(p))?;
+            b.slot_for(&h.name, &h.value).map(|_| (b, provider))
         });
-        if let Some((b, _)) = off_route {
+        if let Some((b, provider)) = off_route {
             return Err(misuse(
                 b.placeholder(),
                 format!("header:{}", h.name),
-                format_args!(
-                    "is a model provider's key, sent only on {}'s model route",
-                    b.provider.as_deref().unwrap_or_default()
-                ),
+                format_args!("is a model provider's key, sent only on {provider}'s model route"),
             ));
         }
     }
@@ -170,6 +194,29 @@ pub fn check_and_substitute(
         return Err(misuse(p, "body", "is not allowed in the request body"));
     }
     let origin = origin_of(&req.url);
+    // A placeholder goes in one header of a request, never two (C1: not in both slots).
+    let unsent = |h: &&PreparedHeader| h.secret_origins.is_none();
+    for (i, h) in req.headers.iter().enumerate().filter(|(_, h)| unsent(h)) {
+        let twice = req.headers[i + 1..]
+            .iter()
+            .filter(unsent)
+            .find(|later| {
+                bindings.iter().any(|(b, _)| {
+                    b.slot_for(&h.name, &h.value).is_some()
+                        && b.slot_for(&later.name, &later.value).is_some()
+                })
+            });
+        if let Some(later) = twice {
+            return Err(misuse(
+                placeholder_in(h.value.as_bytes()).unwrap_or_default(),
+                format!("header:{}", later.name),
+                format_args!(
+                    "is sent in one header of a request, not in both \"{}\" and \"{}\"",
+                    h.name, later.name
+                ),
+            ));
+        }
+    }
     for h in &mut req.headers {
         if let Some(p) = placeholder_in(h.name.as_bytes()) {
             return Err(misuse(
@@ -184,12 +231,9 @@ pub fn check_and_substitute(
         let Some(p) = placeholder_in(h.value.as_bytes()) else {
             continue;
         };
-        let candidates: Vec<&(SecretBinding, String)> = bindings
+        let candidates: Vec<(&SecretBinding, &AuthSlot, &String)> = bindings
             .iter()
-            .filter(|(b, _)| {
-                h.name.eq_ignore_ascii_case(&b.header)
-                    && h.value == format!("{}{}", b.prefix, b.placeholder())
-            })
+            .filter_map(|(b, secret)| b.slot_for(&h.name, &h.value).map(|s| (b, s, secret)))
             .collect();
         if candidates.is_empty() {
             return Err(misuse(
@@ -201,16 +245,16 @@ pub fn check_and_substitute(
                 ),
             ));
         }
-        let bound = candidates.into_iter().find_map(|(b, secret)| {
+        let bound = candidates.into_iter().find_map(|(b, slot, secret)| {
             let origins: Vec<String> = b
                 .origins
                 .iter()
                 .filter_map(|o| normalize_origin(o))
                 .collect();
             (origin.is_some() && origins.iter().any(|o| Some(o) == origin.as_ref()))
-                .then_some((b, secret, origins))
+                .then_some((b, slot, secret, origins))
         });
-        let Some((b, secret, origins)) = bound else {
+        let Some((b, slot, secret, origins)) = bound else {
             return Err(misuse(
                 p,
                 format!("header:{}", h.name),
@@ -220,9 +264,9 @@ pub fn check_and_substitute(
                 ),
             ));
         };
-        h.value = format!("{}{}", b.prefix, secret);
+        h.value = format!("{}{}", slot.prefix, secret);
         h.secret_origins = Some(origins);
-        h.provider_key = b.provider.clone();
+        h.provider_key = b.provider().map(str::to_string);
     }
     Ok(())
 }
@@ -248,14 +292,20 @@ pub(super) fn normalize_origin(s: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn slot(header: &str, prefix: &str) -> AuthSlot {
+        AuthSlot {
+            header: header.into(),
+            prefix: prefix.into(),
+        }
+    }
+
     fn bindings() -> Vec<(SecretBinding, String)> {
         vec![(
             SecretBinding {
                 name: "anthropic".into(),
                 origins: vec!["https://api.anthropic.com:443/".into()],
-                header: "x-api-key".into(),
-                prefix: String::new(),
-                provider: None,
+                auths: vec![slot("x-api-key", "")],
+                method: "api_key".into(),
             },
             "sk-secret".into(),
         )]
@@ -335,6 +385,18 @@ mod tests {
                 "{msg}"
             );
         }
+        // The placeholder in two headers of one request, even both in its slot's header.
+        let mut twice = req(
+            url,
+            &[
+                ("x-api-key", "pidroid-secret:anthropic"),
+                ("X-Api-Key", "pidroid-secret:anthropic"),
+            ],
+            None,
+        );
+        assert!(code(check_and_substitute(&mut twice, &b))
+            .starts_with("PlaceholderMisuse: pidroid-secret:anthropic"));
+        assert!(twice.headers.iter().all(|h| h.secret_origins.is_none()));
         let mut m = req(url, &[], None);
         m.method = "pidroid-secret:x".into();
         assert!(code(check_and_substitute(&mut m, &b)).starts_with("PlaceholderMisuse:"));
@@ -346,9 +408,8 @@ mod tests {
             SecretBinding {
                 name: "anthropic".into(),
                 origins: vec!["https://api.anthropic.com".into()],
-                header: "Authorization".into(),
-                prefix: "Bearer ".into(),
-                provider: None,
+                auths: vec![slot("Authorization", "Bearer ")],
+                method: "api_key".into(),
             },
             "sk-secret".into(),
         )];

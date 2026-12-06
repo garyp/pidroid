@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
-use pidroid_core::egress::SecretBinding;
+use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::export::{self, RestoreConfirm};
 use pidroid_core::mcp::{self, McpError, McpServer, McpStore};
 use pidroid_core::ui::api::types::{UiMcpServer, UiMcpServerInput};
@@ -220,9 +220,11 @@ async fn token_binding_origin_and_header() {
         Some(SecretBinding {
             name: "mcp-docs".into(),
             origins: vec!["https://mcp.example.com".into()],
-            header: "authorization".into(),
-            prefix: "Bearer ".into(),
-            provider: None,
+            auths: vec![AuthSlot {
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }],
+            method: "api_key".into(),
         })
     );
     assert_eq!(
@@ -244,7 +246,10 @@ async fn token_binding_origin_and_header() {
         .servers()[0]
         .clone();
     let b = mcp::binding(&server).unwrap();
-    assert_eq!((b.header.as_str(), b.prefix.as_str()), ("x-api-key", ""));
+    assert_eq!(
+        (b.auths[0].header.as_str(), b.auths[0].prefix.as_str()),
+        ("x-api-key", "")
+    );
     assert_eq!(mcp_secrets(&app).await[0].2, "x-api-key");
 
     // No token in the save: the stored one stays.
@@ -524,9 +529,11 @@ async fn hand_set_secret_with_another_binding_is_not_the_token() {
     let other = SecretBinding {
         name: "mcp-docs".into(),
         origins: vec!["https://elsewhere.example".into()],
-        header: "authorization".into(),
-        prefix: "Bearer ".into(),
-        provider: None,
+        auths: vec![AuthSlot {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }],
+        method: "api_key".into(),
     };
     app.with_agent(async |a| a.secrets().set(other, TOKEN).unwrap())
         .await

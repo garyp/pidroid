@@ -219,7 +219,9 @@ async fn configure_while_parked_applies_next_request() {
     })
     .await;
     let b = bodies(&server);
-    assert!(b[0].contains(r#""model":"claude-haiku-5-5""#), "{}", b[0]);
+    // The first conversation runs on the interim default (plan 2g Task 3): the first model.
+    let first = app.models().await.unwrap()[0].id.clone();
+    assert!(b[0].contains(&format!(r#""model":"{first}""#)), "{}", b[0]);
     assert!(b[1].contains(r#""model":"claude-sonnet-5-5""#), "{}", b[1]);
     assert!(b[1].contains("toolu_1"), "after the tool result: {}", b[1]);
     within("shutdown", app.shutdown()).await.unwrap();
@@ -232,10 +234,13 @@ async fn new_conversation_uses_settings_default() {
     let server = server(script(HELLO)).await;
     let dir = tempfile::tempdir().unwrap();
     let app = running(dir.path(), &server).await;
+    // None stored: the interim default (plan 2g Task 3, until Task 5), the first model at `off`
+    // clamped to its lowest level.
+    let first = app.models().await.unwrap().remove(0);
     assert_eq!(
         app.default_agent().await.unwrap(),
-        (HAIKU.to_owned(), "off".to_owned(), true),
-        "the built-in default"
+        (first.id, first.thinking_levels[0].clone(), true),
+        "the interim default"
     );
     within("default", app.set_default_agent(SONNET, "high"))
         .await

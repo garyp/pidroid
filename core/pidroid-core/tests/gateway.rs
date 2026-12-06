@@ -7,7 +7,7 @@ use common::within;
 
 use std::sync::Arc;
 
-use common::{net, test_config};
+use common::{keyed_row, net, test_config};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::Mode;
 use pidroid_core::broker::{GrantScope, GrantSpec, ManualClock, Target};
@@ -307,8 +307,10 @@ async fn usage_reported() {
         .await
         .unwrap();
     let usage = within("usage", agent.usage()).await.unwrap();
+    let first = agent.models().await.unwrap().remove(0).id;
+    let provider = keyed_row().unwrap().id;
     assert!(
-        usage["models"]["anthropic/claude-haiku-5-5"].is_object(),
+        usage["models"][format!("{provider}/{first}")].is_object(),
         "{usage}"
     );
 }

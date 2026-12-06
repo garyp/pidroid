@@ -123,7 +123,7 @@ use crate::datadir::DataDir;
 use crate::egress::SecretBinding;
 use crate::mcp::{self, McpAuth, McpError, McpServer, McpState, McpStore};
 use crate::policy::PolicyStore;
-use crate::secrets::SecretStore;
+use crate::secrets::{CredentialKind, SecretStore};
 use crate::ui::api::types::{UiMcpServerInput, UiMcpTool};
 use crate::policy::PolicyError;
 use crate::surfaces::SurfaceError;
@@ -218,7 +218,8 @@ pub enum AppStatus {
     Paused,
     Starting,
     Running,
-    /// No provider key is stored; [`App::set_provider_key`] boots the agent.
+    /// No provider has a key stored (C14: "no provider is set up"); [`App::set_provider_key`]
+    /// boots the agent.
     MissingKey,
     /// The agent failed to start; [`App::app_opened`] tries again.
     Failed(String),
@@ -654,13 +655,18 @@ impl App {
         *self.boot_ms.lock().unwrap()
     }
 
-    /// Stores the provider key. With the agent running it replaces the secret (egress uses
-    /// it from its next hop); otherwise it stores it and boots the agent, even while paused
-    /// (the UI calls [`App::app_opened`] first, which unpauses). While `Failed` it first
-    /// recovers as [`App::app_opened`] does; if that cannot close the failed agent in time it
-    /// stores nothing and returns [`AgentError::CloseTimeout`].
+    /// Stores a provider key: until plan 2g Task 4 gives this call a provider, the key of the
+    /// first built-in row in table order (interim; no row is named, C21). With the agent
+    /// running it replaces the secret (egress uses it from its next hop); otherwise it stores it
+    /// and boots the agent, even while paused (the UI calls [`App::app_opened`] first, which
+    /// unpauses). While `Failed` it first recovers as [`App::app_opened`] does; if that cannot
+    /// close the failed agent in time it stores nothing and returns
+    /// [`AgentError::CloseTimeout`].
     pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
         let cfg = &self.cfg.agent;
+        let Some(row) = crate::providers::BUILTINS.first() else {
+            return Err(AppError::Invalid("no built-in provider ships".into()));
+        };
         {
             let _boot = self.boot_lock.lock().await;
             if !self.clear_failed().await {
@@ -670,14 +676,15 @@ impl App {
                 .into());
             }
             if let Some(agent) = self.agent.read().await.as_ref() {
-                let binding = cfg.provider.binding()?;
+                let binding = crate::providers::builtin_binding(row)
+                    .ok_or_else(|| AgentError::UnknownProvider(row.id.to_string()))?;
                 agent
                     .secrets()
                     .set(binding, key)
                     .map_err(AgentError::from)?;
                 return Ok(self.status());
             }
-            store_provider_key(&cfg.data_dir, cfg.cipher.clone(), &cfg.provider, key)?;
+            store_provider_key(&cfg.data_dir, cfg.cipher.clone(), row.id, key)?;
             self.boot_locked().await;
         }
         self.wake();
@@ -1012,7 +1019,7 @@ impl App {
                 self.reload_home();
                 AppStatus::Running
             }
-            Err(AgentError::MissingSecret(_)) => AppStatus::MissingKey,
+            Err(AgentError::MissingSecret) => AppStatus::MissingKey,
             Err(e) => {
                 log::error!(target: LOG, "agent start failed: {e}");
                 AppStatus::Failed(e.to_string())
@@ -1899,7 +1906,7 @@ impl<'a> McpKeys<'a> {
         })
     }
 
-    /// The stored secrets' bindings, by name.
+    /// The stored API key secrets' bindings, by name (an `oauth` entry is no token).
     fn bindings(&self) -> Result<std::collections::HashMap<String, SecretBinding>, AppError> {
         let list = match self {
             Self::Agent(a) => a.secrets().list(),
@@ -1908,7 +1915,8 @@ impl<'a> McpKeys<'a> {
         Ok(list
             .map_err(AgentError::from)?
             .into_iter()
-            .map(|b| (b.name.clone(), b))
+            .filter(|(_, kind)| *kind == CredentialKind::ApiKey)
+            .map(|(b, _)| (b.name.clone(), b))
             .collect())
     }
 

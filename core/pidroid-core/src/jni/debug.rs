@@ -10,7 +10,7 @@ use ::jni::EnvUnowned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{entry, error_json, status_json, Core, CORE};
+use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use crate::broker::capability::{parse_capability, Mode, ParsedCapability};
 use crate::app::AppError;
@@ -27,6 +27,15 @@ use crate::secrets::{FileKeyCipher, PlainKey, SecretCipher, KEY_FILE};
 const PROBE_ALIAS: &str = "pidroid-selftest-wrap";
 /// The provider key of every self-test: never a real key.
 const TEST_KEY: &str = "test-key";
+
+/// Stores [`TEST_KEY`] as the first built-in row's key in the scratch data directory `dir`, as
+/// the desktop tests' `common::keyed_row` does (plan Decision 12; no row is named, C21).
+fn store_test_key(dir: &Path, cipher: Arc<dyn SecretCipher>) -> Result<(), String> {
+    let row = crate::providers::BUILTINS
+        .first()
+        .ok_or("no built-in provider ships")?;
+    store_provider_key(dir, cipher, row.id, TEST_KEY).map_err(|e| e.to_string())
+}
 
 /// `String debugCall(String op, String json)`.
 #[unsafe(no_mangle)]
@@ -366,9 +375,9 @@ fn env_conformance(core: &Core, source: &str) -> Result<Value, String> {
     );
     let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
     if let Some(to) = &core.mock_origin {
-        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+        cfg.origin_rewrites = builtin_mock_rewrites(to);
     }
-    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+    store_test_key(&dir, cipher)?;
     core.rt.block_on(async {
         let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
         let result = conformance::run_env_conformance(&agent, source).await;
@@ -416,9 +425,9 @@ fn boot_times(core: &Core, a: BootArgs) -> Result<Value, String> {
         let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
         cfg.debug_boot_from_source = a.source;
         if let Some(to) = &core.mock_origin {
-            cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+            cfg.origin_rewrites = builtin_mock_rewrites(to);
         }
-        store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+        store_test_key(&dir, cipher)?;
         if a.preinstalled {
             crate::resources::install_resources(&dir.join("vfs")).map_err(|e| e.to_string())?;
         }
@@ -591,9 +600,9 @@ fn with_probe_agent<T>(
     );
     let mut cfg = AgentConfig::new(dir.clone(), cipher.clone());
     if let Some(to) = &core.mock_origin {
-        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to.clone())];
+        cfg.origin_rewrites = builtin_mock_rewrites(to);
     }
-    store_provider_key(&dir, cipher, &cfg.provider, TEST_KEY).map_err(|e| e.to_string())?;
+    store_test_key(&dir, cipher)?;
     let out = core.rt.block_on(async {
         let agent = Agent::start(cfg).await.map_err(|e| e.to_string())?;
         let out = f(&agent).await;

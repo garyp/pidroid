@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
 use pidroid_core::broker::capability::{Capability, Defaults, Mode};
 use pidroid_core::broker::{
     ApprovalAnswer, ApprovalId, Broker, GrantScope, GrantSpec, SystemClock, Target,
@@ -82,17 +82,19 @@ pub fn test_cipher(dir: &Path) -> Arc<dyn SecretCipher> {
 }
 
 /// The config every integration test boots an [`pidroid_core::agent::Agent`] with: data under
-/// `dir`, the dummy key [`TEST_KEY`] stored as the provider's secret under a `FileKeyCipher`
-/// in `dir`, requests for the provider origin rewritten to `mock_origin` (a loopback mock) and
-/// fast retries.
+/// `dir`, the dummy key [`TEST_KEY`] stored as the [`keyed_row`]'s key under a `FileKeyCipher`
+/// in `dir`, requests for every built-in origin rewritten to `mock_origin` (a loopback mock)
+/// and fast retries.
 ///
 /// The key is stored while no agent holds `dir`; if one does, the start this config is for
 /// fails with `DataDirLocked` anyway, so the store is skipped.
 pub fn test_config(dir: &Path, mock_origin: &str) -> AgentConfig {
     let cfg = config_without_key(dir, mock_origin);
-    match store_provider_key(dir, cfg.cipher.clone(), &cfg.provider, TEST_KEY) {
-        Ok(()) | Err(AgentError::DataDirLocked) => {}
-        Err(e) => panic!("storing the test key: {e}"),
+    if let Some(row) = keyed_row() {
+        match store_provider_key(dir, cfg.cipher.clone(), &row.id, TEST_KEY) {
+            Ok(()) | Err(AgentError::DataDirLocked) => {}
+            Err(e) => panic!("storing the test key: {e}"),
+        }
     }
     cfg
 }
@@ -100,7 +102,9 @@ pub fn test_config(dir: &Path, mock_origin: &str) -> AgentConfig {
 /// [`test_config`] without storing a key.
 pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
     let mut cfg = AgentConfig::new(dir.to_path_buf(), test_cipher(dir));
-    cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, mock_origin.to_string())];
+    cfg.origin_rewrites = pidroid_core::providers::builtin_origins()
+        .map(|o| (o.to_string(), mock_origin.to_string()))
+        .collect();
     cfg.retry_base_delay_ms = Some(100);
     // Desktop only: skip the per-file `/resources` fsync (about a second per start).
     cfg.debug_skip_resources_sync = true;
@@ -108,13 +112,13 @@ pub fn config_without_key(dir: &Path, mock_origin: &str) -> AgentConfig {
 }
 
 /// A broker over a fresh `policy.db` (in a temporary directory that is never removed, so it
-/// outlives the broker) with `anthropic` as the configured model provider and an `Always`
+/// outlives the broker) with the [`keyed_row`] as the usable model provider and an `Always`
 /// allow grant of `net:<origin>` for each of `origins`.
 pub fn granted_broker(origins: &[&str]) -> Arc<Broker> {
     let dir = tempfile::tempdir().unwrap().keep();
     let policy = PolicyStore::open(&dir.join("policy.db")).unwrap();
     let defaults = Defaults {
-        model_providers: RwLock::new(Arc::new(vec!["anthropic".into()])),
+        model_providers: RwLock::new(Arc::new(keyed_row().map(|r| r.id).into_iter().collect())),
         ..Defaults::default()
     };
     let broker = Broker::new(policy, defaults, Arc::new(SystemClock));

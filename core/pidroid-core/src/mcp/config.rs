@@ -25,7 +25,7 @@ use serde_json::Value;
 use url::Url;
 
 use crate::broker::capability::card_unsafe;
-use crate::egress::{origin_of, SecretBinding, FORBIDDEN_REQUEST_HEADERS};
+use crate::egress::{origin_of, AuthSlot, SecretBinding, FORBIDDEN_REQUEST_HEADERS};
 
 /// The only `mcp.json` format this build reads and writes.
 pub const CONFIG_VERSION: u32 = 1;
@@ -151,9 +151,11 @@ pub fn binding(s: &McpServer) -> Option<SecretBinding> {
     Some(SecretBinding {
         name: secret_name(&s.name),
         origins: vec![origin],
-        header: auth.header.clone(),
-        prefix: auth.prefix.clone(),
-        provider: None,
+        auths: vec![AuthSlot {
+            header: auth.header.clone(),
+            prefix: auth.prefix.clone(),
+        }],
+        method: "api_key".into(),
     })
 }
 

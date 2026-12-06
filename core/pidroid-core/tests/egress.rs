@@ -9,14 +9,15 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{gate, grant, granted_broker, net, test_config};
+use common::{gate, grant, granted_broker, keyed_row, net, test_config};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, CapabilityRequest, Mode, Params};
 use pidroid_core::broker::{
     ApprovalAnswer, Broker, GateVerdict, GrantScope, GrantSpec, PendingApproval, Target,
 };
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
-use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::providers::{builtin, secret_name};
 use pidroid_core::policy::{AuditKind, RecordingSink};
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
@@ -26,17 +27,28 @@ const SECRET: &str = "test-key";
 const PLACEHOLDER: &str = "pidroid-secret:anthropic";
 const ANTHROPIC: &str = "https://api.anthropic.com";
 
+/// The secret `anthropic` (a plain secret, no provider's key) in `header` after `prefix`.
 fn binding(origins: &[&str], header: &str, prefix: &str) -> (SecretBinding, String) {
     (
         SecretBinding {
             name: "anthropic".into(),
             origins: origins.iter().map(|s| s.to_string()).collect(),
-            header: header.into(),
-            prefix: prefix.into(),
-            provider: None,
+            auths: vec![AuthSlot {
+                header: header.into(),
+                prefix: prefix.into(),
+            }],
+            method: "api_key".into(),
         },
         SECRET.into(),
     )
+}
+
+/// [`binding`] as the provider `anthropic`'s key (`provider-anthropic`, the provider of
+/// [`model_route`]), in `x-api-key`.
+fn provider_binding(origins: &[&str]) -> (SecretBinding, String) {
+    let mut b = binding(origins, "x-api-key", "");
+    b.0.name = secret_name("anthropic");
+    b
 }
 
 /// The model route of these tests: `anthropic` on its origin, any path and method.
@@ -1039,11 +1051,10 @@ async fn fetch_lease_needs_the_token() {
 async fn model_origin_via_model_grant() {
     let server = ScriptedServer::start(vec![ok_route("/v1/messages")]).await;
     let o = server.origin();
-    let mut b = binding(&[ANTHROPIC], "x-api-key", "");
-    b.0.provider = Some("anthropic".into());
+    let b = provider_binding(&[ANTHROPIC]);
     let fetch = r#"const res = await fetch("https://api.anthropic.com/v1/messages", {
                      method: "POST",
-                     headers: { "x-api-key": "pidroid-secret:anthropic" },
+                     headers: { "x-api-key": "pidroid-secret:provider-anthropic" },
                      body: "{}",
                    });
                    return await res.text();"#;
@@ -1522,13 +1533,12 @@ async fn model_origin_redirect_to_other_origin_refused() {
     )])
     .await;
     let m = model.origin();
-    let mut b = binding(&[ANTHROPIC], "x-api-key", "");
-    b.0.provider = Some("anthropic".into());
+    let b = provider_binding(&[ANTHROPIC]);
     let v = run(
         host_broker(granted_broker(&[]), vec![b], vec![(ANTHROPIC.into(), m.clone())]),
         &m,
         &catching(
-            r#"await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": "pidroid-secret:anthropic" }, body: "{}" })"#,
+            r#"await fetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": "pidroid-secret:provider-anthropic" }, body: "{}" })"#,
         ),
     )
     .await;
@@ -1602,13 +1612,12 @@ async fn placeholder_refusal_under_a_lease() {
 async fn provider_binding_other_origin_refused() {
     let server = ScriptedServer::start(vec![ok_route("/o")]).await;
     let o = server.origin();
-    let mut b = binding(&[ANTHROPIC, &o], "x-api-key", "");
-    b.0.provider = Some("anthropic".into());
+    let b = provider_binding(&[ANTHROPIC, &o]);
     let v = run(
         host_broker(granted_broker(&[]), vec![b], vec![]),
         &o,
         &catching(
-            r#"await fetch(origin + "/o", { headers: { "x-api-key": "pidroid-secret:anthropic" } })"#,
+            r#"await fetch(origin + "/o", { headers: { "x-api-key": "pidroid-secret:provider-anthropic" } })"#,
         ),
     )
     .await;
@@ -1634,9 +1643,11 @@ fn extra(origins: &[&str]) -> SecretBinding {
     SecretBinding {
         name: "extra".into(),
         origins: origins.iter().map(|s| s.to_string()).collect(),
-        header: "x-extra-key".into(),
-        prefix: String::new(),
-        provider: None,
+        auths: vec![AuthSlot {
+            header: "x-extra-key".into(),
+            prefix: String::new(),
+        }],
+        method: "api_key".into(),
     }
 }
 
@@ -1684,15 +1695,17 @@ async fn removed_secret_not_substituted() {
 /// next request on (plan 2g Task 2, fix round 1; Task 4 makes this live for every change).
 #[tokio::test]
 async fn removed_provider_key_closes_route() {
+    let Some(row) = keyed_row() else { return };
     let server = ScriptedServer::start(vec![ok_routes("/v1/models", 2)]).await;
     let dir = tempfile::tempdir().unwrap();
     let agent = Agent::start(test_config(dir.path(), &server.origin()))
         .await
         .unwrap();
+    let origin = builtin(&row.id).unwrap().api_key().unwrap().origin;
     let fetch = || {
         let args = json!({
             "method": "GET",
-            "url": format!("{ANTHROPIC}/v1/models"),
+            "url": format!("{origin}/v1/models"),
             "headers": [],
             "body": null,
         });
@@ -1703,14 +1716,14 @@ async fn removed_provider_key_closes_route() {
                 .await
         }
     };
-    let model = json!({"kind": "model", "provider": "anthropic"});
+    let model = json!({"kind": "model", "provider": row.id});
     fetch().await.unwrap();
     assert_eq!(gate(&agent, "t1", json!([model])).await["verdict"], "allow");
 
-    agent.secrets().remove("anthropic").unwrap();
+    agent.secrets().remove(&secret_name(&row.id)).unwrap();
     let err = fetch().await.unwrap_err();
     assert!(err.starts_with("CapabilityRequired:"), "{err}");
-    assert!(err.contains("net:https://api.anthropic.com"), "{err}");
+    assert!(err.contains(&format!("net:{origin}")), "{err}");
     assert_eq!(gate(&agent, "t2", json!([model])).await["verdict"], "deny");
     assert_eq!(server.requests().len(), 1);
     agent.close().await.unwrap();

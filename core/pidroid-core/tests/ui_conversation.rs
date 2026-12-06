@@ -285,17 +285,20 @@ async fn push_carries_agent_stats() {
     })
     .await;
     let a = first.agent.clone().unwrap();
+    // The first conversation runs on the interim default (plan 2g Task 3): the first model, at
+    // level `off` clamped to its lowest level.
+    let m = app.models().await.unwrap().remove(0);
     assert_eq!(
         (
             a.model_id.as_str(),
             a.model_name.as_str(),
             a.thinking_level.as_str()
         ),
-        ("claude-haiku-5-5", "Claude Haiku 5.5", "off")
+        (m.id.as_str(), m.name.as_str(), m.thinking_levels[0].as_str())
     );
     assert_eq!(
         (a.context_tokens, a.context_window),
-        (Some(13), Some(1_000_000))
+        (Some(13), Some(m.context_window))
     );
     let id = app.selected_conversation().unwrap();
     within(

@@ -13,21 +13,24 @@
 //! pidroid-cli --data <dir> grants set <capability> (allow|ask|deny) [--path <p>] [--scope 1h|always]
 //! pidroid-cli --data <dir> grants revoke <id>
 //! pidroid-cli --data <dir> secrets list
-//! pidroid-cli --data <dir> secrets set <name> --preset <api> --origin <o> [--provider <p>]
+//! pidroid-cli --data <dir> secrets set <name> --preset <api> --origin <o>
 //! pidroid-cli --data <dir> secrets remove <name>
+//! pidroid-cli --data <dir> providers set-key <id>
 //! pidroid-cli --data <dir> audit [--limit <n>]
 //! pidroid-cli --data <dir> notices
 //! ```
 //!
-//! The Anthropic key is the secret `anthropic` sealed in `<dir>/keys/secrets.sealed` (key file
-//! `<dir>/keys/secret.key`). When `ANTHROPIC_API_KEY` is set and not empty, it is imported as
-//! that secret before the agent starts. `turn` and `resume` print the transcript as JSON lines
+//! A built-in provider's key is the secret `provider-<id>` sealed in `<dir>/keys/secrets.sealed`
+//! (key file `<dir>/keys/secret.key`); `providers set-key <id>` stores one. For each built-in
+//! whose environment name (as pi-ai reads it, e.g. `ANTHROPIC_API_KEY`) is set and not empty, it
+//! is imported as that secret before the agent starts. The agent boots like the app: when any
+//! provider has a key, on none in particular. `turn` and `resume` print the transcript as JSON lines
 //! (`{"role": ..., "text": ...}`). When the work parks on approvals, they then print
 //! `{"status":"parked"}`, write the pending approvals to stderr (as `approvals list` prints
 //! them) and exit 3: answer them, then `resume`, which delivers the answers at boot and runs
-//! until idle. `--origin-rewrite` sends requests for `https://api.anthropic.com` to another
-//! origin (a loopback mock); it needs a build with the `test-hooks` feature and is refused
-//! otherwise.
+//! until idle. `--origin-rewrite` sends requests for every built-in provider's origin to
+//! another origin (a loopback mock); it needs a build with the `test-hooks` feature and is
+//! refused otherwise.
 //!
 //! `web_fetch`'s HTML and images for the model are converted in a child process, the
 //! `pidroid-convert` binary, which must sit next to this one: build both (`cargo build -p
@@ -61,10 +64,14 @@
 //!   only) applies to `allow` only, as `ask` and `deny` are capability-wide. Its scope is `1h`
 //!   or `always` (default): only an approval mints a `once` lease. `core:` names are core-only
 //!   and never grantable.
-//! - `secrets list`: each binding, `{"name", "origins", "header", "prefix", "provider"}`, never
-//!   a value. `secrets set` reads the value from stdin (one trailing newline dropped; a prompt
-//!   without echo on a terminal), never from the command line, and binds it to `--origin`
-//!   through the header of `--preset`, a pi-ai API name (`anthropic-messages`, `openai-completions`, `google-generative-ai`).
+//! - `secrets list`: each binding, `{"name", "origins", "auths": [{"header", "prefix"}],
+//!   "method", "kind"}`, never a value. `secrets set` reads the value from stdin (one trailing
+//!   newline dropped; a prompt without echo on a terminal), never from the command line, and
+//!   binds it to `--origin` through the header of `--preset`, a pi-ai API name
+//!   (`anthropic-messages`, `openai-completions`, `openai-responses`, `mistral-conversations`,
+//!   `google-generative-ai`). A provider's key (`provider-*`) is refused there: `providers
+//!   set-key <id>` stores a built-in's key, read the same way, bound to the row's origin and
+//!   header slots.
 //! - `audit`: the newest `--limit` (default 50) audit rows, newest first, `{"id", "atMs",
 //!   "ext", "kind", "detail"}`. `notices`: the undismissed Inbox notices, newest first,
 //!   `{"id", "atMs", "kind", "detail"}`.
@@ -76,7 +83,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, ProviderConfig, SubmitOutcome};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
 use pidroid_core::broker::capability::{
     parse_capability, Capability, CapabilityRequest, Defaults, Mode, Params, ParsedCapability,
 };
@@ -88,7 +95,8 @@ use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, RestoreConfirm, RestoreSummary};
 use pidroid_core::gateway::ModelBudget;
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::secrets::{ApiPreset, FileKeyCipher, PlainKey, SecretStore};
+use pidroid_core::providers::{builtin, builtin_origins, is_provider_secret, BUILTINS};
+use pidroid_core::secrets::{ApiPreset, CredentialKind, FileKeyCipher, PlainKey, SecretStore};
 use serde_json::{json, Value};
 
 /// Where `export` and `restore` read the passphrase from, before stdin.
@@ -128,10 +136,12 @@ enum Command {
         name: String,
         preset: ApiPreset,
         origin: String,
-        provider: Option<String>,
     },
     SecretsRemove {
         name: String,
+    },
+    ProvidersSetKey {
+        id: String,
     },
     Audit {
         limit: usize,
@@ -159,7 +169,7 @@ struct Cli {
     /// The data directory (required).
     #[arg(long, global = true, value_name = "DIR", overrides_with = "data")]
     data: Option<PathBuf>,
-    /// Send requests for https://api.anthropic.com to this origin (test-hooks builds only).
+    /// Send requests for every built-in provider origin to this origin (test-hooks builds only).
     #[arg(
         long,
         global = true,
@@ -186,9 +196,6 @@ struct Cli {
     /// `secrets set`: the origin the secret is bound to.
     #[arg(long, global = true, value_name = "O")]
     origin: Option<String>,
-    /// `secrets set`: the provider name.
-    #[arg(long, global = true, value_name = "P")]
-    provider: Option<String>,
     /// `audit`: how many rows (default 50).
     #[arg(long, global = true, value_name = "N")]
     limit: Option<usize>,
@@ -227,6 +234,11 @@ enum Cmd {
     Secrets {
         #[command(subcommand)]
         command: SecretsCmd,
+    },
+    /// Model providers.
+    Providers {
+        #[command(subcommand)]
+        command: ProvidersCmd,
     },
     /// The newest audit rows.
     Audit,
@@ -276,6 +288,12 @@ enum SecretsCmd {
     Remove {
         name: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProvidersCmd {
+    /// Store built-in provider <id>'s API key (read from stdin).
+    SetKey { id: String },
 }
 
 /// Why the command line was refused: clap's own error (it prints itself, with usage), or a
@@ -330,6 +348,9 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
             SecretsCmd::Set { .. } => "secrets set",
             SecretsCmd::Remove { .. } => "secrets remove",
         },
+        Cmd::Providers { command } => match command {
+            ProvidersCmd::SetKey { .. } => "providers set-key",
+        },
         Cmd::Audit => "audit",
         Cmd::Notices => "notices",
     };
@@ -346,7 +367,6 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
         ("--path", cli.path.is_some(), &["grants set"]),
         ("--preset", cli.preset.is_some(), &["secrets set"]),
         ("--origin", cli.origin.is_some(), &["secrets set"]),
-        ("--provider", cli.provider.is_some(), &["secrets set"]),
         ("--limit", cli.limit.is_some(), &["audit"]),
     ];
     if let Some((flag, ..)) = given
@@ -389,21 +409,26 @@ fn from_cli(mut cli: Cli) -> Result<Args, String> {
         Cmd::Secrets { command } => match command {
             SecretsCmd::List => Command::SecretsList,
             SecretsCmd::Set { name } => {
+                if is_provider_secret(&name) {
+                    return Err("use 'providers set-key <id>' for a provider key".into());
+                }
                 let api = cli.preset.ok_or("secrets set needs --preset <api>")?;
                 let preset = ApiPreset::from_api(&api).ok_or_else(|| {
                     format!(
-                        "unknown preset {api:?} (anthropic-messages, openai-completions or \
-                         google-generative-ai)"
+                        "unknown preset {api:?} (anthropic-messages, openai-completions, \
+                         openai-responses, mistral-conversations or google-generative-ai)"
                     )
                 })?;
                 Command::SecretsSet {
                     name,
                     preset,
                     origin: cli.origin.ok_or("secrets set needs --origin <origin>")?,
-                    provider: cli.provider,
                 }
             }
             SecretsCmd::Remove { name } => Command::SecretsRemove { name },
+        },
+        Cmd::Providers { command } => match command {
+            ProvidersCmd::SetKey { id } => Command::ProvidersSetKey { id },
         },
         Cmd::Audit => Command::Audit {
             limit: cli.limit.unwrap_or(DEFAULT_AUDIT_LIMIT),
@@ -644,14 +669,11 @@ fn grant_json(g: &Grant) -> Value {
     })
 }
 
-/// A broker over `policy`, configured as the agent's, for the offline commands.
+/// A broker over `policy` for the offline commands. Its provider list (the providers whose
+/// `model:<id>` is allowed) is empty: an agent's is the built-ins with a key stored, read with
+/// the secrets, and nothing offline checks a model call.
 fn offline_broker(policy: Arc<PolicyStore>) -> Arc<Broker> {
-    let defaults = Defaults {
-        model_providers: std::sync::RwLock::new(Arc::new(vec![
-            ProviderConfig::anthropic().provider,
-        ])),
-        ..Defaults::default()
-    };
+    let defaults = Defaults::default();
     Broker::new(policy, defaults, Arc::new(SystemClock))
 }
 
@@ -719,19 +741,18 @@ async fn offline_command(data: PathBuf, command: Command) -> Result<(), String> 
             let store = SecretStore::open(dir.secrets_file(), Arc::new(cipher), policy);
             match command {
                 Command::SecretsList => {
-                    for b in store.list().map_err(|e| format!("secrets: {e}"))? {
-                        println!("{}", json!(b));
+                    for (b, kind) in store.list().map_err(|e| format!("secrets: {e}"))? {
+                        println!("{}", secret_json(&b, kind));
                     }
                 }
                 Command::SecretsSet {
                     name,
                     preset,
                     origin,
-                    provider,
                 } => {
                     let value = secret_value()?;
                     store
-                        .set(preset.binding(&name, vec![origin], provider), &value)
+                        .set(preset.binding(&name, vec![origin]), &value)
                         .map_err(|e| format!("secrets set: {e}"))?;
                 }
                 Command::SecretsRemove { name } => store
@@ -775,10 +796,33 @@ async fn offline_command(data: PathBuf, command: Command) -> Result<(), String> 
     Ok(())
 }
 
+/// `secrets list`'s line for binding `b` of a `kind` credential.
+fn secret_json(b: &pidroid_core::egress::SecretBinding, kind: CredentialKind) -> Value {
+    let mut v = json!(b);
+    v["kind"] = json!(kind);
+    v
+}
+
+/// `providers set-key <id>`: stores built-in `id`'s key, read as `secrets set` reads a value,
+/// under the data directory's lock.
+fn providers_set_key(data: PathBuf, id: &str) -> Result<(), String> {
+    if builtin(id).is_none() {
+        return Err(format!("unknown provider {id}"));
+    }
+    let value = secret_value()?;
+    let cipher = FileKeyCipher::open_or_create(&data.join("keys"), &PlainKey)
+        .map_err(|e| format!("key file: {e}"))?;
+    store_provider_key(&data, Arc::new(cipher), id, &value)
+        .map_err(|e| format!("providers set-key: {e}"))
+}
+
 /// Runs the command; `Ok(true)` when the work parked on approvals.
 async fn run(args: Args) -> Result<bool, String> {
     match args.command {
         Command::Budget => return budget(args.data).map(|()| false),
+        Command::ProvidersSetKey { id } => {
+            return providers_set_key(args.data, &id).map(|()| false)
+        }
         c @ (Command::Export { .. } | Command::Restore { .. }) => {
             return archive_command(args.data, c).map(|()| false)
         }
@@ -788,15 +832,20 @@ async fn run(args: Args) -> Result<bool, String> {
     let cipher = FileKeyCipher::open_or_create(&args.data.join("keys"), &PlainKey)
         .map_err(|e| format!("key file: {e}"))?;
     let mut cfg = AgentConfig::new(args.data, Arc::new(cipher));
-    let key = std::env::var(&cfg.provider.api_key_env).unwrap_or_default();
-    if !key.is_empty() {
-        store_provider_key(&cfg.data_dir, cfg.cipher.clone(), &cfg.provider, &key)
-            .map_err(|e| format!("storing {}: {e}", cfg.provider.api_key_env))?;
+    for row in BUILTINS {
+        let Some(env) = row.api_key().map(|m| m.env) else {
+            continue;
+        };
+        let key = std::env::var(env).unwrap_or_default();
+        if !key.is_empty() {
+            store_provider_key(&cfg.data_dir, cfg.cipher.clone(), row.id, &key)
+                .map_err(|e| format!("storing {env}: {e}"))?;
+        }
     }
     // Fast retries only when talking to a test server.
     cfg.retry_base_delay_ms = args.origin_rewrite.is_some().then_some(100);
     if let Some(to) = args.origin_rewrite {
-        cfg.origin_rewrites = vec![(cfg.provider.origin.clone(), to)];
+        cfg.origin_rewrites = builtin_origins().map(|o| (o.to_string(), to.clone())).collect();
     }
     let agent = Agent::start(cfg).await.map_err(|e| format!("start: {e}"))?;
     // Every path closes the agent; the command's own error wins over a close error.
@@ -1038,14 +1087,11 @@ mod tests {
                     "anthropic-messages",
                     "--origin",
                     "https://a.example",
-                    "--provider",
-                    "p",
                 ],
                 Command::SecretsSet {
                     name: "k".into(),
                     preset: ApiPreset::AnthropicMessages,
                     origin: "https://a.example".into(),
-                    provider: Some("p".into()),
                 },
             ),
             (
@@ -1062,7 +1108,6 @@ mod tests {
                     name: "k".into(),
                     preset: ApiPreset::OpenAiCompletions,
                     origin: "https://a.example".into(),
-                    provider: None,
                 },
             ),
             (

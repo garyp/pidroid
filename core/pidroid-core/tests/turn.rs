@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{config_without_key, test_cipher, test_config, TEST_KEY};
-use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError, ProviderConfig};
+use common::{builtin_rows, config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
+use pidroid_core::agent::{store_provider_key, Agent, AgentConfig, AgentError};
+use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::runtime::{
     AgentRuntime, HostTable, ModuleSource, QuickJsFactory, RuntimeError, RuntimeFactory,
     RuntimeLimits,
@@ -108,7 +109,7 @@ async fn missing_secret() {
     let dir = tempfile::tempdir().unwrap();
     let res = Agent::start(config_without_key(dir.path(), &server.origin())).await;
     assert!(
-        matches!(&res, Err(AgentError::MissingSecret(name)) if name == "anthropic"),
+        matches!(&res, Err(AgentError::MissingSecret)),
         "{:?}",
         res.err()
     );
@@ -142,7 +143,7 @@ async fn non_loopback_rewrite_refused() {
         "http://127.0.0.2",
     ] {
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
-        cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, target.into())];
+        cfg.origin_rewrites = vec![("https://api.example.com".into(), target.into())];
         let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteNotLoopback(_))),
@@ -152,29 +153,30 @@ async fn non_loopback_rewrite_refused() {
     }
     for target in ["http://localhost:1", "http://[::1]:1"] {
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), test_cipher(dir.path()));
-        cfg.origin_rewrites = vec![(ProviderConfig::anthropic().origin, target.into())];
+        cfg.origin_rewrites = vec![("https://api.example.com".into(), target.into())];
         let res = Agent::start(cfg).await;
         // Accepted as loopback, so only the (later) missing-secret check refuses it.
-        assert!(matches!(res, Err(AgentError::MissingSecret(_))), "{target}");
+        assert!(matches!(res, Err(AgentError::MissingSecret)), "{target}");
     }
 }
 
 #[tokio::test]
 async fn whitespace_key_is_missing() {
+    let Some(row) = keyed_row() else { return };
     let server = hello_server().await;
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_without_key(dir.path(), &server.origin());
     // A key with a line break is no header value: the store refuses it.
-    let res = store_provider_key(dir.path(), cfg.cipher.clone(), &cfg.provider, " \t\n");
+    let res = store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, " \t\n");
     assert!(
         matches!(res, Err(AgentError::Secret(SecretError::InvalidBinding(_)))),
         "{res:?}"
     );
     // A blank one is stored, but start treats it as missing.
-    store_provider_key(dir.path(), cfg.cipher.clone(), &cfg.provider, "  ").unwrap();
+    store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, "  ").unwrap();
     let res = Agent::start(cfg).await;
     assert!(
-        matches!(res, Err(AgentError::MissingSecret(_))),
+        matches!(res, Err(AgentError::MissingSecret)),
         "{:?}",
         res.err()
     );
@@ -405,4 +407,48 @@ async fn boot_from_source_and_bytecode_agree() {
         pairs(&[("user", "hello"), ("assistant", "Hello there.")])
     );
     assert_eq!(transcripts[0], transcripts[1]);
+}
+
+/// C21, Decision 8: no provider is required. With only one shipped row's key stored (each row in
+/// turn, a fresh data directory each), the agent boots and a turn reaches that row's mock with
+/// the key in one of the row's header slots; with no key stored it does not start.
+#[tokio::test]
+async fn boot_gate_any_stored_key() {
+    for row in builtin_rows() {
+        let b = builtin(&row.id).expect("a shipped row");
+        let slots = builtin_binding(b).expect("a keyed row").auths;
+        // Any path: the mock answers 404 for paths it has no script for, after recording them.
+        let server = ScriptedServer::start(vec![]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config_without_key(dir.path(), &server.origin());
+        cfg.retry_base_delay_ms = Some(1);
+        let res = Agent::start(cfg.clone()).await;
+        assert!(
+            matches!(res, Err(AgentError::MissingSecret)),
+            "{}: {:?}",
+            row.id,
+            res.err()
+        );
+        store_provider_key(dir.path(), cfg.cipher.clone(), &row.id, TEST_KEY).unwrap();
+        let agent = within("start", Agent::start(cfg)).await.unwrap_or_else(|e| {
+            panic!("{}: {e}", row.id);
+        });
+        // The mock's 404 fails the turn; only its request matters here.
+        let _ = within("submit", agent.submit("hello", "r1", None)).await;
+        within("close", agent.close()).await.unwrap();
+        let reqs = server.requests();
+        assert!(!reqs.is_empty(), "{}: no request reached the mock", row.id);
+        for r in &reqs {
+            let keyed = slots.iter().any(|s| {
+                r.headers
+                    .contains(&(s.header.clone(), format!("{}{TEST_KEY}", s.prefix)))
+            });
+            assert!(keyed, "{}: no key in a slot: {:?}", row.id, r.headers);
+            assert!(
+                !format!("{:?}", r.headers).contains("pidroid-secret:"),
+                "{}: a placeholder was sent",
+                row.id
+            );
+        }
+    }
 }

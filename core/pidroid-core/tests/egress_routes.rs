@@ -13,10 +13,10 @@ use common::{grant, keyed_row, net};
 use pidroid_core::broker::capability::{CapabilityRequest, Defaults, Mode, Params};
 use pidroid_core::broker::{ApprovalAnswer, Broker, GateVerdict, GrantScope, SystemClock};
 use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
-use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::{PolicyStore, RecordingSink};
-use pidroid_core::providers::{builtin, builtin_route};
+use pidroid_core::providers::{builtin, builtin_route, secret_name};
 use pidroid_core::runtime::{RuntimeHandle, RuntimeLimits};
 use serde_json::{json, Value};
 use test_support::{ScriptedServer, Step};
@@ -45,22 +45,28 @@ fn keyed_route() -> Option<ModelRoute> {
     Some(route.expect("a built-in row has a route"))
 }
 
-/// `provider`'s key in `authorization: Bearer`, bound to `origin`.
+/// `provider`'s key (the secret `provider-<provider>`) in `authorization: Bearer`, bound to
+/// `origin`.
 fn key_binding(provider: &str, origin: &str) -> (SecretBinding, String) {
     (
         SecretBinding {
-            name: provider.into(),
+            name: secret_name(provider),
             origins: vec![origin.into()],
-            header: "authorization".into(),
-            prefix: "Bearer ".into(),
-            provider: Some(provider.into()),
+            auths: vec![AuthSlot {
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }],
+            method: "api_key".into(),
         },
         KEY.into(),
     )
 }
 
 fn placeholder(provider: &str) -> Value {
-    json!([["authorization", format!("Bearer pidroid-secret:{provider}")]])
+    json!([[
+        "authorization",
+        format!("Bearer pidroid-secret:{}", secret_name(provider))
+    ]])
 }
 
 /// One `fetch_open` and its whole body: `{status, text}`, or `{error}` (the refusal's text).
@@ -703,7 +709,7 @@ async fn key_only_on_its_route() {
             &f.fetch(method, &url(path), placeholder(CUSTOM)).await,
             "PlaceholderMisuse",
         );
-        assert!(m.contains("pidroid-secret:custom-x"), "{m}");
+        assert!(m.contains("pidroid-secret:provider-custom-x"), "{m}");
     }
     assert!(server.requests().is_empty());
     // The same request without the key is an ordinary `net:` request.

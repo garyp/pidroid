@@ -17,6 +17,7 @@ use crate::broker::{ApprovalAnswer, ApprovalId, GateVerdict, GrantScope, NoticeG
 use crate::media::{MediaError, MediaKind};
 use crate::app::{model_unavailable, unavailable_model};
 use crate::models::check_choice;
+use crate::providers::is_provider_secret;
 use crate::policy::NoticeKind;
 use crate::datadir::{read_instructions, write_instructions, MAX_INSTRUCTIONS_BYTES};
 use crate::gateway::BudgetLimits;
@@ -463,7 +464,7 @@ impl App {
         let slot = self.slot().await;
         let agent = self.running(&slot)?;
         // An unreadable stored default is no default: unavailable, as a dropped model is.
-        let Some((model_id, level)) = agent.default_agent() else {
+        let Some((model_id, level)) = agent.default_agent().await? else {
             return Ok((String::new(), "off".into(), false));
         };
         let available = agent.models().await?.iter().any(|m| m.id == model_id);
@@ -1324,7 +1325,8 @@ impl App {
         Ok(())
     }
 
-    /// The sealed secrets' bindings, by name. Never their values.
+    /// The sealed secrets' bindings, by name. Never their values. `header` lists the binding's
+    /// slot headers, comma-separated.
     pub async fn secrets(&self) -> Result<Vec<UiSecret>, AppError> {
         let slot = self.slot().await;
         let list = self
@@ -1334,21 +1336,26 @@ impl App {
             .map_err(crate::agent::AgentError::from)?;
         Ok(list
             .into_iter()
-            .map(|b| UiSecret {
-                provider: b.name == self.cfg.agent.provider.provider,
+            .map(|(b, _)| UiSecret {
+                provider: is_provider_secret(&b.name),
+                header: b
+                    .auths
+                    .iter()
+                    .map(|a| a.header.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 name: b.name,
                 origins: b.origins,
-                header: b.header,
             })
             .collect())
     }
 
-    /// Removes secret `name`; egress stops using it from its next hop. The provider key is
-    /// refused: it is replaced with [`App::set_provider_key`], never removed.
+    /// Removes secret `name`; egress stops using it from its next hop. A provider's credential
+    /// (`provider-<id>`) is refused: only the provider calls change it.
     pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
-        if name == self.cfg.agent.provider.provider {
+        if is_provider_secret(name) {
             return Err(AppError::ProviderKey(format!(
-                "{name:?} is the model provider's key: replace it with set_provider_key"
+                "{name:?} is a model provider's key: change it with set_provider_key"
             )));
         }
         {

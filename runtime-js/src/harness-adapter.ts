@@ -1,5 +1,5 @@
 // The headless agent over Pi Durable: one Harness on host SQLite with any number of ownerless conversations on the
-// configured provider (v1: Anthropic), working in the VFS (`/workspace`) with the
+// provider Rust boots it on (any built-in row, C21), working in the VFS (`/workspace`) with the
 // `approvals`, `fs-tools`, `request-grant`, `docs`, `skills`, `a2ui`, `user-instructions`, `fs-search`, `web-fetch`, `codemode`,
 // `device`, `conversation-meta`, `attachments`, `extension-install` and `mcp-http` built-ins (installed with `installBuiltin`, which stamps their tool results),
 // upstream's `fit-images` extension right after `approvals` (plan 1d Task 11), and `stamp` last (Task 13). The UI feed
@@ -113,20 +113,18 @@ import { BUILTIN_FACTORIES, customProvider } from "./providers.ts";
 import type { CustomProviderDef } from "./providers.ts";
 
 /**
- * From Rust's `ProviderConfig`: `provider` and `modelId` pick the model, and pi-ai's auth lookup of `apiKeyEnv` gets
- * `placeholder` (`pidroid-secret:<provider>`). `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a
- * small value); unset keeps its default.
+ * From Rust's built-in table (the first row with a key stored; plan 2g Task 3 until Task 6): `provider` picks the
+ * factory, and pi-ai's auth lookup of `apiKeyEnv` gets `placeholder` (`pidroid-secret:provider-<id>`).
+ * `retryBaseDelayMs` overrides Durable's retry backoff base (tests use a small value); unset keeps its default.
  */
 export type BootConfig = {
   dbName: string;
-  /** With `thinkingLevel`: the stored default (Rust `Agent::default_agent`), for a conversation `boot` creates. */
-  modelId: string;
-  thinkingLevel?: string;
   /**
-   * The provider's built-in model (Rust `ProviderConfig::model_id`): the boot options' model while pi-ai does not list
-   * `modelId` (an app update can drop one). No conversation is created on it then: the user picks another.
+   * With `thinkingLevel`: the stored default (Rust `Agent::default_agent`), for a conversation `boot` creates; `null`
+   * when none is stored: then the provider's first catalog model (interim, plan 2g Task 3, removed in Task 5).
    */
-  builtinModelId?: string;
+  modelId: string | null;
+  thinkingLevel?: string | null;
   provider: string;
   apiKeyEnv: string;
   placeholder: string;
@@ -476,14 +474,17 @@ export async function boot(cfg: BootConfig): Promise<string | null> {
         "the agent's storage uses the root conversation (an older layout); there is no migration before release, so delete the data directory and start again",
       );
     }
-    // The stored default, when pi-ai lists its model; else the built-in model, which only the boot options carry: no
-    // conversation is created while the default is unavailable (`createConversation` refuses it, and so does boot).
+    // The stored default, when pi-ai lists its model; with none stored, the provider's first catalog model (interim,
+    // plan 2g Task 3; Task 5 removes it); else (a stored default pi-ai no longer lists) the first catalog model, which
+    // only the boot options carry: no conversation is created while the default is unavailable (`createConversation`
+    // refuses it, and so does boot).
     const at = { provider: cfg.provider, models };
-    const defaultAvailable = models.getModel(cfg.provider, cfg.modelId) !== undefined;
+    const first = models.getModels(cfg.provider)[0];
+    if (first === undefined) throw new Error(`provider ${cfg.provider} lists no model`);
+    const stored = cfg.modelId == null ? undefined : { modelId: cfg.modelId, thinkingLevel: cfg.thinkingLevel ?? "off" };
+    const defaultAvailable = stored === undefined || models.getModel(cfg.provider, stored.modelId) !== undefined;
     agentOptions = {
-      ...(defaultAvailable
-        ? agentChange({ modelId: cfg.modelId, thinkingLevel: cfg.thinkingLevel ?? "off" }, at)
-        : agentChange({ modelId: cfg.builtinModelId ?? cfg.modelId, thinkingLevel: "off" }, at)),
+      ...agentChange(stored !== undefined && defaultAvailable ? stored : { modelId: first.id, thinkingLevel: "off" }, at),
       cwd: cfg.cwd ?? "/workspace",
     };
     harness = h;
@@ -586,7 +587,7 @@ export async function createConversation(agent?: AgentChoice | null): Promise<st
   return String(c.id);
 }
 
-/** The configured provider (v1: Anthropic, OD-30). */
+/** The provider the runtime booted on (Rust picks it; plan 2g Task 3 until Task 6). */
 function provider(): string {
   const p = agentOptions?.model?.provider;
   if (p === undefined || !bootModels) throw new Error("not booted");

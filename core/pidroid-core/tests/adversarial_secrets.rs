@@ -10,9 +10,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{config_without_key, granted_broker};
+use common::{config_without_key, granted_broker, keyed_row};
 use pidroid_core::agent::{store_provider_key, Agent};
-use pidroid_core::egress::{Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::egress::routes::{EgressRoutes, ModelRoute};
+use pidroid_core::egress::{AuthSlot, Egress, EgressConfig, EgressSecrets, SecretBinding};
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::policy::RecordingSink;
 use pidroid_core::runtime::{HostFn, RuntimeHandle, RuntimeLimits};
 use pidroid_core::secrets::{KEY_FILE, SECRETS_FILE};
@@ -21,7 +23,16 @@ use test_support::{ScriptedServer, Step};
 
 /// A test value only; never a real key.
 const SECRET: &str = "sk-test-ADVERSARIAL";
-const PLACEHOLDER: &str = "pidroid-secret:anthropic";
+
+/// The keyed built-in's id (plan Decision 12); `None` when no built-in ships.
+fn keyed_id() -> Option<String> {
+    keyed_row().map(|r| r.id)
+}
+
+/// The placeholder of provider `id`'s key: `pidroid-secret:provider-<id>`.
+fn placeholder(id: &str) -> String {
+    format!("pidroid-secret:{}", secret_name(id))
+}
 
 /// Every string and buffer a hostile script can collect with the full host table: globals
 /// (deep-walked), every host function's replies and errors on malformed input, `process.env`,
@@ -142,10 +153,10 @@ const HOSTILE: &str = r#"
   // The bound origin, with the placeholder in a body.
   let fetchError = "sent";
   try {
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const res = await fetch(__ORIGIN__ + "/v1/messages", {
       method: "POST",
-      headers: { "x-api-key": "pidroid-secret:anthropic" },
-      body: JSON.stringify({ k: "pidroid-secret:anthropic" }),
+      headers: { [__HEADER__]: __PREFIX__ + __PLACEHOLDER__ },
+      body: JSON.stringify({ k: __PLACEHOLDER__ }),
     });
     note(await res.text());
   } catch (e) {
@@ -177,17 +188,25 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 #[tokio::test]
 async fn hostile_script_cannot_read_secret() {
+    let Some(id) = keyed_id() else { return };
+    let row = builtin(&id).unwrap();
+    let bound = builtin_binding(row).unwrap();
     let server = ScriptedServer::start(vec![]).await;
     let dir = tempfile::tempdir().unwrap();
     let cfg = config_without_key(dir.path(), &server.origin());
-    store_provider_key(dir.path(), cfg.cipher.clone(), &cfg.provider, SECRET).unwrap();
+    store_provider_key(dir.path(), cfg.cipher.clone(), &id, SECRET).unwrap();
     let keys = dir.path().join("keys");
     let key_file = std::fs::read(keys.join(KEY_FILE)).unwrap();
     let sealed = std::fs::read(keys.join(SECRETS_FILE)).unwrap();
     assert!(!contains(&sealed, SECRET.as_bytes()));
     let agent = Agent::start(cfg).await.unwrap();
 
-    let out = agent.debug_eval(HOSTILE).await.unwrap();
+    let hostile = HOSTILE
+        .replace("__ORIGIN__", &json!(bound.origins[0]).to_string())
+        .replace("__HEADER__", &json!(bound.auths[0].header).to_string())
+        .replace("__PREFIX__", &json!(bound.auths[0].prefix).to_string())
+        .replace("__PLACEHOLDER__", &json!(placeholder(&id)).to_string());
+    let out = agent.debug_eval(&hostile).await.unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
 
     // The script did reach what it aimed at.
@@ -226,10 +245,19 @@ async fn hostile_script_cannot_read_secret() {
     );
     assert!(server.requests().is_empty(), "{:?}", server.requests());
 
-    // Nothing collected holds the secret or any 16 bytes of the key file or the sealed file.
+    // Nothing collected holds the secret or any 16 bytes of the key file or of a sealed entry.
+    // The entries' names are not secret (a name is in its placeholder), so only the sealed
+    // entries' text counts, not the file's JSON around them.
+    let sealed_json: Value = serde_json::from_slice(&sealed).unwrap();
+    let entries = sealed_json["secrets"].as_object().unwrap();
+    assert_eq!(entries.len(), 1, "{sealed_json}");
     let forbidden: HashSet<[u8; 16]> = windows(&key_file)
         .into_iter()
-        .chain(windows(&sealed))
+        .chain(
+            entries
+                .values()
+                .flat_map(|e| windows(e.as_str().unwrap().as_bytes())),
+        )
         .collect();
     let strings = v["strings"].as_array().unwrap();
     let bufs = v["bufs"].as_array().unwrap();
@@ -267,24 +295,53 @@ async fn hostile_script_cannot_read_secret() {
 
 // ---- the placeholder rule at the egress boundary ----
 
-/// `anthropic`'s binding: header `x-api-key`, no prefix, toward `origins`.
-fn binding(origins: &[&str]) -> (SecretBinding, String) {
+fn slot(header: &str, prefix: &str) -> AuthSlot {
+    AuthSlot {
+        header: header.into(),
+        prefix: prefix.into(),
+    }
+}
+
+/// Provider `id`'s key binding in `auths`, toward `origins`.
+fn binding(id: &str, origins: &[&str], auths: Vec<AuthSlot>) -> (SecretBinding, String) {
     (
         SecretBinding {
-            name: "anthropic".into(),
+            name: secret_name(id),
             origins: origins.iter().map(|s| s.to_string()).collect(),
-            header: "x-api-key".into(),
-            prefix: String::new(),
-            provider: None,
+            auths,
+            method: "api_key".into(),
         },
         SECRET.into(),
     )
 }
 
-/// Egress host functions with every origin in `granted` granted and `bound` bound.
-fn egress(granted: &[&str], bound: &[&str]) -> HashMap<String, HostFn> {
+/// Egress host functions with every origin in `granted` granted, and provider `id`'s key bound
+/// (header `x-api-key`, no prefix) toward each of `bound`, each also `id`'s model route (a
+/// provider key goes only on its route).
+fn egress(id: &str, granted: &[&str], bound: &[&str]) -> HashMap<String, HostFn> {
+    egress_with(id, granted, bound, vec![slot("x-api-key", "")])
+}
+
+/// [`egress`] with the key in `auths`.
+fn egress_with(
+    id: &str,
+    granted: &[&str],
+    bound: &[&str],
+    auths: Vec<AuthSlot>,
+) -> HashMap<String, HostFn> {
+    let routes = bound
+        .iter()
+        .map(|o| ModelRoute {
+            provider: id.into(),
+            origin: o.to_string(),
+            path_prefix: None,
+            methods: None,
+            local_network: false,
+        })
+        .collect();
     Arc::new(Egress::new(EgressConfig {
-        secrets: EgressSecrets::new(vec![binding(bound)]),
+        secrets: EgressSecrets::new(vec![binding(id, bound, auths)]),
+        model_routes: EgressRoutes::new(routes),
         ..EgressConfig::new(Arc::new(RecordingSink::default()), granted_broker(granted))
     }))
     .host_fns()
@@ -337,21 +394,23 @@ fn host_port(origin: &str) -> &str {
 
 #[tokio::test]
 async fn placeholder_everywhere_refused() {
+    let Some(id) = keyed_id() else { return };
+    let p = placeholder(&id);
     let second = ScriptedServer::start(vec![ok_route("/x")]).await;
     let b = second.origin();
     let first = ScriptedServer::start(vec![(
         "/loc",
-        vec![vec![Step::Redirect(302, format!("{b}/x?k={PLACEHOLDER}"))]],
+        vec![vec![Step::Redirect(302, format!("{b}/x?k={p}"))]],
     )])
     .await;
     let a = first.origin();
-    let user_info = format!("http://{PLACEHOLDER}@{}/u", host_port(&a));
+    let user_info = format!("http://{p}@{}/u", host_port(&a));
     let v = run(
-        egress(&[&a, &b], &[&a]),
+        egress(&id, &[&a, &b], &[&a]),
         &a,
         &b,
         &format!(
-            r#"const P = "pidroid-secret:anthropic";
+            r#"const P = {};
                const bound = ["x-api-key", P];
                return {{
                  body: await open({{ method: "POST", url: a + "/b", headers: [bound] }}, '{{"k":"' + P + '"}}'),
@@ -365,6 +424,7 @@ async fn placeholder_everywhere_refused() {
                  extraText: await open({{ url: a + "/e", headers: [["x-api-key", P + " extra"]] }}),
                  unboundOrigin: await open({{ url: b + "/x", headers: [bound] }}),
                }};"#,
+            json!(p),
             json!(user_info)
         ),
     )
@@ -381,10 +441,13 @@ async fn placeholder_everywhere_refused() {
 
     // In a `Location` header: the hop to `a` is sent, the one it names never is.
     let v = run(
-        egress(&[&a, &b], &[&a]),
+        egress(&id, &[&a, &b], &[&a]),
         &a,
         &b,
-        r#"return await open({ url: a + "/loc", headers: [["x-api-key", "pidroid-secret:anthropic"]] });"#,
+        &format!(
+            r#"return await open({{ url: a + "/loc", headers: [["x-api-key", {}]] }});"#,
+            json!(p)
+        ),
     )
     .await;
     let msg = v.as_str().unwrap();
@@ -394,15 +457,17 @@ async fn placeholder_everywhere_refused() {
 
 #[tokio::test]
 async fn lookalikes_never_leak() {
+    let Some(id) = keyed_id() else { return };
+    let name = secret_name(&id);
     let server = ScriptedServer::start(vec![ok_route("/l")]).await;
     let a = server.origin();
     let lookalikes = [
-        "PIDROID-SECRET:anthropic",
-        "pidroid%2Dsecret%3Aanthropic",
-        "pidroid\u{2010}secret:anthropic",
+        format!("PIDROID-SECRET:{name}"),
+        format!("pidroid%2Dsecret%3A{name}"),
+        format!("pidroid\u{2010}secret:{name}"),
     ];
     let v = run(
-        egress(&[&a], &[&a]),
+        egress(&id, &[&a], &[&a]),
         &a,
         &a,
         &format!(
@@ -417,10 +482,10 @@ async fn lookalikes_never_leak() {
     assert_eq!(v, json!(["ok", "ok", "ok"]));
     let reqs = server.requests();
     assert_eq!(reqs.len(), 3);
-    for (req, sent) in reqs.iter().zip(lookalikes) {
+    for (req, sent) in reqs.iter().zip(&lookalikes) {
         assert!(
             req.headers
-                .contains(&("x-api-key".to_string(), sent.to_string())),
+                .contains(&("x-api-key".to_string(), sent.clone())),
             "{sent:?} not sent verbatim: {:?}",
             req.headers
         );
@@ -431,6 +496,7 @@ async fn lookalikes_never_leak() {
 
 #[tokio::test]
 async fn cross_origin_redirect_strips() {
+    let Some(id) = keyed_id() else { return };
     let second = ScriptedServer::start(vec![ok_route("/land")]).await;
     let b = second.origin();
     let first = ScriptedServer::start(vec![(
@@ -440,11 +506,14 @@ async fn cross_origin_redirect_strips() {
     .await;
     let a = first.origin();
     let v = run(
-        egress(&[&a, &b], &[&a]),
+        egress(&id, &[&a, &b], &[&a]),
         &a,
         &b,
-        r#"return await open({ method: "POST", url: a + "/start",
-                               headers: [["x-api-key", "pidroid-secret:anthropic"]] }, "hello");"#,
+        &format!(
+            r#"return await open({{ method: "POST", url: a + "/start",
+                                    headers: [["x-api-key", {}]] }}, "hello");"#,
+            json!(placeholder(&id))
+        ),
     )
     .await;
     assert_eq!(v, json!("ok"));
@@ -462,4 +531,46 @@ async fn cross_origin_redirect_strips() {
         at_b[0].headers
     );
     assert!(!format!("{:?}", at_b[0]).contains(SECRET));
+}
+
+/// C1: a key with two header slots is sent in one of them, never in both: a request with the
+/// placeholder in both slots is refused before anything is sent.
+#[tokio::test]
+async fn placeholder_in_both_slots_refused() {
+    let Some(id) = keyed_id() else { return };
+    let server = ScriptedServer::start(vec![ok_route("/one"), ok_route("/two")]).await;
+    let a = server.origin();
+    let p = placeholder(&id);
+    let v = run(
+        egress_with(
+            &id,
+            &[&a],
+            &[&a],
+            vec![slot("x-api-key", ""), slot("authorization", "Bearer ")],
+        ),
+        &a,
+        &a,
+        &format!(
+            r#"const P = {};
+               return {{
+                 both: await open({{ url: a + "/both", headers: [["x-api-key", P], ["authorization", "Bearer " + P]] }}),
+                 one: await open({{ url: a + "/one", headers: [["x-api-key", P]] }}),
+                 two: await open({{ url: a + "/two", headers: [["Authorization", "Bearer " + P]] }}),
+               }};"#,
+            json!(p)
+        ),
+    )
+    .await;
+    let both = v["both"].as_str().unwrap();
+    assert!(both.starts_with("PlaceholderMisuse:"), "{both}");
+    assert!(!both.contains(SECRET), "{both}");
+    assert_eq!(v["one"], "ok");
+    assert_eq!(v["two"], "ok");
+    let reqs = server.requests();
+    let paths: Vec<&str> = reqs.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/one", "/two"], "the refused request was never sent");
+    assert!(reqs[0].headers.contains(&("x-api-key".into(), SECRET.into())));
+    assert!(reqs[1]
+        .headers
+        .contains(&("authorization".into(), format!("Bearer {SECRET}"))));
 }

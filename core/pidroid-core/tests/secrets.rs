@@ -4,11 +4,17 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pidroid_core::egress::{check_and_substitute, PreparedHeader, PreparedRequest, SecretBinding};
+use std::collections::BTreeMap;
+
+use base64::Engine as _;
+use pidroid_core::egress::{
+    check_and_substitute, AuthSlot, PreparedHeader, PreparedRequest, SecretBinding,
+};
+use pidroid_core::mcp::{McpAuth, McpServer};
 use pidroid_core::policy::PolicyStore;
 use pidroid_core::secrets::{
-    ApiPreset, FileKeyCipher, KeyWrapper, PlainKey, SecretError, SecretStore, KEY_FILE,
-    SECRETS_FILE,
+    ApiPreset, Credential, CredentialKind, FileKeyCipher, KeyWrapper, OAuthAccount,
+    OAuthCredential, PlainKey, SecretCipher, SecretError, SecretStore, KEY_FILE, SECRETS_FILE,
 };
 use zeroize::Zeroizing;
 
@@ -38,11 +44,12 @@ fn sealed_path(root: &Path) -> std::path::PathBuf {
 }
 
 fn binding(name: &str) -> SecretBinding {
-    ApiPreset::AnthropicMessages.binding(
-        name,
-        vec!["https://api.anthropic.com".into()],
-        Some("anthropic".into()),
-    )
+    ApiPreset::AnthropicMessages.binding(name, vec!["https://api.example.com".into()])
+}
+
+/// `b` listed as an API key.
+fn key(b: SecretBinding) -> (SecretBinding, CredentialKind) {
+    (b, CredentialKind::ApiKey)
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -149,10 +156,10 @@ fn sealed_at_rest() {
         store.set(binding("anthropic"), VALUE).unwrap();
         let bytes = std::fs::read(sealed_path(root)).unwrap();
         assert!(!contains(&bytes, VALUE.as_bytes()));
-        assert!(!contains(&bytes, b"api.anthropic.com"));
-        assert_eq!(sealed_json(root)["format"], 2);
+        assert!(!contains(&bytes, b"api.example.com"));
+        assert_eq!(sealed_json(root)["format"], 3);
         let listed = store.list().unwrap();
-        assert_eq!(listed, vec![binding("anthropic")]);
+        assert_eq!(listed, vec![key(binding("anthropic"))]);
         assert!(!format!("{listed:?}").contains(VALUE));
         let tail = policy.audit_tail(1).unwrap();
         assert_eq!(tail[0].kind, "SecretChanged");
@@ -194,7 +201,7 @@ fn unknown_format_refused() {
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("a"), "value-a").unwrap();
     let mut v = sealed_json(root);
-    v["format"] = 3.into();
+    v["format"] = 4.into();
     write_json(root, &v);
     let err = store.list().unwrap_err();
     assert!(matches!(err, SecretError::Cipher(_)), "{err}");
@@ -207,7 +214,7 @@ fn unknown_format_refused() {
         store.set(binding("b"), "value-b"),
         Err(SecretError::Cipher(_))
     ));
-    assert_eq!(sealed_json(root)["format"], 3);
+    assert_eq!(sealed_json(root)["format"], 4);
 }
 
 #[test]
@@ -446,27 +453,37 @@ fn symlinked_ancestor_allowed() {
         store.set(binding("a"), "value-a").unwrap();
     }
     let (_policy, store) = store_at(&root, "keys");
-    assert_eq!(store.list().unwrap(), vec![binding("a")]);
+    assert_eq!(store.list().unwrap(), vec![key(binding("a"))]);
 }
 
 #[test]
-fn secrets_file_format_2() {
+fn secrets_file_format_3() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (_policy, store) = store_at(root, "keys");
     store.set(binding("a"), "value-a").unwrap();
     let text = std::fs::read_to_string(sealed_path(root)).unwrap();
-    assert!(text.contains(r#""format":2"#), "{text}");
+    assert!(text.contains(r#""format":3"#), "{text}");
+}
 
-    // A 1a secrets file is refused, never rewritten.
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let (_policy, store) = store_at(root, "keys");
-    write_json(root, &serde_json::json!({"format": 1, "secrets": {}}));
-    let before = snapshot(root);
-    assert_delete_hint(&store.list().unwrap_err());
-    assert_delete_hint(&store.set(binding("a"), "value-a").unwrap_err());
-    assert_eq!(snapshot(root), before);
+/// A secrets file of an older format (1a's 1, 2f's 2) is refused with the delete text and never
+/// rewritten (no migration before release).
+#[test]
+fn format_2_refused_with_delete_text() {
+    for format in [1, 2] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (_policy, store) = store_at(root, "keys");
+        store.set(binding("a"), "value-a").unwrap();
+        let mut v = sealed_json(root);
+        v["format"] = format.into();
+        write_json(root, &v);
+        let before = snapshot(root);
+        assert_delete_hint(&store.list().unwrap_err());
+        assert_delete_hint(&store.bindings_with_values_for_test().unwrap_err());
+        assert_delete_hint(&store.set(binding("b"), "value-b").unwrap_err());
+        assert_eq!(snapshot(root), before, "format {format}");
+    }
 }
 
 #[test]
@@ -493,9 +510,12 @@ fn stale_temp_ignored() {
     store.set(binding("a"), "value-a").unwrap();
     let tmp_file = root.join("keys/secrets.sealed.tmp");
     std::fs::write(&tmp_file, b"garbage {not json").unwrap();
-    assert_eq!(store.list().unwrap(), vec![binding("a")]);
+    assert_eq!(store.list().unwrap(), vec![key(binding("a"))]);
     store.set(binding("b"), "value-b").unwrap();
-    assert_eq!(store.list().unwrap(), vec![binding("a"), binding("b")]);
+    assert_eq!(
+        store.list().unwrap(),
+        vec![key(binding("a")), key(binding("b"))]
+    );
     assert!(!tmp_file.exists());
     // The planted temp file's looser mode does not carry over.
     let mode = std::fs::metadata(sealed_path(root))
@@ -555,11 +575,10 @@ fn origins_stored_normalized() {
     let b = ApiPreset::AnthropicMessages.binding(
         "n",
         vec!["HTTPS://userinfo-x:pw-x@API.Example.com:443/some/path".into()],
-        None,
     );
     store.set(b, VALUE).unwrap();
     assert_eq!(
-        store.list().unwrap()[0].origins,
+        store.list().unwrap()[0].0.origins,
         vec!["https://api.example.com".to_string()]
     );
 }
@@ -581,6 +600,18 @@ fn presets_bind() {
             "Bearer ",
         ),
         (
+            "openai-responses",
+            ApiPreset::OpenAiResponses,
+            "authorization",
+            "Bearer ",
+        ),
+        (
+            "mistral-conversations",
+            ApiPreset::MistralConversations,
+            "authorization",
+            "Bearer ",
+        ),
+        (
             "google-generative-ai",
             ApiPreset::GoogleGenerativeAi,
             "x-goog-api-key",
@@ -588,34 +619,28 @@ fn presets_bind() {
         ),
     ] {
         assert_eq!(ApiPreset::from_api(api), Some(preset));
-        let b = preset.binding("n", origins.clone(), None);
+        let slot = AuthSlot {
+            header: header.into(),
+            prefix: prefix.into(),
+        };
+        assert_eq!(preset.slot(), slot);
         assert_eq!(
-            b,
+            preset.binding("n", origins.clone()),
             SecretBinding {
                 name: "n".into(),
                 origins: origins.clone(),
-                header: header.into(),
-                prefix: prefix.into(),
-                provider: None,
+                auths: vec![slot],
+                method: "api_key".into(),
             }
         );
     }
     assert_eq!(ApiPreset::from_api("bedrock-converse-stream"), None);
 
-    let b = ApiPreset::OpenAiCompletions.binding(
-        "openai",
-        vec!["https://api.openai.com".into()],
-        Some("openai".into()),
-    );
+    let b = ApiPreset::OpenAiCompletions.binding("k", vec!["https://api.example.com".into()]);
     let mut req = PreparedRequest {
         method: "POST".into(),
-        url: "https://api.openai.com/v1/chat/completions"
-            .parse()
-            .unwrap(),
-        headers: vec![PreparedHeader::new(
-            "Authorization",
-            "Bearer pidroid-secret:openai",
-        )],
+        url: "https://api.example.com/v1/chat/completions".parse().unwrap(),
+        headers: vec![PreparedHeader::new("Authorization", "Bearer pidroid-secret:k")],
         body: None,
     };
     check_and_substitute(&mut req, &[(b, "v".into())]).unwrap();
@@ -628,15 +653,15 @@ fn invalid_binding_refused() {
     let (_policy, store) = store_at(tmp.path(), "keys");
     let preset = ApiPreset::AnthropicMessages;
     let bad = [
-        preset.binding("x", vec![], None),
-        preset.binding("x", vec!["ftp://api.example.com".into()], None),
-        preset.binding("x", vec!["file:///etc".into()], None),
-        preset.binding("x", vec!["not an origin".into()], None),
+        preset.binding("x", vec![]),
+        preset.binding("x", vec!["ftp://api.example.com".into()]),
+        preset.binding("x", vec!["file:///etc".into()]),
+        preset.binding("x", vec!["not an origin".into()]),
         // Plain http would send the key in the clear.
-        preset.binding("x", vec!["http://api.example.com".into()], None),
-        preset.binding("x", vec!["http://10.0.0.2:8080".into()], None),
-        preset.binding("", vec!["https://api.example.com".into()], None),
-        preset.binding("a b", vec!["https://api.example.com".into()], None),
+        preset.binding("x", vec!["http://api.example.com".into()]),
+        preset.binding("x", vec!["http://10.0.0.2:8080".into()]),
+        preset.binding("", vec!["https://api.example.com".into()]),
+        preset.binding("a b", vec!["https://api.example.com".into()]),
     ];
     for b in bad {
         let err = store.set(b.clone(), VALUE).unwrap_err();
@@ -660,7 +685,269 @@ fn invalid_binding_refused() {
         "http://[::1]:9",
     ] {
         store
-            .set(preset.binding("local", vec![o.into()], None), VALUE)
+            .set(preset.binding("local", vec![o.into()]), VALUE)
             .unwrap();
     }
+}
+
+fn slot(header: &str, prefix: &str) -> AuthSlot {
+    AuthSlot {
+        header: header.into(),
+        prefix: prefix.into(),
+    }
+}
+
+/// A binding of `name` toward `https://api.example.com` through `auths`.
+fn slotted(name: &str, auths: Vec<AuthSlot>) -> SecretBinding {
+    SecretBinding {
+        name: name.into(),
+        origins: vec!["https://api.example.com".into()],
+        auths,
+        method: "api_key".into(),
+    }
+}
+
+fn request(headers: &[(&str, &str)]) -> PreparedRequest {
+    PreparedRequest {
+        method: "POST".into(),
+        url: "https://api.example.com/v1/x".parse().unwrap(),
+        headers: headers
+            .iter()
+            .map(|(n, v)| PreparedHeader::new(*n, *v))
+            .collect(),
+        body: None,
+    }
+}
+
+/// A binding with two slots (C1): the placeholder substitutes in either slot's header, with
+/// that slot's prefix, never in both at once, never with another prefix, and never for another
+/// binding's placeholder.
+#[test]
+fn two_slot_substitution() {
+    let two = slotted(
+        "k2",
+        vec![slot("x-api-key", ""), slot("authorization", "Bearer ")],
+    );
+    let other = slotted("other", vec![slot("x-other-key", "")]);
+    let bindings = vec![(two, VALUE.to_string()), (other, "test-other".to_string())];
+    let ok = |headers: &[(&str, &str)]| {
+        let mut r = request(headers);
+        check_and_substitute(&mut r, &bindings).unwrap();
+        r.headers
+            .iter()
+            .map(|h| (h.name.clone(), h.value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let x_key = |name: &str| vec![(name.to_string(), VALUE.to_string())];
+    assert_eq!(ok(&[("x-api-key", "pidroid-secret:k2")]), x_key("x-api-key"));
+    assert_eq!(ok(&[("X-API-KEY", "pidroid-secret:k2")]), x_key("X-API-KEY"));
+    assert_eq!(
+        ok(&[("authorization", "Bearer pidroid-secret:k2")]),
+        vec![("authorization".to_string(), format!("Bearer {VALUE}"))]
+    );
+    let refused = [
+        // Both slots in one request.
+        request(&[
+            ("x-api-key", "pidroid-secret:k2"),
+            ("authorization", "Bearer pidroid-secret:k2"),
+        ]),
+        // One slot's header twice.
+        request(&[
+            ("x-api-key", "pidroid-secret:k2"),
+            ("X-Api-Key", "pidroid-secret:k2"),
+        ]),
+        // Another prefix.
+        request(&[("authorization", "Token pidroid-secret:k2")]),
+        // The other slot's prefix.
+        request(&[("x-api-key", "Bearer pidroid-secret:k2")]),
+        // Another binding's placeholder in a slot.
+        request(&[("authorization", "Bearer pidroid-secret:other")]),
+        request(&[("x-api-key", "pidroid-secret:other")]),
+    ];
+    for mut r in refused {
+        let err = check_and_substitute(&mut r, &bindings).unwrap_err().to_string();
+        assert!(err.starts_with("PlaceholderMisuse:"), "{err}");
+        assert!(!err.contains(VALUE), "{err}");
+        assert!(
+            r.headers.iter().all(|h| !h.value.contains(VALUE)),
+            "nothing substituted on a refused request"
+        );
+    }
+}
+
+/// A binding has one or two slots, with distinct header names (case-insensitive).
+#[test]
+fn binding_slot_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_policy, store) = store_at(tmp.path(), "keys");
+    let bad = [
+        slotted("x", vec![]),
+        slotted(
+            "x",
+            vec![
+                slot("x-api-key", ""),
+                slot("authorization", "Bearer "),
+                slot("x-goog-api-key", ""),
+            ],
+        ),
+        slotted(
+            "x",
+            vec![slot("authorization", "Bearer "), slot("authorization", "")],
+        ),
+        slotted(
+            "x",
+            vec![slot("authorization", "Bearer "), slot("Authorization", "")],
+        ),
+        slotted("x", vec![slot("bad header", "")]),
+        slotted("x", vec![slot("x-api-key", "pidroid-secret:")]),
+    ];
+    for b in bad {
+        let err = store.set(b.clone(), VALUE).unwrap_err();
+        assert!(matches!(err, SecretError::InvalidBinding(_)), "{b:?}: {err}");
+    }
+    assert!(store.list().unwrap().is_empty());
+    for auths in [
+        vec![slot("x-api-key", "")],
+        vec![slot("x-api-key", ""), slot("authorization", "Bearer ")],
+    ] {
+        store.set(slotted("ok", auths.clone()), VALUE).unwrap();
+        assert_eq!(store.list().unwrap()[0].0.auths, auths);
+    }
+}
+
+/// An MCP server's token binding has one slot: its auth header and prefix.
+#[test]
+fn mcp_binding_one_slot() {
+    let s = McpServer {
+        name: "docs".into(),
+        url: "https://mcp.example.com/v1/mcp".into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        ask_always: false,
+        auth: Some(McpAuth {
+            header: "authorization".into(),
+            prefix: "Bearer ".into(),
+        }),
+    };
+    assert_eq!(
+        pidroid_core::mcp::binding(&s),
+        Some(SecretBinding {
+            name: "mcp-docs".into(),
+            origins: vec!["https://mcp.example.com".into()],
+            auths: vec![slot("authorization", "Bearer ")],
+            method: "api_key".into(),
+        })
+    );
+}
+
+fn oauth(full: bool) -> Credential {
+    Credential::Oauth(OAuthCredential {
+        method: "test-oauth".into(),
+        access: Zeroizing::new("test-access".into()),
+        refresh: Zeroizing::new("test-refresh".into()),
+        expires_ms: 1_800_000_000_000,
+        account: full.then(|| OAuthAccount {
+            id: Some("acct-1".into()),
+            label: Some("someone@example.com".into()),
+        }),
+        scopes: full.then(|| vec!["a".into(), "b c".into()]),
+        meta: full.then(|| BTreeMap::from([("accountId".to_string(), "x-1".to_string())])),
+    })
+}
+
+/// C20: the `oauth` kind parses and serializes to itself, with every optional field or none.
+#[test]
+fn oauth_credential_round_trip() {
+    for full in [true, false] {
+        let c = oauth(full);
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(v["kind"], "oauth", "{v}");
+        assert_eq!(v["expiresMs"], 1_800_000_000_000i64, "{v}");
+        assert_eq!(v["access"], "test-access", "{v}");
+        let back: Credential = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(back, c, "{v}");
+        assert!(!format!("{back:?}").contains("test-access"));
+        assert!(!format!("{back:?}").contains("test-refresh"));
+    }
+    let v = serde_json::to_value(&oauth(true)).unwrap();
+    assert_eq!(v["account"], serde_json::json!({"id": "acct-1", "label": "someone@example.com"}));
+    assert_eq!(v["meta"], serde_json::json!({"accountId": "x-1"}));
+    // Unknown fields are refused.
+    let mut extra = v;
+    extra["token"] = "x".into();
+    assert!(serde_json::from_value::<Credential>(extra).is_err());
+}
+
+/// Decision 16: an `oauth` entry is listed as such, but egress gets no value for it: its
+/// placeholder is refused like an unbound one. The file still reopens.
+#[test]
+fn oauth_entry_is_no_credential() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("k"), VALUE).unwrap();
+    store.debug_put_credential(binding("o"), oauth(true)).unwrap();
+    assert_eq!(
+        store.list().unwrap(),
+        vec![key(binding("k")), (binding("o"), CredentialKind::Oauth)]
+    );
+    let values = store.bindings_with_values_for_test().unwrap();
+    assert_eq!(values, vec![(binding("k"), VALUE.to_string())]);
+    let mut r = request(&[("x-api-key", "pidroid-secret:o")]);
+    let err = check_and_substitute(&mut r, &values).unwrap_err().to_string();
+    assert!(err.starts_with("PlaceholderMisuse: pidroid-secret:o"), "{err}");
+    assert!(!err.contains("test-access"), "{err}");
+    let (_policy, reopened) = store_at(root, "keys");
+    assert_eq!(reopened.list().unwrap().len(), 2);
+}
+
+/// `set` writes the `api_key` kind; the sealed entry is `{binding, credential}`.
+#[test]
+fn api_key_is_only_kind_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("k"), VALUE).unwrap();
+    let entry = sealed_json(root)["secrets"]["k"].as_str().unwrap().to_string();
+    let sealed = base64::engine::general_purpose::STANDARD
+        .decode(entry)
+        .unwrap();
+    let plain = cipher(root).open(&sealed, b"k").unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "binding": serde_json::to_value(binding("k")).unwrap(),
+            "credential": {"kind": "api_key", "key": VALUE},
+        })
+    );
+}
+
+/// The `FileKeyCipher` of a store made by [`store_at`] with `keys`.
+fn cipher(root: &Path) -> FileKeyCipher {
+    FileKeyCipher::open_or_create(&root.join("keys"), &PlainKey).unwrap()
+}
+
+/// A sealed entry of an unknown credential kind makes the file unreadable, with the delete text.
+#[test]
+fn unknown_kind_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (_policy, store) = store_at(root, "keys");
+    store.set(binding("k"), VALUE).unwrap();
+    let plain = serde_json::json!({
+        "binding": serde_json::to_value(binding("t")).unwrap(),
+        "credential": {"kind": "token", "key": VALUE},
+    });
+    let sealed = cipher(root)
+        .seal(&serde_json::to_vec(&plain).unwrap(), b"t")
+        .unwrap();
+    let mut v = sealed_json(root);
+    v["secrets"]["t"] = base64::engine::general_purpose::STANDARD
+        .encode(sealed)
+        .into();
+    write_json(root, &v);
+    assert_delete_hint(&store.list().unwrap_err());
+    assert_delete_hint(&store.bindings_with_values_for_test().unwrap_err());
 }

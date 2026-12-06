@@ -9,15 +9,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{config_without_key, test_cipher, test_config, TEST_KEY};
-use pidroid_core::agent::{store_provider_key, Agent, AgentError, ProviderConfig};
+use common::{config_without_key, keyed_row, test_cipher, test_config, TEST_KEY};
+use pidroid_core::agent::{store_provider_key, Agent, AgentError};
+use pidroid_core::providers::{builtin, builtin_binding};
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, SystemClock, Target};
 use pidroid_core::datadir::DataDir;
 use pidroid_core::export::{self, ExportError, RestoreConfirm};
 use pidroid_core::gateway::{BudgetLimits, ModelBudget};
 use pidroid_core::policy::PolicyStore;
-use pidroid_core::secrets::{ApiPreset, SecretStore, KEY_FILE, SECRETS_FILE};
+use pidroid_core::secrets::{ApiPreset, CredentialKind, SecretStore, KEY_FILE, SECRETS_FILE};
 use pidroid_core::surfaces::{self, SurfaceInput, BASIC_CATALOG_V1};
 use std::sync::Arc;
 use test_support::{ScriptedServer, Step};
@@ -104,11 +105,8 @@ async fn source() -> Source {
         .grants()
         .set(grant_spec(HOUR_ORIGIN, GrantScope::OneHour))
         .unwrap();
-    let other = ApiPreset::AnthropicMessages.binding(
-        "other",
-        vec!["https://other.example.com".into()],
-        None,
-    );
+    let other =
+        ApiPreset::AnthropicMessages.binding("other", vec!["https://other.example.com".into()]);
     agent.secrets().set(other, OTHER_VALUE).unwrap();
     // Archived spending caps and counts must not come back (only the trusted UI sets caps).
     agent
@@ -342,7 +340,7 @@ async fn roundtrip() {
     let server = hello_server(1).await;
     let res = Agent::start(config_without_key(&dest, &server.origin())).await;
     assert!(
-        matches!(&res, Err(AgentError::MissingSecret(n)) if n == "anthropic"),
+        matches!(&res, Err(AgentError::MissingSecret)),
         "{:?}",
         res.err()
     );
@@ -593,8 +591,18 @@ async fn no_secrets_in_archive() {
     );
     assert!(!contains(&plain, OTHER_VALUE.as_bytes()));
     assert!(!contains(&plain, TEST_KEY.as_bytes()));
-    for f in [SECRETS_FILE, KEY_FILE] {
-        let sealed = std::fs::read(src.root().join("keys").join(f)).unwrap();
+    // The key file, and each sealed entry of the secrets file: the entries' names are not
+    // secret (the audit names a changed secret), so the JSON around them does not count.
+    let key_file = std::fs::read(src.root().join("keys").join(KEY_FILE)).unwrap();
+    let sealed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(src.root().join("keys").join(SECRETS_FILE)).unwrap())
+            .unwrap();
+    let mut files = vec![(KEY_FILE, key_file)];
+    for e in sealed["secrets"].as_object().unwrap().values() {
+        files.push((SECRETS_FILE, e.as_str().unwrap().as_bytes().to_vec()));
+    }
+    assert_eq!(files.len(), 3, "{sealed}");
+    for (f, sealed) in files {
         assert!(sealed.len() >= 16, "{f}");
         for w in sealed.windows(16) {
             assert!(
@@ -610,8 +618,9 @@ async fn restore_keeps_device_secrets() {
     let src = source().await;
     let dest = src.tmp.path().join("device");
     let cipher = test_cipher(&dest);
-    let provider = ProviderConfig::anthropic();
-    store_provider_key(&dest, cipher.clone(), &provider, "test-device-key").unwrap();
+    let Some(row) = keyed_row() else { return };
+    let binding = builtin_binding(builtin(&row.id).unwrap()).unwrap();
+    store_provider_key(&dest, cipher.clone(), &row.id, "test-device-key").unwrap();
     let sealed = std::fs::read(dest.join("keys").join(SECRETS_FILE)).unwrap();
 
     restore(&dest, &src.archive()).unwrap();
@@ -623,7 +632,10 @@ async fn restore_keeps_device_secrets() {
     let dir = DataDir::open(dest.clone()).unwrap();
     let policy = PolicyStore::open(&dir.policy_db()).unwrap();
     let secrets = SecretStore::open(dir.secrets_file(), cipher, policy);
-    assert_eq!(secrets.list().unwrap(), vec![provider.binding().unwrap()]);
+    assert_eq!(
+        secrets.list().unwrap(),
+        vec![(binding, CredentialKind::ApiKey)]
+    );
 }
 
 /// Task 0 (owner 2026-11-28): attachments are part of backups. `vfs/inbox` round-trips byte for

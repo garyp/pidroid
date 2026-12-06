@@ -1,13 +1,15 @@
 //! The headless agent: one runtime running the Pi harness bundle (`runtime-js/dist/agent.mjs`),
 //! with grant-checked egress and SQLite storage under a data directory.
 //!
-//! The model provider is a [`ProviderConfig`] (v1: Anthropic). Its API key is the secret named
-//! after the provider in the sealed [`SecretStore`] (store it with [`store_provider_key`]
-//! before [`Agent::start`]); JS sees only the `pidroid-secret:<provider>` placeholder, which
-//! [`Egress`] swaps for the key in the provider's header. The provider's origin is reached
-//! through `model:<provider>` (allowed for the configured provider); every other origin needs
-//! a `net:` grant. A secret changed through [`Agent::secrets`] applies to egress from its next
-//! hop (a fetch already under way may finish with the old value).
+//! Model providers are the built-in table's rows ([`crate::providers`]); no row is special
+//! (C21). A provider's API key is the secret `provider-<id>` in the sealed [`SecretStore`]
+//! (store it with [`store_provider_key`] before [`Agent::start`]); JS sees only the
+//! `pidroid-secret:provider-<id>` placeholder, which [`Egress`] swaps for the key in one of the
+//! row's header slots, on the row's model route only. A row with a stored key is reached through
+//! `model:<id>`; every other origin needs a `net:` grant. The agent starts only while some
+//! provider has a key, and (until plan 2g Task 6) boots the runtime on the first such row in
+//! table order. A secret changed through [`Agent::secrets`] applies to egress from its next hop
+//! (a fetch already under way may finish with the old value).
 //!
 //! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
 //! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
@@ -32,8 +34,8 @@
 //! meant for the a2ui built-in, applies `render_ui`'s updates to pinned copies
 //! ([`SurfaceStore::apply_messages`]); both authorize `surface:write`, which is the boundary.
 //!
-//! Every request to an origin of the provider's binding is counted and capped per local day by
-//! the [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
+//! Every request to an origin of a model route is counted and capped per local day by the
+//! [`ModelBudget`] ([`Agent::budget`]); spend comes from Durable ([`Agent::usage`]).
 //!
 //! Storage recovery (spec §7.4, see [`crate::diag`]): when Durable reports `storage_failed`, the
 //! agent is [`AgentState::Recovering`] and a background task rebuilds its parts as above after
@@ -76,7 +78,8 @@ use crate::runtime::{
     RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
-use crate::secrets::{ApiPreset, SecretCipher, SecretError, SecretStore};
+use crate::providers::{builtin, builtin_binding, secret_name, BuiltinProvider, BUILTINS};
+use crate::secrets::{CredentialKind, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
 use crate::ui::api::types::{UiConversationMeta, UiTemplate};
@@ -148,73 +151,45 @@ const STORAGE_BACKOFF: [Duration; 3] = [
     Duration::from_secs(16),
 ];
 
-/// The model provider of every conversation (OD-30).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderConfig {
-    /// The pi-ai provider name; also the name of its key's secret and of `model:<provider>`.
-    pub provider: String,
-    /// The pi-ai API (`KnownApi`), which picks the key's header ([`ApiPreset`]).
-    pub api: String,
-    /// The provider's API origin.
-    pub origin: String,
-    /// The built-in default model: new conversations start from the stored default
-    /// ([`Agent::default_agent`]), this one until a default is stored.
-    pub model_id: String,
-    /// The environment name pi-ai reads the key from; JS answers it with the placeholder.
-    pub api_key_env: String,
-}
-
-impl ProviderConfig {
-    /// The v1 provider: Anthropic Messages on `claude-haiku-5-5`.
-    pub fn anthropic() -> Self {
-        Self {
-            provider: "anthropic".into(),
-            api: "anthropic-messages".into(),
-            origin: "https://api.anthropic.com".into(),
-            model_id: "claude-haiku-5-5".into(),
-            api_key_env: "ANTHROPIC_API_KEY".into(),
-        }
-    }
-
-    /// The binding of the provider's key: secret `provider` in its API's header, sent to
-    /// `origin` only, marked as this provider's.
-    pub fn binding(&self) -> Result<SecretBinding, AgentError> {
-        let preset = ApiPreset::from_api(&self.api)
-            .ok_or_else(|| AgentError::UnknownApi(self.api.clone()))?;
-        Ok(preset.binding(
-            &self.provider,
-            vec![self.origin.clone()],
-            Some(self.provider.clone()),
-        ))
-    }
-}
-
-/// Stores `key` as `provider`'s secret in the data directory `data_dir`, sealed by `cipher`.
+/// Stores `key` as built-in provider `provider_id`'s API key (the secret `provider-<id>`, bound
+/// to the row's origin and header slots) in the data directory `data_dir`, sealed by `cipher`.
 /// Takes the directory's lock, so it runs before [`Agent::start`] (or while no agent has
-/// `data_dir` open) and fails with [`AgentError::DataDirLocked`] otherwise.
+/// `data_dir` open) and fails with [`AgentError::DataDirLocked`] otherwise. An id that is not a
+/// built-in row is [`AgentError::UnknownProvider`].
 pub fn store_provider_key(
     data_dir: &Path,
     cipher: Arc<dyn SecretCipher>,
-    provider: &ProviderConfig,
+    provider_id: &str,
     key: &str,
 ) -> Result<(), AgentError> {
-    let binding = provider.binding()?;
+    let binding = builtin(provider_id)
+        .and_then(builtin_binding)
+        .ok_or_else(|| AgentError::UnknownProvider(provider_id.to_string()))?;
     let dir = Arc::new(DataDir::open(data_dir.to_path_buf())?);
     let policy = PolicyStore::in_data_dir(dir.clone())?;
     SecretStore::open(dir.secrets_file(), cipher, policy).set(binding, key)?;
     Ok(())
 }
 
-/// The model routes and the broker's provider list for the secrets `bindings`: every built-in
-/// row whose key is stored (the secret named after the row's id, holding a non-blank value).
-fn usable_builtins(bindings: &[(SecretBinding, String)]) -> (Vec<ModelRoute>, Vec<String>) {
-    crate::providers::BUILTINS
+/// The built-in rows whose API key is stored (the secret `provider-<id>`, holding a non-blank
+/// value; `bindings` holds API keys only, an `oauth` entry being no credential), in table order.
+fn keyed_builtins(bindings: &[(SecretBinding, String)]) -> Vec<&'static BuiltinProvider> {
+    BUILTINS
         .iter()
         .filter(|row| {
+            let name = secret_name(row.id);
             bindings
                 .iter()
-                .any(|(b, v)| b.name == row.id && !v.trim().is_empty())
+                .any(|(b, v)| b.name == name && !v.trim().is_empty())
         })
+        .collect()
+}
+
+/// The model routes and the broker's provider list for the secrets `bindings`: every built-in
+/// row whose key is stored ([`keyed_builtins`]).
+fn usable_builtins(bindings: &[(SecretBinding, String)]) -> (Vec<ModelRoute>, Vec<String>) {
+    keyed_builtins(bindings)
+        .into_iter()
         .filter_map(|row| Some((crate::providers::builtin_route(row)?, row.id.to_string())))
         .unzip()
 }
@@ -229,8 +204,8 @@ pub struct AgentSecrets<'a> {
 }
 
 impl AgentSecrets<'_> {
-    /// Every binding, by name. Never values.
-    pub fn list(&self) -> Result<Vec<SecretBinding>, SecretError> {
+    /// Every binding with its credential's kind, by name. Never values.
+    pub fn list(&self) -> Result<Vec<(SecretBinding, CredentialKind)>, SecretError> {
         self.store.list()
     }
 
@@ -285,8 +260,6 @@ pub struct AgentConfig {
     /// `config/mcp.json` and points its read-only defaults at the agent's broker; egress
     /// checks every request to an endpoint against it.
     pub mcp: Arc<McpState>,
-    /// The model provider; its key is the stored secret named `provider.provider`.
-    pub provider: ProviderConfig,
     /// Opens the sealed secrets in `keys/secrets.sealed`.
     pub cipher: Arc<dyn SecretCipher>,
     /// Test-only: `(real origin, loopback origin)` pairs; requests for the real origin really
@@ -408,13 +381,12 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// A config with the defaults: the Anthropic provider, no origin rewrite, default
-    /// limits, Durable's retry backoff and QuickJS runtimes.
+    /// A config with the defaults: no origin rewrite, default limits, Durable's retry backoff
+    /// and QuickJS runtimes.
     pub fn new(data_dir: PathBuf, cipher: Arc<dyn SecretCipher>) -> Self {
         Self {
             data_dir,
             mcp: Arc::default(),
-            provider: ProviderConfig::anthropic(),
             cipher,
             origin_rewrites: Vec::new(),
             limits: RuntimeLimits::default(),
@@ -530,12 +502,12 @@ impl WakeState {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
-    /// No stored secret (or a blank one) is named after the model provider.
-    #[error("no stored secret {0:?} for the model provider")]
-    MissingSecret(String),
-    /// The provider's API has no binding preset.
-    #[error("no key binding preset for API {0:?}")]
-    UnknownApi(String),
+    /// No provider has an API key stored (C14: status `missing_key`, "no provider is set up").
+    #[error("no model provider has a key stored")]
+    MissingSecret,
+    /// Not a built-in provider's id.
+    #[error("unknown provider {0}")]
+    UnknownProvider(String),
     #[error(transparent)]
     Secret(#[from] SecretError),
     /// An origin rewrite was asked for, but this build lacks the `test-hooks` feature, so the
@@ -633,7 +605,9 @@ struct Settings {
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
-    provider: ProviderConfig,
+    /// The provider the runtime boots on (plan 2g Decision 8, until Task 6): the first row in
+    /// table order with a key stored when the agent started; a restarted runtime keeps it.
+    boot_provider: &'static BuiltinProvider,
     origin_rewrites: Vec<(String, String)>,
     limits: RuntimeLimits,
     retry_base_delay_ms: Option<u32>,
@@ -811,7 +785,6 @@ impl Agent {
         {
             return Err(AgentError::OriginRewriteNotLoopback(to.clone()));
         }
-        cfg.provider.binding()?;
         boot_phases_start();
         let data_dir = Arc::new(DataDir::open(cfg.data_dir)?);
         boot_phase("data_dir");
@@ -824,14 +797,11 @@ impl Agent {
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
-        let name = &cfg.provider.provider;
+        // Any provider with a key boots (C21); none is required.
         let bindings = secrets.bindings_with_values()?;
-        let has_key = bindings
-            .iter()
-            .any(|(b, v)| b.name == *name && !v.trim().is_empty());
-        if !has_key {
-            return Err(AgentError::MissingSecret(name.clone()));
-        }
+        let Some(boot_provider) = keyed_builtins(&bindings).first().copied() else {
+            return Err(AgentError::MissingSecret);
+        };
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
         // A store whose sweep failed (a malformed row, an unreadable directory) loads no
         // extensions, with a notice; it never fails the start.
@@ -894,7 +864,7 @@ impl Agent {
             egress_secrets: EgressSecrets::new(bindings),
             model_routes,
             data_dir,
-            provider: cfg.provider,
+            boot_provider,
             origin_rewrites: cfg.origin_rewrites,
             limits: cfg.limits,
             retry_base_delay_ms: cfg.retry_base_delay_ms,
@@ -1771,9 +1741,10 @@ impl Agent {
     /// read on each call) and the configured working directory, listed at once (it is not
     /// selected); its id. A default model pi-ai does not list is a runtime
     /// `ModelUnavailable: <id>` error; an unreadable stored default is
-    /// [`AgentError::DefaultUnreadable`].
+    /// [`AgentError::DefaultUnreadable`]. With none stored, the runtime picks the boot
+    /// provider's first catalog model (interim, plan 2g Task 3 until Task 5).
     pub async fn create_conversation(&self) -> Result<String, AgentError> {
-        let choice = self.default_choice().ok_or(AgentError::DefaultUnreadable)?;
+        let choice = self.default_choice()?;
         let v = self.call("createConversation", json!([choice])).await?;
         match v.as_str() {
             Some(id) if valid_conversation_id(id) => Ok(id.to_owned()),
@@ -1808,9 +1779,23 @@ impl Agent {
     }
 
     /// The model and level new conversations start from: the stored default, else (none
-    /// stored) the provider's model with level `off`; `None` when the stored row is unreadable.
-    pub fn default_agent(&self) -> Option<(String, String)> {
-        self.default_choice().map(|c| (c.model_id, c.thinking_level))
+    /// stored; interim, plan 2g Task 3 until Task 5) the first of [`Agent::models`] at level
+    /// `off`, or its lowest level when it has no `off` (as pi-ai's `clampThinkingLevel` clamps
+    /// it); `None` when the stored row is unreadable or there is no model.
+    pub async fn default_agent(&self) -> Result<Option<(String, String)>, AgentError> {
+        match self.default_choice() {
+            Ok(Some(c)) => Ok(Some((c.model_id, c.thinking_level))),
+            Ok(None) => Ok(self.models().await?.into_iter().next().map(|m| {
+                let off = crate::models::DEFAULT_THINKING_LEVEL;
+                let level = match m.thinking_levels.first() {
+                    Some(lowest) if !m.thinking_levels.iter().any(|l| l == off) => lowest.clone(),
+                    _ => off.to_owned(),
+                };
+                (m.id, level)
+            })),
+            Err(AgentError::DefaultUnreadable) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Stores the default new conversations start from, as [`Agent::configure_conversation`]
@@ -1835,8 +1820,10 @@ impl Agent {
         Ok((model_id, thinking_level))
     }
 
-    fn default_choice(&self) -> Option<AgentChoice> {
-        read_default(&self.settings.policy, &self.settings.provider.model_id)
+    /// The stored default; `None` when none is stored; [`AgentError::DefaultUnreadable`] when
+    /// the stored row cannot be read.
+    fn default_choice(&self) -> Result<Option<AgentChoice>, AgentError> {
+        read_default(&self.settings.policy).map_err(|()| AgentError::DefaultUnreadable)
     }
 
     /// Makes the feed ([`Agent::ui_window`]) show listed conversation `id`; a restarted runtime
@@ -2463,13 +2450,16 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
     // `spawn` blocks until the runtime thread is up.
     let limits = settings.limits;
     let retry_base_delay_ms = settings.retry_base_delay_ms;
-    let provider = settings.provider.clone();
+    let provider = settings.boot_provider;
     // A conversation boot creates (none listed) starts from the stored default; while pi-ai does
-    // not list its model, boot creates none and its options carry the built-in model. An
-    // unreadable default is an empty id, which pi-ai never lists.
-    let default = read_default(&settings.policy, &provider.model_id).unwrap_or(AgentChoice {
-        model_id: String::new(),
-        thinking_level: "off".into(),
+    // not list its model, boot creates none. With none stored (`null`), the runtime uses the boot
+    // provider's first catalog model (interim, plan 2g Task 3 until Task 5). An unreadable
+    // default is an empty id, which pi-ai never lists.
+    let default = read_default(&settings.policy).unwrap_or_else(|()| {
+        Some(AgentChoice {
+            model_id: String::new(),
+            thinking_level: "off".into(),
+        })
     });
     let cwd = settings.cwd.clone();
     let ui_window_min = settings.ui_window_min;
@@ -2537,15 +2527,16 @@ async fn boot_parts(settings: &Settings, generation: u64) -> Result<Parts, Agent
             )
             .into());
         }
-        let placeholder = provider.binding()?.placeholder();
+        let (Some(binding), Some(key)) = (builtin_binding(provider), provider.api_key()) else {
+            return Err(AgentError::UnknownProvider(provider.id.to_string()));
+        };
         let mut cfg = json!({
             "dbName": HARNESS_DB,
-            "modelId": default.model_id,
-            "thinkingLevel": default.thinking_level,
-            "builtinModelId": provider.model_id,
-            "provider": provider.provider,
-            "apiKeyEnv": provider.api_key_env,
-            "placeholder": placeholder,
+            "modelId": default.as_ref().map(|c| &c.model_id),
+            "thinkingLevel": default.as_ref().map(|c| &c.thinking_level),
+            "provider": provider.id,
+            "apiKeyEnv": key.env,
+            "placeholder": binding.placeholder(),
         });
         if let Some(ms) = retry_base_delay_ms {
             cfg["retryBaseDelayMs"] = json!(ms);
@@ -3743,10 +3734,7 @@ mod tests {
             &crate::secrets::PlainKey,
         );
         let mut cfg = AgentConfig::new(dir.path().to_path_buf(), Arc::new(cipher.unwrap()));
-        cfg.origin_rewrites = vec![(
-            ProviderConfig::anthropic().origin,
-            "http://127.0.0.1:9".into(),
-        )];
+        cfg.origin_rewrites = vec![("https://api.example.com".into(), "http://127.0.0.1:9".into())];
         let res = Agent::start(cfg).await;
         assert!(
             matches!(res, Err(AgentError::OriginRewriteUnsupported)),

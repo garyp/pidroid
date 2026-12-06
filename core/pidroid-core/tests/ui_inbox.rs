@@ -10,7 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{config_without_key, test_config, TEST_KEY};
+use common::{config_without_key, keyed_row, test_config, TEST_KEY};
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::agent::{AgentConfig, SubmitOutcome};
 use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
 use pidroid_core::broker::capability::{Capability, FsOp, Mode, Mount};
@@ -346,13 +347,18 @@ async fn settings_roundtrip() {
     );
     assert_eq!(b.day.len(), 10);
 
+    let row = keyed_row().expect("a built-in ships");
+    let key_name = secret_name(&row.id);
     let secrets = app.secrets().await.unwrap();
     let s = secrets
         .iter()
-        .find(|s| s.name == "anthropic")
-        .expect("anthropic");
-    assert_eq!(s.origins, ["https://api.anthropic.com"]);
-    assert_eq!(s.header, "x-api-key");
+        .find(|s| s.name == key_name)
+        .expect("the provider key");
+    assert_eq!(s.origins, [row.origin.clone()]);
+    assert!(s.provider);
+    let slots = builtin_binding(builtin(&row.id).unwrap()).unwrap().auths;
+    let headers: Vec<&str> = slots.iter().map(|a| a.header.as_str()).collect();
+    assert_eq!(s.header, headers.join(", "));
     assert!(!format!("{secrets:?}").contains(TEST_KEY));
 
     let id = park(&app).await;
@@ -370,18 +376,21 @@ async fn settings_roundtrip() {
     assert_eq!(detail["id"], json!(id));
     assert_eq!(detail["decision"], json!("deny"));
 
-    // The provider key is replaced, never removed.
-    let res = app.remove_secret("anthropic").await;
-    assert!(
-        matches!(&res, Err(AppError::ProviderKey(m)) if m.contains("set_provider_key")),
-        "{res:?}"
-    );
+    // A provider key is changed only through the provider calls, never removed here; so is
+    // any `provider-*` name, stored or not.
+    for name in [key_name.as_str(), "provider-custom-x"] {
+        let res = app.remove_secret(name).await;
+        assert!(
+            matches!(&res, Err(AppError::ProviderKey(m)) if m.contains("set_provider_key")),
+            "{name}: {res:?}"
+        );
+    }
     assert!(app
         .secrets()
         .await
         .unwrap()
         .iter()
-        .any(|s| s.name == "anthropic"));
+        .any(|s| s.name == key_name));
     within("shutdown", app.shutdown()).await.unwrap();
 }
 

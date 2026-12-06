@@ -123,7 +123,7 @@ async fn missing_key_fails() {
     let out = cli("", args).await;
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("no stored secret \"anthropic\""),
+        String::from_utf8_lossy(&out.stderr).contains("no model provider has a key stored"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -174,10 +174,9 @@ async fn budget_and_usage() {
     );
     let u = &lines(&out)[0];
     assert_eq!(u["day"], b["day"]);
-    assert!(
-        u["usage"]["models"]["anthropic/claude-haiku-5-5"].is_object(),
-        "{u}"
-    );
+    let models = u["usage"]["models"].as_object().unwrap();
+    assert_eq!(models.len(), 1, "{u}");
+    assert!(models.keys().all(|m| m.starts_with("anthropic/")), "{u}");
     assert_eq!(server.requests().len(), 1, "usage sends no request");
 }
 
@@ -273,5 +272,79 @@ async fn export_then_restore() {
             json!({"role": "user", "text": "hello"}),
             json!({"role": "assistant", "text": "Hello there."}),
         ]
+    );
+}
+
+/// The first row of the built-in table Task 1 shipped (plan Decision 12).
+fn first_builtin_id() -> String {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../runtime-js/test/fixtures/providers/builtin-table.json"
+    ))
+    .unwrap();
+    table[0]["id"].as_str().unwrap().to_string()
+}
+
+/// A provider key is written only by `providers set-key`: `secrets set` refuses `provider-*`.
+#[tokio::test(flavor = "multi_thread")]
+async fn secrets_set_refuses_provider_names() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [format!("provider-{}", first_builtin_id()), "provider-custom-x".into()] {
+        let args = vec![
+            "--data".to_string(),
+            dir.path().display().to_string(),
+            "secrets".into(),
+            "set".into(),
+            name,
+            "--preset".into(),
+            "openai-completions".into(),
+            "--origin".into(),
+            "https://api.example.com".into(),
+        ];
+        // Refused while parsing, before stdin is read.
+        let out = cli_with(vec![], "", args).await;
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("use 'providers set-key <id>' for a provider key"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(!dir.path().join("keys/secrets.sealed").exists());
+}
+
+/// `providers set-key <id>` stores a built-in's key (from stdin) as `provider-<id>`, bound to
+/// the row's origin and slots; an unknown id is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn providers_set_key_stores_builtin() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = first_builtin_id();
+    let data = vec!["--data".to_string(), dir.path().display().to_string()];
+    let mut args = data.clone();
+    args.extend(["providers".into(), "set-key".into(), id.clone()]);
+    let out = cli_with(vec![], "test-key\n", args).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut args = data.clone();
+    args.extend(["secrets".into(), "list".into()]);
+    let out = cli_with(vec![], "", args).await;
+    let listed = lines(&out);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["name"], format!("provider-{id}"));
+    assert_eq!(listed[0]["method"], "api_key");
+    assert_eq!(listed[0]["kind"], "api_key");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("test-key"));
+
+    let mut args = data;
+    args.extend(["providers".into(), "set-key".into(), "no-such-provider".into()]);
+    let out = cli_with(vec![], "", args).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unknown provider no-such-provider"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

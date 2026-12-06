@@ -271,8 +271,6 @@ async fn secrets_from_stdin() {
         "openai-completions",
         "--origin",
         "https://api.openai.example",
-        "--provider",
-        "openai",
     ];
     let out = cli_in(data, &set, "test-secret-value\n").await;
     ok(&out);
@@ -303,9 +301,9 @@ async fn secrets_from_stdin() {
         vec![json!({
             "name": "openai",
             "origins": ["https://api.openai.example"],
-            "header": "authorization",
-            "prefix": "Bearer ",
-            "provider": "openai",
+            "auths": [{"header": "authorization", "prefix": "Bearer "}],
+            "method": "api_key",
+            "kind": "api_key",
         })]
     );
 

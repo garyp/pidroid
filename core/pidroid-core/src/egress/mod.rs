@@ -137,7 +137,8 @@ use tokio::sync::{oneshot, watch};
 use url::Url;
 
 pub use secrets::{
-    check_and_substitute, PreparedHeader, PreparedRequest, SecretBinding, PLACEHOLDER_MARKER,
+    check_and_substitute, AuthSlot, PreparedHeader, PreparedRequest, SecretBinding,
+    MAX_AUTH_SLOTS, PLACEHOLDER_MARKER,
 };
 pub use ssrf::{is_blocked, SsrfBlockedError};
 
@@ -870,11 +871,7 @@ impl Inner {
             .filter_map(|(i, h)| {
                 bindings
                     .iter()
-                    .find(|(b, _)| {
-                        mcp_secret(&b.name)
-                            && h.name.eq_ignore_ascii_case(&b.header)
-                            && h.value == format!("{}{}", b.prefix, b.placeholder())
-                    })
+                    .find(|(b, _)| mcp_secret(&b.name) && b.slot_for(&h.name, &h.value).is_some())
                     .map(|(b, _)| (i, b.name.clone()))
             })
             .collect();
@@ -882,12 +879,9 @@ impl Inner {
         let used: Vec<&str> = bindings
             .iter()
             .filter(|(b, _)| {
-                let value = format!("{}{}", b.prefix, b.placeholder());
-                req.headers.iter().any(|h| {
-                    h.secret_origins.is_none()
-                        && h.name.eq_ignore_ascii_case(&b.header)
-                        && h.value == value
-                })
+                req.headers
+                    .iter()
+                    .any(|h| h.secret_origins.is_none() && b.slot_for(&h.name, &h.value).is_some())
             })
             .map(|(b, _)| b.name.as_str())
             .collect();

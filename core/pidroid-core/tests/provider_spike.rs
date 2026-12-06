@@ -18,11 +18,12 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{test_config, tool_results, within};
+use common::{keyed_row, test_config, tool_results, within};
 use pidroid_core::agent::Agent;
 use pidroid_core::broker::capability::{Capability, Mode};
 use pidroid_core::broker::{GrantScope, GrantSpec, Target};
-use pidroid_core::egress::SecretBinding;
+use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::providers::{builtin, builtin_binding, secret_name};
 use pidroid_core::policy::PolicyStore;
 use serde_json::json;
 use test_support::{Recorded, ScriptedServer, Step};
@@ -213,8 +214,11 @@ const ROWS: &[Row] = &[
 /// The custom provider's env name: `PIDROID_PROVIDER_` + the hex of its name `spike` (plan Decision 7).
 const CUSTOM_ENV: &str = "PIDROID_PROVIDER_7370696B65";
 
-/// The pre-2g configured provider's secret, removed for every other row once the agent has booted.
-const BOOT_SECRET: &str = "anthropic";
+/// The provider whose key `test_config` stores (the keyed row, plan Decision 12): the agent boots on it, and its key is
+/// removed for every other row once the agent has booted.
+fn boot_provider() -> String {
+    keyed_row().expect("a built-in ships").id
+}
 
 fn row(label: &str) -> &'static Row {
     ROWS.iter().find(|r| r.label == label).unwrap()
@@ -390,7 +394,8 @@ async fn run(r: &Row) -> Result<(), String> {
     check_audit(dir.path(), &origin)
 }
 
-/// Binds the row's key to its header and origin (keyed rows), removes the pre-2g provider's key for every other row,
+/// Binds the row's key (keyed rows): a built-in's as the app does (`provider-<id>`, the row's origin and header slots),
+/// the custom provider's to its header and the mock's origin. Removes the boot provider's key for every other row,
 /// grants `net:<origin>`, and registers the provider in the runtime.
 async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
     let mut provider = json!({"id": r.provider});
@@ -400,26 +405,33 @@ async fn setup(agent: &Agent, r: &Row, origin: &str) -> Result<(), String> {
         prefix,
     } = r.auth
     {
-        agent
-            .secrets()
-            .set(
-                SecretBinding {
-                    name: r.provider.into(),
-                    origins: vec![origin.to_string()],
+        let binding = if r.custom {
+            SecretBinding {
+                name: r.provider.into(),
+                origins: vec![origin.to_string()],
+                auths: vec![AuthSlot {
                     header: header.into(),
                     prefix: prefix.into(),
-                    provider: None,
-                },
-                KEY,
-            )
-            .map_err(|e| format!("binding: {e}"))?;
-        provider["env"] = env.into();
-        provider["placeholder"] = format!("pidroid-secret:{}", r.provider).into();
-    }
-    if r.provider != BOOT_SECRET {
+                }],
+                method: "api_key".into(),
+            }
+        } else {
+            builtin(r.provider)
+                .and_then(builtin_binding)
+                .ok_or_else(|| format!("{} is not a keyed built-in", r.provider))?
+        };
+        provider["placeholder"] = binding.placeholder().into();
         agent
             .secrets()
-            .remove(BOOT_SECRET)
+            .set(binding, KEY)
+            .map_err(|e| format!("binding: {e}"))?;
+        provider["env"] = env.into();
+    }
+    let boot = boot_provider();
+    if r.provider != boot {
+        agent
+            .secrets()
+            .remove(&secret_name(&boot))
             .map_err(|e| format!("removing the boot key: {e}"))?;
     }
     if r.custom {

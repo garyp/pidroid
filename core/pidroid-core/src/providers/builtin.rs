@@ -10,6 +10,9 @@
 
 use serde_json::{json, Value};
 
+use crate::egress::AuthSlot;
+use crate::secrets::ApiPreset;
+
 /// A built-in provider: one pi-ai provider factory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinProvider {
@@ -64,6 +67,21 @@ pub struct OAuthMethod {
     pub origins: &'static [&'static str],
     /// The `(header, prefix)` slots the token is sent in.
     pub auths: &'static [(&'static str, &'static str)],
+}
+
+impl ApiKeyMethod {
+    /// The header slots of the key: the preset of each of [`Self::apis`] ([`ApiPreset`]), one
+    /// per header, in API order. An API without a preset gives no slot (the table test checks
+    /// every shipped API has one).
+    pub fn auth_slots(&self) -> Vec<AuthSlot> {
+        let mut slots: Vec<AuthSlot> = Vec::new();
+        for slot in self.apis.iter().filter_map(|a| ApiPreset::from_api(a)).map(|p| p.slot()) {
+            if !slots.iter().any(|s| s.header == slot.header) {
+                slots.push(slot);
+            }
+        }
+        slots
+    }
 }
 
 impl BuiltinProvider {

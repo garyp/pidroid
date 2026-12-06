@@ -2,8 +2,13 @@
 
 mod common;
 
-use common::BUILTIN_TABLE;
-use pidroid_core::providers::{builtin, table_json, AuthMethod, BUILTINS};
+use common::{keyed_row, BUILTIN_TABLE};
+use pidroid_core::egress::{AuthSlot, SecretBinding};
+use pidroid_core::providers::{
+    builtin, builtin_binding, is_provider_secret, oauth_binding, secret_name, table_json,
+    AuthMethod, OAuthFlow, OAuthMethod, BUILTINS, PROVIDER_SECRET_PREFIX,
+};
+use pidroid_core::secrets::ApiPreset;
 use serde_json::Value;
 
 #[test]
@@ -49,4 +54,76 @@ fn every_row_has_api_key_method() {
         assert!(!m.apis.is_empty() && !m.origin.is_empty() && !m.env.is_empty());
         assert!(!b.key_hint.is_empty(), "{}", b.id);
     }
+}
+
+/// Each row's key slots are the header presets of its APIs, one per header, in API order (C1:
+/// OpenRouter's two APIs give two slots).
+#[test]
+fn slots_follow_presets() {
+    for b in BUILTINS {
+        let m = b.api_key().unwrap();
+        let mut want: Vec<AuthSlot> = Vec::new();
+        for api in m.apis {
+            let preset =
+                ApiPreset::from_api(api).unwrap_or_else(|| panic!("{}: no preset for {api}", b.id));
+            if !want.iter().any(|s| s.header == preset.slot().header) {
+                want.push(preset.slot());
+            }
+        }
+        assert_eq!(m.auth_slots(), want, "{}", b.id);
+        assert!((1..=2).contains(&want.len()), "{}", b.id);
+    }
+}
+
+#[test]
+fn builtin_binding_shape() {
+    let Some(row) = keyed_row() else { return };
+    let b = builtin(&row.id).unwrap();
+    assert_eq!(
+        builtin_binding(b),
+        Some(SecretBinding {
+            name: format!("provider-{}", row.id),
+            origins: vec![row.origin.clone()],
+            auths: b.api_key().unwrap().auth_slots(),
+            method: "api_key".into(),
+        })
+    );
+    assert_eq!(secret_name(&row.id), format!("provider-{}", row.id));
+    assert_eq!(PROVIDER_SECRET_PREFIX, "provider-");
+    assert!(is_provider_secret(&secret_name(&row.id)));
+    assert!(is_provider_secret("provider-custom-ollama"));
+    for other in ["mcp-docs", &row.id, "providerx", "provider-", "x-provider-a"] {
+        assert!(!is_provider_secret(other), "{other}");
+    }
+}
+
+/// C20: an OAuth method brings its own origins and header slots, and the binding records it.
+#[test]
+fn oauth_method_overrides() {
+    let Some(row) = keyed_row() else { return };
+    let b = builtin(&row.id).unwrap();
+    let m = OAuthMethod {
+        id: "test-oauth",
+        label: "Sign in (test)",
+        flow: OAuthFlow::DeviceCode,
+        authorize_url: "https://auth.example.com/authorize",
+        token_url: "https://auth.example.com/token",
+        client_id: "test-client",
+        scopes: &["a"],
+        redirect: "http://127.0.0.1:1455/cb",
+        origins: &["https://chatgpt.com"],
+        auths: &[("authorization", "Bearer ")],
+    };
+    assert_eq!(
+        oauth_binding(b, &m),
+        SecretBinding {
+            name: format!("provider-{}", row.id),
+            origins: vec!["https://chatgpt.com".into()],
+            auths: vec![AuthSlot {
+                header: "authorization".into(),
+                prefix: "Bearer ".into(),
+            }],
+            method: "test-oauth".into(),
+        }
+    );
 }

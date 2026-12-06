@@ -116,11 +116,11 @@ pub struct AgentChoice {
     pub thinking_level: String,
 }
 
-/// The stored default, or `builtin_model` with [`DEFAULT_THINKING_LEVEL`] when none is stored.
-/// `None` (logged) when the row cannot be read or fails [`check_choice`]: there is no default
+/// The stored default; `Ok(None)` when none is stored (no provider's model is guessed here, C21).
+/// `Err` (logged) when the row cannot be read or fails [`check_choice`]: there is no default
 /// then, as when pi-ai no longer lists its model, and the user picks one (owner: no silent
 /// fallback; final review #6).
-pub(crate) fn read_default(policy: &PolicyStore, builtin_model: &str) -> Option<AgentChoice> {
+pub(crate) fn read_default(policy: &PolicyStore) -> Result<Option<AgentChoice>, ()> {
     let stored: Result<Option<String>, PolicyError> = policy.with_tx(|tx| {
         Ok(tx
             .query_row(
@@ -138,21 +138,9 @@ pub(crate) fn read_default(policy: &PolicyStore, builtin_model: &str) -> Option<
         Ok(None) => Ok(None),
         Err(e) => Err(e.to_string()),
     };
-    match parsed {
-        Ok(Some(c)) => Some(c),
-        Ok(None) => Some(builtin(builtin_model)),
-        Err(e) => {
-            log::error!(target: "pidroid::models", "default model unreadable; the user picks one: {e}");
-            None
-        }
-    }
-}
-
-fn builtin(model: &str) -> AgentChoice {
-    AgentChoice {
-        model_id: model.to_owned(),
-        thinking_level: DEFAULT_THINKING_LEVEL.to_owned(),
-    }
+    parsed.map_err(|e| {
+        log::error!(target: "pidroid::models", "default model unreadable; the user picks one: {e}");
+    })
 }
 
 /// Stores `c` as the default.
@@ -226,13 +214,13 @@ mod tests {
     fn default_stored() {
         let dir = tempfile::tempdir().unwrap();
         let policy = PolicyStore::open(&dir.path().join("policy.db")).unwrap();
-        assert_eq!(read_default(&policy, "h"), Some(builtin("h")));
+        assert_eq!(read_default(&policy), Ok(None));
         let c = AgentChoice {
             model_id: "s".into(),
             thinking_level: "high".into(),
         };
         store_default(&policy, &c).unwrap();
-        assert_eq!(read_default(&policy, "h"), Some(c));
+        assert_eq!(read_default(&policy), Ok(Some(c)));
         // A bad row is no default at all (no silent fallback to the built-in model): the user
         // picks another (final review #6).
         policy
@@ -244,7 +232,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(read_default(&policy, "h"), None);
+        assert_eq!(read_default(&policy), Err(()));
         // So is a row that is not a choice at all.
         policy
             .with_tx(|tx| {
@@ -255,6 +243,6 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(read_default(&policy, "h"), None);
+        assert_eq!(read_default(&policy), Err(()));
     }
 }

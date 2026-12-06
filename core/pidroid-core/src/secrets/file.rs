@@ -1,7 +1,7 @@
 //! The on-disk form of the secret store: one JSON file, replaced atomically on every change.
 //!
 //! ```text
-//! {"format":2,"secrets":{"<name>":"<entry>"}}
+//! {"format":3,"secrets":{"<name>":"<entry>"}}
 //! ```
 //!
 //! Each entry is the standard base64 of a [`SecretCipher`](super::SecretCipher) seal; the store
@@ -20,9 +20,12 @@ use serde::{Deserialize, Serialize};
 use super::cipher::open_private;
 use super::SecretError;
 
-/// The only format this build reads and writes. Format 2 (K1): entries sealed under a key
-/// file of [`KEY_FILE_FORMAT`](super::KEY_FILE_FORMAT) 1.
-const FORMAT: u32 = 2;
+/// The only format this build reads and writes. Format 3 (plan 2g, C1, C20): each entry seals
+/// `{binding, credential}`, a binding with one or two header slots and its auth method, and a
+/// credential tagged by `kind`, under a key file of
+/// [`KEY_FILE_FORMAT`](super::KEY_FILE_FORMAT) 1. Format 2 (one header per binding, a bare
+/// value) is refused.
+pub const FORMAT: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct SecretsFile {

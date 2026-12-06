@@ -113,6 +113,14 @@ const MOCK_MCP_ORIGIN: &str = "http://mcp.test";
 /// `.test`, `example.com` is a registrable domain under the Public Suffix List.
 const MOCK_SUBDOMAIN_ORIGINS: [&str; 2] = ["http://example.com", "http://www.example.com"];
 
+/// Every shipped built-in provider's origin rewritten to the debug build's mock `to`: the mock
+/// model answers for every row, none being the debug build's own (C21).
+pub(crate) fn builtin_mock_rewrites(to: &str) -> Vec<(String, String)> {
+    crate::providers::builtin_origins()
+        .map(|o| (o.to_string(), to.to_string()))
+        .collect()
+}
+
 /// `{"dataDir","cacheDir","paused","mockOrigin"?}`.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -195,11 +203,12 @@ fn init(
         // web pages' origins go to the mock too (it serves them under `/page/`), so the debug
         // build's `web_fetch` journeys run through the real egress without the network, and so
         // does the test MCP server's (`/mcp`, the MCP journeys).
-        agent.origin_rewrites = vec![
-            (agent.provider.origin.clone(), to.clone()),
+        // Every shipped built-in's origin (C21: no provider is the debug build's own).
+        agent.origin_rewrites = builtin_mock_rewrites(&to);
+        agent.origin_rewrites.extend([
             (MOCK_PAGE_ORIGIN.to_string(), to.clone()),
             (MOCK_MCP_ORIGIN.to_string(), to.clone()),
-        ];
+        ]);
         agent.origin_rewrites.extend(
             MOCK_SUBDOMAIN_ORIGINS
                 .iter()

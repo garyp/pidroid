@@ -16,7 +16,7 @@ use common::{gate, lease, net, test_config, within};
 use pidroid_core::agent::{Agent, AgentConfig};
 use pidroid_core::broker::capability::{Capability, Mode, Params};
 use pidroid_core::broker::{ApprovalAnswer, GrantScope, GrantSpec, PendingApproval, Target};
-use pidroid_core::egress::SecretBinding;
+use pidroid_core::egress::{AuthSlot, SecretBinding};
 use pidroid_core::mcp::{Endpoint, McpServer, McpStore, MAX_OBSERVED_BYTES};
 use pidroid_core::runtime::Message;
 use serde_json::{json, Value};
@@ -565,9 +565,11 @@ async fn redirect_off_endpoint_strips_token_and_asks() {
             SecretBinding {
                 name: "mcp-docs".into(),
                 origins: vec![ORIGIN.into()],
-                header: "authorization".into(),
-                prefix: "Bearer ".into(),
-                provider: None,
+                auths: vec![AuthSlot {
+                    header: "authorization".into(),
+                    prefix: "Bearer ".into(),
+                }],
+                method: "api_key".into(),
             },
             TOKEN,
         )
@@ -756,9 +758,11 @@ async fn token_only_at_exact_endpoint() {
             SecretBinding {
                 name: "mcp-docs".into(),
                 origins: vec![ORIGIN.into()],
-                header: "authorization".into(),
-                prefix: "Bearer ".into(),
-                provider: None,
+                auths: vec![AuthSlot {
+                    header: "authorization".into(),
+                    prefix: "Bearer ".into(),
+                }],
+                method: "api_key".into(),
             },
             TOKEN,
         )
