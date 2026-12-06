@@ -101,19 +101,19 @@ fn no_core_json(error: Option<&str>) -> String {
 }
 
 /// The test web pages' origin in the debug build: rewritten to the in-app mock with the
-/// provider's (`MockServer` serves them under `/page/`).
+/// provider's (`test_support::mock_provider` serves them under `/page/`).
 const MOCK_PAGE_ORIGIN: &str = "http://page.test";
 
 /// The test MCP server's origin in the debug build (journeys J32–J33): rewritten to the in-app
-/// mock too (`MockServer` serves `/mcp` and `/mcp-down`).
+/// mock too (`test_support::mock_provider` serves `/mcp` and `/mcp-down`).
 const MOCK_MCP_ORIGIN: &str = "http://mcp.test";
 
 /// A custom provider's origin for the debug build's journeys: rewritten to the in-app mock too
-/// (`MockServer` answers every API on it, and `GET /v1/models` for Fetch models).
+/// (`test_support::mock_provider` answers every API on it, and `GET /v1/models` for Fetch models).
 const MOCK_LLM_ORIGIN: &str = "http://llm.test";
 
 /// A site and its subdomain, rewritten to the mock too, for the "site and subdomains" journey
-/// (`MockServer` redirects `example.com`'s `/page/sub.html` to `www.example.com`): unlike
+/// (`test_support::mock_provider` redirects `example.com`'s `/page/sub.html` to `www.example.com`): unlike
 /// `.test`, `example.com` is a registrable domain under the Public Suffix List.
 const MOCK_SUBDOMAIN_ORIGINS: [&str; 2] = ["http://example.com", "http://www.example.com"];
 

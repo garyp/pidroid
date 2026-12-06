@@ -28,7 +28,7 @@ namespace `app.pidroid`.
 
 | Build type | applicationId | Rust library | Contents |
 |---|---|---|---|
-| `debug` | `app.pidroid.debug` | `--release --features test-hooks` | adds the debug source set (`src/debug`: `DebugHooks`, `MockServer`) and the debug assets (`conformance.mjs`, `anthropic_hello.sse`) |
+| `debug` | `app.pidroid.debug` | `--release --features test-hooks` | adds the debug source set (`src/debug`: `DebugHooks`, `MockProvider`, the handle of the core's Rust mock model server) and the debug assets (`conformance.mjs`) |
 | `release` (the **device build**) | `app.pidroid.dev` | `--release`, no features | production code only (`src/release/.../DebugHooks.kt` is a no-op). Signed with the debug key until release signing (Phase 4); not minified |
 
 The debug build starts the in-app mock provider on `127.0.0.1:18080` before the core starts and
@@ -587,7 +587,7 @@ conversation**, `pidroid-grep please`: the `grep` row shows `needle in /files` a
 the list has two rows; the first conversation still shows its own entries and no `grep` row) and
 `instructions_saved` (Settings → Instructions `Be brief.` survives reopening). The mock scripts a
 turn whose last message is a user message holding `pidroid-tool-write`, `pidroid-render-ui` or
-`pidroid-grep` (and no `tool_result`) with that tool call (`MockServer`). Text is set through
+`pidroid-grep` (and no `tool_result`) with that tool call (the mock, `core/test-support/src/mock_provider.rs`). Text is set through
 each field's controller: the binding registers no test text input.
 
 After those, the user journeys (`docs/testing/user-journeys.md`, which maps each journey to its

@@ -149,8 +149,6 @@ dependencies {
     // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
     implementation("androidx.core:core:1.19.1")
     testImplementation("junit:junit:4.13.2")
-    // The real org.json for JVM unit tests: android.jar's is a stub that throws (MockApiTest). Owner-approved.
-    testImplementation("org.json:json:20250517")
 }
 
 // The Flutter project (ui/).
@@ -171,10 +169,6 @@ val buildRustRelease = buildRust("buildRustRelease", hooks = false)
 val copyDebugAssets = tasks.register<CopyDebugAssets>("copyDebugAssets") {
     sources.from(
         repoRoot.resolve("runtime-js/dist/conformance.mjs"),
-        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_hello.sse"),
-        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_write.sse"),
-        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_render_ui.sse"),
-        repoRoot.resolve("core/pidroid-core/tests/fixtures/anthropic_tool_grep.sse"),
         // 4000x3000 stills for the platform HEIF/AVIF decode (suite images). Generated for
         // PiDroid (a synthetic gradient with circles; Pillow + pillow-heif, ffmpeg libaom), no
         // third-party image content.

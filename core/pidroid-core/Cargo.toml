@@ -13,7 +13,9 @@ crate-type = ["rlib", "cdylib"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }
 
 [features]
-test-hooks = []
+# Debug and test builds only: the test hooks and the debug mock model server (`test-support`, spec
+# C25), which the debug JNI starts. A release build links neither.
+test-hooks = ["dep:test-support"]
 
 # The converter's child process (convert.rs `ChildRunner`): it links only the converter crate,
 # never this library. Tests find it through `CARGO_BIN_EXE_pidroid-convert`, the CLI next to its
@@ -79,6 +81,8 @@ time = { workspace = true }
 # The `text/event-stream` form of an MCP `tools/list` answer egress observes (plan 2e Task 4).
 sse-stream = { workspace = true }
 flutter_rust_bridge = { workspace = true }
+# The debug mock model server, started by the debug JNI (`test-hooks` only; spec C25).
+test-support = { path = "../test-support", optional = true }
 
 # The wire types are generated from the capability schema in build.rs, so typify and its
 # dependency tree stay out of the runtime graph.

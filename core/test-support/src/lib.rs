@@ -1,5 +1,7 @@
-//! Scripted chunked HTTP/1.1 test server.
+//! Scripted chunked HTTP/1.1 test server; the MCP test server ([`McpTestServer`]); the debug mock
+//! model server ([`mock_provider`]).
 mod mcp;
+pub mod mock_provider;
 pub use mcp::{McpTestConfig, McpTestServer};
 
 use bytes::Bytes;
@@ -51,7 +53,7 @@ struct Shared {
 }
 
 /// Request body whose frames are fed through a channel, so each scripted chunk is its own frame.
-struct ChanBody(mpsc::Receiver<Bytes>);
+pub(crate) struct ChanBody(pub(crate) mpsc::Receiver<Bytes>);
 
 impl Body for ChanBody {
     type Data = Bytes;

@@ -4471,10 +4471,13 @@ dependencies = [
 name = "test-support"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "log",
+ "regex",
  "serde_json",
  "tokio",
 ]

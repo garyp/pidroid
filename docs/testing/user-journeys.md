@@ -4,7 +4,8 @@ The happy-path journeys a user takes through the app at the end of plan 1d, and 
 test that walks each one end to end. A journey test drives the real UI on a run.cloud Android
 emulator (API 36) against the real Rust core, the real JS runtime (Pi Durable 1.6.1 on QuickJS),
 the real isolated converter and the real Android host. Only the model and the external web are
-mocked, by the debug build's in-app server on `127.0.0.1:18080` (`MockServer.kt`; the debug core
+mocked, by the debug build's in-app server on `127.0.0.1:18080` (Rust, in the core:
+`core/test-support/src/mock_provider.rs`, shared with the Rust tests; the debug core
 rewrites the provider's origin, `http://page.test`, `http://example.com` and
 `http://www.example.com` to it).
 
@@ -36,7 +37,7 @@ and the UI code in `ui/lib/`.
   `userMessage = "pidroid-call:<tool> <json>"` scripts the answer to its tap.
 
   The test web server serves `/page/article.html` and redirects `/page/moved.html` there
-  (`302 Found`, `MockServer.REDIRECTS`), `/page/lan.html` to the mock's loopback address and
+  (`302 Found`, the mock's `redirect`), `/page/lan.html` to the mock's loopback address and
   `/page/sub.html` to `http://www.example.com/page/article.html`. One debug hook drops a model: the test channel's
   `debugCall configureModelUnchecked` sets a conversation's stored model to an id pi-ai does not
   list, as a model pi-ai later dropped would be. Another, `debugCall seedSkill`, writes a skill
@@ -504,8 +505,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   a new conversation `pidroid-probe:<name>j30-trip`; then Settings → Skills.
 - **Expected:** the tool answers `Proposed skill j30-trip; the user reviews it in the Inbox.`;
   the card shows the `SKILL.md` text (in an agent frame inside the trusted card); after Add the
-  card is gone and the probe answers `Probe found`; Settings shows the row `On`. The needle has
-  no `</name>` (the mock's org.json writes `</` as `<\/`, as in J29).
+  card is gone and the probe answers `Probe found`; Settings shows the row `On`. The needle is
+  the opening tag and the name, as in J29.
 - **Crosses:** JS (`propose_skill`: upstream's `validateName`, `fs:/workspace:read` declared on
   the draft) → core `skill_propose` (the draft read through the VFS under the call's lease,
   `SKILL_RULES`, Rust's frontmatter reader, the shared diff builder; staged in memory) → frb
@@ -528,8 +529,8 @@ the built-ins in `runtime-js/src/builtins`), **mock** (model, test web pages), *
   skills. Their files are shown above.`; after Install the card is gone and the probe answers
   `Probe found`; the read returns the skill's text with no card; the write ends
   `CapabilityDenied` with no card; Settings shows the row `trip-notes`, `On`, `From extension
-  skill-pack 1.0.0`, and no Delete. Android's org.json writes every `/` as `\/`; the mock reads
-  each back as `/` before it looks for the needle, so the needle may hold a path.
+  skill-pack 1.0.0`, and no Delete. The mock searches the request as JSON text with `/` written
+  as is, so the needle may hold a path.
 - **Crosses:** JS (`propose_extension`) → core `ext_propose` (`pi.skills` or `skills/` by the
   upstream package rules, the card's Skills list, the sandbox test) → UI (`ExtensionCard`) → frb
   `answer_extension_proposal` (install, record each skill shown in full as reviewed, activate,

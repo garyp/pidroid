@@ -13,7 +13,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import org.json.JSONObject
 import app.pidroid.debug.DebugNative
-import app.pidroid.debug.MockServer
+import app.pidroid.debug.MockProvider
 import app.pidroid.debug.SelfTest
 import app.pidroid.restore.Restore
 import java.io.IOException
@@ -23,7 +23,7 @@ import kotlin.concurrent.thread
 object DebugHooks {
     /** The in-app mock provider, once [beforeInit] started it. */
     @Volatile
-    var mock: MockServer? = null
+    var mock: MockProvider? = null
         private set
 
     /** Why the in-app mock is not running, or null when it is. */
@@ -32,29 +32,24 @@ object DebugHooks {
         private set
 
     /**
-     * Starts the in-app mock provider and returns its origin, so the debug build never talks to
-     * the real API: its turns are answered with the `anthropic_hello.sse` fixture (and the
-     * scripted turns of [MockServer]'s markers). If the mock
-     * cannot start (its port is taken), the origin is returned anyway, so the core still never
+     * Starts the in-app mock provider (Rust, in the core: [MockProvider]) and returns its origin,
+     * so the debug build never talks to the real API: its turns are answered with the
+     * `anthropic_hello.sse` fixture's text (and the scripted turns of the mock's markers). If the
+     * mock cannot start (its port is taken), the origin is returned anyway, so the core still never
      * reaches the real API; turns then fail, and [mockError] says why.
      */
     fun beforeInit(app: Application): String? {
         mock?.let { return it.origin }
         return try {
-            fun asset(name: String) = app.assets.open(name).use { it.readBytes().decodeToString() }
-            val scripts = mapOf(
-                MockServer.TOOL_WRITE_MARKER to asset("anthropic_tool_write.sse"),
-                MockServer.RENDER_UI_MARKER to asset("anthropic_render_ui.sse"),
-                MockServer.GREP_MARKER to asset("anthropic_tool_grep.sse"),
-            )
-            val server = MockServer(asset("anthropic_hello.sse"), scripts).start().also { mock = it }
+            val server = MockProvider.start().also { mock = it }
+            mockError = null
             Log.i("Pidroid", "debug: mock provider at ${server.origin}")
-            if (SelfTest.stallOnResume(app)) server.stallArmed.set(true)
+            if (SelfTest.stallOnResume(app)) server.armStall()
             server.origin
         } catch (e: IOException) {
-            mockError = "mock provider did not start on 127.0.0.1:${MockServer.PORT}: $e"
+            mockError = "mock provider did not start on 127.0.0.1:${MockProvider.PORT}: ${e.message}"
             Log.e("Pidroid", "debug: $mockError")
-            "http://127.0.0.1:${MockServer.PORT}"
+            "http://127.0.0.1:${MockProvider.PORT}"
         }
     }
 
@@ -163,7 +158,7 @@ object DebugHooks {
     fun codemodeIsolationReport(intent: Intent): String? {
         val dataFile = intent.getStringExtra(CODEMODE_ISOLATION_EXTRA) ?: return null
         val net = try {
-            Socket().use { it.connect(InetSocketAddress("127.0.0.1", MockServer.PORT), 2_000) }
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", MockProvider.PORT), 2_000) }
             "connected"
         } catch (e: Exception) {
             "refused: $e"

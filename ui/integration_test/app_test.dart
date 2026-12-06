@@ -5,8 +5,8 @@
 // the `PidroidTest` lines from logcat.
 //
 // The tests run in order on one data directory (a fresh install): each depends on the ones
-// before it. The mock scripts a turn by marker (`MockServer`): `pidroid-tool-write`,
-// `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
+// before it. The mock (`core/test-support/src/mock_provider.rs`) scripts a turn by marker:
+// `pidroid-tool-write`, `pidroid-render-ui` and `pidroid-grep`, and for the user journeys
 // (docs/testing/user-journeys.md) `pidroid-call:<tool> <json>` (any tool call; the answer echoes
 // its result), `pidroid-probe:<needle>`, `pidroid-probe-user:<needle>`, `pidroid-attach-echo`
 // and `pidroid-fail-runs:<token>`; `pidroid-mcp-count` (the tool calls its `/mcp` answered);
@@ -1494,8 +1494,8 @@ void journeys() {
     Future<void> probe(String want) async {
       await openNewConversation(tester);
       final before = _answers().length;
-      // Not `</name>`: the mock re-serializes the request with org.json, which writes `</` as
-      // `<\/`.
+      // The opening tag and the name are enough: the probe searches the request as JSON text
+      // (the mock's `before_last`).
       await send(tester, 'pidroid-probe:<name>$name');
       try {
         await waitAnswer(tester, before, want);
@@ -1616,7 +1616,7 @@ void journeys() {
       timeout: const Duration(seconds: 30),
     );
     // A new conversation: a conversation's later requests carry the section its first sent.
-    // Not `</name>`: the mock re-serializes the request with org.json (`<\/`; see J29).
+    // The opening tag and the name are enough: the probe reads the request as JSON (see J29).
     await openNewConversation(tester);
     before = _answers().length;
     await send(tester, 'pidroid-probe:<name>$name');
@@ -1686,7 +1686,7 @@ void journeys() {
     );
 
     // A new conversation: a conversation's later requests carry the section its first sent.
-    // Android's org.json writes every `/` as `\/`; the mock reads it back (MockServer.kt).
+    // The needle holds a path: the mock searches the request as JSON text, `/` written as is.
     await openNewConversation(tester);
     before = _answers().length;
     await send(tester, 'pidroid-probe:<location>$dir/SKILL.md');

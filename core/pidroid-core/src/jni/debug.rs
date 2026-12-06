@@ -1,14 +1,16 @@
 //! Debug build only (`test-hooks`): `app.pidroid.debug.DebugNative.debugCall(op, json)`, the
 //! self-tests' way into the core. JSON in, JSON out; a failure is `{"error"}`, never thrown.
-//! Later tasks add their ops to [`call`].
+//! Later tasks add their ops to [`call`]. `startMockProvider()` starts the debug mock model server
+//! (`test_support::mock_provider`, spec C25) the debug APK's turns go to.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use ::jni::objects::{JObject, JString};
 use ::jni::EnvUnowned;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use test_support::mock_provider::{MockProvider, MOCK_PORT};
 
 use super::{builtin_mock_rewrites, entry, error_json, status_json, Core, CORE};
 use crate::agent::{store_provider_key, Agent, AgentConfig, SubmitOutcome};
@@ -56,6 +58,40 @@ pub extern "system" fn Java_app_pidroid_debug_DebugNative_debugCall<'caller>(
             Err(e) => error_json(e),
         })
     })
+}
+
+/// The debug mock model server, once [`start_mock`] started it: it serves for the process's life.
+static MOCK: Mutex<Option<MockProvider>> = Mutex::new(None);
+
+/// Starts the mock on `127.0.0.1:`[`MOCK_PORT`] on its own thread and runtime (not the core's), or
+/// returns the running one's origin: `{"origin"}`, or `{"error"}` with why it did not start (its
+/// port is taken); a later call tries again.
+fn start_mock() -> String {
+    let mut mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if mock.is_none() {
+        match MockProvider::start(MOCK_PORT) {
+            Ok(m) => *mock = Some(m),
+            Err(e) => return error_json(e),
+        }
+    }
+    json!({ "origin": mock.as_ref().map(MockProvider::origin) }).to_string()
+}
+
+/// `String startMockProvider()`: [`start_mock`]. Needs no core: the app calls it before `init`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_pidroid_debug_DebugNative_startMockProvider<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JObject<'caller>,
+) -> JString<'caller> {
+    entry(unowned_env, |_env| Ok(start_mock()))
+}
+
+/// The running mock, for the `mock*` ops.
+fn with_mock<T>(f: impl FnOnce(&MockProvider) -> T) -> Result<T, String> {
+    let mock = MOCK.lock().unwrap_or_else(|e| e.into_inner());
+    mock.as_ref()
+        .map(f)
+        .ok_or_else(|| "the mock is not running".to_string())
 }
 
 fn core() -> Result<&'static Core, String> {
@@ -270,6 +306,12 @@ fn image_prepare(core: &Core, a: ImagePrepareArgs) -> Result<Value, String> {
 
 fn call(op: &str, args: Value) -> Result<Value, String> {
     match op {
+        // The mock's model requests so far, and its one-shot stall (`pidroid-stall-once`).
+        "mockServed" => with_mock(|m| json!({ "served": m.served() })),
+        "mockArmStall" => with_mock(|m| {
+            m.arm_stall();
+            json!({})
+        }),
         "keystoreProbe" => keystore_probe(&parse::<DirArgs>(op, args)?.dir),
         "resourcesUnpack" => resources_unpack(&parse::<DirArgs>(op, args)?.dir),
         "sqliteOptions" => Ok(json!({ "options": conformance::sqlite_compile_options() })),

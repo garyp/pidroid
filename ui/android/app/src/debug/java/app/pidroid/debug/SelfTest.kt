@@ -488,7 +488,7 @@ object SelfTest {
         check(out.getString("outcome") == "answered") { "turn: $out" }
         val transcript = out.getJSONArray("transcript")
         val last = transcript.getJSONArray(transcript.length() - 1)
-        check(last.getString(0) == "assistant" && last.getString(1) == "Hello there.") {
+        check(last.getString(0) == "assistant" && last.getString(1) == MockProvider.KEYED_ANSWER) {
             "last transcript entry: $last"
         }
     }
@@ -511,7 +511,7 @@ object SelfTest {
         check(stored.optString("status") == "running") { "after setProviderKey: $stored" }
     }
 
-    private fun mock(): MockServer =
+    private fun mock(): MockProvider =
         DebugHooks.mock ?: throw IllegalStateException(DebugHooks.mockError ?: "the mock is not running")
 
     /** Polls [cond] every 100 ms for up to [ms]; throws naming [what] if it never holds. */
@@ -545,12 +545,12 @@ object SelfTest {
      */
     private fun activeTurnArmsHeartbeat(ctx: Ctx) {
         storeTestKey()
-        mock().stallArmed.set(true)
+        mock().armStall()
         var out: JSONObject? = null
         var error: Throwable? = null
         val turn = thread(name = "selftest-stalled-turn") {
             try {
-                out = call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+                out = call("turn", JSONObject().put("text", MockProvider.STALL_MARKER))
             } catch (e: Throwable) {
                 error = e
             }
@@ -567,7 +567,7 @@ object SelfTest {
             // never over.
             check(ahead in 55_000..61_000) { "the alarm is ${ahead} ms ahead, not ~60 s" }
         } finally {
-            turn.join(MockServer.STALL_MS + 20_000)
+            turn.join(MockProvider.STALL_MS + 20_000)
         }
         error?.let { throw it }
         check(out?.getString("outcome") == "answered") { "turn: $out" }
@@ -660,10 +660,10 @@ object SelfTest {
             .put("before", before)
             .put("stallOnResume", true)
         try {
-            mock().stallArmed.set(true)
+            mock().armStall()
             thread(name = "selftest-killed-turn") {
                 try {
-                    call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+                    call("turn", JSONObject().put("text", MockProvider.STALL_MARKER))
                 } catch (e: Throwable) {
                     Log.w(TAG, "the turn to be killed ended: $e")
                 }
@@ -710,14 +710,14 @@ object SelfTest {
         waitFor(60_000, "status running") { JSONObject(Native.status()).optString("status") == "running" }
         // The resumed turn stalls again (stallOnResume): during it the service runs, the
         // wakelock is held and the heartbeat is armed. The start did not cancel or stop them.
-        waitFor(MockServer.STALL_MS - 2_000, "service, wakelock and alarm during the resumed turn") {
+        waitFor(MockProvider.STALL_MS - 2_000, "service, wakelock and alarm during the resumed turn") {
             AgentService.running && Waker.wakelockHeld() &&
                 (Waker.armedAtMs(ctx.context) ?: 0) > System.currentTimeMillis()
         }
         check(transcript().drop(before).none { it.firstOrNull() == "assistant" }) {
             "the turn was answered before the check; the stall did not hold it"
         }
-        val want = listOf(listOf("user", MockServer.STALL_MARKER), listOf("assistant", "Hello there."))
+        val want = listOf(listOf("user", MockProvider.STALL_MARKER), listOf("assistant", MockProvider.KEYED_ANSWER))
         var added: List<List<String>> = emptyList()
         waitFor(60_000, "answer to the interrupted turn") {
             added = transcript().drop(before)
@@ -745,19 +745,19 @@ object SelfTest {
     private fun userStopPauses(ctx: Ctx) {
         storeTestKey()
         val before = transcript().size
-        val requests = mock().requests.get()
+        val requests = mock().served()
         try {
-            mock().stallArmed.set(true)
+            mock().armStall()
             thread(name = "selftest-stopped-turn") {
                 try {
-                    call("turn", JSONObject().put("text", MockServer.STALL_MARKER))
+                    call("turn", JSONObject().put("text", MockProvider.STALL_MARKER))
                 } catch (e: Throwable) {
                     Log.w(TAG, "the turn to be stopped ended: $e")
                 }
             }
             // (In `all` this runs in the process the alarm started, in the background, where the
             // service may not start: only the model request is waited for.)
-            waitFor(10_000, "the stalled turn's request") { mock().requests.get() > requests }
+            waitFor(10_000, "the stalled turn's request") { mock().served() > requests }
             writePending(ctx, "user_stop_pauses") { put("before", before) }
             // The driver's commands (see scripts/emulator-selftest.sh): a Stop, then a start
             // that is not an app open.
@@ -781,7 +781,7 @@ object SelfTest {
         Thread.sleep(8_000)
         val status = JSONObject(Native.status())
         check(status.optString("status") == "paused") { "status while paused: $status" }
-        check(mock().requests.get() == 0) { "${mock().requests.get()} model requests while paused" }
+        check(mock().served() == 0L) { "${mock().served()} model requests while paused" }
         check(!AgentService.running && !Waker.isArmed(ctx.context)) {
             "while paused: service running ${AgentService.running}, alarm armed ${Waker.isArmed(ctx.context)}"
         }
@@ -790,7 +790,7 @@ object SelfTest {
         waitFor(30_000, "status running after the app opened") {
             JSONObject(Native.status()).optString("status") == "running"
         }
-        val want = listOf(listOf("user", MockServer.STALL_MARKER), listOf("assistant", "Hello there."))
+        val want = listOf(listOf("user", MockProvider.STALL_MARKER), listOf("assistant", MockProvider.KEYED_ANSWER))
         var added: List<List<String>> = emptyList()
         waitFor(60_000, "the stopped turn answered after the app opened", { "$added" }) {
             added = transcript().drop(before)
@@ -884,7 +884,7 @@ object SelfTest {
      * Suite `core`: the measurements (debug op `codemodeProbe`, logged as
      * `codemode_spawn_ms=`, `codemode_roundtrip_ms=`, `codemode_reference_ms=`,
      * `codemode_stop_ms=`), then a turn whose script spins in native work
-     * ([MockServer.CODEMODE_SPIN_MARKER]). Pass: `codemode_stop_ms` under [STOP_MS]; while the
+     * ([MockProvider.CODEMODE_SPIN_MARKER]). Pass: `codemode_stop_ms` under [STOP_MS]; while the
      * script spins, each of 20 `Native.status()` calls returns within [STATUS_MS]; the spin ends
      * (the next model request, carrying the tool's result) within the compute limit plus
      * [SPIN_SLACK_MS] of the model's call, and the result names the compute limit.
@@ -904,18 +904,18 @@ object SelfTest {
 
         storeTestKey()
         val before = transcript().size
-        val requests = mock().requests.get()
+        val requests = mock().served()
         var out: JSONObject? = null
         var error: Throwable? = null
         val turn = thread(name = "selftest-codemode-spin") {
             try {
-                out = call("turn", JSONObject().put("text", MockServer.CODEMODE_SPIN_MARKER))
+                out = call("turn", JSONObject().put("text", MockProvider.CODEMODE_SPIN_MARKER))
             } catch (e: Throwable) {
                 error = e
             }
         }
         try {
-            waitFor(20_000, "the model's codemode call") { mock().requests.get() > requests }
+            waitFor(20_000, "the model's codemode call") { mock().served() > requests }
             val called = SystemClock.elapsedRealtime()
             // The child started and spins.
             Thread.sleep(1_500)
@@ -927,10 +927,10 @@ object SelfTest {
                 Thread.sleep(100)
                 ms
             }
-            check(mock().requests.get() == requests + 1) { "the script ended before the 20 status calls" }
+            check(mock().served() == requests + 1) { "the script ended before the 20 status calls" }
             info("codemode_spin_responsive", "status ms $times")
             check(times.all { it < STATUS_MS }) { "a status call took ${times.max()} ms" }
-            waitFor(computeMs + SPIN_SLACK_MS + 10_000, "the spin's end") { mock().requests.get() > requests + 1 }
+            waitFor(computeMs + SPIN_SLACK_MS + 10_000, "the spin's end") { mock().served() > requests + 1 }
             val ended = SystemClock.elapsedRealtime() - called
             info("codemode_spin_responsive", "the spin ended $ended ms after the call (compute limit $computeMs ms)")
             check(ended in computeMs..(computeMs + SPIN_SLACK_MS)) {
@@ -950,7 +950,7 @@ object SelfTest {
     /**
      * Suite `lifecycle`: a script waiting on its card lets PiDroid stop, then resumes (journey
      * J25; owner answer 2). The model calls `codemode` with Task 9's kill script
-     * ([MockServer.CODEMODE_KILL_MARKER]): it counts once, then its `write` waits on a card. With
+     * ([MockProvider.CODEMODE_KILL_MARKER]): it counts once, then its `write` waits on a card. With
      * the UI detached (Home), within 60 s the service has stopped, the wakelock is released and
      * the agent is suspended. The test writes `pending.json`, asks the run's driver to start the
      * process again (`open pidroid-debug://resume`, not an app open) and kills its process;
@@ -963,7 +963,7 @@ object SelfTest {
         try {
             thread(name = "selftest-codemode-kill") {
                 try {
-                    call("turn", JSONObject().put("text", MockServer.CODEMODE_KILL_MARKER))
+                    call("turn", JSONObject().put("text", MockProvider.CODEMODE_KILL_MARKER))
                 } catch (e: Throwable) {
                     Log.w(TAG, "the turn to be killed ended: $e")
                 }
@@ -1312,7 +1312,7 @@ object SelfTest {
     private fun notificationAnswerReachesCore(ctx: Ctx) {
         storeTestKey()
         check(pendingIds().isEmpty()) { "approvals pending before the test: ${pendingIds()}" }
-        val out = call("turn", JSONObject().put("text", MockServer.TOOL_WRITE_MARKER))
+        val out = call("turn", JSONObject().put("text", MockProvider.TOOL_WRITE_MARKER))
         check(out.getString("outcome") == "parked") { "turn: $out" }
         val pending = call("pending").getJSONArray("approvals")
         check(pending.length() == 1) { "pending: $pending" }
@@ -1339,7 +1339,7 @@ object SelfTest {
             text == "hi"
         }
         waitFor(10_000, "the turn's answer after the tool ran") {
-            transcript().lastOrNull() == listOf("assistant", "Hello there.")
+            transcript().lastOrNull() == listOf("assistant", MockProvider.KEYED_ANSWER)
         }
     }
 
