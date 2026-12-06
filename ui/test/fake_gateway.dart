@@ -179,9 +179,19 @@ class FakeGateway implements Gateway {
   Future<UiSkillReview> reviewSkill(String key) =>
       _call('reviewSkill($key)', _review);
 
+  /// What [importSkill] answers; unset, [nextReview] as a single skill.
+  UiImport? nextImport;
+
   @override
-  Future<UiSkillReview> importSkill(String path) =>
-      _call('importSkill($path)', _review);
+  Future<UiImport> importSkill(String path) =>
+      _call('importSkill($path)', nextImport ?? UiImport(skill: _review));
+
+  /// What [approvePackage] answers.
+  List<UiImportResult> nextImportResults = const [];
+
+  @override
+  Future<List<UiImportResult>> approvePackage(String reviewId) =>
+      _call('approvePackage($reviewId)', nextImportResults);
 
   @override
   Future<void> approveSkill(String reviewId) =>

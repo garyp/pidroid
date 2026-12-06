@@ -29,9 +29,9 @@ use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
     UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExportFile,
-    UiExtension, UiGrant, UiInbox, UiLive, UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind,
-    UiModel, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface,
-    UiSurfaceInput, UiTemplate, UiToolView,
+    UiExtension, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput,
+    UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSkill,
+    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -142,7 +142,9 @@ impl From<AppError> for UiError {
                 SkillsError::NotOn(_)
                 | SkillsError::NotFound(_)
                 | SkillsError::NotASkill(_)
-                | SkillsError::ChangedWhileReviewing,
+                | SkillsError::ChangedWhileReviewing
+                | SkillsError::NotImportable(_)
+                | SkillsError::PackageRefused(_),
             ))
             | AppError::Agent(AgentError::Templates(TemplatesError::NotFound(_))) => "invalid",
             AppError::Surface(SurfaceError::Full | SurfaceError::TooLarge(_))
@@ -711,12 +713,22 @@ pub async fn delete_skill(key: String) -> Result<(), UiError> {
     run(|app| async move { app.delete_skill(&key).await }).await
 }
 
-/// Reads the archive the host staged at `path` (the document picker's file, directly inside
-/// the staging directory; `.zip` or `.skill`, at most 8 MiB) as a skill and stages it for
-/// review, in memory; the staged file is removed either way. `invalid`: `Not a skill:
-/// <reason>`, or not a staged file.
-pub async fn import_skill(path: String) -> Result<UiSkillReview, UiError> {
+/// Reads the file the host staged at `path` (the document picker's file, directly inside the
+/// staging directory) as a single skill (`.zip`/`.skill`, at most 8 MiB: [`UiImport::skill`],
+/// approved with [`approve_skill`]) or a Pi package (`.tgz`/`.zip`, at most 16 MiB:
+/// [`UiImport::package`], imported with [`approve_package`]) and stages its review, in memory;
+/// the staged file is removed either way. `invalid`: `Not a skill: <reason>`, `Not a skill or
+/// Pi package: <reason>`, a package refusal (`The package is over …`, `This package has no
+/// skills or prompts PiDroid can import.`), or not a staged file.
+pub async fn import_skill(path: String) -> Result<UiImport, UiError> {
     run(|app| async move { app.import_skill(&path).await }).await
+}
+
+/// Import, from a package's review screen: writes its skills (reviewed and on) and prompts one
+/// by one, never over a skill or prompt you have, and returns each item's result (an item
+/// that fails keeps the ones written before it). `invalid`: a review that is no longer open.
+pub async fn approve_package(review_id: String) -> Result<Vec<UiImportResult>, UiError> {
+    run(|app| async move { app.approve_package(&review_id).await }).await
 }
 
 /// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the

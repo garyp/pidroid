@@ -2001,7 +2001,11 @@ async fn imported_skill_reaches_next_turn() {
     zip.write_all(md.as_bytes()).unwrap();
     let archive = zip.finish().unwrap().into_inner();
 
-    let review = agent.skills().import(&archive).unwrap();
+    let pidroid_core::skills::ImportReview::Skill(review) =
+        agent.skills().import(&archive).unwrap()
+    else {
+        panic!("a single skill")
+    };
     agent.skills().approve_review(&review.id).unwrap();
     within("changed", agent.skills_changed()).await;
     within("submit", agent.submit("probe", "r1", None))

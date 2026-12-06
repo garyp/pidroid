@@ -374,6 +374,30 @@ impl Snapshot {
         sync_parent(dir)
     }
 
+    /// [`Snapshot::write_to`] for a target that must stay the user's if it appears (plan 2f
+    /// Decision 2, controller call C0: a package import never replaces anything). The tree is
+    /// written and synced into the hidden `.pidroid-new-<name>` beside `dir` (as
+    /// [`Snapshot::replace_at`] does), then renamed to `dir` only if `dir` is absent:
+    /// [`std::io::ErrorKind::AlreadyExists`] otherwise, and the temporary tree is removed. The
+    /// absence is checked first and then again by the rename itself ([`rename_no_replace`]), so
+    /// a folder that appears in between, even an empty one, which a plain `rename(2)` would
+    /// replace, is never replaced.
+    pub fn create_at(&self, dir: &Path, rules: &Rules) -> std::io::Result<()> {
+        let exists = || std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already exists");
+        if fs::symlink_metadata(dir).is_ok() {
+            return Err(exists());
+        }
+        let new = hidden(dir, "new")?;
+        let written = self
+            .write_tree(&new, rules)
+            .and_then(|()| rename_no_replace(&new, dir));
+        if let Err(e) = written {
+            let _ = fs::remove_dir_all(&new);
+            return Err(e);
+        }
+        sync_parent(dir)
+    }
+
     /// Writes the files, synced, into `dir`, which the caller named uniquely (removed first if
     /// it exists), with [`Snapshot::write_to`]'s path checks; nothing is renamed.
     pub fn write_tree_at(&self, dir: &Path, rules: &Rules) -> std::io::Result<()> {
@@ -412,6 +436,32 @@ fn hidden(dir: &Path, what: &str) -> std::io::Result<PathBuf> {
     let mut hidden = std::ffi::OsString::from(format!(".pidroid-{what}-"));
     hidden.push(name);
     Ok(dir.with_file_name(hidden))
+}
+
+/// Renames `from` to `to` only if `to` does not exist: `renameat2(RENAME_NOREPLACE)`, atomic,
+/// failing [`std::io::ErrorKind::AlreadyExists`]. A file system without that flag (`EINVAL`)
+/// gets a check, then a plain `rename(2)`, whose `EEXIST`/`ENOTEMPTY` for a non-empty target
+/// is also `AlreadyExists`.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+    let exists = || std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already exists");
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) | Err(Errno::NOTEMPTY) => Err(exists()),
+        Err(Errno::INVAL) | Err(Errno::NOSYS) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(exists());
+            }
+            match fs::rename(from, to) {
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY)) => {
+                    Err(exists())
+                }
+                r => r,
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Flushes the renames in `dir`'s parent.

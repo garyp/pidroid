@@ -39,6 +39,13 @@
 //!   directory and its record entry. Rust parses the name and description the review shows
 //!   itself ([`frontmatter`]), never the runtime's parse.
 //!
+//! - **Pi packages** (plan 2f Task 7; spec "Pi package import", controller calls C0, C3–C5):
+//!   [`Skills::import`] also takes a package ([`crate::pi_package::read_import`]) and stages
+//!   only the items its review shows, in memory ([`Skills::approve_package`] writes them). An
+//!   import never replaces anything the user has: a taken name is skipped on the review and
+//!   checked again at write time, and every write is create-only ([`Snapshot::create_at`],
+//!   [`crate::templates::write_new_template`]). 2d's single-skill import is unchanged.
+//!
 //! - **Proposals** (plan 2d Task 6, owner answer 3): host function `skill_propose` (the
 //!   `skills` built-in's `propose_skill` only, [`SKILLS_EXT`]) snapshots the agent's draft
 //!   `/workspace/skill-drafts/<name>`, read through the VFS under the call's lease, and stages it
@@ -72,7 +79,12 @@ use crate::ext::proposal::CardSkill;
 use crate::ext::{ExtSkill, ExtensionStore, Snapshot};
 use crate::broker::capability::FsOp;
 use crate::runtime::{json_host_fn, HostFn, HostTable};
-use crate::ui::api::types::{UiSkill, UiSkillFile, UiSkillProposal, UiSkillReview};
+use crate::pi_package::{read_import, Import, ImportRefusal, PackageRead};
+use crate::templates::{user_template_count, write_new_template, MAX_TEMPLATES};
+use crate::ui::api::types::{
+    UiImportResult, UiPackagePrompt, UiPackageReview, UiPackageSkill, UiSkill, UiSkillFile,
+    UiSkillProposal, UiSkillReview, UiSkippedItem,
+};
 use crate::vfs::Vfs;
 
 /// One skill directory: at most 256 regular files of at most 1 MiB each and 4 MiB in all, at
@@ -129,8 +141,42 @@ pub const MAX_ARCHIVE_ENTRIES: usize = SKILL_RULES.max_files * 4;
 /// Most `SKILL.md` text a review shows (plan 2d Caps: the install card's `MAX_DIFF_BYTES`); the
 /// rest is counted ([`UiSkillReview::skill_md_more_bytes`]).
 pub const MAX_REVIEW_TEXT_BYTES: usize = crate::ext::proposal::MAX_DIFF_BYTES;
-/// Most reviews staged at once; past it the oldest is dropped.
+/// Most reviews staged at once, of either kind (a skill's or a package's; plan 2f Decision 3);
+/// past it the oldest is dropped.
 pub const MAX_STAGED_REVIEWS: usize = 8;
+/// Most skills one package review shows (controller call C3); the rest are not shown.
+pub const MAX_PACKAGE_SKILLS: usize = 32;
+/// Most prompts one package review shows (C3).
+pub const MAX_PACKAGE_PROMPTS: usize = 32;
+/// Most review text one package review shows (C3): its skills' `SKILL.md` and its prompts'
+/// bytes.
+pub const MAX_PACKAGE_REVIEW_TEXT_BYTES: usize = 2 << 20;
+/// Most extracted bytes of a package's selected items (every skill file and prompt text; C5):
+/// past it the package is refused. With [`MAX_STAGED_REVIEWS`], staging holds at most 128 MiB.
+pub const MAX_PACKAGE_EXTRACTED_BYTES: usize = 16 << 20;
+/// The most characters of a package item's name, item path or reason on the review screen.
+pub const MAX_PACKAGE_TEXT_CHARS: usize = 300;
+
+const _: () = assert!(MAX_PACKAGE_SKILLS == 32 && MAX_PACKAGE_PROMPTS == 32);
+const _: () = assert!(MAX_PACKAGE_REVIEW_TEXT_BYTES == 2 << 20);
+const _: () = assert!(MAX_PACKAGE_EXTRACTED_BYTES == 16 << 20);
+
+/// The plan's Copy (plan 2f), package review and import.
+const NOT_SHOWN: &str = "Not shown: the package has more than fits one review";
+const TEMPLATES_FULL: &str = "You have 200 prompts; delete some to import more";
+const BUILTIN_TAKEN: &str = "Name taken by a built-in skill";
+const NOTHING_TO_IMPORT: &str = "This package has no skills or prompts PiDroid can import.";
+const OVER_EXTRACTED: &str = "The package is over 16 MiB of skills and prompts";
+const REVIEW_CLOSED: &str = "This review is no longer open; review again";
+const _: () = assert!(MAX_TEMPLATES == 200);
+
+fn skill_taken(name: &str) -> String {
+    format!("You already have a skill named {name}")
+}
+
+fn prompt_taken(name: &str) -> String {
+    format!("You already have a prompt named {name}")
+}
 /// Most problems (skills that are not listed, and why) Settings shows.
 pub const MAX_PROBLEMS: usize = 32;
 /// Where the agent drafts skill `<name>` for `propose_skill`.
@@ -253,6 +299,21 @@ pub enum SkillsError {
     /// [`Skills::approve_review`]: the files differ from the ones the review showed.
     #[error("Changed while reviewing; review again")]
     ChangedWhileReviewing,
+    /// [`Skills::import`]: neither a skill nor a Pi package (plan 2f Copy, "Refusals").
+    #[error("Not a skill or Pi package: {0}")]
+    NotImportable(String),
+    /// [`Skills::import`]: the whole text, shown as is: a package past a whole-archive cap or
+    /// C5, one with nothing to import, or a single skill's 2d archive refusal (`Not a skill:
+    /// <reason>`).
+    #[error("{0}")]
+    PackageRefused(String),
+}
+
+/// What [`Skills::import`] staged: a single skill (2d) or a Pi package (plan 2f).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportReview {
+    Skill(UiSkillReview),
+    Package(UiPackageReview),
 }
 
 /// One skill's record entry.
@@ -1009,8 +1070,9 @@ pub struct Skills {
     ui: watch::Sender<Arc<Vec<UiSkill>>>,
     /// Skills the built-in found but does not list, and why ([`Skills::watch_problems`]).
     problems: watch::Sender<Arc<Vec<String>>>,
-    /// Reviews shown and not yet answered, oldest first ([`Skills::review`], [`Skills::import`]).
-    staged: Mutex<Vec<(String, Staged)>>,
+    /// Reviews shown and not yet answered, oldest first ([`Skills::review`], [`Skills::import`]),
+    /// of both kinds in one list (plan 2f Decision 3).
+    staged: Mutex<Vec<(String, StagedReview)>>,
     /// Held across each [`Skills::approve_review`] and [`Skills::delete`], so two never write
     /// the same directory at once.
     writing: Mutex<()>,
@@ -1050,6 +1112,21 @@ struct Staged {
     hash: [u8; 32],
     /// Whether `/files/skills/<dir>` was there when the review was made.
     replaces: bool,
+}
+
+/// A staged review of either kind (plan 2f Decision 3).
+enum StagedReview {
+    Skill(Staged),
+    Package(StagedPackage),
+}
+
+/// A package review's items, the only part of the package kept (C3, C5): what Import writes,
+/// in order.
+struct StagedPackage {
+    /// Name, files and their digest, as the review showed them.
+    skills: Vec<(String, Snapshot, [u8; 32])>,
+    /// Name and text.
+    prompts: Vec<(String, String)>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1305,17 +1382,31 @@ impl Skills {
         let dir = shown.rsplit('/').next().unwrap_or("").to_owned();
         let mut review = review_view(&dir, &snapshot, hash, true);
         review.key = key.to_string();
-        self.stage(review, key.clone(), version, None, hash, true)
+        self.stage_skill(review, key.clone(), version, None, hash, true)
     }
 
-    /// Reads `archive` (a `.zip`/`.skill` file's bytes) as a skill ([`read_archive`]) and
-    /// stages it for review, in memory: nothing is written until [`Skills::approve_review`].
-    /// Its `SKILL.md` must be UTF-8 with a `name` that passes the Agent Skills name rule
+    /// Reads `archive` (a picked file's bytes) as a single skill or a Pi package
+    /// ([`read_import`], plan 2f) and stages its review, in memory: nothing is written until
+    /// [`Skills::approve_review`] (a skill) or [`Skills::approve_package`] (a package).
+    /// Neither: [`SkillsError::NotImportable`]; a package refused whole, or a single skill's
+    /// archive refused by [`read_archive`]: [`SkillsError::PackageRefused`] with the whole text.
+    pub fn import(&self, archive: &[u8]) -> Result<ImportReview, SkillsError> {
+        match read_import(archive) {
+            Ok(Import::Skill(snapshot)) => self.import_skill(snapshot).map(ImportReview::Skill),
+            Ok(Import::Package(package)) => {
+                self.import_package(package).map(ImportReview::Package)
+            }
+            Err(ImportRefusal::NotImportable(r)) => Err(SkillsError::NotImportable(r)),
+            Err(ImportRefusal::Refused(t)) => Err(SkillsError::PackageRefused(t)),
+        }
+    }
+
+    /// Stages a single skill's files ([`read_archive`]'s) for review (2d, unchanged). Its
+    /// `SKILL.md` must be UTF-8 with a `name` that passes the Agent Skills name rule
     /// (pi-coding-agent 1.8.0 `validateName`, `dist/core/skills.js` L60–75; required here, since
     /// it names the directory, `/files/skills/<name>`) and is no built-in skill's, and a
     /// description. Every refusal is [`SkillsError::NotASkill`].
-    pub fn import(&self, archive: &[u8]) -> Result<UiSkillReview, SkillsError> {
-        let snapshot = read_archive(archive).map_err(SkillsError::NotASkill)?;
+    fn import_skill(&self, snapshot: Snapshot) -> Result<UiSkillReview, SkillsError> {
         let not = |m: &str| SkillsError::NotASkill(m.into());
         let md = snapshot.files.get("SKILL.md").expect("read_archive checks it");
         let md = std::str::from_utf8(md).map_err(|_| not("SKILL.md is not UTF-8 text"))?;
@@ -1339,7 +1430,7 @@ impl Skills {
         let hash = snapshot.digest();
         let replaces = std::fs::symlink_metadata(self.user_root().join(&name)).is_ok();
         let review = review_view(&name, &snapshot, hash, replaces);
-        self.stage(
+        self.stage_skill(
             review,
             SkillKey::User(name.clone()),
             USER_VERSION.into(),
@@ -1349,8 +1440,159 @@ impl Skills {
         )
     }
 
-    /// Keeps a review under a fresh id (dropping the oldest past [`MAX_STAGED_REVIEWS`]).
-    fn stage(
+    /// Selects and stages a package's review (plan 2f; controller calls C0, C3, C5). In path
+    /// order, skills first:
+    /// - **C0**: a skill named as a built-in, or as anything at `/files/skills/<name>` (of any
+    ///   type), or with a record entry `user/<name>` (an earlier import whose folder is gone),
+    ///   and a prompt whose `/files/prompts/<name>.md` exists, are skipped with the Copy's
+    ///   name-clash text;
+    /// - **C3**: past [`MAX_PACKAGE_SKILLS`] or [`MAX_PACKAGE_PROMPTS`] of its kind, `Not shown`;
+    ///   once an item's text (`SKILL.md`, a prompt) would pass
+    ///   [`MAX_PACKAGE_REVIEW_TEXT_BYTES`], it and every later item are `Not shown` (spec:
+    ///   "taken in path order until a limit is hit"); a prompt that would take the user's
+    ///   templates ([`user_template_count`]) past [`MAX_TEMPLATES`] is skipped with
+    ///   `You have 200 prompts; …`.
+    ///
+    /// Nothing selected: refused (`This package has no skills or prompts PiDroid can import.`).
+    /// **C5**: the selected items' extracted bytes past [`MAX_PACKAGE_EXTRACTED_BYTES`]:
+    /// refused. Only the selected items are staged; the rest of `package` is dropped here.
+    /// Every package string on the review is cleaned ([`clean`], [`clean_text`]) and names,
+    /// items and reasons cut to [`MAX_PACKAGE_TEXT_CHARS`]: [`PackageRead`] keeps paths,
+    /// manifest entries and reasons raw.
+    fn import_package(&self, package: PackageRead) -> Result<UiPackageReview, SkillsError> {
+        let item_text = |s: &str| clean(s, MAX_PACKAGE_TEXT_CHARS);
+        let mut skipped: Vec<UiSkippedItem> = package
+            .skipped
+            .iter()
+            .map(|s| UiSkippedItem {
+                item: item_text(&s.item),
+                reason: item_text(&s.reason),
+            })
+            .collect();
+        let mut skip = |item: &str, reason: &str| {
+            skipped.push(UiSkippedItem {
+                item: item_text(item),
+                reason: item_text(reason),
+            })
+        };
+        let mut text_bytes = 0usize;
+        let mut text_full = false;
+        let mut fits = |bytes: usize| {
+            if !text_full && text_bytes + bytes <= MAX_PACKAGE_REVIEW_TEXT_BYTES {
+                text_bytes += bytes;
+                true
+            } else {
+                text_full = true;
+                false
+            }
+        };
+
+        let mut skills: Vec<(String, Snapshot, [u8; 32])> = Vec::new();
+        let mut shown_skills: Vec<UiPackageSkill> = Vec::new();
+        for s in package.skills {
+            if let Some(reason) = self.skill_name_taken(&s.name) {
+                skip(&s.root, &reason);
+                continue;
+            }
+            let md = s.snapshot.files.get("SKILL.md").map_or(&[][..], Vec::as_slice);
+            if skills.len() >= MAX_PACKAGE_SKILLS || !fits(md.len()) {
+                skip(&s.root, NOT_SHOWN);
+                continue;
+            }
+            // Task 6 checked it is UTF-8 (`Not UTF-8: SKILL.md` otherwise).
+            let md = String::from_utf8_lossy(md);
+            shown_skills.push(UiPackageSkill {
+                name: item_text(&s.name),
+                description: clean(s.description.trim(), MAX_DESCRIPTION_CHARS),
+                skill_md: clean_text(&md, usize::MAX).0,
+                files: s
+                    .snapshot
+                    .files
+                    .iter()
+                    .map(|(path, bytes)| UiSkillFile {
+                        path: clean(path, 600),
+                        bytes: bytes.len() as i64,
+                    })
+                    .collect(),
+            });
+            let hash = s.snapshot.digest();
+            skills.push((s.name, s.snapshot, hash));
+        }
+
+        let files_root = self.vfs_root.join("files");
+        let have = user_template_count(&files_root)
+            .map_err(|e| SkillsError::Io(format!("reading {}: {e}", crate::templates::PROMPTS_DIR)))?;
+        let mut prompts: Vec<(String, String)> = Vec::new();
+        let mut shown_prompts: Vec<UiPackagePrompt> = Vec::new();
+        for p in package.prompts {
+            if self.prompt_exists(&p.name) {
+                skip(&p.path, &prompt_taken(&p.name));
+                continue;
+            }
+            if prompts.len() >= MAX_PACKAGE_PROMPTS {
+                skip(&p.path, NOT_SHOWN);
+                continue;
+            }
+            if have + prompts.len() >= MAX_TEMPLATES {
+                skip(&p.path, TEMPLATES_FULL);
+                continue;
+            }
+            if !fits(p.text.len()) {
+                skip(&p.path, NOT_SHOWN);
+                continue;
+            }
+            shown_prompts.push(UiPackagePrompt {
+                name: item_text(&p.name),
+                text: clean_text(&p.text, usize::MAX).0,
+            });
+            prompts.push((p.name, p.text));
+        }
+        drop(skip);
+
+        if skills.is_empty() && prompts.is_empty() {
+            return Err(SkillsError::PackageRefused(NOTHING_TO_IMPORT.into()));
+        }
+        let extracted: usize = skills
+            .iter()
+            .flat_map(|(_, snapshot, _)| snapshot.files.values().map(Vec::len))
+            .chain(prompts.iter().map(|(_, text)| text.len()))
+            .sum();
+        if extracted > MAX_PACKAGE_EXTRACTED_BYTES {
+            return Err(SkillsError::PackageRefused(OVER_EXTRACTED.into()));
+        }
+        let id = self.stage(StagedReview::Package(StagedPackage { skills, prompts }))?;
+        Ok(UiPackageReview {
+            id,
+            name: package.name,
+            version: package.version,
+            ignored_parts: package.ignored_parts,
+            skills: shown_skills,
+            prompts: shown_prompts,
+            skipped,
+        })
+    }
+
+    /// Why user skill `name` cannot be imported from a package (C0): a built-in's name, or one
+    /// the user has, as a folder (any entry at `/files/skills/<name>`) or in the record.
+    fn skill_name_taken(&self, name: &str) -> Option<String> {
+        if self.builtin_exists(name) {
+            return Some(BUILTIN_TAKEN.into());
+        }
+        let on_disk = std::fs::symlink_metadata(self.user_root().join(name)).is_ok();
+        if on_disk || lock(&self.record).has_review(&SkillKey::User(name.to_owned())) {
+            return Some(skill_taken(name));
+        }
+        None
+    }
+
+    /// Whether `/files/prompts/<name>.md` is there, of any type (C0).
+    fn prompt_exists(&self, name: &str) -> bool {
+        std::fs::symlink_metadata(self.vfs_root.join("files/prompts").join(format!("{name}.md")))
+            .is_ok()
+    }
+
+    /// Keeps a skill review under a fresh id ([`Skills::stage`]).
+    fn stage_skill(
         &self,
         mut review: UiSkillReview,
         key: SkillKey,
@@ -1359,24 +1601,48 @@ impl Skills {
         hash: [u8; 32],
         replaces: bool,
     ) -> Result<UiSkillReview, SkillsError> {
+        review.id = self.stage(StagedReview::Skill(Staged {
+            key,
+            version,
+            snapshot,
+            hash,
+            replaces,
+        }))?;
+        Ok(review)
+    }
+
+    /// Keeps a review under a fresh id, returned (dropping the oldest of either kind past
+    /// [`MAX_STAGED_REVIEWS`]).
+    fn stage(&self, review: StagedReview) -> Result<String, SkillsError> {
         let mut id = [0u8; 12];
         getrandom::fill(&mut id).map_err(|e| SkillsError::Io(format!("random: {e}")))?;
-        review.id = hex(&id);
+        let id = hex(&id);
         let mut staged = lock(&self.staged);
         if staged.len() >= MAX_STAGED_REVIEWS {
             staged.remove(0);
         }
-        staged.push((
-            review.id.clone(),
-            Staged {
-                key,
-                version,
-                snapshot,
-                hash,
-                replaces,
-            },
-        ));
-        Ok(review)
+        staged.push((id.clone(), review));
+        Ok(id)
+    }
+
+    /// Takes staged review `id` if `want` accepts its kind; otherwise it stays staged and the
+    /// answer is `This review is no longer open; review again`.
+    fn take_staged<T>(
+        &self,
+        id: &str,
+        want: impl Fn(StagedReview) -> Result<T, StagedReview>,
+    ) -> Result<T, SkillsError> {
+        let mut list = lock(&self.staged);
+        let closed = || SkillsError::NotFound(REVIEW_CLOSED.into());
+        let at = list.iter().position(|(i, _)| i == id).ok_or_else(closed)?;
+        let (id, review) = list.remove(at);
+        match want(review) {
+            Ok(t) => Ok(t),
+            Err(review) => {
+                list.insert(at, (id, review));
+                Err(closed())
+            }
+        }
     }
 
     /// Turn on for review `id` (used once): an import's staged files are written to
@@ -1385,14 +1651,86 @@ impl Skills {
     /// import's target appeared or went away since the review), that hash is recorded and the
     /// skill turned on.
     pub fn approve_review(&self, id: &str) -> Result<(), SkillsError> {
-        let staged = {
-            let mut list = lock(&self.staged);
-            let at = list.iter().position(|(i, _)| i == id).ok_or_else(|| {
-                SkillsError::NotFound("This review is no longer open; review again".into())
-            })?;
-            list.remove(at).1
-        };
+        let staged = self.take_staged(id, |r| match r {
+            StagedReview::Skill(s) => Ok(s),
+            other => Err(other),
+        })?;
         self.write_and_record(staged)
+    }
+
+    /// Import for package review `id` (used once; plan 2f, controller call C4): writes its items
+    /// one by one, skills then prompts, each in path order, and returns each one's result. Each
+    /// item's name is checked again just before its write (C0, [`Skills::skill_name_taken`],
+    /// [`Skills::prompt_exists`]) and its write is create-only, so a name that appeared since
+    /// the review, even between the check and the write, fails that item with the name-clash
+    /// text and the user's files stay as they are. A skill is written with
+    /// [`Snapshot::create_at`], read back, and recorded reviewed and on with the staged digest
+    /// (only when the files read back are the staged ones); a prompt with
+    /// [`write_new_template`]. A failure is that item's `error`; the items already written
+    /// stay (no rollback).
+    pub fn approve_package(&self, id: &str) -> Result<Vec<UiImportResult>, SkillsError> {
+        let package = self.take_staged(id, |r| match r {
+            StagedReview::Package(p) => Ok(p),
+            other => Err(other),
+        })?;
+        let _one = lock(&self.writing);
+        let result = |kind: &str, name: String, r: Result<(), String>| UiImportResult {
+            kind: kind.into(),
+            name: clean(&name, MAX_PACKAGE_TEXT_CHARS),
+            error: r.err().map(|e| clean(&e, MAX_PACKAGE_TEXT_CHARS)),
+        };
+        let mut out = Vec::new();
+        for (name, snapshot, hash) in package.skills {
+            let r = self.write_package_skill(&name, &snapshot, hash);
+            if let Err(e) = &r {
+                log::info!(target: LOG, "package import: skill {name} not written: {e}");
+            }
+            out.push(result("skill", name, r));
+        }
+        let files_root = self.vfs_root.join("files");
+        for (name, text) in package.prompts {
+            let r = if self.prompt_exists(&name) {
+                Err(prompt_taken(&name))
+            } else {
+                write_new_template(&files_root, &name, &text).map_err(|e| match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => prompt_taken(&name),
+                    _ => e.to_string(),
+                })
+            };
+            if let Err(e) = &r {
+                log::info!(target: LOG, "package import: prompt {name} not written: {e}");
+            }
+            out.push(result("prompt", name, r));
+        }
+        Ok(out)
+    }
+
+    /// One skill of [`Skills::approve_package`] (`writing` held): the reason, the user's text,
+    /// when it is not imported.
+    fn write_package_skill(
+        &self,
+        name: &str,
+        snapshot: &Snapshot,
+        hash: [u8; 32],
+    ) -> Result<(), String> {
+        if let Some(reason) = self.skill_name_taken(name) {
+            return Err(reason);
+        }
+        let path = self.user_root().join(name);
+        std::fs::create_dir_all(self.user_root()).map_err(|e| e.to_string())?;
+        snapshot
+            .create_at(&path, &SKILL_RULES)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => skill_taken(name),
+                _ => e.to_string(),
+            })?;
+        lock(&self.cache).remove(&path);
+        match read_with(&path, &SKILL_RULES) {
+            Ok(s) if s.digest() == hash => {}
+            _ => return Err(SkillsError::ChangedWhileReviewing.to_string()),
+        }
+        self.approve(&SkillKey::User(name.to_owned()), USER_VERSION, hash)
+            .map_err(|e| e.to_string())
     }
 
     /// Writes `staged`'s snapshot, if it has one, to `/files/skills/<dir>`

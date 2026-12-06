@@ -19,7 +19,9 @@ use std::time::Duration;
 use common::test_config;
 use pidroid_core::app::{App, AppConfig, AppStatus};
 use pidroid_core::ext::snapshot::read_with;
-use pidroid_core::skills::{SkillKey, SkillRecord, SkillState, Skills, SkillsError, SKILL_RULES};
+use pidroid_core::skills::{
+    ImportReview, SkillKey, SkillRecord, SkillState, Skills, SkillsError, SKILL_RULES,
+};
 use pidroid_core::ui::api::types::{UiSkill, UiSkillReview};
 use pidroid_core::waker::RecordingPlatform;
 use serde_json::Value;
@@ -149,6 +151,14 @@ fn renamed(zip: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A single skill's review (2d): [`Skills::import`] of a skill archive.
+fn import_one(skills: &Skills, archive: &[u8]) -> UiSkillReview {
+    match skills.import(archive).unwrap() {
+        ImportReview::Skill(r) => r,
+        ImportReview::Package(p) => panic!("a package: {p:?}"),
+    }
+}
+
 fn refusal(skills: &Skills, archive: &[u8]) -> String {
     match skills.import(archive) {
         Ok(r) => panic!("imported {r:?}"),
@@ -246,7 +256,8 @@ fn import_refuses_hostile_archives() {
         (
             "missing SKILL.md",
             zip_of(&[("s/README.md", b"no skill")]),
-            "Not a skill: the archive has no SKILL.md",
+            // Plan 2f: neither a skill nor a Pi package.
+            "Not a skill or Pi package: the archive has no SKILL.md or package.json",
         ),
         (
             "invalid name",
@@ -266,7 +277,8 @@ fn import_refuses_hostile_archives() {
         (
             "not a zip",
             b"just text".to_vec(),
-            "Not a skill: not a zip archive",
+            // Plan 2f: neither a skill nor a Pi package.
+            "Not a skill or Pi package: not a zip or gzip tar archive",
         ),
     ];
     for (what, archive, want) in cases {
@@ -282,7 +294,7 @@ fn import_refuses_hostile_archives() {
 fn import_writes_reviewed_bytes() {
     let data = Data::new();
     let skills = data.skills();
-    let review = skills.import(&good_archive()).unwrap();
+    let review = import_one(&skills, &good_archive());
     assert_eq!(review.key, "user/checklist");
     assert_eq!(review.name, "checklist");
     assert_eq!(review.description, "A checklist for trips.");
@@ -347,7 +359,7 @@ fn import_writes_reviewed_bytes() {
         "SKILL.md",
         b"---\nname: checklist\ndescription: Version two.\n---\nTwo.\n" as &[u8],
     )]);
-    let review2 = skills.import(&v2).unwrap();
+    let review2 = import_one(&skills, &v2);
     assert!(review2.replaces);
     assert_eq!(review2.description, "Version two.");
     skills.approve_review(&review2.id).unwrap();
@@ -402,7 +414,7 @@ fn approve_refuses_change_during_review() {
         "SKILL.md",
         b"---\nname: fresh\ndescription: Fresh.\n---\n" as &[u8],
     )]);
-    let review = skills.import(&archive).unwrap();
+    let review = import_one(&skills, &archive);
     assert!(!review.replaces);
     std::fs::create_dir_all(data.skill("fresh")).unwrap();
     std::fs::write(data.skill("fresh").join("SKILL.md"), "agent's").unwrap();
@@ -445,7 +457,7 @@ fn review_shows_at_most_256_kib_of_skill_md() {
     let skills = data.skills();
     let mut md = b"---\nname: long\ndescription: Long.\n---\n".to_vec();
     md.extend(std::iter::repeat_n(b'a', 300 * 1024));
-    let review = skills.import(&zip_of(&[("long/SKILL.md", &md)])).unwrap();
+    let review = import_one(&skills, &zip_of(&[("long/SKILL.md", &md)]));
     assert_eq!(review.skill_md.len(), 256 * 1024);
     assert_eq!(review.skill_md_more_bytes, (md.len() - 256 * 1024) as i64);
 }
@@ -454,7 +466,7 @@ fn review_shows_at_most_256_kib_of_skill_md() {
 fn delete_removes_files_and_record() {
     let data = Data::new();
     let skills = data.skills();
-    let review = skills.import(&good_archive()).unwrap();
+    let review = import_one(&skills, &good_archive());
     skills.approve_review(&review.id).unwrap();
     let key = SkillKey::User("checklist".into());
     assert_eq!(skills.state(&key), SkillState::On);
@@ -483,7 +495,7 @@ fn real_skill_export_imports() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skills/internal-comms.skill"),
     )
     .unwrap();
-    let review = skills.import(&archive).unwrap();
+    let review = import_one(&skills, &archive);
     assert_eq!(review.name, "internal-comms");
     assert!(review
         .description
@@ -654,7 +666,9 @@ async fn app_import_review_and_name_winner_refresh() {
     assert!(outside.exists());
     let staged = staging.join("att123.tmp");
     std::fs::write(&staged, good_archive()).unwrap();
-    let review = app.import_skill(staged.to_str().unwrap()).await.unwrap();
+    let import = app.import_skill(staged.to_str().unwrap()).await.unwrap();
+    assert!(import.package.is_none());
+    let review = import.skill.unwrap();
     assert!(!staged.exists());
     app.approve_skill(&review.id).await.unwrap();
     settings_until(&app, "imported on", |l| {
@@ -670,7 +684,8 @@ async fn app_import_review_and_name_winner_refresh() {
         .await
         .unwrap_err();
     assert!(
-        err.user_message().starts_with("Not a skill: "),
+        err.user_message()
+            .starts_with("Not a skill or Pi package: "),
         "{}",
         err.user_message()
     );

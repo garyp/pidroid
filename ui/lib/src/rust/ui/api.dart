@@ -322,12 +322,21 @@ Future<void> setSkillOn({required String key, required bool on_}) =>
 Future<void> deleteSkill({required String key}) =>
     RustLib.instance.api.crateUiApiDeleteSkill(key: key);
 
-/// Reads the archive the host staged at `path` (the document picker's file, directly inside
-/// the staging directory; `.zip` or `.skill`, at most 8 MiB) as a skill and stages it for
-/// review, in memory; the staged file is removed either way. `invalid`: `Not a skill:
-/// <reason>`, or not a staged file.
-Future<UiSkillReview> importSkill({required String path}) =>
+/// Reads the file the host staged at `path` (the document picker's file, directly inside the
+/// staging directory) as a single skill (`.zip`/`.skill`, at most 8 MiB: [`UiImport::skill`],
+/// approved with [`approve_skill`]) or a Pi package (`.tgz`/`.zip`, at most 16 MiB:
+/// [`UiImport::package`], imported with [`approve_package`]) and stages its review, in memory;
+/// the staged file is removed either way. `invalid`: `Not a skill: <reason>`, `Not a skill or
+/// Pi package: <reason>`, a package refusal (`The package is over …`, `This package has no
+/// skills or prompts PiDroid can import.`), or not a staged file.
+Future<UiImport> importSkill({required String path}) =>
     RustLib.instance.api.crateUiApiImportSkill(path: path);
+
+/// Import, from a package's review screen: writes its skills (reviewed and on) and prompts one
+/// by one, never over a skill or prompt you have, and returns each item's result (an item
+/// that fails keeps the ones written before it). `invalid`: a review that is no longer open.
+Future<List<UiImportResult>> approvePackage({required String reviewId}) =>
+    RustLib.instance.api.crateUiApiApprovePackage(reviewId: reviewId);
 
 /// The MCP servers for Settings → MCP servers (plan 2e). Name, URL and description are the
 /// user's; a token is never here, only `has_token`.

@@ -27,7 +27,7 @@ use crate::ui::api::types::{
     UiMedia, UiOpenLink,
     UiAudit, UiBudget, UiConversation, UiConversationMeta, UiGrant, UiInbox, UiLive, UiModel, UiSecret,
     UiRendererMessage, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
-    UiExportFile,
+    UiExportFile, UiImport, UiImportResult,
 };
 use crate::ui::conversation::{
     live_from, valid_conversation_id, visible_conversation_id, ConvHolder, FeedEntry, UiPush, EARLIER_PAGE, MAX_TITLE_BYTES,
@@ -1512,11 +1512,15 @@ impl App {
         self.on_skills(false, move |s| s.review(&key)).await
     }
 
-    /// Reads the archive Kotlin staged at `path` (directly inside the attachments staging
-    /// directory, as [`App::import_attachment`] takes; at most 8 MiB) as a skill and stages it
-    /// for review, in memory. The staged file is removed whether or not it is a skill. Trusted
-    /// UI only. Refusals are `Not a skill: <reason>`.
-    pub async fn import_skill(&self, path: &str) -> Result<UiSkillReview, AppError> {
+    /// Reads the file Kotlin staged at `path` (directly inside the attachments staging
+    /// directory, as [`App::import_attachment`] takes; at most
+    /// [`crate::pi_package::MAX_IMPORT_PACKAGE_BYTES`] + 1 bytes are read, so a larger file is
+    /// refused as over 16 MiB) as a single skill or a Pi package and stages its review, in
+    /// memory ([`crate::skills::Skills::import`]). The staged file is removed whether or not it
+    /// is importable, and the archive's bytes are dropped once the review is staged. Trusted UI
+    /// only. Refusals are the user's text (`Not a skill: <reason>`, `Not a skill or Pi package:
+    /// <reason>`, a package refusal).
+    pub async fn import_skill(&self, path: &str) -> Result<UiImport, AppError> {
         let Some(staging) = self.cfg.attachments_staging.clone() else {
             return Err(AppError::Invalid("no staging directory".into()));
         };
@@ -1526,7 +1530,7 @@ impl App {
             let (file, _) = attachments::open_staged(&staging, &src)?;
             let mut bytes = Vec::new();
             let read = std::io::Read::read_to_end(
-                &mut std::io::Read::take(file, crate::skills::MAX_IMPORT_ARCHIVE_BYTES + 1),
+                &mut std::io::Read::take(file, crate::pi_package::MAX_IMPORT_PACKAGE_BYTES + 1),
                 &mut bytes,
             );
             let _ = std::fs::remove_file(&src);
@@ -1535,10 +1539,20 @@ impl App {
         })
         .await
         .map_err(|e| AppError::Failed(format!("import: {e}")))??;
-        tokio::task::spawn_blocking(move || skills.import(&bytes))
+        let review = tokio::task::spawn_blocking(move || skills.import(&bytes))
             .await
             .map_err(|e| AppError::Failed(format!("import: {e}")))?
-            .map_err(|e| AppError::Agent(e.into()))
+            .map_err(|e| AppError::Agent(e.into()))?;
+        Ok(match review {
+            crate::skills::ImportReview::Skill(r) => UiImport {
+                skill: Some(r),
+                package: None,
+            },
+            crate::skills::ImportReview::Package(p) => UiImport {
+                skill: None,
+                package: Some(p),
+            },
+        })
     }
 
     /// Turn on for review `review_id` ([`crate::skills::Skills::approve_review`]): `Changed
@@ -1547,6 +1561,14 @@ impl App {
     pub async fn approve_skill(&self, review_id: &str) -> Result<(), AppError> {
         let id = review_id.to_owned();
         self.on_skills(true, move |s| s.approve_review(&id)).await
+    }
+
+    /// Import for package review `review_id` ([`crate::skills::Skills::approve_package`]):
+    /// writes each item, never over one the user has, and returns each one's result; then
+    /// Settings → Skills refreshes, as after [`App::approve_skill`]. Trusted UI only.
+    pub async fn approve_package(&self, review_id: &str) -> Result<Vec<UiImportResult>, AppError> {
+        let id = review_id.to_owned();
+        self.on_skills(true, move |s| s.approve_package(&id)).await
     }
 
     /// Answers skill proposal `id` from the Inbox (plan 2d Task 6; trusted UI only, no host

@@ -101,7 +101,11 @@ class RustGateway implements Gateway {
   Future<UiSkillReview> reviewSkill(String key) => api.reviewSkill(key: key);
 
   @override
-  Future<UiSkillReview> importSkill(String path) => api.importSkill(path: path);
+  Future<UiImport> importSkill(String path) => api.importSkill(path: path);
+
+  @override
+  Future<List<UiImportResult>> approvePackage(String reviewId) =>
+      api.approvePackage(reviewId: reviewId);
 
   @override
   Future<void> approveSkill(String reviewId) =>

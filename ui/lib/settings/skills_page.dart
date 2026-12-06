@@ -114,8 +114,10 @@ class _SkillsPageState extends State<SkillsPage> {
       rethrow;
     }
     if (picked.isEmpty) return;
-    final review = await widget.gateway.importSkill(picked.first.path);
-    if (mounted) await _openReview(review, imported: true);
+    final import = await widget.gateway.importSkill(picked.first.path);
+    // A Pi package's review screen comes with plan 2f Task 8.
+    final review = import.skill;
+    if (review != null && mounted) await _openReview(review, imported: true);
   });
 
   Future<void> _delete(UiSkill s) async {

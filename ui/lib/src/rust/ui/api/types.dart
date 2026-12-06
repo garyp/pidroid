@@ -7,7 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`
 
 /// A model and thinking level: the default new conversations start from (Settings).
 class UiAgentChoice {
@@ -681,6 +681,51 @@ class UiGrant {
           expiresMs == other.expiresMs;
 }
 
+/// What an imported file is ([`crate::ui::api::import_skill`]; plan 2f Task 7): exactly one of
+/// a single skill (2d's review, unchanged) or a Pi package's review.
+class UiImport {
+  final UiSkillReview? skill;
+  final UiPackageReview? package;
+
+  const UiImport({this.skill, this.package});
+
+  @override
+  int get hashCode => skill.hashCode ^ package.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiImport &&
+          runtimeType == other.runtimeType &&
+          skill == other.skill &&
+          package == other.package;
+}
+
+/// How Import went for one item of a package (the screen shows `Imported`, or `Failed:
+/// <error>`).
+class UiImportResult {
+  /// `skill` or `prompt`.
+  final String kind;
+  final String name;
+
+  /// Why it was not written; `None` when it was imported.
+  final String? error;
+
+  const UiImportResult({required this.kind, required this.name, this.error});
+
+  @override
+  int get hashCode => kind.hashCode ^ name.hashCode ^ error.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiImportResult &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          name == other.name &&
+          error == other.error;
+}
+
 /// The Inbox: pending approvals (oldest first), notices (every kind but
 /// `CapabilityRequired` first, then newest first), extension proposals (oldest first) and
 /// skill proposals (oldest first; plan 2d Task 6).
@@ -1205,6 +1250,119 @@ class UiOpenLink {
           approvalId == other.approvalId;
 }
 
+/// One prompt of a [`UiPackageReview`]: Import writes it to `/files/prompts/<name>.md`.
+class UiPackagePrompt {
+  final String name;
+
+  /// The file in full, as plain text.
+  final String text;
+
+  const UiPackagePrompt({required this.name, required this.text});
+
+  @override
+  int get hashCode => name.hashCode ^ text.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPackagePrompt &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          text == other.text;
+}
+
+/// A Pi package staged for review (plan 2f; spec "Pi package import"), held in memory: the
+/// skills and prompts Import writes, every one new (controller call C0) and shown in full, and
+/// the items left out with Rust's reason. Every string but `id` is untrusted plain text from
+/// the package, cleaned as the 2d review cleans it (card-unsafe characters replaced; names,
+/// items and reasons cut to 300 characters). Import ([`crate::ui::api::approve_package`])
+/// writes exactly these items.
+class UiPackageReview {
+  /// What [`crate::ui::api::approve_package`] takes (used once).
+  final String id;
+
+  /// `package.json`'s `name` (any npm name; display only).
+  final String name;
+  final String version;
+
+  /// The package also has extensions or themes, which PiDroid does not import.
+  final bool ignoredParts;
+
+  /// In path order.
+  final List<UiPackageSkill> skills;
+
+  /// In path order.
+  final List<UiPackagePrompt> prompts;
+  final List<UiSkippedItem> skipped;
+
+  const UiPackageReview({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.ignoredParts,
+    required this.skills,
+    required this.prompts,
+    required this.skipped,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      version.hashCode ^
+      ignoredParts.hashCode ^
+      skills.hashCode ^
+      prompts.hashCode ^
+      skipped.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPackageReview &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          version == other.version &&
+          ignoredParts == other.ignoredParts &&
+          skills == other.skills &&
+          prompts == other.prompts &&
+          skipped == other.skipped;
+}
+
+/// One skill of a [`UiPackageReview`]: Import writes it to `/files/skills/<name>`, reviewed
+/// and on.
+class UiPackageSkill {
+  final String name;
+  final String description;
+
+  /// `SKILL.md` in full, as plain text.
+  final String skillMd;
+
+  /// Every file, in path order.
+  final List<UiSkillFile> files;
+
+  const UiPackageSkill({
+    required this.name,
+    required this.description,
+    required this.skillMd,
+    required this.files,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ description.hashCode ^ skillMd.hashCode ^ files.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPackageSkill &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          description == other.description &&
+          skillMd == other.skillMd &&
+          files == other.files;
+}
+
 /// What an "Allow" on an approval card covers.
 enum UiReach {
   /// The request itself ("Allow", "Allow once", "Allow page").
@@ -1541,6 +1699,26 @@ class UiSkillReview {
           scripts == other.scripts &&
           replaces == other.replaces &&
           hash == other.hash;
+}
+
+/// An item of a package that is not imported, and why (Rust's text).
+class UiSkippedItem {
+  /// A skill's folder or a prompt's file in the package, or a manifest entry.
+  final String item;
+  final String reason;
+
+  const UiSkippedItem({required this.item, required this.reason});
+
+  @override
+  int get hashCode => item.hashCode ^ reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiSkippedItem &&
+          runtimeType == other.runtimeType &&
+          item == other.item &&
+          reason == other.reason;
 }
 
 /// One tool call of the current round, live. Every field is runtime-reported, like all of

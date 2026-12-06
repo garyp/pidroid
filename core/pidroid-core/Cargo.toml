@@ -341,3 +341,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "export_markdown"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "package_import"
+required-features = ["test-hooks"]

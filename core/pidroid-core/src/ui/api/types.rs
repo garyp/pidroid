@@ -677,6 +677,75 @@ pub struct UiSkillReview {
     pub hash: String,
 }
 
+/// What an imported file is ([`crate::ui::api::import_skill`]; plan 2f Task 7): exactly one of
+/// a single skill (2d's review, unchanged) or a Pi package's review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiImport {
+    pub skill: Option<UiSkillReview>,
+    pub package: Option<UiPackageReview>,
+}
+
+/// A Pi package staged for review (plan 2f; spec "Pi package import"), held in memory: the
+/// skills and prompts Import writes, every one new (controller call C0) and shown in full, and
+/// the items left out with Rust's reason. Every string but `id` is untrusted plain text from
+/// the package, cleaned as the 2d review cleans it (card-unsafe characters replaced; names,
+/// items and reasons cut to 300 characters). Import ([`crate::ui::api::approve_package`])
+/// writes exactly these items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPackageReview {
+    /// What [`crate::ui::api::approve_package`] takes (used once).
+    pub id: String,
+    /// `package.json`'s `name` (any npm name; display only).
+    pub name: String,
+    pub version: String,
+    /// The package also has extensions or themes, which PiDroid does not import.
+    pub ignored_parts: bool,
+    /// In path order.
+    pub skills: Vec<UiPackageSkill>,
+    /// In path order.
+    pub prompts: Vec<UiPackagePrompt>,
+    pub skipped: Vec<UiSkippedItem>,
+}
+
+/// One skill of a [`UiPackageReview`]: Import writes it to `/files/skills/<name>`, reviewed
+/// and on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPackageSkill {
+    pub name: String,
+    pub description: String,
+    /// `SKILL.md` in full, as plain text.
+    pub skill_md: String,
+    /// Every file, in path order.
+    pub files: Vec<UiSkillFile>,
+}
+
+/// One prompt of a [`UiPackageReview`]: Import writes it to `/files/prompts/<name>.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPackagePrompt {
+    pub name: String,
+    /// The file in full, as plain text.
+    pub text: String,
+}
+
+/// An item of a package that is not imported, and why (Rust's text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiSkippedItem {
+    /// A skill's folder or a prompt's file in the package, or a manifest entry.
+    pub item: String,
+    pub reason: String,
+}
+
+/// How Import went for one item of a package (the screen shows `Imported`, or `Failed:
+/// <error>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiImportResult {
+    /// `skill` or `prompt`.
+    pub kind: String,
+    pub name: String,
+    /// Why it was not written; `None` when it was imported.
+    pub error: Option<String>,
+}
+
 /// One file of a [`UiSkillReview`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSkillFile {

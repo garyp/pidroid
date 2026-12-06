@@ -4,6 +4,9 @@
 //! (spec §7.3): it checks a template name before a submission names it, and caps and cleans the
 //! list the runtime reports before any of it reaches a screen ([`cap_templates`]).
 
+use std::io::Write;
+use std::path::Path;
+
 use serde_json::Value;
 
 use crate::ui::api::types::UiTemplate;
@@ -40,6 +43,75 @@ pub enum TemplatesError {
 /// `[A-Za-z0-9._-]`, not `.` or `..`), so `/files/prompts/<name>.md` is a direct child.
 pub fn is_template_name(name: &str) -> bool {
     crate::ext::snapshot::is_segment(name) && name.chars().count() <= crate::skills::MAX_NAME_CHARS
+}
+
+/// How many templates the user has: the regular files directly in `<files_root>/prompts` named
+/// `<name>.md` with [`is_template_name`] names (what the list counts toward [`MAX_TEMPLATES`]).
+/// No `prompts/` is 0.
+pub fn user_template_count(files_root: &Path) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(files_root.join("prompts")) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut n = 0;
+    for e in entries {
+        let e = e?;
+        let name = e.file_name();
+        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".md")) else {
+            continue;
+        };
+        if is_template_name(stem) && e.file_type()?.is_file() {
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Writes `text` as the new template `<files_root>/prompts/<name>.md`, never replacing one (plan
+/// 2f Decision 2, controller call C0): `prompts/` is created if absent (and must be a real
+/// folder), the text written and synced to the hidden `.pidroid-new-<name>.md`, which is then
+/// hard-linked to `<name>.md` (`link(2)` fails [`std::io::ErrorKind::AlreadyExists`] on an
+/// existing name) and removed. Where the platform refuses hard links (`EPERM`/`EACCES`), the
+/// temporary file is renamed with `RENAME_NOREPLACE` instead, which is just as create-only.
+pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let invalid = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, m.to_owned());
+    if !is_template_name(name) {
+        return Err(invalid("not a template name"));
+    }
+    std::fs::create_dir_all(files_root)?;
+    let dir = files_root.join("prompts");
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    if !std::fs::symlink_metadata(&dir)?.is_dir() {
+        return Err(std::io::Error::other(format!("{PROMPTS_DIR} is not a folder")));
+    }
+    let target = dir.join(format!("{name}.md"));
+    let tmp = dir.join(format!(".pidroid-new-{name}.md"));
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        match std::fs::hard_link(&tmp, &target) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                crate::ext::snapshot::rename_no_replace(&tmp, &target)
+            }
+            r => r,
+        }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    written?;
+    crate::datadir::sync_dir(&dir)
 }
 
 /// The runtime's text for a submission it refused over a template, as a [`TemplatesError`];

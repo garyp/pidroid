@@ -111,11 +111,18 @@ abstract interface class Gateway {
   /// review screen. Throws [UiError] (`invalid`: no such skill, past a cap).
   Future<UiSkillReview> reviewSkill(String key);
 
-  /// Reads the archive the host staged at [path] (a `.zip` or `.skill` the document picker
-  /// gave, at most 8 MiB) as a skill and stages it for review; nothing is written until
-  /// [approveSkill]. The staged file is removed either way. Throws [UiError] (`invalid`:
-  /// `Not a skill: <reason>`).
-  Future<UiSkillReview> importSkill(String path);
+  /// Reads the file the host staged at [path] (the document picker's) as a single skill
+  /// (`.zip`/`.skill`, at most 8 MiB: [UiImport.skill], written by [approveSkill]) or a Pi
+  /// package (`.tgz`/`.zip`, at most 16 MiB: [UiImport.package], written by
+  /// [approvePackage]) and stages its review; nothing is written before then. The staged
+  /// file is removed either way. Throws [UiError] (`invalid`: `Not a skill: <reason>`,
+  /// `Not a skill or Pi package: <reason>`, or a package refusal).
+  Future<UiImport> importSkill(String path);
+
+  /// Import for package review [reviewId]: writes its skills (reviewed and on) and prompts
+  /// one by one, never over one you have, and returns each item's result. Throws [UiError]
+  /// (`invalid`: the review is no longer open).
+  Future<List<UiImportResult>> approvePackage(String reviewId);
 
   /// Turn on for review [reviewId]: records exactly the reviewed files and turns the skill on
   /// (an imported skill's files are written first). Throws [UiError] (`invalid`: `Changed
