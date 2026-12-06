@@ -7,8 +7,7 @@ import '../../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `UiAuthKind`, `UiAuthMethod`, `UiCustomModel`, `UiProviderStatus`, `UiProvider`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
 /// A provider, model and thinking level: the default new conversations start from (Settings),
 /// or a pick a conversation starts on ([`crate::ui::api::new_conversation`]). As the default,
@@ -200,6 +199,36 @@ class UiAudit {
           atMs == other.atMs &&
           kind == other.kind &&
           detailJson == other.detailJson;
+}
+
+/// How a credential is obtained (C20).
+enum UiAuthKind { apiKey, oAuth }
+
+/// One way to authenticate to a provider (C20); 2g lists one, `{api_key, ApiKey, "API key"}`.
+class UiAuthMethod {
+  final String id;
+  final UiAuthKind kind;
+
+  /// Trusted Rust text.
+  final String label;
+
+  const UiAuthMethod({
+    required this.id,
+    required this.kind,
+    required this.label,
+  });
+
+  @override
+  int get hashCode => id.hashCode ^ kind.hashCode ^ label.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiAuthMethod &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          kind == other.kind &&
+          label == other.label;
 }
 
 /// Today's model budget, for Settings → Budgets.
@@ -422,6 +451,77 @@ class UiConversationMeta {
           createdMs == other.createdMs &&
           updatedMs == other.updatedMs &&
           pinned == other.pinned;
+}
+
+/// A custom provider's model (`providers.json`).
+class UiCustomModel {
+  final String id;
+  final String? name;
+  final int? contextWindow;
+  final bool images;
+
+  const UiCustomModel({
+    required this.id,
+    this.name,
+    this.contextWindow,
+    required this.images,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^ name.hashCode ^ contextWindow.hashCode ^ images.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCustomModel &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          contextWindow == other.contextWindow &&
+          images == other.images;
+}
+
+/// A custom provider as Settings → Providers saves it ([`crate::app::App::save_custom_provider`]).
+/// The key is a separate argument of the call.
+class UiCustomProviderInput {
+  /// The provider edited (its name cannot change); `None` adds one.
+  final String? original;
+  final String name;
+  final String baseUrl;
+  final bool takesKey;
+  final bool localNetwork;
+  final List<UiCustomModel> models;
+
+  const UiCustomProviderInput({
+    this.original,
+    required this.name,
+    required this.baseUrl,
+    required this.takesKey,
+    required this.localNetwork,
+    required this.models,
+  });
+
+  @override
+  int get hashCode =>
+      original.hashCode ^
+      name.hashCode ^
+      baseUrl.hashCode ^
+      takesKey.hashCode ^
+      localNetwork.hashCode ^
+      models.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiCustomProviderInput &&
+          runtimeType == other.runtimeType &&
+          original == other.original &&
+          name == other.name &&
+          baseUrl == other.baseUrl &&
+          takesKey == other.takesKey &&
+          localNetwork == other.localNetwork &&
+          models == other.models;
 }
 
 /// A conversation's Markdown export, staged for Save or Share (plan 2f Task 5,
@@ -652,6 +752,36 @@ class UiExtensionVersion {
           digest12 == other.digest12 &&
           installedMs == other.installedMs &&
           loadError == other.loadError;
+}
+
+/// A custom provider's model list from its server (Fetch models): untrusted ids, already
+/// checked and cleaned in Rust.
+class UiFetchedModels {
+  final List<String> ids;
+
+  /// Entries dropped for an id Rust does not support.
+  final int unsupported;
+
+  /// More than 200 ids were left; the first 200 are shown.
+  final bool truncated;
+
+  const UiFetchedModels({
+    required this.ids,
+    required this.unsupported,
+    required this.truncated,
+  });
+
+  @override
+  int get hashCode => ids.hashCode ^ unsupported.hashCode ^ truncated.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiFetchedModels &&
+          runtimeType == other.runtimeType &&
+          ids == other.ids &&
+          unsupported == other.unsupported &&
+          truncated == other.truncated;
 }
 
 /// One named field of an approval card, in card order.
@@ -1447,6 +1577,128 @@ class UiPackageSkill {
           files == other.files;
 }
 
+/// A provider for Settings → Providers: a built-in row or a custom provider. Every text is
+/// Rust's (the table's, or what the user saved and Rust checked). Never a key.
+class UiProvider {
+  /// The pi-ai id (`custom-<name>` for a custom provider).
+  final String id;
+  final String name;
+
+  /// `"builtin"` or `"custom"`.
+  final String kind;
+  final UiProviderStatus status;
+
+  /// The status as Settings shows it (Copy, "Provider statuses").
+  final String statusText;
+  final List<UiAuthMethod> methods;
+
+  /// The method of the stored credential; `None` without one.
+  final String? activeMethod;
+
+  /// Who signed in (a later phase); `None` in 2g.
+  final String? accountLabel;
+
+  /// Where to get a key (built-ins with one; `scripts/builtin-overrides.json`, C23).
+  final String? keyHint;
+
+  /// The built-in page's key help, Rust text (Copy): `Get a key at <hint>.` or `Paste your
+  /// <name> API key.` Built-ins only.
+  final String? keyHelp;
+
+  /// The host (and a port other than the default) the key and the requests go to.
+  final String originHost;
+
+  /// A usable credential is stored.
+  final bool hasKey;
+
+  /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
+  final bool takesKey;
+
+  /// A custom provider's model count; a built-in's is its models in the running agent's list
+  /// (0 while stopped).
+  final int modelCount;
+
+  /// Custom providers only.
+  final String? baseUrl;
+  final bool? localNetwork;
+  final List<UiCustomModel>? models;
+
+  const UiProvider({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.status,
+    required this.statusText,
+    required this.methods,
+    this.activeMethod,
+    this.accountLabel,
+    this.keyHint,
+    this.keyHelp,
+    required this.originHost,
+    required this.hasKey,
+    required this.takesKey,
+    required this.modelCount,
+    this.baseUrl,
+    this.localNetwork,
+    this.models,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      kind.hashCode ^
+      status.hashCode ^
+      statusText.hashCode ^
+      methods.hashCode ^
+      activeMethod.hashCode ^
+      accountLabel.hashCode ^
+      keyHint.hashCode ^
+      keyHelp.hashCode ^
+      originHost.hashCode ^
+      hasKey.hashCode ^
+      takesKey.hashCode ^
+      modelCount.hashCode ^
+      baseUrl.hashCode ^
+      localNetwork.hashCode ^
+      models.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiProvider &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          kind == other.kind &&
+          status == other.status &&
+          statusText == other.statusText &&
+          methods == other.methods &&
+          activeMethod == other.activeMethod &&
+          accountLabel == other.accountLabel &&
+          keyHint == other.keyHint &&
+          keyHelp == other.keyHelp &&
+          originHost == other.originHost &&
+          hasKey == other.hasKey &&
+          takesKey == other.takesKey &&
+          modelCount == other.modelCount &&
+          baseUrl == other.baseUrl &&
+          localNetwork == other.localNetwork &&
+          models == other.models;
+}
+
+/// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
+/// reports `SignedIn` or `Expired`.
+enum UiProviderStatus {
+  noKey,
+  keyStored,
+  noKeyNeeded,
+  keyNeeded,
+  noModels,
+  signedIn,
+  expired,
+}
+
 /// What an "Allow" on an approval card covers.
 enum UiReach {
   /// The request itself ("Allow", "Allow once", "Allow page").
@@ -1512,14 +1764,15 @@ class UiSecret {
   final List<String> origins;
   final String header;
 
-  /// This is the configured model provider's key (Settings → Provider key).
-  final bool provider;
+  /// Set for a provider's key (`provider-<id>`): the provider's display name, from the
+  /// registry (trusted Rust text).
+  final String? provider;
 
   const UiSecret({
     required this.name,
     required this.origins,
     required this.header,
-    required this.provider,
+    this.provider,
   });
 
   @override

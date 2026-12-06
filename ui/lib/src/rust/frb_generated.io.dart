@@ -84,10 +84,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
 
   @protected
+  int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
   UiAgentChoice dco_decode_box_autoadd_ui_agent_choice(dynamic raw);
 
   @protected
   UiChatAgent dco_decode_box_autoadd_ui_chat_agent(dynamic raw);
+
+  @protected
+  UiCustomProviderInput dco_decode_box_autoadd_ui_custom_provider_input(
+    dynamic raw,
+  );
 
   @protected
   UiMcpServerInput dco_decode_box_autoadd_ui_mcp_server_input(dynamic raw);
@@ -129,10 +137,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> dco_decode_list_ui_audit(dynamic raw);
 
   @protected
+  List<UiAuthMethod> dco_decode_list_ui_auth_method(dynamic raw);
+
+  @protected
   List<UiCapabilityChange> dco_decode_list_ui_capability_change(dynamic raw);
 
   @protected
   List<UiConversationMeta> dco_decode_list_ui_conversation_meta(dynamic raw);
+
+  @protected
+  List<UiCustomModel> dco_decode_list_ui_custom_model(dynamic raw);
 
   @protected
   List<UiExtension> dco_decode_list_ui_extension(dynamic raw);
@@ -180,6 +194,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiPackageSkill> dco_decode_list_ui_package_skill(dynamic raw);
 
   @protected
+  List<UiProvider> dco_decode_list_ui_provider(dynamic raw);
+
+  @protected
   List<UiSecret> dco_decode_list_ui_secret(dynamic raw);
 
   @protected
@@ -219,6 +236,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
   UiAgentChoice? dco_decode_opt_box_autoadd_ui_agent_choice(dynamic raw);
 
   @protected
@@ -232,6 +252,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiToolCall? dco_decode_opt_box_autoadd_ui_tool_call(dynamic raw);
+
+  @protected
+  List<UiCustomModel>? dco_decode_opt_list_ui_custom_model(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -249,6 +272,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiAudit dco_decode_ui_audit(dynamic raw);
 
   @protected
+  UiAuthKind dco_decode_ui_auth_kind(dynamic raw);
+
+  @protected
+  UiAuthMethod dco_decode_ui_auth_method(dynamic raw);
+
+  @protected
   UiBudget dco_decode_ui_budget(dynamic raw);
 
   @protected
@@ -262,6 +291,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversationMeta dco_decode_ui_conversation_meta(dynamic raw);
+
+  @protected
+  UiCustomModel dco_decode_ui_custom_model(dynamic raw);
+
+  @protected
+  UiCustomProviderInput dco_decode_ui_custom_provider_input(dynamic raw);
 
   @protected
   UiError dco_decode_ui_error(dynamic raw);
@@ -283,6 +318,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiExtensionVersion dco_decode_ui_extension_version(dynamic raw);
+
+  @protected
+  UiFetchedModels dco_decode_ui_fetched_models(dynamic raw);
 
   @protected
   UiField dco_decode_ui_field(dynamic raw);
@@ -340,6 +378,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPackageSkill dco_decode_ui_package_skill(dynamic raw);
+
+  @protected
+  UiProvider dco_decode_ui_provider(dynamic raw);
+
+  @protected
+  UiProviderStatus dco_decode_ui_provider_status(dynamic raw);
 
   @protected
   UiReach dco_decode_ui_reach(dynamic raw);
@@ -467,12 +511,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   UiAgentChoice sse_decode_box_autoadd_ui_agent_choice(
     SseDeserializer deserializer,
   );
 
   @protected
   UiChatAgent sse_decode_box_autoadd_ui_chat_agent(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiCustomProviderInput sse_decode_box_autoadd_ui_custom_provider_input(
     SseDeserializer deserializer,
   );
 
@@ -526,12 +578,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<UiAudit> sse_decode_list_ui_audit(SseDeserializer deserializer);
 
   @protected
+  List<UiAuthMethod> sse_decode_list_ui_auth_method(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<UiCapabilityChange> sse_decode_list_ui_capability_change(
     SseDeserializer deserializer,
   );
 
   @protected
   List<UiConversationMeta> sse_decode_list_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<UiCustomModel> sse_decode_list_ui_custom_model(
     SseDeserializer deserializer,
   );
 
@@ -595,6 +657,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiProvider> sse_decode_list_ui_provider(SseDeserializer deserializer);
+
+  @protected
   List<UiSecret> sse_decode_list_ui_secret(SseDeserializer deserializer);
 
   @protected
@@ -638,6 +703,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
   UiAgentChoice? sse_decode_opt_box_autoadd_ui_agent_choice(
     SseDeserializer deserializer,
   );
@@ -663,6 +731,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<UiCustomModel>? sse_decode_opt_list_ui_custom_model(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -676,6 +749,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiAudit sse_decode_ui_audit(SseDeserializer deserializer);
+
+  @protected
+  UiAuthKind sse_decode_ui_auth_kind(SseDeserializer deserializer);
+
+  @protected
+  UiAuthMethod sse_decode_ui_auth_method(SseDeserializer deserializer);
 
   @protected
   UiBudget sse_decode_ui_budget(SseDeserializer deserializer);
@@ -693,6 +772,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiConversationMeta sse_decode_ui_conversation_meta(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  UiCustomModel sse_decode_ui_custom_model(SseDeserializer deserializer);
+
+  @protected
+  UiCustomProviderInput sse_decode_ui_custom_provider_input(
     SseDeserializer deserializer,
   );
 
@@ -720,6 +807,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UiExtensionVersion sse_decode_ui_extension_version(
     SseDeserializer deserializer,
   );
+
+  @protected
+  UiFetchedModels sse_decode_ui_fetched_models(SseDeserializer deserializer);
 
   @protected
   UiField sse_decode_ui_field(SseDeserializer deserializer);
@@ -777,6 +867,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UiPackageSkill sse_decode_ui_package_skill(SseDeserializer deserializer);
+
+  @protected
+  UiProvider sse_decode_ui_provider(SseDeserializer deserializer);
+
+  @protected
+  UiProviderStatus sse_decode_ui_provider_status(SseDeserializer deserializer);
 
   @protected
   UiReach sse_decode_ui_reach(SseDeserializer deserializer);
@@ -922,6 +1018,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_ui_agent_choice(
     UiAgentChoice self,
     SseSerializer serializer,
@@ -930,6 +1029,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_ui_chat_agent(
     UiChatAgent self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_ui_custom_provider_input(
+    UiCustomProviderInput self,
     SseSerializer serializer,
   );
 
@@ -997,6 +1102,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_ui_audit(List<UiAudit> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_ui_auth_method(
+    List<UiAuthMethod> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_capability_change(
     List<UiCapabilityChange> self,
     SseSerializer serializer,
@@ -1005,6 +1116,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_ui_conversation_meta(
     List<UiConversationMeta> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_ui_custom_model(
+    List<UiCustomModel> self,
     SseSerializer serializer,
   );
 
@@ -1084,6 +1201,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_ui_provider(
+    List<UiProvider> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_ui_secret(List<UiSecret> self, SseSerializer serializer);
 
   @protected
@@ -1144,6 +1267,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_ui_agent_choice(
     UiAgentChoice? self,
     SseSerializer serializer,
@@ -1174,6 +1300,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_ui_custom_model(
+    List<UiCustomModel>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -1187,6 +1319,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ui_audit(UiAudit self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_auth_kind(UiAuthKind self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_auth_method(UiAuthMethod self, SseSerializer serializer);
 
   @protected
   void sse_encode_ui_budget(UiBudget self, SseSerializer serializer);
@@ -1209,6 +1347,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_conversation_meta(
     UiConversationMeta self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_custom_model(UiCustomModel self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_custom_provider_input(
+    UiCustomProviderInput self,
     SseSerializer serializer,
   );
 
@@ -1242,6 +1389,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_extension_version(
     UiExtensionVersion self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_fetched_models(
+    UiFetchedModels self,
     SseSerializer serializer,
   );
 
@@ -1314,6 +1467,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_ui_package_skill(
     UiPackageSkill self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_ui_provider(UiProvider self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_provider_status(
+    UiProviderStatus self,
     SseSerializer serializer,
   );
 

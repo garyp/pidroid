@@ -9,6 +9,7 @@
 //! data directory's, opened meanwhile so no boot takes it. The first usable provider (a key
 //! saved, or a custom provider saved usable) boots a stopped agent (Decision 8).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use url::Url;
@@ -21,17 +22,41 @@ use crate::mcp::McpStore;
 use crate::providers::custom::{check_key, CustomModel, CustomProvider, CustomStore};
 use crate::providers::fetch::{fetch_models, FetchedModels};
 use crate::providers::registry::Registry;
-use crate::providers::{builtin, builtin_binding, secret_name, BuiltinProvider, BUILTINS};
-use crate::ui::api::types::{UiAuthKind, UiAuthMethod, UiCustomModel, UiProvider};
+use crate::providers::{builtin, builtin_binding, secret_name, BUILTINS};
+use crate::ui::api::types::{
+    UiAuthKind, UiAuthMethod, UiCustomModel, UiCustomProviderInput, UiProvider,
+};
 
 /// The one auth method 2g ships (C20).
 const API_KEY_METHOD: &str = "api_key";
 
-/// The provider the interim one-argument `set_provider_key` (the frb shim and the JNI call,
-/// until plan 2g Task 8) stores a key for: the alphabetically first shipped row. No row is
-/// named (C21).
-pub(crate) fn interim_provider() -> Option<&'static BuiltinProvider> {
+/// The provider the interim one-argument JNI `setProviderKey` stores a key for: the
+/// alphabetically first shipped row. No row is named (C21).
+#[cfg(target_os = "android")]
+pub(crate) fn interim_provider() -> Option<&'static crate::providers::BuiltinProvider> {
     BUILTINS.iter().min_by_key(|b| b.name)
+}
+
+/// The custom provider and the name it replaces (`None`: a new one) that Settings' `input` saves.
+/// `Accepts images` is `["text","image"]`; otherwise the default `["text"]`.
+pub(crate) fn custom_of(input: UiCustomProviderInput) -> (CustomProvider, Option<String>) {
+    let provider = CustomProvider {
+        name: input.name,
+        base_url: input.base_url,
+        local_network: input.local_network,
+        key: input.takes_key,
+        models: input
+            .models
+            .into_iter()
+            .map(|m| CustomModel {
+                id: m.id,
+                name: m.name,
+                context_window: m.context_window,
+                input: m.images.then(|| vec!["text".into(), "image".into()]),
+            })
+            .collect(),
+    };
+    (provider, input.original)
 }
 
 /// The refusal of a Secrets-page removal of provider `id`'s credential (`provider_key`).
@@ -57,7 +82,19 @@ impl App {
         let slot = self.agent.read().await;
         let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
         let reg = self.registry(&CustomStore::open(&self.config_dir())?, &keys)?;
-        Ok(ui_providers(&reg))
+        // The running agent's model list, the one `App::models` filters; none while stopped.
+        let mut counts = HashMap::<String, u32>::new();
+        if let Some(agent) = slot.as_ref() {
+            match agent.models().await {
+                Ok(models) => {
+                    for m in models {
+                        *counts.entry(m.provider).or_default() += 1;
+                    }
+                }
+                Err(e) => log::warn!(target: "pidroid::ui", "reading the model list: {e}"),
+            }
+        }
+        Ok(ui_providers(&reg, &counts))
     }
 
     /// Stores `key` as provider `provider`'s API key: a built-in id, or a saved custom
@@ -268,10 +305,14 @@ impl App {
         let saved = prepared.provider.clone();
         store.commit_prepared(prepared)?;
         let secret = secret_name(&saved.id());
+        // The reason is fixed text: the store's error names a device path (C18).
         let not_stored = |e: AppError| {
-            AppError::Failed(format!(
-                "Provider saved, but the key could not be stored: {e}. Enter it again."
-            ))
+            log::warn!(target: "pidroid::ui", "storing a provider key: {e}");
+            AppError::Failed(
+                "Provider saved, but the key could not be stored: the key store could not be \
+                 written. Enter it again."
+                    .into(),
+            )
         };
         // A dropped key goes before a new one is written: a custom binding depends only on the
         // origin, so an old key left by a failed write would still be bound to the new route
@@ -330,8 +371,9 @@ fn no_provider(id: &str) -> AppError {
     ))
 }
 
-/// Every provider of `reg` for Settings, built-ins first.
-fn ui_providers(reg: &Registry) -> Vec<UiProvider> {
+/// Every provider of `reg` for Settings, built-ins first. `counts` is the running agent's model
+/// count per provider id (a built-in's `model_count`; empty while stopped).
+fn ui_providers(reg: &Registry, counts: &HashMap<String, u32>) -> Vec<UiProvider> {
     let methods = vec![UiAuthMethod {
         id: API_KEY_METHOD.into(),
         kind: UiAuthKind::ApiKey,
@@ -366,7 +408,14 @@ fn ui_providers(reg: &Registry) -> Vec<UiProvider> {
         Some(UiProvider {
             key_hint: b.key_hint.map(Into::into),
             key_help: Some(b.key_help()),
-            ..row(b.id.into(), b.name.into(), "builtin", m.origin, true, 0)
+            ..row(
+                b.id.into(),
+                b.name.into(),
+                "builtin",
+                m.origin,
+                true,
+                counts.get(b.id).copied().unwrap_or(0),
+            )
         })
     });
     let customs = reg.customs.iter().map(|c| UiProvider {

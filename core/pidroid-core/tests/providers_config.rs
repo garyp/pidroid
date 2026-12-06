@@ -738,6 +738,8 @@ async fn failed_key_write_leaves_key_needed() {
             );
             assert!(m.ends_with(". Enter it again."), "{m}");
             assert!(!m.contains(TEST_KEY), "{m}");
+            // The reason names no device path (C18).
+            assert!(!m.contains('/'), "{m}");
         }
         other => panic!("{other:?}"),
     }
@@ -805,6 +807,7 @@ async fn failed_key_write_on_base_path_edit_drops_old_key() {
                 "{m}"
             );
             assert!(m.ends_with(". Enter it again."), "{m}");
+            assert!(!m.contains('/'), "{m}");
         }
         other => panic!("{other:?}"),
     }
@@ -1270,7 +1273,11 @@ async fn save_custom_provider_recovers_failed() {
     })
     .await;
     assert!(app.shutdown().await.is_err());
-    assert!(matches!(app.status(), AppStatus::Failed(_)), "{:?}", app.status());
+    assert!(
+        matches!(app.status(), AppStatus::Failed(_)),
+        "{:?}",
+        app.status()
+    );
     gate.notify_one();
 
     let saved = within(

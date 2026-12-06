@@ -1366,15 +1366,23 @@ impl App {
     /// slot headers, comma-separated.
     pub async fn secrets(&self) -> Result<Vec<UiSecret>, AppError> {
         let slot = self.slot().await;
-        let list = self
-            .running(&slot)?
+        let agent = self.running(&slot)?;
+        let list = agent
             .secrets()
             .list()
             .map_err(crate::agent::AgentError::from)?;
+        let reg = agent.registry()?;
         Ok(list
             .into_iter()
             .map(|(b, _)| UiSecret {
-                provider: is_provider_secret(&b.name),
+                provider: b
+                    .name
+                    .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+                    .filter(|_| is_provider_secret(&b.name))
+                    .map(|id| {
+                        reg.name(id)
+                            .unwrap_or_else(|| crate::mcp::config::shown(id).to_string())
+                    }),
                 header: b
                     .auths
                     .iter()

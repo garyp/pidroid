@@ -355,7 +355,7 @@ async fn settings_roundtrip() {
         .find(|s| s.name == key_name)
         .expect("the provider key");
     assert_eq!(s.origins, [row.origin.clone()]);
-    assert!(s.provider);
+    assert!(s.provider.is_some());
     let slots = builtin_binding(builtin(&row.id).unwrap()).unwrap().auths;
     let headers: Vec<&str> = slots.iter().map(|a| a.header.as_str()).collect();
     assert_eq!(s.header, headers.join(", "));

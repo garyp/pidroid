@@ -43,7 +43,7 @@ const _secret = UiSecret(
   name: 'weather',
   origins: ['https://api.weather.test'],
   header: 'X-Api-Key',
-  provider: false,
+  provider: null,
 );
 
 void main() {
@@ -57,12 +57,12 @@ void main() {
         name: 'anthropic',
         origins: ['https://api.anthropic.com'],
         header: 'x-api-key',
-        provider: true,
+        provider: 'Alpha AI',
       ),
     ];
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(gateway.calls, contains('setProviderKey(test-key)'));
+    expect(gateway.calls, contains('setProviderKey(prov-a, test-key)'));
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.controller!.text, isEmpty);
     expect(field.obscureText, isTrue);
@@ -105,13 +105,13 @@ void main() {
           name: 'anthropic',
           origins: [],
           header: 'x-api-key',
-          provider: false,
+          provider: null,
         ),
         const UiSecret(
           name: 'openai',
           origins: [],
           header: 'authorization',
-          provider: true,
+          provider: 'Alpha AI',
         ),
       ];
     await pumpPage(tester, KeyPage(gateway: gateway));
@@ -287,52 +287,30 @@ void main() {
     expect(gateway.calls, contains('removeSecret(weather)'));
   });
 
-  testWidgets('provider_key_removal_points_to_replace', (tester) async {
+  testWidgets('secrets_page_provider_row_text', (tester) async {
+    const refusal =
+        'This is the Alpha AI provider key; remove it in Settings → Providers';
     final gateway = FakeGateway()
       ..nextSecrets = [
         const UiSecret(
-          name: 'anthropic',
+          name: 'provider-prov-a',
           origins: [],
           header: 'x-api-key',
-          provider: true,
+          provider: 'Alpha AI',
         ),
       ]
       ..failOn['removeSecret'] = const UiError(
         code: 'provider_key',
-        message: 'the model provider\'s key',
+        message: refusal,
       );
     await pumpPage(tester, SecretsPage(gateway: gateway));
+    expect(find.text('Provider key: Alpha AI'), findsOneWidget);
+    expect(find.text('provider-prov-a'), findsNothing);
     await tester.tap(find.text('Remove'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('the model provider\'s key'), findsOneWidget);
-    await tester.tap(find.text('Replace key'));
-    await tester.pumpAndSettle();
-    expect(find.byType(KeyPage), findsOneWidget);
-  });
-
-  testWidgets('other_refusal_offers_no_replace', (tester) async {
-    // Only the core's `provider_key` code offers Replace key, whatever the secret's name.
-    final gateway = FakeGateway()
-      ..nextSecrets = [
-        const UiSecret(
-          name: 'anthropic',
-          origins: [],
-          header: 'x-api-key',
-          provider: true,
-        ),
-      ]
-      ..failOn['removeSecret'] = const UiError(
-        code: 'invalid',
-        message: 'invalid: something else',
-      );
-    await pumpPage(tester, SecretsPage(gateway: gateway));
-    await tester.tap(find.text('Remove'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Remove'));
-    await tester.pumpAndSettle();
-    expect(find.text('invalid: something else'), findsOneWidget);
+    expect(find.text(refusal), findsOneWidget);
     expect(find.text('Replace key'), findsNothing);
   });
 

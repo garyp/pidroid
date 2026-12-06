@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 import '../gateway/gateway.dart';
 import '../src/rust/ui/api.dart';
 import '../src/rust/ui/api/types.dart';
-import 'key_page.dart';
 import 'settings_page.dart';
 
 /// Settings → Secrets: each sealed secret's name, the origins it is sent to and its header
 /// (never its value), with **Remove** after a confirm dialog. The core refuses to remove the
-/// provider key (code `provider_key`); the page then shows why and offers **Replace key**.
+/// provider key (code `provider_key`) and the page shows its text; a provider's row reads
+/// `Provider key: <name>`.
 class SecretsPage extends StatefulWidget {
   const SecretsPage({super.key, required this.gateway});
 
@@ -24,8 +24,6 @@ class _SecretsPageState extends State<SecretsPage> {
   List<UiSecret>? _secrets;
   String? _error;
 
-  /// The last error was the core refusing to remove the provider key.
-  bool _isProviderKey = false;
   bool _busy = false;
 
   @override
@@ -68,7 +66,6 @@ class _SecretsPageState extends State<SecretsPage> {
     setState(() {
       _busy = true;
       _error = null;
-      _isProviderKey = false;
     });
     try {
       await widget.gateway.removeSecret(name);
@@ -76,7 +73,6 @@ class _SecretsPageState extends State<SecretsPage> {
       if (mounted) {
         setState(() {
           _error = e.message;
-          _isProviderKey = e.code == 'provider_key';
         });
       }
     } finally {
@@ -93,21 +89,7 @@ class _SecretsPageState extends State<SecretsPage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (_error case final error?) ...[
-            ErrorLine(error),
-            if (_isProviderKey)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => KeyPage(gateway: widget.gateway),
-                    ),
-                  ),
-                  child: const Text('Replace key'),
-                ),
-              ),
-          ],
+          if (_error case final error?) ErrorLine(error),
           if (secrets != null && secrets.isEmpty)
             const Text('No secrets stored.'),
           for (final s in secrets ?? const <UiSecret>[])
@@ -118,7 +100,12 @@ class _SecretsPageState extends State<SecretsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(s.name, style: Theme.of(context).textTheme.titleSmall),
+                    Text(
+                      s.provider == null
+                          ? s.name
+                          : 'Provider key: ${s.provider}',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       s.origins.isEmpty

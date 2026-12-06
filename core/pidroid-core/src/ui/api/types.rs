@@ -653,8 +653,8 @@ pub struct UiProvider {
     pub has_key: bool,
     /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
     pub takes_key: bool,
-    /// A custom provider's model count. 0 for a built-in: Rust does not know pi-ai's catalog
-    /// until the runtime's per-provider model list is wired to this call (a later 2g task).
+    /// A custom provider's model count; a built-in's is its models in the running agent's list
+    /// (0 while stopped).
     pub model_count: u32,
     /// Custom providers only.
     pub base_url: Option<String>,
@@ -677,8 +677,33 @@ pub struct UiSecret {
     pub name: String,
     pub origins: Vec<String>,
     pub header: String,
-    /// This is the configured model provider's key (Settings → Provider key).
-    pub provider: bool,
+    /// Set for a provider's key (`provider-<id>`): the provider's display name, from the
+    /// registry (trusted Rust text).
+    pub provider: Option<String>,
+}
+
+/// A custom provider as Settings → Providers saves it ([`crate::app::App::save_custom_provider`]).
+/// The key is a separate argument of the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCustomProviderInput {
+    /// The provider edited (its name cannot change); `None` adds one.
+    pub original: Option<String>,
+    pub name: String,
+    pub base_url: String,
+    pub takes_key: bool,
+    pub local_network: bool,
+    pub models: Vec<UiCustomModel>,
+}
+
+/// A custom provider's model list from its server (Fetch models): untrusted ids, already
+/// checked and cleaned in Rust.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiFetchedModels {
+    pub ids: Vec<String>,
+    /// Entries dropped for an id Rust does not support.
+    pub unsupported: u32,
+    /// More than 200 ids were left; the first 200 are shown.
+    pub truncated: bool,
 }
 
 /// What a surface's media component shows (plan 1d Task 15).

@@ -184,11 +184,48 @@ Future<UiMedia> media({required String src, required UiMediaKind kind}) =>
 Future<UiOpenLink> openLink({required String url}) =>
     RustLib.instance.api.crateUiApiOpenLink(url: url);
 
-/// Stores a provider key (booting the agent when it is not running). Interim until plan 2g
-/// Task 8 gives this call a provider: the alphabetically first shipped row's key (no row is
-/// named, C21).
-Future<UiStatus> setProviderKey({required String key}) =>
-    RustLib.instance.api.crateUiApiSetProviderKey(key: key);
+/// Every provider for Settings → Providers: the built-ins in table order, then the custom
+/// providers by name, each with its Rust-worded status. Never a key.
+Future<List<UiProvider>> providers() =>
+    RustLib.instance.api.crateUiApiProviders();
+
+/// Stores `key` as provider `provider`'s API key (a built-in id, or `custom-<name>`), booting
+/// the agent when it is not running. The key is moved into `Zeroizing` as the call's first step
+/// and never returned. `invalid`: an unknown provider or a key over the rule.
+Future<UiStatus> setProviderKey({
+  required String provider,
+  required String key,
+}) =>
+    RustLib.instance.api.crateUiApiSetProviderKey(provider: provider, key: key);
+
+/// Removes provider `provider`'s credential. `invalid`: an unknown provider.
+Future<void> removeProviderCredential({required String provider}) =>
+    RustLib.instance.api.crateUiApiRemoveProviderCredential(provider: provider);
+
+/// Adds (`input.original` unset) or edits a custom provider, and stores `key` when one is
+/// given (`None` or empty keeps the saved key). `invalid` with the Copy table's save errors;
+/// `failed` with `Provider saved, but the key could not be stored: <reason>. Enter it again.`
+/// The key is moved into `Zeroizing` as the call's first step and never returned.
+Future<UiStatus> saveCustomProvider({
+  required UiCustomProviderInput input,
+  String? key,
+}) => RustLib.instance.api.crateUiApiSaveCustomProvider(input: input, key: key);
+
+/// Deletes custom provider `name` with its key. `invalid`: no such provider.
+Future<void> deleteCustomProvider({required String name}) =>
+    RustLib.instance.api.crateUiApiDeleteCustomProvider(name: name);
+
+/// Lists custom provider `name`'s models from its server. `failed` with `Could not fetch
+/// models: <reason>`; `not_running` while stopped. The ids are checked and cleaned in Rust.
+Future<UiFetchedModels> fetchProviderModels({required String name}) =>
+    RustLib.instance.api.crateUiApiFetchProviderModels(name: name);
+
+/// Adds models `ids` to custom provider `name`, each with default fields; returns how many.
+/// `invalid` past 200 models, for a bad or duplicate id or an unknown provider.
+Future<int> addProviderModels({
+  required String name,
+  required List<String> ids,
+}) => RustLib.instance.api.crateUiApiAddProviderModels(name: name, ids: ids);
 
 /// Pins a surface last on Home; returns its id.
 Future<String> pinSurface({required UiSurfaceInput input}) =>
@@ -374,8 +411,8 @@ Future<void> reconnectMcpServer({required String name}) =>
 
 /// A refused or failed call.
 class UiError implements FrbException {
-  /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
-  /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
+  /// `not_running`, `already_answered`, `invalid`, `provider_key` (a provider key cannot be
+  /// removed from Secrets; remove it in Providers), `limit`, `refused` (surface media no grant allows; the message is
   /// the capability), `model_unavailable` (the default model or the conversation's cannot be
   /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
   /// the message is the reason, and the user picks another) or `failed`.

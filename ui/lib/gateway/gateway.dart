@@ -161,7 +161,37 @@ abstract interface class Gateway {
     String name,
     String path,
   );
-  Future<UiStatus> setProviderKey(String key);
+
+  /// Every provider for Settings → Providers: the built-ins in table order, then the custom
+  /// providers by name, each with its Rust-worded status. Never a key.
+  Future<List<UiProvider>> providers();
+
+  /// Stores [key] as [provider]'s API key (a built-in id, or `custom-<name>`); the core boots
+  /// when it is not running. The key goes straight to Rust, which zeroizes it. Throws [UiError]
+  /// (`invalid`: an unknown provider, a key over the rule).
+  Future<UiStatus> setProviderKey(String provider, String key);
+
+  /// Removes [provider]'s credential. Throws [UiError] (`invalid`: an unknown provider).
+  Future<void> removeProviderCredential(String provider);
+
+  /// Adds (`input.original` unset) or edits a custom provider and stores [key] when one is
+  /// given (none or empty keeps the saved key). Throws [UiError] (`invalid` with the Copy
+  /// table's save errors; `failed`: the provider is saved but the key could not be stored).
+  Future<UiStatus> saveCustomProvider(
+    UiCustomProviderInput input, {
+    String? key,
+  });
+
+  /// Deletes custom provider [name] with its key. Throws [UiError] (`invalid`: no such one).
+  Future<void> deleteCustomProvider(String name);
+
+  /// Lists custom provider [name]'s models from its server (untrusted ids, checked in Rust).
+  /// Throws [UiError] (`failed`: `Could not fetch models: <reason>`; `not_running`).
+  Future<UiFetchedModels> fetchProviderModels(String name);
+
+  /// Adds models [ids] to custom provider [name]; returns how many. Throws [UiError]
+  /// (`invalid`: past 200 models, a bad or duplicate id, an unknown provider).
+  Future<int> addProviderModels(String name, List<String> ids);
 
   /// Pins a surface last on Home; returns its id. `input.surfaceKey` is the A2UI `surfaceId`
   /// it comes from (`pidroid:surface` data updates address it by this), and

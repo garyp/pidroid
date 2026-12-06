@@ -20,7 +20,7 @@ class KeyPage extends StatefulWidget {
 class _KeyPageState extends State<KeyPage> {
   final _field = TextEditingController();
 
-  /// Whether the provider's key is among the secrets (Rust marks it, `UiSecret.provider`);
+  /// Whether the provider's key is among the secrets (Rust names its provider, `UiSecret.provider`);
   /// `null` until known.
   bool? _stored;
 
@@ -47,7 +47,7 @@ class _KeyPageState extends State<KeyPage> {
       final secrets = await widget.gateway.secrets();
       if (!mounted) return;
       setState(() {
-        _stored = secrets.any((s) => s.provider);
+        _stored = secrets.any((s) => s.provider != null);
         _unknown = false;
       });
     } on UiError catch (e) {
@@ -83,7 +83,16 @@ class _KeyPageState extends State<KeyPage> {
       _saved = null;
     });
     try {
-      await widget.gateway.setProviderKey(key);
+      // Until the Providers page (plan 2g Task 12) replaces this one, the first built-in row.
+      final rows = await widget.gateway.providers();
+      final row = rows.where((p) => p.kind == 'builtin').firstOrNull;
+      if (row == null) {
+        throw const UiError(
+          code: 'failed',
+          message: 'No built-in provider ships',
+        );
+      }
+      await widget.gateway.setProviderKey(row.id, key);
       if (mounted) setState(() => _saved = 'Key saved.');
     } on UiError catch (e) {
       if (mounted) setState(() => _error = e.message);

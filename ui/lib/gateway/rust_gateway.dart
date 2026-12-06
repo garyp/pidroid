@@ -144,7 +144,33 @@ class RustGateway implements Gateway {
   );
 
   @override
-  Future<UiStatus> setProviderKey(String key) => api.setProviderKey(key: key);
+  Future<List<UiProvider>> providers() => api.providers();
+
+  @override
+  Future<UiStatus> setProviderKey(String provider, String key) =>
+      api.setProviderKey(provider: provider, key: key);
+
+  @override
+  Future<void> removeProviderCredential(String provider) =>
+      api.removeProviderCredential(provider: provider);
+
+  @override
+  Future<UiStatus> saveCustomProvider(
+    UiCustomProviderInput input, {
+    String? key,
+  }) => api.saveCustomProvider(input: input, key: key);
+
+  @override
+  Future<void> deleteCustomProvider(String name) =>
+      api.deleteCustomProvider(name: name);
+
+  @override
+  Future<UiFetchedModels> fetchProviderModels(String name) =>
+      api.fetchProviderModels(name: name);
+
+  @override
+  Future<int> addProviderModels(String name, List<String> ids) =>
+      api.addProviderModels(name: name, ids: ids);
 
   @override
   Future<String> pinSurface(UiSurfaceInput input) =>

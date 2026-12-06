@@ -1162,3 +1162,196 @@ async fn rebuild_racing_keep_going_leaves_the_runtime_unpaused() {
     );
     within("shutdown", app.shutdown()).await.unwrap();
 }
+
+// ---- Task 10: the providers API over frb ----
+
+use pidroid_core::providers::custom::CustomProvider;
+use pidroid_core::ui::api::UiError;
+
+fn custom(name: &str, base_url: &str, key: bool) -> CustomProvider {
+    CustomProvider {
+        name: name.into(),
+        base_url: base_url.into(),
+        local_network: true,
+        key,
+        models: Vec::new(),
+    }
+}
+
+async fn started(dir: &Path, origin: &str) -> Arc<App> {
+    let (app, _p) = app_with(test_config(dir, origin), Duration::from_secs(30));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// The providers calls' refusals reach the UI with the codes and the Copy texts: a save
+/// refusal is `invalid`, a failed fetch `failed`, a provider key's Secrets-page removal
+/// `provider_key`.
+#[tokio::test(flavor = "multi_thread")]
+async fn ui_errors_map_codes() {
+    let server = ScriptedServer::start(vec![(
+        "/v1/models",
+        vec![vec![Step::Status(500), Step::End]],
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let app = started(dir.path(), NO_SERVER).await;
+    let e = within(
+        "bad name",
+        app.save_custom_provider(custom("a b", "http://127.0.0.1:1/v1", false), None, None),
+    )
+    .await
+    .unwrap_err();
+    let e = UiError::from(e);
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("invalid", "Name must be 1–32 letters, digits, - or _")
+    );
+
+    let ok = CustomProvider {
+        base_url: format!("{}/v1", server.origin()),
+        ..custom("x", "", false)
+    };
+    within("save", app.save_custom_provider(ok, None, None))
+        .await
+        .unwrap();
+    let e = UiError::from(
+        within("fetch", app.fetch_provider_models("x"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(
+        (e.code.as_str(), e.message.as_str()),
+        ("failed", "Could not fetch models: HTTP 500")
+    );
+
+    let row = common::keyed_row().expect("a built-in ships");
+    within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
+    let e = UiError::from(
+        app.remove_secret(&format!("provider-{}", row.id))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(e.code, "provider_key");
+    assert_eq!(
+        e.message,
+        format!(
+            "This is the {} provider key; remove it in Settings → Providers",
+            pidroid_core::providers::builtin(&row.id).unwrap().name
+        )
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// `remove_provider_credential` takes a built-in's key away: its row reads `No key` again.
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_provider_credential_over_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = started(dir.path(), NO_SERVER).await;
+    let row = common::keyed_row().expect("a built-in ships");
+    let status = |app: Arc<App>, id: String| async move {
+        app.providers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .status
+    };
+    use pidroid_core::ui::api::types::UiProviderStatus;
+    assert_eq!(
+        status(app.clone(), row.id.clone()).await,
+        UiProviderStatus::KeyStored
+    );
+    // Rust names the provider on its key's Secrets row.
+    let secrets = app.secrets().await.unwrap();
+    let name = pidroid_core::providers::builtin(&row.id).unwrap().name;
+    assert!(
+        secrets.iter().any(|s| s.provider.as_deref() == Some(name)),
+        "{secrets:?}"
+    );
+    within("remove", app.remove_provider_credential(&row.id))
+        .await
+        .unwrap();
+    assert_eq!(
+        status(app.clone(), row.id.clone()).await,
+        UiProviderStatus::NoKey
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// `add_provider_models` returns how many it added and the provider's `models` lists them.
+#[tokio::test(flavor = "multi_thread")]
+async fn add_provider_models_over_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = started(dir.path(), NO_SERVER).await;
+    within(
+        "save",
+        app.save_custom_provider(custom("x", "http://127.0.0.1:9/v1", false), None, None),
+    )
+    .await
+    .unwrap();
+    let added = within(
+        "add",
+        app.add_provider_models("x", vec!["m1".into(), "m2".into()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added, 2);
+    let x = app
+        .providers()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == "custom-x")
+        .unwrap();
+    assert_eq!(
+        x.models
+            .unwrap()
+            .iter()
+            .map(|m: &pidroid_core::ui::api::types::UiCustomModel| m.id.as_str())
+            .collect::<Vec<_>>(),
+        ["m1", "m2"]
+    );
+    assert_eq!(x.model_count, 2);
+    within("shutdown", app.shutdown()).await.unwrap();
+}
+
+/// A built-in row's `model_count` is its models in the running agent's list (the list
+/// `App::models` shows); 0 while stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn builtin_model_count_follows_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let row = common::keyed_row().expect("a built-in ships");
+    let count = |app: Arc<App>, id: String| async move {
+        app.providers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .model_count
+    };
+    {
+        let (stopped, _p) = app_with(
+            config_without_key(dir.path(), NO_SERVER),
+            Duration::from_secs(30),
+        );
+        assert_eq!(count(stopped, row.id.clone()).await, 0);
+    }
+    let app = started(dir.path(), NO_SERVER).await;
+    let want = within("models", app.models())
+        .await
+        .unwrap()
+        .iter()
+        .filter(|m| m.provider == row.id)
+        .count();
+    assert!(want > 0);
+    assert_eq!(
+        usize::try_from(count(app.clone(), row.id.clone()).await).unwrap(),
+        want
+    );
+    within("shutdown", app.shutdown()).await.unwrap();
+}

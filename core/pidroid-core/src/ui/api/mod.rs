@@ -21,6 +21,7 @@ use tokio::sync::watch;
 
 use crate::agent::{AgentError, SubmitOutcome};
 use crate::app::{App, AppError, AppStatus};
+use crate::broker::capability::card_unsafe;
 use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::mcp::McpError;
@@ -30,10 +31,11 @@ use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
 use types::{
-    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiExportFile,
-    UiExtension, UiGrant, UiImport, UiImportResult, UiInbox, UiLive, UiMcpServer, UiMcpServerInput,
-    UiMedia, UiMediaKind, UiModel, UiOpenLink, UiRendererMessage, UiScope, UiSecret, UiSkill,
-    UiSkillReview, UiSurface, UiSurfaceInput, UiTemplate, UiToolView,
+    UiAgentChoice, UiAudit, UiBudget, UiConversation, UiConversationMeta, UiCustomProviderInput,
+    UiExportFile, UiExtension, UiFetchedModels, UiGrant, UiImport, UiImportResult, UiInbox, UiLive,
+    UiMcpServer, UiMcpServerInput, UiMedia, UiMediaKind, UiModel, UiOpenLink, UiProvider,
+    UiRendererMessage, UiScope, UiSecret, UiSkill, UiSkillReview, UiSurface, UiSurfaceInput,
+    UiTemplate, UiToolView,
 };
 
 /// Most audit rows [`activity`] returns.
@@ -101,8 +103,8 @@ fn submit_result(r: Result<SubmitOutcome, AppError>) -> Result<UiSubmitResult, A
 /// A refused or failed call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiError {
-    /// `not_running`, `already_answered`, `invalid`, `provider_key` (the provider key cannot be
-    /// removed; replace it), `limit`, `refused` (surface media no grant allows; the message is
+    /// `not_running`, `already_answered`, `invalid`, `provider_key` (a provider key cannot be
+    /// removed from Secrets; remove it in Providers), `limit`, `refused` (surface media no grant allows; the message is
     /// the capability), `model_unavailable` (the default model or the conversation's cannot be
     /// used: none chosen, its provider removed or without a key, or pi-ai no longer lists it;
     /// the message is the reason, and the user picks another) or `failed`.
@@ -562,18 +564,73 @@ pub async fn open_link(url: String) -> Result<UiOpenLink, UiError> {
     run(|app| async move { app.open_link(&url).await }).await
 }
 
-/// Stores a provider key (booting the agent when it is not running). Interim until plan 2g
-/// Task 8 gives this call a provider: the alphabetically first shipped row's key (no row is
-/// named, C21).
-pub async fn set_provider_key(key: String) -> Result<UiStatus, UiError> {
+/// Every provider for Settings → Providers: the built-ins in table order, then the custom
+/// providers by name, each with its Rust-worded status. Never a key.
+pub async fn providers() -> Result<Vec<UiProvider>, UiError> {
+    run(|app| async move { app.providers().await }).await
+}
+
+/// Stores `key` as provider `provider`'s API key (a built-in id, or `custom-<name>`), booting
+/// the agent when it is not running. The key is moved into `Zeroizing` as the call's first step
+/// and never returned. `invalid`: an unknown provider or a key over the rule.
+pub async fn set_provider_key(provider: String, key: String) -> Result<UiStatus, UiError> {
     run(|app| async move {
         let key = zeroize::Zeroizing::new(key);
-        let row = crate::ui::providers::interim_provider()
-            .ok_or_else(|| AppError::Invalid("no built-in provider ships".into()))?;
-        let status = app.set_provider_key(row.id, &key).await?;
+        let status = app.set_provider_key(&provider, &key).await?;
         Ok(status_of(&app, &status))
     })
     .await
+}
+
+/// Removes provider `provider`'s credential. `invalid`: an unknown provider.
+pub async fn remove_provider_credential(provider: String) -> Result<(), UiError> {
+    run(|app| async move { app.remove_provider_credential(&provider).await }).await
+}
+
+/// Adds (`input.original` unset) or edits a custom provider, and stores `key` when one is
+/// given (`None` or empty keeps the saved key). `invalid` with the Copy table's save errors;
+/// `failed` with `Provider saved, but the key could not be stored: <reason>. Enter it again.`
+/// The key is moved into `Zeroizing` as the call's first step and never returned.
+pub async fn save_custom_provider(
+    input: UiCustomProviderInput,
+    key: Option<String>,
+) -> Result<UiStatus, UiError> {
+    run(|app| async move {
+        let key = key.map(zeroize::Zeroizing::new);
+        let (provider, original) = crate::ui::providers::custom_of(input);
+        let status = app.save_custom_provider(provider, original, key).await?;
+        Ok(status_of(&app, &status))
+    })
+    .await
+}
+
+/// Deletes custom provider `name` with its key. `invalid`: no such provider.
+pub async fn delete_custom_provider(name: String) -> Result<(), UiError> {
+    run(|app| async move { app.delete_custom_provider(&name).await }).await
+}
+
+/// Lists custom provider `name`'s models from its server. `failed` with `Could not fetch
+/// models: <reason>`; `not_running` while stopped. The ids are checked and cleaned in Rust.
+pub async fn fetch_provider_models(name: String) -> Result<UiFetchedModels, UiError> {
+    run(|app| async move {
+        let got = app.fetch_provider_models(&name).await?;
+        Ok(UiFetchedModels {
+            ids: got
+                .ids
+                .into_iter()
+                .map(|id| id.chars().filter(|c| !card_unsafe(*c)).collect())
+                .collect(),
+            unsupported: got.unsupported,
+            truncated: got.truncated,
+        })
+    })
+    .await
+}
+
+/// Adds models `ids` to custom provider `name`, each with default fields; returns how many.
+/// `invalid` past 200 models, for a bad or duplicate id or an unknown provider.
+pub async fn add_provider_models(name: String, ids: Vec<String>) -> Result<u32, UiError> {
+    run(|app| async move { app.add_provider_models(&name, ids).await }).await
 }
 
 /// Pins a surface last on Home; returns its id.

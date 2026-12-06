@@ -233,11 +233,135 @@ class FakeGateway implements Gateway {
     nextImportPath ?? '/inbox/$kind/$conversationId/s/$name',
   );
 
-  @override
-  Future<UiStatus> setProviderKey(String key) => _call(
-    'setProviderKey($key)',
-    current ?? const UiStatus(status: 'starting', service: false),
+  /// The providers, in memory: two built-in rows and the custom ones saved through
+  /// [saveCustomProvider], with the Rust statuses and texts (Copy, "Provider statuses").
+  List<UiProvider> providerRows = [
+    fakeProvider('prov-a', 'Alpha AI', 'builtin'),
+    fakeProvider('prov-b', 'Beta AI', 'builtin'),
+  ];
+
+  /// What [fetchProviderModels] answers.
+  UiFetchedModels nextFetched = const UiFetchedModels(
+    ids: [],
+    unsupported: 0,
+    truncated: false,
   );
+
+  UiStatus get _status =>
+      current ?? const UiStatus(status: 'starting', service: false);
+
+  void _replaceProvider(String id, UiProvider Function(UiProvider) change) {
+    providerRows = [for (final p in providerRows) p.id == id ? change(p) : p];
+  }
+
+  UiProvider _row(String id) {
+    final row = providerRows.where((p) => p.id == id).firstOrNull;
+    if (row == null) {
+      throw UiError(code: 'invalid', message: 'No provider is named $id');
+    }
+    return row;
+  }
+
+  @override
+  Future<List<UiProvider>> providers() async {
+    calls.add('providers');
+    if (failWith != null) throw failWith!;
+    if (failOn['providers'] case final e?) throw e;
+    return List.of(providerRows);
+  }
+
+  @override
+  Future<UiStatus> setProviderKey(String provider, String key) async {
+    final status = await _call('setProviderKey($provider, $key)', _status);
+    _row(provider);
+    _replaceProvider(provider, (p) => withKey(p, true));
+    return status;
+  }
+
+  @override
+  Future<void> removeProviderCredential(String provider) async {
+    await _call('removeProviderCredential($provider)', null);
+    _row(provider);
+    _replaceProvider(provider, (p) => withKey(p, false));
+  }
+
+  @override
+  Future<UiStatus> saveCustomProvider(
+    UiCustomProviderInput input, {
+    String? key,
+  }) async {
+    final status = await _call(
+      'saveCustomProvider(${input.original}, ${input.name}, ${input.baseUrl}, '
+      'key: ${key != null && key.isNotEmpty}, models: ${input.models.length})',
+      _status,
+    );
+    final id = 'custom-${input.name}';
+    final old = providerRows.where((p) => p.id == id).firstOrNull;
+    if (input.original == null && old != null) {
+      throw UiError(
+        code: 'invalid',
+        message: 'Another custom provider is named ${input.name}',
+      );
+    }
+    final hasKey =
+        input.takesKey &&
+        ((key?.isNotEmpty ?? false) || (old?.hasKey ?? false));
+    final row = fakeProvider(
+      id,
+      input.name,
+      'custom',
+      takesKey: input.takesKey,
+      hasKey: hasKey,
+      baseUrl: input.baseUrl,
+      localNetwork: input.localNetwork,
+      models: input.models,
+    );
+    providerRows = [
+      for (final p in providerRows)
+        if (p.id == id) row else p,
+      if (old == null) row,
+    ];
+    return status;
+  }
+
+  @override
+  Future<void> deleteCustomProvider(String name) async {
+    await _call('deleteCustomProvider($name)', null);
+    _row('custom-$name');
+    providerRows = [
+      for (final p in providerRows)
+        if (p.id != 'custom-$name') p,
+    ];
+  }
+
+  @override
+  Future<UiFetchedModels> fetchProviderModels(String name) =>
+      _call('fetchProviderModels($name)', nextFetched);
+
+  @override
+  Future<int> addProviderModels(String name, List<String> ids) async {
+    await _call('addProviderModels($name, ${ids.join(',')})', null);
+    final row = _row('custom-$name');
+    final models = [
+      ...?row.models,
+      for (final id in ids)
+        UiCustomModel(id: id, name: null, contextWindow: null, images: false),
+    ];
+    _replaceProvider(
+      row.id,
+      (p) => fakeProvider(
+        p.id,
+        p.name,
+        p.kind,
+        takesKey: p.takesKey,
+        hasKey: p.hasKey,
+        baseUrl: p.baseUrl,
+        localNetwork: p.localNetwork,
+        models: models,
+      ),
+    );
+    return ids.length;
+  }
 
   /// Every [pinSurface] input, in order.
   final pinned = <UiSurfaceInput>[];
@@ -428,3 +552,57 @@ class FakeGateway implements Gateway {
   Future<UiOpenLink> openLink(String url) =>
       _call('openLink($url)', nextOpenLink);
 }
+
+/// A provider row with the Rust statuses and texts (Copy, "Provider statuses").
+UiProvider fakeProvider(
+  String id,
+  String name,
+  String kind, {
+  bool takesKey = true,
+  bool hasKey = false,
+  String? baseUrl,
+  bool? localNetwork,
+  List<UiCustomModel>? models,
+}) {
+  final noModels = kind == 'custom' && (models?.isEmpty ?? true);
+  final (status, text) = switch ((takesKey, hasKey)) {
+    _ when noModels => (UiProviderStatus.noModels, 'No models'),
+    (true, true) => (UiProviderStatus.keyStored, 'Key stored'),
+    (true, false) when kind == 'custom' => (
+      UiProviderStatus.keyNeeded,
+      'Key needed',
+    ),
+    (true, false) => (UiProviderStatus.noKey, 'No key'),
+    (false, _) => (UiProviderStatus.noKeyNeeded, 'No key needed'),
+  };
+  return UiProvider(
+    id: id,
+    name: name,
+    kind: kind,
+    status: status,
+    statusText: text,
+    methods: const [
+      UiAuthMethod(id: 'api_key', kind: UiAuthKind.apiKey, label: 'API key'),
+    ],
+    activeMethod: hasKey ? 'api_key' : null,
+    originHost: kind == 'custom' ? 'example.test' : '$id.example.test',
+    hasKey: hasKey,
+    takesKey: takesKey,
+    modelCount: models?.length ?? 0,
+    baseUrl: baseUrl,
+    localNetwork: localNetwork,
+    models: models,
+  );
+}
+
+/// [p] with a key stored (or not): the status the Rust rows show.
+UiProvider withKey(UiProvider p, bool hasKey) => fakeProvider(
+  p.id,
+  p.name,
+  p.kind,
+  takesKey: p.takesKey,
+  hasKey: hasKey,
+  baseUrl: p.baseUrl,
+  localNetwork: p.localNetwork,
+  models: p.models,
+);
