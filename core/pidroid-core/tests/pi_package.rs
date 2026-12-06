@@ -861,6 +861,60 @@ fn long_paths_outside_roots_bounded() {
     );
 }
 
+/// Final review Minor 1: hostile `pi.skills` and `pi.prompts` globs over the most paths
+/// resolution sees (4096 entries of 32 segments, under 1024 bytes) stay cheap: each directory
+/// is scanned or collected at most once, and the globs are matched together, not one pass per
+/// glob. Before the fix this took about 18 s and 8.6 s in a release build.
+#[test]
+fn hostile_globs_bounded() {
+    // A shared chain of 30 directories, then 4094 leaves: every chain directory has every
+    // file below it.
+    let seg = |c: char| c.to_string().repeat(28);
+    let chain: String = (0..30)
+        .map(|i| format!("{}/", seg((b'a' + i % 26) as char)))
+        .collect();
+    let globs = |base: &str| -> Vec<String> {
+        (0..64)
+            .map(|i| format!("{}{base}", "./".repeat(i)))
+            .collect()
+    };
+    let json = manifest(Some(json!({"skills": ["skills"], "prompts": globs("**")})));
+    let names: Vec<String> = (0..4094).map(|i| format!("{chain}{i:04}.md")).collect();
+    assert!(names
+        .iter()
+        .all(|n| n.len() < 1024 && n.split('/').count() <= 32));
+    let mut list: Vec<(&str, &[u8])> = vec![("package.json", &json)];
+    list.extend(names.iter().map(|n| (n.as_str(), &b"P\n"[..])));
+    let zip = zip_of(&list);
+    let started = std::time::Instant::now();
+    let p = package(&zip);
+    let prompts = started.elapsed();
+    assert!(p.skills.is_empty());
+    assert!(!p.prompts.is_empty() || !p.skipped.is_empty());
+
+    // Skills: every leaf a skill below the chain, 64 globs naming every directory.
+    let json = manifest(Some(json!({"skills": globs("**"), "prompts": []})));
+    let names: Vec<String> = (0..4094)
+        .map(|i| format!("{chain}s{i:04}/SKILL.md"))
+        .collect();
+    assert!(names
+        .iter()
+        .all(|n| n.len() < 1024 && n.split('/').count() <= 32));
+    let md = skill_md("s");
+    let mut list: Vec<(&str, &[u8])> = vec![("package.json", &json)];
+    list.extend(names.iter().map(|n| (n.as_str(), &md[..])));
+    let zip = zip_of(&list);
+    let started = std::time::Instant::now();
+    let _ = read_import(&zip);
+    let skills = started.elapsed();
+    eprintln!("hostile_globs_bounded: prompts {prompts:?}, skills {skills:?}");
+    // Generous for a debug build on a slow machine; the fixed code takes well under 1 s.
+    assert!(
+        prompts + skills < std::time::Duration::from_secs(10),
+        "prompts {prompts:?}, skills {skills:?}"
+    );
+}
+
 /// A path too long to resolve that lies under a resolved root still skips its skill with the
 /// path rule's text (cut when it would quote a long path).
 #[test]

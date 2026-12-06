@@ -20,7 +20,9 @@ pub(crate) const EXPORT_LIMIT_TEXT: &str = "the conversation is over 8 MiB as Ma
 const MAX_NAME_TITLE_CHARS: usize = 60;
 
 /// The file name for an export of a conversation titled `title` on `date` (`yyyy-mm-dd`): the
-/// title with each of `/\:*?"<>|` and every control character replaced by `-`, whitespace runs
+/// title with each of `/\:*?"<>|` and every control or format character
+/// ([`crate::broker::capability::card_unsafe`]: a bidi override could disguise the extension)
+/// replaced by `-`, whitespace runs
 /// as one space, trimmed of spaces and dots, cut to 60 characters (and trimmed again);
 /// `Conversation` when nothing is left; then ` <date>.md`.
 pub fn export_file_name(title: &str, date: &str) -> String {
@@ -35,16 +37,22 @@ pub fn export_file_name(title: &str, date: &str) -> String {
             cleaned.push(' ');
             space = false;
         }
-        cleaned.push(if c.is_control() || "/\\:*?\"<>|".contains(c) {
-            '-'
-        } else {
-            c
-        });
+        cleaned.push(
+            if crate::broker::capability::card_unsafe(c) || "/\\:*?\"<>|".contains(c) {
+                '-'
+            } else {
+                c
+            },
+        );
     }
     let trim = |s: &str| s.trim_matches(|c| c == ' ' || c == '.').to_owned();
     let cut: String = trim(&cleaned).chars().take(MAX_NAME_TITLE_CHARS).collect();
     let name = trim(&cut);
-    let name = if name.is_empty() { "Conversation" } else { name.as_str() };
+    let name = if name.is_empty() {
+        "Conversation"
+    } else {
+        name.as_str()
+    };
     format!("{name} {date}.md")
 }
 
@@ -63,7 +71,9 @@ pub(crate) fn valid_exported_at(at: &str) -> bool {
 /// Empties `staging` (creating it) and writes `markdown` there as `name`; the file's path.
 /// Blocking.
 pub(crate) fn stage(staging: &Path, name: &str, markdown: &str) -> Result<PathBuf, AppError> {
-    let io = |what: &str, e: std::io::Error| AppError::Failed(format!("Could not stage the export ({what}): {e}"));
+    let io = |what: &str, e: std::io::Error| {
+        AppError::Failed(format!("Could not stage the export ({what}): {e}"))
+    };
     match std::fs::remove_dir_all(staging) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

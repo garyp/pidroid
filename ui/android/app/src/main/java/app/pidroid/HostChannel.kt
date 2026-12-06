@@ -20,7 +20,6 @@ import app.pidroid.restore.Restore
 import app.pidroid.shared.SafTrees
 import io.flutter.plugin.common.BinaryMessenger
 import org.json.JSONObject
-import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -213,7 +212,7 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
             // One attempt per pick.
             saveTarget = null
         }
-        host { copy(ExportFiles.staged(app, path), Uri.parse(uri)) }
+        host { copy(path, Uri.parse(uri)) }
     }
 
     override fun shareFile(path: String, mime: String) = host {
@@ -345,9 +344,13 @@ class HostChannel(private val activity: Activity) : PidroidHostApi {
         null
     }
 
-    /** Writes [src] over the document at [target]; on failure the half-written document is deleted. */
-    private fun copy(src: File, target: Uri) {
+    /**
+     * Writes the staged file at [path] ([ExportFiles.staged]) over the document at [target]; on
+     * any failure, a refused path included, the picked (empty or half-written) document is deleted.
+     */
+    private fun copy(path: String, target: Uri) {
         try {
+            val src = ExportFiles.staged(app, path)
             val out = app.contentResolver.openOutputStream(target, "wt") ?: throw HostFailure("Could not open the file to save to.")
             out.use { o -> src.inputStream().use { it.copyTo(o) } }
         } catch (e: Exception) {

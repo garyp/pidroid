@@ -406,8 +406,10 @@ class _PidroidShellState extends State<PidroidShell> {
     }
   }
 
+  /// A failed export's snackbar: a [UiError] as [sendFailure] words it (Rust's own texts
+  /// shown, a runtime error's never), a host error's message unless the user cancelled.
   void _exportFailed(Object e) => switch (e) {
-    UiError(:final message) => _tell(message),
+    UiError() => _tell(sendFailure(e)),
     HostError(cancelled: true) => null,
     HostError(:final message) => _tell(message),
     _ => _tell('$e'),

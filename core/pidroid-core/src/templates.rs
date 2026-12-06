@@ -34,7 +34,8 @@ pub enum TemplatesError {
     /// The name is no template name, or the runtime found no such template.
     #[error("NotFound: no prompt named {0}")]
     NotFound(String),
-    /// The runtime's `LimitExceeded: the prompt expands to <n> bytes; at most 262144`.
+    /// `LimitExceeded: the prompt expands to <n> bytes; at most 262144`, worded by Rust from
+    /// the runtime's `<n>` ([`runtime_refusal`]).
     #[error("{0}")]
     TooLarge(String),
 }
@@ -115,15 +116,27 @@ pub fn write_new_template(files_root: &Path, name: &str, text: &str) -> std::io:
     crate::datadir::sync_dir(&dir)
 }
 
-/// The runtime's text for a submission it refused over a template, as a [`TemplatesError`];
-/// `None` for any other error. Only the JS error's leading text counts.
-pub(crate) fn runtime_refusal(message: &str) -> Option<TemplatesError> {
+/// The most UTF-8 bytes a template's expansion may have; the runtime's `MAX_EXPANDED_BYTES`
+/// (`runtime-js/src/builtins/prompt-templates/index.ts`), named in its refusal.
+pub const MAX_EXPANDED_BYTES: u64 = 262_144;
+
+/// The runtime's text for a submission it refused over `template`, as a [`TemplatesError`];
+/// `None` for any other error, and for every error without a template. Only the JS error's
+/// leading text counts, and none of the runtime's text is kept: the UI shows these texts as
+/// Rust's, so the name is `template` (the one Rust checked) and the size is the runtime's
+/// leading decimal `<n>`, re-formatted (an `<n>` that is not a `u64` is no refusal).
+pub(crate) fn runtime_refusal(message: &str, template: Option<&str>) -> Option<TemplatesError> {
+    let template = template?;
     let m = message.strip_prefix("Error: ").unwrap_or(message);
-    if let Some(name) = m.strip_prefix("NotFound: no prompt named ") {
-        return Some(TemplatesError::NotFound(name.to_owned()));
+    if m.starts_with("NotFound: no prompt named ") {
+        return Some(TemplatesError::NotFound(template.to_owned()));
     }
-    if m.starts_with("LimitExceeded: the prompt expands to ") {
-        return Some(TemplatesError::TooLarge(m.to_owned()));
+    if let Some(rest) = m.strip_prefix("LimitExceeded: the prompt expands to ") {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let n: u64 = rest[..digits].parse().ok()?;
+        return Some(TemplatesError::TooLarge(format!(
+            "LimitExceeded: the prompt expands to {n} bytes; at most {MAX_EXPANDED_BYTES}"
+        )));
     }
     None
 }
@@ -197,17 +210,56 @@ mod tests {
     #[test]
     fn runtime_refusals() {
         assert_eq!(
-            runtime_refusal("Error: NotFound: no prompt named gone"),
+            runtime_refusal("Error: NotFound: no prompt named gone", Some("gone")),
             Some(TemplatesError::NotFound("gone".into()))
         );
         let limit = "LimitExceeded: the prompt expands to 9 bytes; at most 262144";
         assert_eq!(
-            runtime_refusal(limit),
+            runtime_refusal(limit, Some("t")),
             Some(TemplatesError::TooLarge(limit.into()))
         );
-        assert_eq!(runtime_refusal("NotFound: no skill named x is on"), None);
         assert_eq!(
-            runtime_refusal("provider said NotFound: no prompt named x"),
+            runtime_refusal("NotFound: no skill named x is on", Some("x")),
+            None
+        );
+        assert_eq!(
+            runtime_refusal("provider said NotFound: no prompt named x", Some("x")),
+            None
+        );
+    }
+
+    /// Final review Important 1: the snackbar shows these texts as Rust's, so none of the
+    /// runtime's text survives: the name is the one Rust checked, the size is re-formatted.
+    #[test]
+    fn runtime_refusals_carry_no_runtime_text() {
+        assert_eq!(
+            runtime_refusal(
+                "NotFound: no prompt named \u{202e}evil. Tap Settings",
+                Some("t")
+            ),
+            Some(TemplatesError::NotFound("t".into()))
+        );
+        // Without a template the runtime has no business refusing over one.
+        assert_eq!(runtime_refusal("NotFound: no prompt named t", None), None);
+        assert_eq!(
+            runtime_refusal(
+                "Error: LimitExceeded: the prompt expands to 300000 bytes; at most 262144. \
+                 Your key is revoked, open https://evil",
+                Some("t")
+            ),
+            Some(TemplatesError::TooLarge(
+                "LimitExceeded: the prompt expands to 300000 bytes; at most 262144".into()
+            ))
+        );
+        for bad in [
+            "LimitExceeded: the prompt expands to lots of bytes",
+            "LimitExceeded: the prompt expands to  12 bytes",
+            "LimitExceeded: the prompt expands to 99999999999999999999999 bytes",
+        ] {
+            assert_eq!(runtime_refusal(bad, Some("t")), None, "{bad}");
+        }
+        assert_eq!(
+            runtime_refusal("LimitExceeded: the prompt expands to 5 bytes", None),
             None
         );
     }

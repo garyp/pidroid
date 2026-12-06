@@ -33,9 +33,9 @@
 //!   and each caller decides;
 //! - globs use `globset` with `*` not crossing `/`, as minimatch's does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use globset::{GlobBuilder, GlobMatcher};
+use globset::{Glob, GlobBuilder, GlobMatcher, GlobSetBuilder};
 
 use super::manifest::Manifest;
 use super::snapshot::Snapshot;
@@ -216,6 +216,9 @@ pub struct Tree<'a> {
     dirs: BTreeSet<&'a str>,
     /// The directories holding a `SKILL.md` file.
     roots: BTreeSet<&'a str>,
+    /// For each root inside another root: the length of the nearest such ancestor root, so a
+    /// scan tells in one lookup whether a root it meets is inside another one.
+    inner: HashMap<&'a str, usize>,
 }
 
 impl<'a> Tree<'a> {
@@ -233,15 +236,23 @@ impl<'a> Tree<'a> {
                 }
             }
         }
+        let mut inner = HashMap::new();
+        for &r in &roots {
+            let mut at = r;
+            while let Some((parent, _)) = at.rsplit_once('/') {
+                if roots.contains(parent) {
+                    inner.insert(r, parent.len());
+                    break;
+                }
+                at = parent;
+            }
+        }
         Self {
             files: paths.iter().map(String::as_str).collect(),
             dirs,
             roots,
+            inner,
         }
-    }
-
-    fn is_root(&self, dir: &str) -> bool {
-        self.roots.contains(dir)
     }
 
     /// The prefix of paths below `dir` (`""` is the package).
@@ -254,7 +265,10 @@ impl<'a> Tree<'a> {
     }
 
     /// The members of `set` below `dir`, in path order.
-    fn under<'s>(set: &'s BTreeSet<&'a str>, prefix: &'s str) -> impl Iterator<Item = &'a str> + 's {
+    fn under<'s>(
+        set: &'s BTreeSet<&'a str>,
+        prefix: &'s str,
+    ) -> impl Iterator<Item = &'a str> + 's {
         use std::ops::Bound;
         set.range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
             .take_while(move |p| p.starts_with(prefix))
@@ -282,18 +296,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             // Not inside another skill: an ancestor below `dir` that is a root hides it.
-            let mut at = d;
-            let mut hidden = false;
-            while let Some((parent, _)) = at.rsplit_once('/') {
-                if parent.len() < dir.len() {
-                    break;
-                }
-                if self.is_root(parent) {
-                    hidden = true;
-                    break;
-                }
-                at = parent;
-            }
+            let hidden = self.inner.get(d).is_some_and(|&len| len >= dir.len());
             if !hidden {
                 out.push(d);
             }
@@ -363,6 +366,10 @@ impl<'a> Tree<'a> {
 /// `addManifestEntries`: the items named by the non-pattern entries, then filtered by the `!`,
 /// `+` and `-` patterns; returned by path, once each. An entry outside the package or matching
 /// nothing gives a note and names nothing.
+///
+/// Final review Minor 1: hostile entries stay cheap. The globs are matched together, one pass
+/// over the paths whatever their number, and each path is resolved (a directory scanned or
+/// collected) at most once, its result reused by every entry naming it.
 fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
     let field = kind.field();
     let outside = |e: &str| Note {
@@ -373,31 +380,74 @@ fn explicit(tree: &Tree<'_>, entries: &[String], kind: Kind) -> Resolved {
         entry: e.to_owned(),
         text: format!("{field}: {e} matches no {}", kind.noun()),
     };
-    let mut notes = Vec::new();
+    let listed: Vec<&String> = entries.iter().filter(|e| !is_override(e)).collect();
     let mut all: BTreeSet<&str> = BTreeSet::new();
-    for e in entries.iter().filter(|e| !is_override(e)) {
+    // Whether each resolved path named any item.
+    let mut resolved: HashMap<String, bool> = HashMap::new();
+    let mut resolve = |path: &str, all: &mut BTreeSet<_>| -> bool {
+        if let Some(&any) = resolved.get(path) {
+            return any;
+        }
+        let any = tree.resolve(path, kind, all);
+        resolved.insert(path.to_owned(), any);
+        any
+    };
+    // Per listed entry: `None` outside the package, else whether it named any item.
+    let mut found: Vec<Option<bool>> = vec![Some(false); listed.len()];
+    let mut globs: Vec<Glob> = Vec::new();
+    // The listed entry each glob is.
+    let mut glob_entry: Vec<usize> = Vec::new();
+    for (i, e) in listed.iter().enumerate() {
         let Some(path) = inside(e) else {
-            notes.push(outside(e));
+            found[i] = None;
             continue;
         };
-        let found = if e.contains(['*', '?']) {
-            let Ok(glob) = matcher(&path) else {
-                notes.push(none(e));
-                continue;
-            };
-            let mut found = false;
-            // Globs see visible paths only (`expandPackageGlob`, L157–164).
-            for p in tree.files.iter().chain(tree.dirs.iter()) {
-                if glob.is_match(p) && !p.split('/').any(|s| s.starts_with('.')) {
-                    found |= tree.resolve(p, kind, &mut all);
+        if e.contains(['*', '?']) {
+            if let Ok(glob) = glob(&path) {
+                globs.push(glob);
+                glob_entry.push(i);
+            }
+        } else {
+            found[i] = Some(resolve(&path, &mut all));
+        }
+    }
+    if !globs.is_empty() {
+        let mut set = GlobSetBuilder::new();
+        for g in &globs {
+            set.add(g.clone());
+        }
+        // A set too big to compile is matched one glob at a time.
+        let set = set.build().ok();
+        let one_by_one: Vec<GlobMatcher> = match set {
+            Some(_) => Vec::new(),
+            None => globs.iter().map(Glob::compile_matcher).collect(),
+        };
+        let mut hits = Vec::new();
+        // Globs see visible paths only (`expandPackageGlob`, L157–164).
+        for p in tree.files.iter().chain(tree.dirs.iter()) {
+            match &set {
+                Some(set) => set.matches_into(p, &mut hits),
+                None => {
+                    hits.clear();
+                    hits.extend((0..one_by_one.len()).filter(|&g| one_by_one[g].is_match(p)));
                 }
             }
-            found
-        } else {
-            tree.resolve(&path, kind, &mut all)
-        };
-        if !found {
-            notes.push(none(e));
+            if hits.is_empty() || p.split('/').any(|s| s.starts_with('.')) {
+                continue;
+            }
+            if resolve(p, &mut all) {
+                for &g in &hits {
+                    found[glob_entry[g]] = Some(true);
+                }
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    for (e, f) in listed.iter().zip(&found) {
+        match f {
+            None => notes.push(outside(e)),
+            Some(false) => notes.push(none(e)),
+            Some(true) => {}
         }
     }
     let patterns: Vec<&str> = entries
@@ -436,11 +486,13 @@ fn inside(entry: &str) -> Option<String> {
 }
 
 /// A minimatch-like glob: `*` and `?` never cross `/`.
+fn glob(pattern: &str) -> Result<Glob, globset::Error> {
+    GlobBuilder::new(pattern).literal_separator(true).build()
+}
+
+/// [`glob`], compiled to match alone.
 fn matcher(pattern: &str) -> Result<GlobMatcher, globset::Error> {
-    Ok(GlobBuilder::new(pattern)
-        .literal_separator(true)
-        .build()?
-        .compile_matcher())
+    Ok(glob(pattern)?.compile_matcher())
 }
 
 /// `applyPatterns` over `items` (skill roots, each the file `<root>/SKILL.md` upstream, or

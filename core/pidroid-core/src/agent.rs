@@ -1631,7 +1631,7 @@ impl Agent {
             .await
             .map_err(|e| match e {
                 AgentError::Runtime(RuntimeError::Js(m)) => {
-                    match crate::templates::runtime_refusal(&m) {
+                    match crate::templates::runtime_refusal(&m, template) {
                         Some(refusal) => refusal.into(),
                         None => AgentError::Runtime(RuntimeError::Js(m)),
                     }

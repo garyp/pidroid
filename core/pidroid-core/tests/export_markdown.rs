@@ -154,6 +154,16 @@ fn file_name_cleaned() {
         export_file_name(&cut, "2026-12-05"),
         format!("{} 2026-12-05.md", "é".repeat(59))
     );
+    // Final review Minor 2: format characters (Cf) too, so a right-to-left override cannot
+    // disguise the extension and zero-width characters cannot hide in the name.
+    assert_eq!(
+        export_file_name("evil\u{202e}dm.exe", "2026-12-05"),
+        "evil-dm.exe 2026-12-05.md"
+    );
+    assert_eq!(
+        export_file_name("a\u{200b}b\u{200d}c\u{2066}d\u{feff}", "2026-12-05"),
+        "a-b-c-d- 2026-12-05.md"
+    );
 }
 
 /// Review Focus 5: a second export while the first file is staged, with a stray file there.

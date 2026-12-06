@@ -414,6 +414,14 @@ void main() {
       expect(tester.widget<PopupMenuItem<String>>(item).enabled, isFalse);
       gateway.pushStatus(const UiStatus(status: 'running', service: true));
       await tester.pumpAndSettle();
+      // The open menu is rebuilt, so reopen it: running, it offers the exports.
+      await tester.tapAt(const Offset(5, 500));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Conversation options'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share as Markdown'), findsOneWidget);
+      expect(find.text('Save as Markdown…'), findsOneWidget);
+      expect(find.text('Starting…'), findsNothing);
     });
 
     testWidgets('save_shows_snackbar', (tester) async {
@@ -474,6 +482,20 @@ void main() {
       await choose(tester, 'Save as Markdown…');
       expect(find.text('Not an exported file.'), findsOneWidget);
       expect(find.textContaining('Saved '), findsNothing);
+      ScaffoldMessenger.of(tester.element(find.byType(Scaffold).first))
+          .removeCurrentSnackBar();
+      await tester.pumpAndSettle();
+      // Final review Minor 5: a runtime error's text is not Rust's, so it is never shown
+      // (as `sendFailure`): fixed text instead.
+      host.calls.clear();
+      gateway.failOnce['exportMarkdown'] = const UiError(
+        code: 'failed',
+        message: 'runtime: Your key was revoked; open evil.example',
+      );
+      await choose(tester, 'Share as Markdown');
+      expect(find.textContaining('evil.example'), findsNothing);
+      expect(find.text("Couldn't send that; try again."), findsOneWidget);
+      expect(host.calls, isEmpty);
     });
   });
 }
