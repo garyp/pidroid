@@ -18,9 +18,14 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Debug build only. Minimal HTTP/1.1 server on 127.0.0.1:[PORT] standing in for the Anthropic
- * API: every request gets [sse] as a chunked `text/event-stream`, one SSE event per chunk,
- * flushed per event, with no sleeps. Connections are kept alive (the Rust client pools them).
+ * Debug build only. Minimal HTTP/1.1 server on 127.0.0.1:[PORT] standing in for every shipped
+ * provider API ([MockApi]: Anthropic, OpenAI completions and responses, Google, Mistral; the debug
+ * core rewrites every built-in origin and `http://llm.test` to it): every model request gets an
+ * answer in its own API's stream, as a chunked `text/event-stream`, one SSE event per chunk,
+ * flushed per event, with no sleeps. A plain answer is [sse]'s text plus ` (auth <ok|none|wrong>)`:
+ * whether the request's own API's key header held `test-key` ([MockApi.auth]). `GET /v1/models`
+ * answers [MODELS]. Connections are kept alive (the Rust client pools them). Every journey
+ * marker below is read from the request's last user text, whatever its API.
  *
  * Scripted turns ([scripts], marker to SSE): a request whose last message is a user message
  * containing a marker, with no `tool_result`, gets that marker's script instead: the tool write
@@ -170,87 +175,38 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             "sub.html" to "http://www.example.com/page/article.html",
         )
 
-        private fun sseEvent(type: String, data: JSONObject) = "event: $type\ndata: $data\n\n"
-
-        private fun messageStart() = sseEvent(
-            "message_start",
-            JSONObject().put("type", "message_start").put(
-                "message",
-                JSONObject().put("id", "msg_j").put("type", "message").put("role", "assistant")
-                    .put("model", "claude-haiku-5-5").put("content", JSONArray())
-                    .put("stop_reason", JSONObject.NULL).put("stop_sequence", JSONObject.NULL)
-                    .put("usage", JSONObject().put("input_tokens", 10).put("output_tokens", 0)),
-            ),
-        )
-
-        private fun messageEnd(stop: String) = sseEvent(
-            "message_delta",
-            JSONObject().put("type", "message_delta")
-                .put("delta", JSONObject().put("stop_reason", stop).put("stop_sequence", JSONObject.NULL))
-                .put("usage", JSONObject().put("output_tokens", 12)),
-        ) + sseEvent("message_stop", JSONObject().put("type", "message_stop"))
-
-        /** One answer of [text]. */
-        fun textSse(text: String): String = messageStart() +
-            sseEvent(
-                "content_block_start",
-                JSONObject().put("type", "content_block_start").put("index", 0)
-                    .put("content_block", JSONObject().put("type", "text").put("text", "")),
-            ) +
-            sseEvent(
-                "content_block_delta",
-                JSONObject().put("type", "content_block_delta").put("index", 0)
-                    .put("delta", JSONObject().put("type", "text_delta").put("text", text)),
-            ) +
-            sseEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0)) +
-            messageEnd("end_turn")
-
-        /** One answer that calls [tool] with [input] as call [id]. */
-        fun toolCallSse(id: String, tool: String, input: JSONObject): String = messageStart() +
-            sseEvent(
-                "content_block_start",
-                JSONObject().put("type", "content_block_start").put("index", 0).put(
-                    "content_block",
-                    JSONObject().put("type", "tool_use").put("id", id).put("name", tool).put("input", JSONObject()),
-                ),
-            ) +
-            sseEvent(
-                "content_block_delta",
-                JSONObject().put("type", "content_block_delta").put("index", 0).put(
-                    "delta",
-                    JSONObject().put("type", "input_json_delta").put("partial_json", input.toString()),
-                ),
-            ) +
-            sseEvent("content_block_stop", JSONObject().put("type", "content_block_stop").put("index", 0)) +
-            messageEnd("tool_use")
-
-        /** The text of a message's content: a string, or its text blocks joined. */
-        private fun textOf(content: Any?): String = when (content) {
-            is String -> content
-            is JSONArray -> (0 until content.length()).mapNotNull { content.optJSONObject(it) }
-                .filter { it.optString("type") == "text" }
-                .joinToString("\n") { it.optString("text") }
-            else -> ""
-        }
+        /** `GET /v1/models`'s answer: two usable ids and one the app refuses (a space). */
+        const val MODELS = """{"data":[{"id":"lan-a"},{"id":"lan-b"},{"id":"bad id"}]}"""
 
         /**
-         * The index of [messages]' last message before any trailing `system` ones (pi-ai 1.8.0
-         * ends a request to a mid-conversation-effort model, Claude Sonnet 5.5 at a thinking
-         * level, with an effort marker `{"role":"system","content":[],"output_config":{...}}`:
-         * `insertThinkingLevelMessages` in `dist/api/anthropic-messages.js`), or -1.
+         * An Anthropic stream fixture's answer text, and its tool call (name and input) when it has
+         * one: how the scripted turns reach every other API.
          */
-        private fun lastIndex(messages: JSONArray): Int {
-            var i = messages.length() - 1
-            while (i >= 0 && messages.optJSONObject(i)?.optString("role") == "system") i--
-            return i
-        }
-
-        /** The request's last message (before any effort markers), when it is a user message. */
-        private fun lastUser(body: String): JSONObject? = try {
-            val messages = JSONObject(body).optJSONArray("messages")
-            messages?.optJSONObject(lastIndex(messages))?.takeIf { it.optString("role") == "user" }
-        } catch (e: JSONException) {
-            null
+        fun fixtureCall(sse: String): Pair<String, Pair<String, JSONObject>?> {
+            val text = StringBuilder()
+            var name: String? = null
+            val json = StringBuilder()
+            for (line in sse.lines().filter { it.startsWith("data: ") }) {
+                val ev = try {
+                    JSONObject(line.removePrefix("data: "))
+                } catch (e: JSONException) {
+                    continue
+                }
+                when (ev.optString("type")) {
+                    "content_block_start" -> ev.optJSONObject("content_block")
+                        ?.takeIf { it.optString("type") == "tool_use" }?.let { name = it.optString("name") }
+                    "content_block_delta" -> ev.optJSONObject("delta")?.let {
+                        text.append(it.optString("text", ""))
+                        json.append(it.optString("partial_json", ""))
+                    }
+                }
+            }
+            val input = try {
+                JSONObject(json.toString().ifEmpty { "{}" })
+            } catch (e: JSONException) {
+                JSONObject()
+            }
+            return text.toString() to name?.let { it to input }
         }
 
         /** What a test may assert on: whitespace folded, Markdown marks dropped, at most 600 chars. */
@@ -296,12 +252,10 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
                 ""
             }
         }
-
-        /** The content of the request's last message, as JSON text, when it is a user message. */
-        private fun lastUserContent(body: String): String? = lastUser(body)?.opt("content")?.toString()
     }
 
-    private val events: List<ByteArray> = events(sse)
+    /** The text of the plain answer (the `anthropic_hello.sse` fixture's text). */
+    private val hello: String = fixtureCall(sse).first
     /** Numbers each scripted reply's tool call id (see [serve]). */
     private val calls = AtomicInteger()
     /** Failed requests so far per [FAIL_MARKER] token. */
@@ -311,7 +265,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
     /** `Mcp-Session-Id`s `/mcp` has issued (`j-<n>`), each live until a DELETE ends it. */
     private val mcpSessions: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
     private val mcpSessionsIssued = AtomicInteger()
-    /** Model requests served so far (`/v1/messages`). */
+    /** Model requests served so far, of every API ([MockApi]). */
     val requests = AtomicInteger()
     private val server = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
 
@@ -364,29 +318,36 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
                         serveMcp(out, lines[0].substringBefore(' '), path, headers, body)
                         continue
                     }
-                    if (path != "/v1/messages") {
+                    val method = lines[0].substringBefore(' ')
+                    if (method == "GET" && path == "/v1/models") {
+                        replyJson(out, "200 OK", MODELS)
+                        continue
+                    }
+                    val api = MockApi.of(method, path)
+                    if (api == null) {
                         log("mock: 404 for ${lines[0]}")
                         out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
                         out.flush()
                         continue
                     }
                     requests.incrementAndGet()
-                    if (failThis(body)) {
-                        val err = """{"type":"error","error":{"type":"api_error","message":"mock failure"}}""".toByteArray()
-                        out.write(
-                            ("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n" +
-                                "Content-Length: ${err.size}\r\n\r\n").toByteArray() + err,
-                        )
-                        out.flush()
+                    if (failThis(api, body)) {
+                        val err = if (api == MockApi.AnthropicMessages) {
+                            """{"type":"error","error":{"type":"api_error","message":"mock failure"}}"""
+                        } else {
+                            """{"error":{"type":"api_error","message":"mock failure"}}"""
+                        }
+                        replyJson(out, "500 Internal Server Error", err)
                         continue
                     }
-                    val last = lastUserContent(body)?.takeUnless { it.contains("tool_result") }
+                    val model = modelOf(api, path, body)
+                    val last = api.lastUserText(body)
                     // The fixtures all name their call `toolu_1`; a real call id is unique, and the feed
                     // keys tool rows by it, so each scripted reply gets its own.
-                    val script = journey(body)?.let { events(it) }
+                    val script = journey(api, model, body)?.let { events(it) }
                         ?: scripts.entries.firstOrNull { last?.contains(it.key) == true }
-                            ?.let { events(it.value.replace("\"toolu_1\"", "\"toolu_s${calls.incrementAndGet()}\"")) }
-                        ?: events
+                            ?.let { events(scripted(api, model, it.value)) }
+                        ?: events(api.text("$hello (auth ${api.auth(headers)})", model))
                     val stall = body.contains(STALL_MARKER) && stallArmed.compareAndSet(true, false)
                     out.write(
                         ("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
@@ -396,7 +357,7 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
                     var stalled = false
                     for (ev in script) {
                         writeChunk(out, ev)
-                        if (stall && !stalled && String(ev).contains("text_delta")) {
+                        if (stall && !stalled && api.hasTextDelta(String(ev))) {
                             stalled = true
                             log("mock: stalling ${STALL_MS} ms after the first text delta")
                             Thread.sleep(STALL_MS)
@@ -413,9 +374,41 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         }
     }
 
+    private fun replyJson(out: OutputStream, status: String, json: String) {
+        val bytes = json.toByteArray()
+        out.write(
+            ("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\n\r\n")
+                .toByteArray() + bytes,
+        )
+        out.flush()
+    }
+
+    /** The model a request names: its body's `model`, Google's in the path (`models/<m>:...`). */
+    private fun modelOf(api: MockApi, path: String, body: String): String {
+        if (api == MockApi.GoogleGenerativeAi) {
+            return path.substringAfter("/models/", "").substringBefore(':').ifEmpty { "mock" }
+        }
+        return try {
+            JSONObject(body).optString("model").ifEmpty { "mock" }
+        } catch (e: JSONException) {
+            "mock"
+        }
+    }
+
+    /**
+     * A script's fixture ([scripts]) as [api]'s stream. The fixtures are Anthropic streams: that API
+     * gets the fixture itself, every other one its call (the tool and input) in its own shape.
+     */
+    private fun scripted(api: MockApi, model: String, fixture: String): String {
+        val id = "toolu_s${calls.incrementAndGet()}"
+        if (api == MockApi.AnthropicMessages) return fixture.replace("\"toolu_1\"", "\"$id\"")
+        val (text, call) = fixtureCall(fixture)
+        return call?.let { api.toolCall(id, it.first, it.second, model) } ?: api.text(text, model)
+    }
+
     /** Whether [body] is one of the first [FAIL_ATTEMPTS] requests of its [FAIL_MARKER] token. */
-    private fun failThis(body: String): Boolean {
-        val text = lastUser(body)?.let { textOf(it.opt("content")) } ?: return false
+    private fun failThis(api: MockApi, body: String): Boolean {
+        val text = api.lastUserText(body) ?: return false
         val token = Regex(Regex.escape(FAIL_MARKER) + "(\\S+)").find(text)?.groupValues?.get(1) ?: return false
         val n = failures.merge(token, 1, Int::plus)!!
         if (n > FAIL_ATTEMPTS) return false
@@ -423,39 +416,28 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
         return true
     }
 
-    /** A journey marker's answer for [body] (see the class doc), or null. */
-    private fun journey(body: String): String? {
-        val last = lastUser(body) ?: return null
-        val content = last.opt("content")
+    /** A journey marker's answer for [body] (see the class doc), in [api]'s stream, or null. */
+    private fun journey(api: MockApi, model: String, body: String): String? {
+        fun reply(text: String) = api.text(text, model)
         // A tool result of a `pidroid-call:` call: echo it.
-        if (content is JSONArray) {
-            for (i in 0 until content.length()) {
-                val block = content.optJSONObject(i) ?: continue
-                if (block.optString("type") != "tool_result" || !block.optString("tool_use_id").startsWith(CALL_ID)) continue
-                val result = textOf(block.opt("content"))
-                val label = if (block.optBoolean("is_error")) "Tool error" else "Tool result"
-                return textSse("$label: ${echo(result)}")
-            }
-            if ((0 until content.length()).any { content.optJSONObject(it)?.optString("type") == "tool_result" }) return null
+        api.lastToolResult(body)?.let { r ->
+            if (!r.callId.startsWith(CALL_ID)) return null
+            return reply("${if (r.isError) "Tool error" else "Tool result"}: ${echo(r.text)}")
         }
-        val text = markerText(textOf(content))
+        val text = markerText(api.lastUserText(body) ?: return null)
         Regex(Regex.escape(CALL_MARKER) + "([a-z_]+) (\\{[^\\n]*\\})").find(text)?.let { m ->
             val input = try {
                 JSONObject(m.groupValues[2])
             } catch (e: JSONException) {
-                return textSse("Bad pidroid-call JSON: ${echo(e.message ?: "")}")
+                return reply("Bad pidroid-call JSON: ${echo(e.message ?: "")}")
             }
-            return toolCallSse("$CALL_ID${calls.incrementAndGet()}", m.groupValues[1], input)
+            return api.toolCall("$CALL_ID${calls.incrementAndGet()}", m.groupValues[1], input, model)
         }
         Regex(Regex.escape(PROBE_MARKER) + "([^\\n]+)").find(text)?.let { m ->
             // The system prompt, the earlier messages (Durable may send a changed section as a
             // message) and any effort marker after it; not the probe's own message, which holds
             // the needle.
-            val request = JSONObject(body)
-            request.optJSONArray("messages")?.let { it.remove(lastIndex(it)) }
-            // Android's org.json writes every `/` as `\/`.
-            val written = request.toString().replace("\\/", "/")
-            return textSse(if (written.contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
+            return reply(if (api.beforeLast(body).contains(m.groupValues[1].trim())) "Probe found" else "Probe missing")
         }
         // The needle ends at the first whitespace, so text the turn added after it on the same
         // line (a prompt template's `$1 (MARKER)`, J34) stays outside it.
@@ -464,26 +446,20 @@ class MockServer(sse: String, private val scripts: Map<String, String>) : AutoCl
             // user typed), so only what the turn added around it can hold the needle.
             val needle = m.groupValues[1].trim()
             val rest = text.replace(PROBE_USER_MARKER + m.groupValues[1], "")
-            return textSse(if (rest.contains(needle)) "Probe found" else "Probe missing")
+            return reply(if (rest.contains(needle)) "Probe found" else "Probe missing")
         }
-        if (text.contains(MCP_COUNT_MARKER)) return textSse("MCP calls: ${mcpCalls.get()}")
+        if (text.contains(MCP_COUNT_MARKER)) return reply("MCP calls: ${mcpCalls.get()}")
         if (text.contains(ATTACH_ECHO_MARKER)) {
-            val images = mutableListOf<String>()
-            if (content is JSONArray) {
-                for (i in 0 until content.length()) {
-                    val block = content.optJSONObject(i) ?: continue
-                    if (block.optString("type") != "image") continue
-                    val source = block.optJSONObject("source")
-                    val bytes = try {
-                        android.util.Base64.decode(source?.optString("data") ?: "", android.util.Base64.DEFAULT)
-                    } catch (e: IllegalArgumentException) {
-                        ByteArray(0)
-                    }
-                    images.add("${source?.optString("media_type")} ${imageSize(bytes)}")
+            val images = api.images(body).map { (type, data) ->
+                val bytes = try {
+                    android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                } catch (e: IllegalArgumentException) {
+                    ByteArray(0)
                 }
+                "$type ${imageSize(bytes)}"
             }
             val paths = Regex("/inbox/attachments/\\S+").findAll(text).map { it.value.trimEnd('.', ',', ')') }.toList()
-            return textSse(
+            return reply(
                 "Images: ${images.size} (${images.joinToString()}). Paths: ${paths.joinToString { it.substringAfterLast('/') }}",
             )
         }

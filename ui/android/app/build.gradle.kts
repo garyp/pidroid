@@ -149,6 +149,8 @@ dependencies {
     // ApprovalNotifier: NotificationCompat (setSilent). Pinned, not left to what activity pulls in.
     implementation("androidx.core:core:1.19.1")
     testImplementation("junit:junit:4.13.2")
+    // The real org.json for JVM unit tests: android.jar's is a stub that throws (MockApiTest). Owner-approved.
+    testImplementation("org.json:json:20250517")
 }
 
 // The Flutter project (ui/).
