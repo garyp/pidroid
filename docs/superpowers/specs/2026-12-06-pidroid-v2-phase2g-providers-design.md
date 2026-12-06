@@ -422,8 +422,8 @@ error. **Retry** then meets check 2 and opens the picker.
 - On a **saved** custom provider's page, **Fetch models** asks Rust to `GET <baseUrl>/models` (C9).
 - Rust sends it through egress like a runtime request: the provider's route (which exists from save, C16), the
   binding (the key, when the provider takes one), SSRF and local-network rules, and the budget (it is metered). It needs no card: the user pressed the button in trusted UI.
-- Limits: 15 s total (pi-ai's OpenRouter timeout, `providers/openrouter.js` L13); the body at most 1 MiB; no
-  redirects followed.
+- Limits: 15 s total (pi-ai's OpenRouter timeout, `providers/openrouter.js` L13); the body at most 1 MiB; redirects
+  followed only to the same server (scheme, host and port), at most 5 hops, each hop through egress like the first (C26).
 - The body must be an OpenAI model list, `{"data":[{"id": "..."}...]}`. Other fields are ignored.
 - Ids failing the model id rule are dropped and counted. Duplicates and ids the provider already has are dropped. The
   rest are sorted and cut to 200, the cap on a provider's stored models (C19).
@@ -653,6 +653,33 @@ C24. **Provider SDKs load lazily, as chunks of the agent bundle** (owner, 2026-1
      shadow a chunk. Cold boot before and after is recorded, not gated. Plan Task 16, before the full run.
    - **Why:** owner direction; upstream already marks the split points, and the loader exists.
    - **Cost if wrong:** a provider's first turn pays its chunk's parse time; one more loader path to keep closed.
+C25. **The test model server is Rust, shared by the Rust tests and the debug APK** (owner, 2026-12-06: "Put the test
+   model server consolidation in this phase").
+   - **Question:** the debug APK's mock (`MockServer.kt`, `MockApi.kt`) is Kotlin, a legacy of the spike, while the app
+     is Rust and Flutter and the Rust tests have their own servers (`test-support`). Keep two?
+   - **Decision:** one mock, in Rust: a `mock_provider` module in the `test-support` crate serving everything
+     `MockServer.kt` serves today (every shipped model API with its scripted markers and `(auth …)` suffix, `/v1/models`,
+     `/page/…`, `/mcp` and `/mcp-down`, the probes and the served-request counter), on `127.0.0.1:18080`. `pidroid-core`'s
+     `test-hooks` feature pulls it in (`test-hooks = ["dep:test-support"]`), so only debug builds and tests carry it; the
+     JNI debug surface starts it and returns its origin or the reason it did not start. The SSE fixtures move from the
+     APK's assets into the crate (`include_str!`). The Kotlin mock, its JUnit test and the test-only `org.json`
+     dependency are deleted; the Kotlin host keeps only the call that starts it. Journeys and `app_test.dart` do not
+     change. Plan Task 12B, before the milestone.
+   - **Why:** owner direction; one language for the mock and its tests, and the Rust tests can drive the same mock the
+     journeys use.
+   - **Cost if wrong:** the debug `.so` grows by the mock; a port of ~1,000 lines can drift from the Kotlin behavior the
+     journeys rely on, which the milestone's emulator run catches.
+C26. **Fetch models follows redirects that stay on the same server** (owner, 2026-12-06: "allow redirects as long as
+   they are on the same server").
+   - **Question:** Fetch models reported every 3xx as `HTTP <status>`. Follow some?
+   - **Decision:** follow 301, 302, 303, 307 and 308 when `Location` resolves (relative to the request URL) to the same
+     scheme, host and port; at most 5 hops; each hop is a new GET through egress (route, key binding, SSRF and
+     local-network rules, budget) and counts toward the 15 s and 1 MiB limits. A redirect to another server, a sixth
+     hop, or a 3xx without a usable `Location` is reported as `HTTP <status>` as before; the `Location` text never
+     reaches the message.
+   - **Why:** owner direction; a same-server redirect (a trailing slash, a version path) cannot move the key to
+     another party, and egress still drops it off the provider's route.
+   - **Cost if wrong:** a same-server redirect outside the route arrives without the key and fails as `HTTP 401`.
 ## Copy
 
 | Where | Text |

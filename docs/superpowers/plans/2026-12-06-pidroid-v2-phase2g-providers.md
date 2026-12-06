@@ -588,6 +588,43 @@ The spec decided the product questions. These are the questions it left to the p
 
 ---
 
+### Task 12A: Fetch models follows same-server redirects (C26)
+
+**Files:**
+- Modify: `core/pidroid-core/src/providers/fetch.rs` (the module doc L9, the error table L65, the fetch loop), `core/pidroid-core/tests/providers_fetch.rs` (`redirect_not_followed` L241, `redirect_unusable_location` L252), `docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md` (a C26 line).
+
+**Interfaces:**
+- **Consumes:** Task 9's fetch (`PrivateFetch::open_with`, the non-following mode that returns a 3xx unchecked, `unchecked_3xx`).
+- **Produces:** `const MAX_FETCH_REDIRECTS: usize = 5;` Fetch models follows 301/302/303/307/308 whose `Location` resolves (against the current URL) to the same scheme, host and port, each hop a new GET through egress; the 15 s and 1 MiB limits span all hops. Every other 3xx outcome stays `HTTP <status>` with no `Location` text. No change to the frb API.
+- [ ] **Step 1: Write the failing tests** in `providers_fetch.rs` (replacing `redirect_not_followed`): `same_server_redirect_followed` (301 → relative `/v1/models/` on the same server → the list; and a 308 with an absolute same-origin URL); `other_server_redirect_not_followed` (a `Location` on another port of 127.0.0.1 → `HTTP 302`, the target saw no request); `redirect_chain_capped` (six same-server hops → `HTTP 302`, exactly 6 requests served); `redirect_hop_keeps_key_on_route` (a keyed provider; the hop inside the route carries the key, a same-server hop outside the route arrives without it); `redirect_hop_metered` (each hop counts against `daily_requests`); keep `redirect_unusable_location` (`HTTP 302`, no `Location` text in the message).
+- [ ] **Step 2: Run them and confirm they fail.** `cd core && cargo nextest run -p pidroid-core --features test-hooks --test providers_fetch`. Expected: FAIL.
+- [ ] **Step 3: Implement** the bounded same-server loop in `fetch.rs`; update the module doc and the error table.
+- [ ] **Step 4: Run the tests.** The same command. Expected: PASS.
+- [ ] **Step 5: Commit.** `git add core/pidroid-core/src/providers/fetch.rs core/pidroid-core/tests/providers_fetch.rs docs/superpowers/plans/2026-12-06-pidroid-v2-phase2g-providers-rulings.md && git commit -m "feat(providers): Fetch models follows same-server redirects"`.
+
+---
+
+### Task 12B: The test model server moves to Rust (C25)
+
+**Files:**
+- Create: `core/test-support/src/mock_provider.rs` (and submodules under `core/test-support/src/mock_provider/` if it grows past one focused file: per-API wire formats, scripted turns, pages, MCP), `core/test-support/fixtures/*.sse` (moved from the APK's debug assets), `core/test-support/tests/mock_provider.rs`.
+- Modify: `core/test-support/Cargo.toml`, `core/test-support/src/lib.rs`, `core/pidroid-core/Cargo.toml` (`test-hooks = ["dep:test-support"]`, `test-support` an optional dependency as well as the dev-dependency), `core/pidroid-core/src/jni/debug.rs` (a start call), `ui/android/app/src/debug/java/app/pidroid/DebugHooks.kt` (L35–58: starts the Rust mock through the debug JNI), `ui/android/app/src/debug/java/app/pidroid/debug/` (the JNI declaration, `SelfTest.kt` references to `MockServer`), `ui/android/app/build.gradle.kts` (drop `org.json` L152–153), `ui/integration_test/app_test.dart` comments that name `MockServer`/org.json (text only), `docs/testing/user-journeys.md` (where it names the Kotlin mock).
+- Delete: `ui/android/app/src/debug/java/app/pidroid/debug/MockServer.kt`, `.../debug/MockApi.kt`, `ui/android/app/src/testDebug/java/app/pidroid/debug/MockApiTest.kt`, the moved `.sse` assets.
+
+**Interfaces:**
+- **Consumes:** the Kotlin mock's behavior as of Task 11 (`MockServer.serve`, `MockApi`) — the port must answer every request the journeys make byte-for-byte where a journey asserts on it; `test-support`'s `McpTestServer` may serve `/mcp` if it matches what J32 expects.
+- **Produces:**
+  - `test_support::mock_provider::MockProvider::start(port: u16) -> std::io::Result<MockProvider>` (binds `127.0.0.1:<port>`, runs on its own thread with its own tokio runtime so it does not depend on the core's runtime), `MockProvider::origin(&self) -> String`, `MockProvider::served(&self) -> u64`; `pub const MOCK_PORT: u16 = 18080;`. The per-API pieces as plain functions (`api_of(method, path)`, `last_user_text(api, body)`, `text_sse(api, text, model)`, `tool_call_sse(api, id, tool, input, model)`, `auth(api, headers) -> Auth {Ok, None, Wrong}`) with Task 11's semantics; JSON re-serialization keeps what journeys depend on (the Kotlin mock wrote `/` as `\/`; check J29 and the `</name>` comments in `app_test.dart` and keep the assertions passing — if one relied on org.json's escaping, change the mock, not the journey).
+  - Debug JNI: `startMockProvider() -> String` JSON `{"origin":"http://127.0.0.1:18080"}` or `{"error":"<reason>"}`, idempotent; `DebugHooks.mock`/`mockError` keep their meaning for Diagnostics and `SelfTest`.
+  - Release builds do not link `test-support` (`cargo tree -p pidroid-core -e normal` without `test-hooks` does not list it).
+- [ ] **Step 1: Write the failing tests** in `core/test-support/tests/mock_provider.rs`, porting `MockApiTest.kt` one to one: `routes_each_api`, `parses_each_request_format`, `text_and_tool_call_per_api`, `auth_shapes`; plus over real HTTP: `plain_answer_has_auth_suffix` (each API, `test-key` → `(auth ok)`), `models_list` (`GET /v1/models` → `lan-a`, `lan-b`, `bad id`), `page_and_mcp_served` (`/page/article.html`, `/mcp` initialize, `/mcp-down` 503), `served_counter`; and `release_build_has_no_mock` (a `cargo tree` check in `scripts/test.sh` or a `#[cfg(not(feature = "test-hooks"))]` compile test, whichever is simpler).
+- [ ] **Step 2: Run them and confirm they fail.** `cd core && cargo nextest run -p test-support`. Expected: FAIL.
+- [ ] **Step 3: Implement** the Rust mock by porting the Kotlin; wire `test-hooks`, the JNI start call and `DebugHooks`; delete the Kotlin mock, its test, the moved assets and `org.json`.
+- [ ] **Step 4: Run the tests.** `cd core && cargo nextest run -p test-support && cargo build -p pidroid-core --features test-hooks && cargo build -p pidroid-core`; with the export, `cd ui/android && ./gradlew :app:compileDebugKotlin :app:testDebugUnitTest`; `cd ui && flutter analyze`. Expected: PASS. (The emulator journeys run at the milestone after Task 14 and are the port's real check; a journey failure there traced to the mock is fixed in this task's code.)
+- [ ] **Step 5: Commit.** `git add` each created, modified and deleted file by path (Decision 20) `&& git commit -m "test: the debug mock model server is Rust, shared with the Rust tests"`.
+
+---
+
 ### Task 13: Custom provider page, model form and Fetch models sheet
 
 **Files:**
