@@ -30,9 +30,12 @@ fn app(dir: &Path) -> Arc<App> {
 /// An app with a running agent (the key stored through the app).
 async fn running(dir: &Path) -> Arc<App> {
     let app = app(dir);
-    let status = within("set key", app.set_provider_key(TEST_KEY))
-        .await
-        .unwrap();
+    let status = within(
+        "set key",
+        app.set_provider_key(&common::keyed_row().expect("a built-in ships").id, TEST_KEY),
+    )
+    .await
+    .unwrap();
     assert_eq!(status, AppStatus::Running);
     app
 }

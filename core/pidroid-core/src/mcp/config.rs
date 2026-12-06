@@ -209,9 +209,11 @@ impl McpStore {
     }
 
     /// Adds server `s` (`original` is `None`) or replaces server `original`, whose name `s`
-    /// must keep. The URL is stored normalized and the description trimmed.
+    /// must keep. The URL is stored normalized and the description trimmed. No provider's
+    /// origin is checked here: [`crate::app::App::save_mcp_server`] goes through
+    /// [`Self::prepare`] with them.
     pub fn save(&mut self, s: McpServer, original: Option<&str>) -> Result<SaveEffect, McpError> {
-        let prepared = self.prepare(s, original)?;
+        let prepared = self.prepare(s, original, &[])?;
         let effect = prepared.effect;
         self.commit_prepared(prepared)?;
         Ok(effect)
@@ -219,8 +221,15 @@ impl McpStore {
 
     /// Checks a [`Self::save`] of `s` without writing anything: the server as it would be
     /// stored and what the save changes, so the caller can act on it before the store does.
-    pub fn prepare(&self, s: McpServer, original: Option<&str>) -> Result<PreparedSave, McpError> {
-        let s = check(&self.servers, s, original)?;
+    /// `taken` holds the `(origin, owner name)` of every model provider: a server on one of
+    /// those origins is refused (spec 2g C3: one origin, one owner).
+    pub fn prepare(
+        &self,
+        s: McpServer,
+        original: Option<&str>,
+        taken: &[(String, String)],
+    ) -> Result<PreparedSave, McpError> {
+        let s = check(&self.servers, s, original, taken)?;
         let mut next = self.servers.clone();
         let effect = match original.and_then(|o| next.iter().position(|x| x.name == o)) {
             Some(i) => {
@@ -317,7 +326,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<McpServer>, McpError> {
     let stored: Stored = serde_json::from_value(v).map_err(|e| corrupt(e.to_string()))?;
     let mut out: Vec<McpServer> = Vec::new();
     for s in stored.servers {
-        let checked = check(&out, s.clone(), None).map_err(|e| corrupt(e.to_string()))?;
+        let checked = check(&out, s.clone(), None, &[]).map_err(|e| corrupt(e.to_string()))?;
         if checked != s {
             return Err(corrupt(format!(
                 "server {} is not stored normalized",
@@ -329,12 +338,14 @@ fn parse(bytes: &[u8]) -> Result<Vec<McpServer>, McpError> {
     Ok(out)
 }
 
-/// `s` checked against the save rules and the other servers (all of `servers` but `original`),
-/// normalized: the URL as `url::Url` writes it, the description trimmed.
+/// `s` checked against the save rules, the other servers (all of `servers` but `original`) and
+/// the providers' origins `taken`, normalized: the URL as `url::Url` writes it, the description
+/// trimmed.
 fn check(
     servers: &[McpServer],
     mut s: McpServer,
     original: Option<&str>,
+    taken: &[(String, String)],
 ) -> Result<McpServer, McpError> {
     let invalid = |m: String| Err(McpError::Invalid(m));
     if !valid_name(&s.name) {
@@ -377,6 +388,10 @@ fn check(
     if others().any(|x| x.url == s.url) {
         return invalid(URL_TAKEN.into());
     }
+    let origin = origin_of(&url);
+    if let Some((_, owner)) = taken.iter().find(|(o, _)| Some(o) == origin.as_ref()) {
+        return invalid(crate::providers::custom::taken_text(owner));
+    }
     if original.is_none() && servers.len() >= MAX_MCP_SERVERS {
         return invalid(format!("At most {MAX_MCP_SERVERS} servers"));
     }
@@ -399,8 +414,9 @@ fn tool_prefix(name: &str) -> String {
 }
 
 /// `raw` parsed as an `http(s)` URL with a host, no userinfo or fragment, at most 2048 bytes
-/// before and after normalizing.
-fn normalized_url(raw: &str) -> Option<Url> {
+/// before and after normalizing. Also a custom provider's base URL rule
+/// ([`crate::providers::custom::normalize_base_url`]), which adds its own checks.
+pub(crate) fn normalized_url(raw: &str) -> Option<Url> {
     let raw = raw.trim();
     if raw.len() > MAX_URL_BYTES {
         return None;

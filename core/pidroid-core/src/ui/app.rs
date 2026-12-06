@@ -1351,12 +1351,14 @@ impl App {
     }
 
     /// Removes secret `name`; egress stops using it from its next hop. A provider's credential
-    /// (`provider-<id>`) is refused: only the provider calls change it.
+    /// (`provider-<id>`) is refused (`provider_key`): only Settings → Providers removes it
+    /// ([`App::remove_provider_credential`]).
     pub async fn remove_secret(&self, name: &str) -> Result<(), AppError> {
-        if is_provider_secret(name) {
-            return Err(AppError::ProviderKey(format!(
-                "{name:?} is a model provider's key: change it with set_provider_key"
-            )));
+        if let Some(id) = name
+            .strip_prefix(crate::providers::PROVIDER_SECRET_PREFIX)
+            .filter(|_| is_provider_secret(name))
+        {
+            return Err(crate::ui::providers::provider_key_refusal(id));
         }
         {
             let slot = self.slot().await;

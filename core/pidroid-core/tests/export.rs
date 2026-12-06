@@ -1426,3 +1426,98 @@ fn restore_keeps_stamps() {
     assert_eq!(versions.len(), 1);
     assert_eq!(versions[0].tests_stamp.as_deref(), Some("stamp-1"));
 }
+
+/// Plan 2g Task 4: `config/providers.json` (the custom providers) is exported and restored as
+/// `config/mcp.json` is; a custom provider's key is a secret and stays behind. An archive whose
+/// `providers.json` is another version, or over 256 KiB, is refused and changes nothing.
+#[tokio::test]
+async fn providers_json_round_trips() {
+    use pidroid_core::providers::custom::{CustomModel, CustomProvider, CustomStore};
+    cheap_scrypt();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let agent = within(
+        "start",
+        Agent::start(test_config(&root, "http://127.0.0.1:9")),
+    )
+    .await
+    .unwrap();
+    let mut store = CustomStore::open(&root.join("config")).unwrap();
+    let lan = CustomProvider {
+        name: "lan".into(),
+        base_url: "http://192.168.1.20:11434/v1".into(),
+        local_network: true,
+        key: false,
+        models: vec![CustomModel {
+            id: "library/llava@q4".into(),
+            name: Some("LLaVA".into()),
+            context_window: Some(32768),
+            input: Some(vec!["text".into(), "image".into()]),
+        }],
+    };
+    let prepared = store.prepare(lan, None, &[]).unwrap();
+    store.commit_prepared(prepared).unwrap();
+    let written = std::fs::read(root.join("config/providers.json")).unwrap();
+    let out = tmp.path().join("out.age");
+    within("export", agent.export(&out, PASS)).await.unwrap();
+    within("close", agent.close()).await.unwrap();
+    let archived: Vec<_> = entries(&decrypt(&out))
+        .into_iter()
+        .filter(|(p, _, _)| p == "config/providers.json")
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(archived, vec![written.clone()]);
+
+    let dest = tmp.path().join("restored");
+    restore(&dest, &out).unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("config/providers.json")).unwrap(),
+        written
+    );
+    assert_eq!(
+        CustomStore::open(&dest.join("config")).unwrap().providers(),
+        CustomStore::open(&root.join("config")).unwrap().providers()
+    );
+
+    let before = snapshot(&dest);
+    let v2 = tmp.path().join("v2.age");
+    rebuild(
+        &out,
+        &v2,
+        |p, d| {
+            Some(if p == "config/providers.json" {
+                br#"{"version":2,"providers":[]}"#.to_vec()
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "providers.json version 2",
+        &dest,
+        &before,
+        restore(&dest, &v2),
+        |e| matches!(e, ExportError::Corrupt(m) if m.contains("version 2 is not supported")),
+    );
+    let big = tmp.path().join("big.age");
+    rebuild(
+        &out,
+        &big,
+        |p, d| {
+            Some(if p == "config/providers.json" {
+                vec![b' '; 256 * 1024 + 1]
+            } else {
+                d
+            })
+        },
+        &[],
+    );
+    assert_untouched(
+        "providers.json over 256 KiB",
+        &dest,
+        &before,
+        restore(&dest, &big),
+        |e| matches!(e, ExportError::UnsafeArchive(_)),
+    );
+}

@@ -746,3 +746,50 @@ async fn key_only_on_its_route() {
     );
     assert_eq!(server.requests().len(), 3);
 }
+
+/// Plan 2g Task 4: a saved custom provider's own route and binding (`CustomProvider::route`,
+/// `CustomProvider::binding`, not hand-made ones) carry its key under its base path only. Off
+/// the prefix, no route covers the hop, so the key is refused there whatever `net:` allows.
+#[tokio::test]
+async fn saved_custom_provider_key_only_under_its_prefix() {
+    use pidroid_core::providers::custom::CustomProvider;
+    let p = CustomProvider {
+        name: "x".into(),
+        base_url: format!("{CUSTOM_ORIGIN}/v1"),
+        local_network: false,
+        key: true,
+        models: Vec::new(),
+    };
+    assert_eq!(p.id(), CUSTOM);
+    let server =
+        ScriptedServer::start(vec![("/v1/chat/completions", ok(1)), ("/api/x", ok(1))]).await;
+    let f = fixture(Setup {
+        providers: vec![p.id()],
+        bindings: vec![(p.binding(), KEY.into())],
+        rewrites: vec![(CUSTOM_ORIGIN.into(), server.origin())],
+        routes: vec![p.route()],
+        net: vec![CUSTOM_ORIGIN.into()],
+        ..Setup::default()
+    })
+    .await;
+    let url = |path: &str| format!("{CUSTOM_ORIGIN}{path}");
+    for (method, path) in [("GET", "/api/x"), ("POST", "/v1"), ("GET", "/v1x/models")] {
+        let m = refused(
+            &f.fetch(method, &url(path), placeholder(CUSTOM)).await,
+            "PlaceholderMisuse",
+        );
+        assert!(m.contains("pidroid-secret:provider-custom-x"), "{m}");
+    }
+    assert!(server.requests().is_empty());
+    assert_eq!(
+        passed(
+            &f.fetch("POST", &url("/v1/chat/completions"), placeholder(CUSTOM))
+                .await
+        ),
+        200
+    );
+    assert_eq!(
+        authorizations(&server),
+        [Some("Bearer test-key".to_string())]
+    );
+}

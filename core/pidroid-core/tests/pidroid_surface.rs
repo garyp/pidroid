@@ -29,9 +29,12 @@ async fn running(dir: &Path) -> Arc<App> {
         config_without_key(dir, NO_SERVER),
         RecordingPlatform::new(),
     ));
-    let status = within("set key", app.set_provider_key(TEST_KEY))
-        .await
-        .unwrap();
+    let status = within(
+        "set key",
+        app.set_provider_key(&common::keyed_row().expect("a built-in ships").id, TEST_KEY),
+    )
+    .await
+    .unwrap();
     assert_eq!(status, AppStatus::Running);
     app
 }

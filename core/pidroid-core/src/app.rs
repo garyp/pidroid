@@ -112,7 +112,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::{watch, RwLock};
 
-use crate::agent::{store_provider_key, Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
+use crate::agent::{Agent, AgentConfig, AgentError, SubmitOutcome, WakeState};
 use crate::runtime::RuntimeError;
 use crate::broker::capability::{Capability, FsOp, Mode, Mount, Params};
 use crate::broker::{BrokerError, GrantScope, GrantSpec, PendingApproval, Target};
@@ -260,9 +260,14 @@ pub enum AppError {
     /// An argument from the UI was refused.
     #[error("invalid: {0}")]
     Invalid(String),
-    /// The provider key cannot be removed, only replaced (`set_provider_key`).
+    /// A provider's credential cannot be removed from the Secrets page, only in Settings →
+    /// Providers (`remove_provider_credential`).
     #[error("{0}")]
     ProviderKey(String),
+    /// A custom provider save the rules refuse (the user's text), or `providers.json`
+    /// unreadable.
+    #[error(transparent)]
+    Providers(#[from] crate::providers::custom::ProvidersError),
     /// A file of the user's configuration could not be read or written.
     #[error("io: {0}")]
     Io(String),
@@ -328,7 +333,9 @@ impl AppError {
         match self {
             Self::Export(e) => e.user_message(),
             Self::NotRunning(_) => "PiDroid is not running. Open it and try again.".into(),
-            Self::Io(_) => "PiDroid could not read or save this setting. Try again.".into(),
+            Self::Io(_) | Self::Providers(crate::providers::custom::ProvidersError::Io(_)) => {
+                "PiDroid could not read or save this setting. Try again.".into()
+            }
             e => e.to_string(),
         }
     }
@@ -403,8 +410,8 @@ pub struct App {
     failed_resumes: Mutex<(u32, Option<u64>)>,
     last_plan: Mutex<Option<WakePlan>>,
     boot_ms: Mutex<Option<f64>>,
-    /// Serializes boots, key stores and shutdowns.
-    boot_lock: tokio::sync::Mutex<()>,
+    /// Serializes boots, key stores, provider and MCP changes, and shutdowns.
+    pub(crate) boot_lock: tokio::sync::Mutex<()>,
     /// Serializes [`App::open_conversation`]s: the feed's selection and the agent's change
     /// together, in call order.
     pub(crate) select_lock: tokio::sync::Mutex<()>,
@@ -653,42 +660,6 @@ impl App {
     /// How long the last [`Agent::start`] took, in ms.
     pub fn boot_ms(&self) -> Option<f64> {
         *self.boot_ms.lock().unwrap()
-    }
-
-    /// Stores a provider key: until plan 2g Task 4 gives this call a provider, the key of the
-    /// first built-in row in table order (interim; no row is named, C21). With the agent
-    /// running it replaces the secret (egress uses it from its next hop); otherwise it stores it
-    /// and boots the agent, even while paused (the UI calls [`App::app_opened`] first, which
-    /// unpauses). While `Failed` it first recovers as [`App::app_opened`] does; if that cannot
-    /// close the failed agent in time it stores nothing and returns
-    /// [`AgentError::CloseTimeout`].
-    pub async fn set_provider_key(self: &Arc<Self>, key: &str) -> Result<AppStatus, AppError> {
-        let cfg = &self.cfg.agent;
-        let Some(row) = crate::providers::BUILTINS.first() else {
-            return Err(AppError::Invalid("no built-in provider ships".into()));
-        };
-        {
-            let _boot = self.boot_lock.lock().await;
-            if !self.clear_failed().await {
-                return Err(AgentError::CloseTimeout(
-                    "failed agent still busy; key not stored".into(),
-                )
-                .into());
-            }
-            if let Some(agent) = self.agent.read().await.as_ref() {
-                let binding = crate::providers::builtin_binding(row)
-                    .ok_or_else(|| AgentError::UnknownProvider(row.id.to_string()))?;
-                agent
-                    .secrets()
-                    .set(binding, key)
-                    .map_err(AgentError::from)?;
-                return Ok(self.status());
-            }
-            store_provider_key(&cfg.data_dir, cfg.cipher.clone(), row.id, key)?;
-            self.boot_locked().await;
-        }
-        self.wake();
-        Ok(self.status())
     }
 
     /// Submits `text` to the conversation shown ([`App::selected_conversation`], or the one
@@ -960,7 +931,7 @@ impl App {
     /// Starts the agent unless one runs; the caller holds `boot_lock`.
     /// A `Failed` agent still in the slot is closed first ([`App::clear_failed`]); if that
     /// cannot be done in time, the status stays `Failed` and nothing boots.
-    async fn boot_locked(&self) -> AppStatus {
+    pub(crate) async fn boot_locked(&self) -> AppStatus {
         if !self.clear_failed().await || self.agent.read().await.is_some() {
             return self.status();
         }
@@ -1042,7 +1013,7 @@ impl App {
     /// shutdown) out and closes it. The wait for its calls in flight is bounded by
     /// [`AgentConfig::close_timeout`]; returns `false` if they did not finish (the agent stays,
     /// still `Failed`). The caller holds `boot_lock`.
-    async fn clear_failed(&self) -> bool {
+    pub(crate) async fn clear_failed(&self) -> bool {
         if !matches!(self.status(), AppStatus::Failed(_)) {
             return true;
         }
@@ -1661,7 +1632,12 @@ impl App {
             ask_always,
             auth: takes_token.then(|| McpAuth::for_header(auth_header.as_deref())),
         };
-        let prepared = store.prepare(server, original_name.as_deref())?;
+        // One origin, one owner (spec 2g C3): no model provider's origin.
+        let providers = crate::providers::custom::CustomStore::open(&self.config_dir())?;
+        let taken =
+            crate::providers::registry::Registry::new(providers.providers().to_vec(), vec![])
+                .taken_origins(None);
+        let prepared = store.prepare(server, original_name.as_deref(), &taken)?;
         let effect = prepared.effect;
         let saved = prepared.server.clone();
         let secret = mcp::secret_name(&saved.name);
@@ -1781,7 +1757,7 @@ impl App {
         });
     }
 
-    fn config_dir(&self) -> std::path::PathBuf {
+    pub(crate) fn config_dir(&self) -> std::path::PathBuf {
         self.cfg.agent.data_dir.join(crate::datadir::CONFIG)
     }
 
@@ -1878,10 +1854,10 @@ fn ui_mcp_server(s: &McpServer, has_token: bool, state: &McpState) -> UiMcpServe
     u
 }
 
-/// Where an MCP save changes tokens and grants: the running agent's stores, or, with no agent
-/// in the slot, the data directory's own (the caller holds `boot_lock`, so no boot opens the
-/// directory meanwhile; it is unlocked again when this is dropped).
-enum McpKeys<'a> {
+/// Where an MCP or provider change writes tokens, keys and grants: the running agent's stores,
+/// or, with no agent in the slot, the data directory's own (the caller holds `boot_lock`, so no
+/// boot opens the directory meanwhile; it is unlocked again when this is dropped).
+pub(crate) enum McpKeys<'a> {
     Agent(&'a Agent),
     Offline {
         secrets: SecretStore,
@@ -1891,7 +1867,7 @@ enum McpKeys<'a> {
 }
 
 impl<'a> McpKeys<'a> {
-    fn of(agent: Option<&'a Agent>, cfg: &AgentConfig) -> Result<Self, AppError> {
+    pub(crate) fn of(agent: Option<&'a Agent>, cfg: &AgentConfig) -> Result<Self, AppError> {
         if let Some(agent) = agent {
             return Ok(Self::Agent(agent));
         }
@@ -1906,14 +1882,19 @@ impl<'a> McpKeys<'a> {
         })
     }
 
-    /// The stored API key secrets' bindings, by name (an `oauth` entry is no token).
-    fn bindings(&self) -> Result<std::collections::HashMap<String, SecretBinding>, AppError> {
+    /// Every stored secret's binding with its credential's kind. Never values.
+    pub(crate) fn list(&self) -> Result<Vec<(SecretBinding, CredentialKind)>, AppError> {
         let list = match self {
             Self::Agent(a) => a.secrets().list(),
             Self::Offline { secrets, .. } => secrets.list(),
         };
-        Ok(list
-            .map_err(AgentError::from)?
+        Ok(list.map_err(AgentError::from)?)
+    }
+
+    /// The stored API key secrets' bindings, by name (an `oauth` entry is no token).
+    fn bindings(&self) -> Result<std::collections::HashMap<String, SecretBinding>, AppError> {
+        Ok(self
+            .list()?
             .into_iter()
             .filter(|(_, kind)| *kind == CredentialKind::ApiKey)
             .map(|(b, _)| (b.name.clone(), b))
@@ -1926,7 +1907,12 @@ impl<'a> McpKeys<'a> {
         self.bindings().ok()?.remove(name)
     }
 
-    fn set_token(&self, binding: SecretBinding, token: &str, local: bool) -> Result<(), AppError> {
+    pub(crate) fn set_token(
+        &self,
+        binding: SecretBinding,
+        token: &str,
+        local: bool,
+    ) -> Result<(), AppError> {
         let set = match (self, local) {
             (Self::Agent(a), false) => a.secrets().set(binding, token),
             (Self::Agent(a), true) => a.secrets().set_on_local_network(binding, token),
@@ -1936,7 +1922,7 @@ impl<'a> McpKeys<'a> {
         Ok(set.map_err(AgentError::from)?)
     }
 
-    fn remove_token(&self, name: &str) -> Result<(), AppError> {
+    pub(crate) fn remove_token(&self, name: &str) -> Result<(), AppError> {
         let removed = match self {
             Self::Agent(a) => a.secrets().remove(name),
             Self::Offline { secrets, .. } => secrets.remove(name),

@@ -545,6 +545,93 @@ pub struct UiAgentChoice {
     pub available: bool,
 }
 
+/// A provider's state for Settings → Providers (spec C20; plan 2g Decision 9). 2g never
+/// reports `SignedIn` or `Expired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiProviderStatus {
+    NoKey,
+    KeyStored,
+    NoKeyNeeded,
+    KeyNeeded,
+    NoModels,
+    SignedIn,
+    Expired,
+}
+
+impl From<crate::providers::registry::ProviderStatus> for UiProviderStatus {
+    fn from(s: crate::providers::registry::ProviderStatus) -> Self {
+        use crate::providers::registry::ProviderStatus as S;
+        match s {
+            S::NoKey => Self::NoKey,
+            S::KeyStored => Self::KeyStored,
+            S::NoKeyNeeded => Self::NoKeyNeeded,
+            S::KeyNeeded => Self::KeyNeeded,
+            S::NoModels => Self::NoModels,
+            S::SignedIn => Self::SignedIn,
+            S::Expired => Self::Expired,
+        }
+    }
+}
+
+/// How a credential is obtained (C20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiAuthKind {
+    ApiKey,
+    OAuth,
+}
+
+/// One way to authenticate to a provider (C20); 2g lists one, `{api_key, ApiKey, "API key"}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiAuthMethod {
+    pub id: String,
+    pub kind: UiAuthKind,
+    /// Trusted Rust text.
+    pub label: String,
+}
+
+/// A provider for Settings → Providers: a built-in row or a custom provider. Every text is
+/// Rust's (the table's, or what the user saved and Rust checked). Never a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiProvider {
+    /// The pi-ai id (`custom-<name>` for a custom provider).
+    pub id: String,
+    pub name: String,
+    /// `"builtin"` or `"custom"`.
+    pub kind: String,
+    pub status: UiProviderStatus,
+    /// The status as Settings shows it (Copy, "Provider statuses").
+    pub status_text: String,
+    pub methods: Vec<UiAuthMethod>,
+    /// The method of the stored credential; `None` without one.
+    pub active_method: Option<String>,
+    /// Who signed in (a later phase); `None` in 2g.
+    pub account_label: Option<String>,
+    /// Where to get a key (built-ins only).
+    pub key_hint: Option<String>,
+    /// The host (and a port other than the default) the key and the requests go to.
+    pub origin_host: String,
+    /// A usable credential is stored.
+    pub has_key: bool,
+    /// It takes a key (always for a built-in; the `Takes a key` switch for a custom one).
+    pub takes_key: bool,
+    /// A custom provider's model count. 0 for a built-in: Rust does not know pi-ai's catalog
+    /// until the runtime's per-provider model list is wired to this call (a later 2g task).
+    pub model_count: u32,
+    /// Custom providers only.
+    pub base_url: Option<String>,
+    pub local_network: Option<bool>,
+    pub models: Option<Vec<UiCustomModel>>,
+}
+
+/// A custom provider's model (`providers.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCustomModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub context_window: Option<u32>,
+    pub images: bool,
+}
+
 /// A sealed secret's binding, for Settings → Secrets. Never its value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSecret {

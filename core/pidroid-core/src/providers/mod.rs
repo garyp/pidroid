@@ -1,12 +1,17 @@
 //! Model providers (plan 2g): the built-in table ([`builtin`]), the model routes derived
-//! from it ([`builtin_route`]) and where each provider's key may go ([`builtin_binding`]). A
-//! built-in provider is a table row, never code of its own (OD-25, C21).
+//! from it ([`builtin_route`]) and where each provider's key may go ([`builtin_binding`]); the
+//! user's custom providers in `config/providers.json` ([`custom`]); and the [`registry`] that
+//! derives routes, the broker's list, usability and statuses from both and the stored
+//! credentials. A built-in provider is a table row and a custom one a config entry, never code
+//! of their own (OD-25, C21).
 //!
 //! A provider's credential is the secret `provider-<pi-ai id>` ([`secret_name`]); its
 //! placeholder is `pidroid-secret:provider-<id>`. MCP tokens are `mcp-<server>`, so the two never
 //! collide.
 
 pub mod builtin;
+pub mod custom;
+pub mod registry;
 
 pub use builtin::{
     builtin, table_json, ApiKeyMethod, AuthMethod, BuiltinProvider, OAuthFlow, OAuthMethod,

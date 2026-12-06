@@ -24,6 +24,7 @@ use crate::app::{App, AppError, AppStatus};
 use crate::broker::BrokerError;
 use crate::frb_generated::StreamSink;
 use crate::mcp::McpError;
+use crate::providers::custom::ProvidersError;
 use crate::skills::SkillsError;
 use crate::surfaces::SurfaceError;
 use crate::templates::TemplatesError;
@@ -136,6 +137,7 @@ impl From<AppError> for UiError {
             AppError::Broker(BrokerError::AlreadyAnswered(_)) => "already_answered",
             AppError::Invalid(_)
             | AppError::Mcp(McpError::Invalid(_))
+            | AppError::Providers(ProvidersError::Invalid(_))
             | AppError::Broker(BrokerError::InvalidGrant(_))
             | AppError::Surface(SurfaceError::Invalid(_) | SurfaceError::NotFound(_)) => "invalid",
             AppError::Agent(AgentError::Skills(
@@ -532,11 +534,15 @@ pub async fn open_link(url: String) -> Result<UiOpenLink, UiError> {
     run(|app| async move { app.open_link(&url).await }).await
 }
 
-/// Stores the provider key (booting the agent when it is not running).
+/// Stores a provider key (booting the agent when it is not running). Interim until plan 2g
+/// Task 8 gives this call a provider: the alphabetically first shipped row's key (no row is
+/// named, C21).
 pub async fn set_provider_key(key: String) -> Result<UiStatus, UiError> {
     run(|app| async move {
         let key = zeroize::Zeroizing::new(key);
-        let status = app.set_provider_key(&key).await?;
+        let row = crate::ui::providers::interim_provider()
+            .ok_or_else(|| AppError::Invalid("no built-in provider ships".into()))?;
+        let status = app.set_provider_key(row.id, &key).await?;
         Ok(status_of(&app, &status))
     })
     .await

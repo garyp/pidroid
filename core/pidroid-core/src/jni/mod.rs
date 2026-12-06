@@ -375,7 +375,8 @@ pub extern "system" fn Java_app_pidroid_core_Native_alarm<'caller>(
 }
 
 /// `String setProviderKey(String key)`: blocks until the key is stored (and the agent booted
-/// if it was not running); returns the status JSON or `{"error"}`. Never logs the key.
+/// if it was not running); returns the status JSON or `{"error"}`. Never logs the key. Interim
+/// until plan 2g Task 8: the alphabetically first shipped row's key (no row is named, C21).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_pidroid_core_Native_setProviderKey<'caller>(
     unowned_env: EnvUnowned<'caller>,
@@ -385,7 +386,12 @@ pub extern "system" fn Java_app_pidroid_core_Native_setProviderKey<'caller>(
     entry(unowned_env, |env| {
         let key = Zeroizing::new(key.try_to_string(env)?);
         Ok(with_core(|core| {
-            match core.rt.block_on(core.app.set_provider_key(&key)) {
+            let Some(row) = crate::ui::providers::interim_provider() else {
+                return error_json(crate::app::AppError::Invalid(
+                    "no built-in provider ships".into(),
+                ));
+            };
+            match core.rt.block_on(core.app.set_provider_key(row.id, &key)) {
                 Ok(status) => status_json(&core.app, &status),
                 Err(e) => error_json(e),
             }

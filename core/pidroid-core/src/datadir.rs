@@ -16,6 +16,9 @@
 //! <root>/config/mcp.json         the MCP servers (crate::mcp); outside the VFS, written only
 //!                                 by trusted UI, exported and restored; their tokens are in
 //!                                 keys/secrets.sealed, which export excludes
+//! <root>/config/providers.json   the custom providers (crate::providers::custom); outside the
+//!                                 VFS, written only by trusted UI, exported and restored; their
+//!                                 keys are in keys/secrets.sealed, which export excludes
 //! <root>/keys/secret.key          FileKeyCipher key file: [format 1][wrapper kind][wrapped key]
 //! <root>/keys/secrets.sealed      every secret, one sealed file (SecretStore)
 //! <root>/ext-staging/<proposal>/  a proposed extension's snapshot (crate::ext::ExtensionStore);
@@ -203,6 +206,8 @@ pub(crate) const INSTRUCTIONS: &str = "config/instructions.md";
 pub(crate) const SKILLS_RECORD: &str = "config/skills.json";
 /// The MCP servers ([`crate::mcp::McpStore`]), relative to the root.
 pub(crate) const MCP_CONFIG: &str = "config/mcp.json";
+/// The custom providers ([`crate::providers::custom::CustomStore`]), relative to the root.
+pub(crate) const PROVIDERS_CONFIG: &str = "config/providers.json";
 /// The most UTF-8 bytes of user instructions [`write_instructions`] accepts (32 KiB).
 pub const MAX_INSTRUCTIONS_BYTES: usize = 32 * 1024;
 

@@ -5,11 +5,12 @@
 //! (C21). A provider's API key is the secret `provider-<id>` in the sealed [`SecretStore`]
 //! (store it with [`store_provider_key`] before [`Agent::start`]); JS sees only the
 //! `pidroid-secret:provider-<id>` placeholder, which [`Egress`] swaps for the key in one of the
-//! row's header slots, on the row's model route only. A row with a stored key is reached through
-//! `model:<id>`; every other origin needs a `net:` grant. The agent starts only while some
-//! provider has a key, and (until plan 2g Task 6) boots the runtime on the first such row in
-//! table order. A secret changed through [`Agent::secrets`] applies to egress from its next hop
-//! (a fetch already under way may finish with the old value).
+//! row's header slots, on the row's model route only. A row with a stored key, and every saved
+//! custom provider (`config/providers.json`), is reached through `model:<id>` on its route
+//! ([`crate::providers::registry::Registry`]); every other origin needs a `net:` grant. The agent
+//! starts only while some built-in has a key, and (until plan 2g Task 6) boots the runtime on the
+//! first such row in table order. A secret changed through [`Agent::secrets`] applies to egress
+//! from its next hop (a fetch already under way may finish with the old value).
 //!
 //! A runtime that hits a limit is poisoned for good, so the agent replaces it: after any
 //! limit or `Poisoned` result it stops the runtime, closes the old SQLite connections (rolling
@@ -58,7 +59,7 @@ use crate::datadir::{DataDir, DataDirError};
 pub use crate::diag::AgentState;
 use crate::diag::Diag;
 use crate::egress::{is_loopback_origin, Egress, EgressConfig, EgressSecrets, SecretBinding};
-use crate::egress::routes::{EgressRoutes, ModelRoute};
+use crate::egress::routes::EgressRoutes;
 use crate::mcp::McpState;
 use crate::export::{self, ExportError, ExportSummary};
 use crate::ext::{
@@ -78,7 +79,9 @@ use crate::runtime::{
     RuntimeError,
     RuntimeFactory, RuntimeLimits, Trust,
 };
-use crate::providers::{builtin, builtin_binding, secret_name, BuiltinProvider, BUILTINS};
+use crate::providers::custom::{CustomProvider, CustomStore};
+use crate::providers::registry::Registry;
+use crate::providers::{builtin, builtin_binding, BuiltinProvider};
 use crate::secrets::{CredentialKind, SecretCipher, SecretError, SecretStore};
 use crate::storage::SqliteHost;
 use crate::surfaces::{SurfaceError, SurfaceStore, MAX_APPLY_BYTES};
@@ -171,27 +174,16 @@ pub fn store_provider_key(
     Ok(())
 }
 
-/// The built-in rows whose API key is stored (the secret `provider-<id>`, holding a non-blank
-/// value; `bindings` holds API keys only, an `oauth` entry being no credential), in table order.
-fn keyed_builtins(bindings: &[(SecretBinding, String)]) -> Vec<&'static BuiltinProvider> {
-    BUILTINS
+/// The [`Registry`] of the saved custom providers `customs` and the secrets egress holds
+/// (`bindings`: API keys only, an `oauth` entry being no credential); a blank key counts as
+/// none.
+fn registry_of(customs: Vec<CustomProvider>, bindings: &[(SecretBinding, String)]) -> Registry {
+    let stored = bindings
         .iter()
-        .filter(|row| {
-            let name = secret_name(row.id);
-            bindings
-                .iter()
-                .any(|(b, v)| b.name == name && !v.trim().is_empty())
-        })
-        .collect()
-}
-
-/// The model routes and the broker's provider list for the secrets `bindings`: every built-in
-/// row whose key is stored ([`keyed_builtins`]).
-fn usable_builtins(bindings: &[(SecretBinding, String)]) -> (Vec<ModelRoute>, Vec<String>) {
-    keyed_builtins(bindings)
-        .into_iter()
-        .filter_map(|row| Some((crate::providers::builtin_route(row)?, row.id.to_string())))
-        .unzip()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(b, _)| (b.clone(), CredentialKind::ApiKey))
+        .collect();
+    Registry::new(customs, stored)
 }
 
 /// [`Agent::secrets`]: the [`SecretStore`], with each change pushed to the running egress, its
@@ -201,6 +193,8 @@ pub struct AgentSecrets<'a> {
     live: &'a EgressSecrets,
     routes: &'a EgressRoutes,
     broker: &'a Broker,
+    /// The saved custom providers the routes are built from ([`Agent::apply_providers`]).
+    customs: &'a std::sync::RwLock<Vec<CustomProvider>>,
 }
 
 impl AgentSecrets<'_> {
@@ -232,23 +226,36 @@ impl AgentSecrets<'_> {
     }
 
     /// Reloads egress's secrets from the store, and the model routes and the broker's provider
-    /// list from them ([`usable_builtins`]), while egress's secrets are locked, so concurrent
-    /// refreshes apply in order. On failure egress is left with no secrets, no routes and no
-    /// providers (fail closed).
+    /// list from them and the saved custom providers (one [`Registry`], as [`Agent::start`]
+    /// builds them), while egress's secrets are locked, so concurrent refreshes apply in order.
+    /// On failure egress is left with no secrets, no routes and no providers (fail closed),
+    /// cleared under the same lock.
     fn refresh(&self) -> Result<(), SecretError> {
-        let res = self.live.replace_with(|| {
-            let bindings = self.store.bindings_with_values()?;
-            let (routes, providers) = usable_builtins(&bindings);
-            self.routes.replace(routes);
-            self.broker.set_model_providers(providers);
-            Ok(bindings)
-        });
-        if res.is_err() {
-            self.routes.replace(Vec::new());
-            self.broker.set_model_providers(Vec::new());
-        }
-        res
+        self.live.replace_with(|| {
+            let read = self.store.bindings_with_values();
+            match &read {
+                Ok(bindings) => {
+                    let customs = self
+                        .customs
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    apply_registry(&registry_of(customs, bindings), self.routes, self.broker);
+                }
+                Err(_) => {
+                    self.routes.replace(Vec::new());
+                    self.broker.set_model_providers(Vec::new());
+                }
+            }
+            read
+        })
     }
+}
+
+/// Replaces the model routes and the broker's provider list with `reg`'s (C16, Decision 3).
+fn apply_registry(reg: &Registry, routes: &EgressRoutes, broker: &Broker) {
+    routes.replace(reg.routes());
+    broker.set_model_providers(reg.routed());
 }
 
 #[derive(Clone)]
@@ -560,6 +567,9 @@ pub enum AgentError {
     /// `config/mcp.json` could not be read (another version, say).
     #[error(transparent)]
     Mcp(#[from] crate::mcp::McpError),
+    /// `config/providers.json` could not be read (another version, say).
+    #[error(transparent)]
+    Providers(#[from] crate::providers::custom::ProvidersError),
     /// A submission's prompt template was refused (plan 2f Task 2): a name that is no template
     /// name, one the runtime did not find, or an expansion over 256 KiB.
     #[error(transparent)]
@@ -602,6 +612,9 @@ struct Settings {
     egress_secrets: EgressSecrets,
     /// The model routes every runtime's egress applies.
     model_routes: EgressRoutes,
+    /// The saved custom providers the routes and the broker's list are built from; replaced by
+    /// [`Agent::apply_providers`].
+    customs: std::sync::RwLock<Vec<CustomProvider>>,
     /// The open data directory. Each [`SqliteHost`], [`Vfs`] and the [`PolicyStore`] hold a
     /// clone too, so its lock outlives the agent until the last of them is gone.
     data_dir: Arc<DataDir>,
@@ -797,9 +810,14 @@ impl Agent {
         let policy = PolicyStore::in_data_dir(data_dir.clone())?;
         let skills = crate::skills::Skills::open(&data_dir.config_dir(), &data_dir.vfs_root())?;
         let secrets = SecretStore::open(data_dir.secrets_file(), cfg.cipher, policy.clone());
-        // Any provider with a key boots (C21); none is required.
+        // Any provider with a key boots (C21); none is required. An unreadable
+        // `providers.json` fails the start rather than leave a provider's reach unknown.
         let bindings = secrets.bindings_with_values()?;
-        let Some(boot_provider) = keyed_builtins(&bindings).first().copied() else {
+        let customs = CustomStore::open(&data_dir.config_dir())?
+            .providers()
+            .to_vec();
+        let registry = registry_of(customs, &bindings);
+        let Some(boot_provider) = registry.usable().iter().find_map(|id| builtin(id)) else {
             return Err(AgentError::MissingSecret);
         };
         let surfaces = Arc::new(SurfaceStore::open(&data_dir.db_dir())?);
@@ -836,12 +854,11 @@ impl Agent {
             None => tests,
         };
         let tests = Arc::new(tests);
-        // The usable built-ins: each has its route, and `model:<id>` is allowed for exactly
-        // these. Every change through `Agent::secrets` rebuilds both.
-        let (routes, providers) = usable_builtins(&bindings);
-        let model_routes = EgressRoutes::new(routes);
+        // The routes, and the providers `model:<id>` is allowed for, from the registry; every
+        // change through `Agent::secrets` or `Agent::apply_providers` rebuilds both.
+        let model_routes = EgressRoutes::new(registry.routes());
         let defaults = Defaults {
-            model_providers: std::sync::RwLock::new(Arc::new(providers)),
+            model_providers: std::sync::RwLock::new(Arc::new(registry.routed())),
             ..Defaults::default()
         };
         let broker = Broker::new(policy.clone(), defaults, cfg.clock.clone());
@@ -863,6 +880,7 @@ impl Agent {
             clock: cfg.clock,
             egress_secrets: EgressSecrets::new(bindings),
             model_routes,
+            customs: std::sync::RwLock::new(registry.customs),
             data_dir,
             boot_provider,
             origin_rewrites: cfg.origin_rewrites,
@@ -1316,7 +1334,36 @@ impl Agent {
             live: &self.settings.egress_secrets,
             routes: &self.settings.model_routes,
             broker: &self.settings.broker,
+            customs: &self.settings.customs,
         }
+    }
+
+    /// Applies the providers of `reg` (a provider saved or deleted, C4): the agent's custom
+    /// providers become `reg.customs`, and the model routes and the broker's list are rebuilt
+    /// from them and the keys stored now, as every key change rebuilds them. Credentials are
+    /// read again from the store (under egress's secrets lock), so a key change made meanwhile
+    /// is never undone; keys themselves are written through [`Agent::secrets`]. No restart: an
+    /// in-flight request's next hop sees the change.
+    pub fn apply_providers(&self, reg: &Registry) -> Result<(), AgentError> {
+        *self
+            .settings
+            .customs
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = reg.customs.clone();
+        self.secrets().refresh()?;
+        Ok(())
+    }
+
+    /// Test-only: the model routes egress applies now.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_model_routes(&self) -> Vec<crate::egress::routes::ModelRoute> {
+        self.settings.model_routes.current().to_vec()
+    }
+
+    /// Test-only: the providers `model:` is allowed for now.
+    #[cfg(feature = "test-hooks")]
+    pub fn debug_model_providers(&self) -> Vec<String> {
+        self.settings.broker.model_providers().to_vec()
     }
 
     /// The installed extensions (the data directory's one [`ExtensionStore`]).

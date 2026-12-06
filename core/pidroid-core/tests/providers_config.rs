@@ -1,0 +1,1141 @@
+//! Custom providers in `config/providers.json`, their save rules, collisions and keys, and the
+//! provider calls of the Settings API (plan 2g Task 4; spec "Custom providers (Rust)", C3, C16,
+//! C18, C20, C21). Built-in rows come from the table fixture (`common::keyed_row`,
+//! `common::other_row`, Decision 12), never by name.
+
+mod common;
+
+use common::{config_without_key, keyed_row, other_row, test_cipher, test_config, within};
+use common::{Unwritable, TEST_KEY};
+
+use std::path::Path;
+use std::sync::Arc;
+
+use pidroid_core::app::{App, AppConfig, AppError, AppStatus};
+use pidroid_core::datadir::DataDir;
+use pidroid_core::egress::routes::ModelRoute;
+use pidroid_core::mcp::McpError;
+use pidroid_core::policy::PolicyStore;
+use pidroid_core::providers::custom::{
+    normalize_base_url, CustomModel, CustomProvider, CustomStore, ProvidersError,
+};
+use pidroid_core::providers::registry::Registry;
+use pidroid_core::providers::{builtin, builtin_binding};
+use pidroid_core::secrets::{Credential, OAuthCredential, SecretStore};
+use pidroid_core::ui::api::types::{
+    UiAuthKind, UiAuthMethod, UiMcpServerInput, UiProvider, UiProviderStatus,
+};
+use pidroid_core::waker::RecordingPlatform;
+use zeroize::Zeroizing;
+
+/// A loopback origin nothing listens on: these tests send no model request.
+const NO_SERVER: &str = "http://127.0.0.1:9";
+
+const NAME_RULE: &str = "Name must be 1–32 letters, digits, - or _";
+const URL_RULE: &str = "Enter an http or https URL";
+const HTTP_RULE: &str = "A plain http URL needs On my local network";
+const MODEL_ID_RULE: &str = "Model id: 1–128 letters, digits and . _ : / @ ~ -";
+const DISPLAY_RULE: &str = "Display name must be one line of at most 64 characters";
+const CONTEXT_RULE: &str = "Context window must be a whole number from 1024 to 10000000";
+const KEY_RULE: &str = "The key must be at most 8 KiB of visible ASCII characters";
+
+/// An app over `dir` with the keyed row's key stored, started (running).
+async fn running(dir: &Path) -> Arc<App> {
+    let app = App::new(AppConfig::new(
+        test_config(dir, NO_SERVER),
+        RecordingPlatform::new(),
+    ));
+    assert_eq!(within("start", app.start(false)).await, AppStatus::Running);
+    app
+}
+
+/// An app over `dir` that is never started: every call works on the data directory itself.
+fn stopped(dir: &Path) -> Arc<App> {
+    App::new(AppConfig::new(
+        config_without_key(dir, NO_SERVER),
+        RecordingPlatform::new(),
+    ))
+}
+
+fn provider(name: &str, base_url: &str) -> CustomProvider {
+    CustomProvider {
+        name: name.into(),
+        base_url: base_url.into(),
+        local_network: false,
+        key: false,
+        models: Vec::new(),
+    }
+}
+
+fn keyed(name: &str, base_url: &str) -> CustomProvider {
+    CustomProvider {
+        key: true,
+        models: vec![model("m")],
+        ..provider(name, base_url)
+    }
+}
+
+fn model(id: &str) -> CustomModel {
+    CustomModel {
+        id: id.into(),
+        name: None,
+        context_window: None,
+        input: None,
+    }
+}
+
+fn key(k: &str) -> Option<Zeroizing<String>> {
+    Some(Zeroizing::new(k.into()))
+}
+
+/// The text of a refused save.
+#[track_caller]
+fn invalid<T: std::fmt::Debug>(r: Result<T, AppError>) -> String {
+    match r {
+        Err(AppError::Providers(ProvidersError::Invalid(m))) => m,
+        other => panic!("expected an invalid refusal, got {other:?}"),
+    }
+}
+
+/// The text of a store-level refusal.
+#[track_caller]
+fn refused<T: std::fmt::Debug>(r: Result<T, ProvidersError>) -> String {
+    match r {
+        Err(ProvidersError::Invalid(m)) => m,
+        other => panic!("expected an invalid refusal, got {other:?}"),
+    }
+}
+
+/// Saves `p` straight into `store` (no other owners' origins).
+fn store_save(store: &mut CustomStore, p: CustomProvider, original: Option<&str>) {
+    let prepared = store.prepare(p, original, &[]).unwrap();
+    store.commit_prepared(prepared).unwrap();
+}
+
+async fn ui(app: &App, id: &str) -> UiProvider {
+    app.providers()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap_or_else(|| panic!("no provider {id}"))
+}
+
+async fn secret_names(app: &App) -> Vec<String> {
+    app.secrets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect()
+}
+
+async fn routes(app: &App) -> Vec<ModelRoute> {
+    app.with_agent(async |a| a.debug_model_routes())
+        .await
+        .unwrap()
+}
+
+async fn broker_list(app: &App) -> Vec<String> {
+    app.with_agent(async |a| a.debug_model_providers())
+        .await
+        .unwrap()
+}
+
+/// The registry as the data directory holds it now (the agent must not run).
+fn registry_of(dir: &Path) -> Registry {
+    let dd = Arc::new(DataDir::open(dir.to_path_buf()).unwrap());
+    let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+    let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir), policy);
+    let customs = CustomStore::open(&dd.config_dir()).unwrap();
+    Registry::new(customs.providers().to_vec(), secrets.list().unwrap())
+}
+
+fn mcp_input(name: &str, url: &str) -> UiMcpServerInput {
+    UiMcpServerInput {
+        original_name: None,
+        name: name.into(),
+        url: url.into(),
+        description: String::new(),
+        on: true,
+        local_network: false,
+        ask_always: false,
+        auth_header: None,
+        token: None,
+        clear_token: false,
+    }
+}
+
+#[test]
+fn round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let mut store = CustomStore::open(&config).unwrap();
+    assert!(store.providers().is_empty());
+    let lan = CustomProvider {
+        name: "ollama".into(),
+        base_url: "http://192.168.1.20:11434/v1".into(),
+        local_network: true,
+        key: false,
+        models: vec![
+            model("qwen2.5-coder:7b"),
+            CustomModel {
+                id: "library/llava@q4".into(),
+                name: Some("LLaVA".into()),
+                context_window: Some(32768),
+                input: Some(vec!["text".into(), "image".into()]),
+            },
+        ],
+    };
+    let cloud = CustomProvider {
+        name: "my_llm".into(),
+        base_url: "https://llm.example.com".into(),
+        local_network: false,
+        key: true,
+        models: vec![CustomModel {
+            id: "hf.co/u/r:Q4_K_M".into(),
+            name: None,
+            context_window: Some(1024),
+            input: Some(vec!["text".into()]),
+        }],
+    };
+    store_save(&mut store, lan.clone(), None);
+    store_save(&mut store, cloud.clone(), None);
+    let reopened = CustomStore::open(&config).unwrap();
+    assert_eq!(reopened.providers(), [lan.clone(), cloud.clone()]);
+    assert_eq!(reopened.get("my_llm"), Some(&cloud));
+    assert_eq!(reopened.get("nope"), None);
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("providers.json")).unwrap()).unwrap();
+    assert_eq!(
+        raw,
+        serde_json::json!({"version": 1, "providers": [
+            {"name": "ollama", "baseUrl": "http://192.168.1.20:11434/v1", "localNetwork": true,
+             "key": false, "models": [
+                {"id": "qwen2.5-coder:7b"},
+                {"id": "library/llava@q4", "name": "LLaVA", "contextWindow": 32768,
+                 "input": ["text", "image"]}]},
+            {"name": "my_llm", "baseUrl": "https://llm.example.com", "localNetwork": false,
+             "key": true, "models": [
+                {"id": "hf.co/u/r:Q4_K_M", "contextWindow": 1024, "input": ["text"]}]}
+        ]})
+    );
+    // The derived values (Decision 7 for the env name).
+    assert_eq!(lan.id(), "custom-ollama");
+    assert_eq!(lan.env(), "PIDROID_PROVIDER_6F6C6C616D61");
+    assert_eq!(lan.origin(), "http://192.168.1.20:11434");
+    assert_eq!(lan.path_prefix(), "/v1/");
+    assert_eq!(cloud.path_prefix(), "/");
+    let b = cloud.binding();
+    assert_eq!(b.name, "provider-custom-my_llm");
+    assert_eq!(b.origins, ["https://llm.example.com"]);
+    assert_eq!(
+        (
+            b.auths.len(),
+            b.auths[0].header.as_str(),
+            b.auths[0].prefix.as_str()
+        ),
+        (1, "authorization", "Bearer ")
+    );
+    assert_eq!(b.method, "api_key");
+    // Removing returns the entry and writes the file.
+    let mut store = reopened;
+    assert_eq!(store.remove("ollama").unwrap(), lan);
+    assert_eq!(CustomStore::open(&config).unwrap().providers(), [cloud]);
+    assert!(matches!(
+        store.remove("ollama"),
+        Err(ProvidersError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn version_and_garbage_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let file = config.join("providers.json");
+    let v2 = br#"{"version":2,"providers":[]}"#;
+    std::fs::write(&file, v2).unwrap();
+    let e = CustomStore::open(&config).unwrap_err();
+    assert_eq!(e, ProvidersError::Unsupported(2));
+    assert_eq!(
+        e.to_string(),
+        "providers.json version 2 is not supported; delete the data directory"
+    );
+    // The Settings call reports it too, and nothing is written.
+    let app = stopped(dir.path());
+    match app.providers().await {
+        Err(AppError::Providers(ProvidersError::Unsupported(2))) => {}
+        other => panic!("{other:?}"),
+    }
+    let r = app
+        .save_custom_provider(provider("x", "https://x.example"), None, None)
+        .await;
+    assert!(
+        matches!(r, Err(AppError::Providers(ProvidersError::Unsupported(2)))),
+        "{r:?}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), v2);
+
+    for garbage in [
+        &b"not json"[..],
+        br#"{"providers":[]}"#,
+        br#"{"version":1,"providers":[{"name":"a b","baseUrl":"https://h","localNetwork":false,"key":false,"models":[]}]}"#,
+        br#"{"version":1,"providers":[],"extra":1}"#,
+    ] {
+        std::fs::write(&file, garbage).unwrap();
+        let e = CustomStore::open(&config).unwrap_err();
+        assert!(matches!(e, ProvidersError::Corrupt(_)), "{e:?}");
+        assert!(
+            e.to_string().ends_with("; delete the data directory"),
+            "{e}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), garbage);
+    }
+}
+
+/// Every Save error of the Copy table, in the spec's order: name; on edit, the name exists and
+/// is unchanged; base URL; http needs local network; collisions; models; caps (the 16-provider
+/// cap is `caps_16_and_200`'s). A key that breaks its rule is refused before anything is saved.
+#[tokio::test]
+async fn save_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let save = |p: CustomProvider, original: Option<&str>| {
+        app.save_custom_provider(p, original.map(str::to_string), None)
+    };
+    let mut bad_model = provider("a b", "ftp://h");
+    bad_model.models = vec![model("a b")];
+    assert_eq!(invalid(save(bad_model.clone(), None).await), NAME_RULE);
+    assert_eq!(
+        invalid(save(provider("", "https://h.example"), None).await),
+        NAME_RULE
+    );
+    assert_eq!(
+        invalid(save(provider(&"n".repeat(33), "https://h.example"), None).await),
+        NAME_RULE
+    );
+    save(provider("x", "https://x.example/v1"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid(save(provider("x", "https://other.example"), None).await),
+        "Another custom provider is named x"
+    );
+    assert_eq!(
+        invalid(save(provider("y", "ftp://h"), Some("x")).await),
+        "A provider's name cannot be changed; delete it and add it again"
+    );
+    bad_model.name = "y".into();
+    assert_eq!(invalid(save(bad_model.clone(), None).await), URL_RULE);
+    bad_model.base_url = "http://h.example/v1".into();
+    assert_eq!(invalid(save(bad_model.clone(), None).await), HTTP_RULE);
+    bad_model.base_url = "https://X.example/v2".into();
+    assert_eq!(
+        invalid(save(bad_model.clone(), None).await),
+        "x already uses this server; use it, or change the URL"
+    );
+    let mut y = provider("y", "https://y.example/v1");
+    y.models = vec![model("a b")];
+    assert_eq!(invalid(save(y.clone(), None).await), MODEL_ID_RULE);
+    y.models = vec![model("m"), model("m")];
+    assert_eq!(
+        invalid(save(y.clone(), None).await),
+        "Another model has the id m"
+    );
+    for name in ["one\ntwo", &"d".repeat(65), "a\u{202E}b"] {
+        y.models = vec![CustomModel {
+            name: Some(name.into()),
+            ..model("m")
+        }];
+        assert_eq!(
+            invalid(save(y.clone(), None).await),
+            DISPLAY_RULE,
+            "{name:?}"
+        );
+    }
+    for cw in [0, 1023, 10_000_001] {
+        y.models = vec![CustomModel {
+            context_window: Some(cw),
+            ..model("m")
+        }];
+        assert_eq!(invalid(save(y.clone(), None).await), CONTEXT_RULE, "{cw}");
+    }
+    // The models' cap comes after their rules: a bad id in 201 reports the id.
+    y.models = (0..201).map(|i| model(&format!("m{i}"))).collect();
+    assert_eq!(invalid(save(y.clone(), None).await), "At most 200 models");
+    y.models[200] = model("a b");
+    assert_eq!(invalid(save(y.clone(), None).await), MODEL_ID_RULE);
+    // The key's rule: checked first of all, so nothing is saved.
+    y.models = vec![model("m")];
+    y.key = true;
+    for k in ["a b", "é", &"k".repeat(8 * 1024 + 1)] {
+        let r = app.save_custom_provider(y.clone(), None, key(k)).await;
+        assert_eq!(invalid(r), KEY_RULE);
+    }
+    let r = app
+        .save_custom_provider(provider("a b", "ftp://h"), None, key("a b"))
+        .await;
+    assert_eq!(invalid(r), KEY_RULE, "the key is checked before the rest");
+    let customs: Vec<String> = app
+        .providers()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.kind == "custom")
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(customs, ["custom-x"]);
+    assert_eq!(
+        invalid(app.set_provider_key("custom-x", "a b").await),
+        KEY_RULE
+    );
+    app.shutdown().await.unwrap();
+}
+
+#[test]
+fn base_url_normalization_table() {
+    let ok = |raw: &str, local: bool| normalize_base_url(raw, local).unwrap();
+    let no = |raw: &str, local: bool| refused(normalize_base_url(raw, local));
+    let n = ok("https://Example.COM:443/v1/", false);
+    assert_eq!(n, "https://example.com/v1");
+    let p = provider("x", &n);
+    assert_eq!(p.origin(), "https://example.com");
+    assert_eq!(p.path_prefix(), "/v1/");
+    assert_eq!(
+        p.route(),
+        ModelRoute {
+            provider: "custom-x".into(),
+            origin: "https://example.com".into(),
+            path_prefix: Some("/v1/".into()),
+            methods: Some(vec!["GET".into(), "POST".into()]),
+            local_network: false,
+        }
+    );
+    assert_eq!(
+        ok("https://bücher.example/v1", false),
+        "https://xn--bcher-kva.example/v1"
+    );
+    let v6 = ok("http://[fd00::1]:8080/v1", true);
+    assert_eq!(v6, "http://[fd00::1]:8080/v1");
+    let lan = CustomProvider {
+        local_network: true,
+        ..provider("lan", &v6)
+    };
+    assert_eq!(lan.origin(), "http://[fd00::1]:8080");
+    assert!(lan.route().local_network);
+    assert_eq!(ok("  https://h/v1/../x  ", false), "https://h/x");
+    assert_eq!(ok("https://h", false), "https://h");
+    assert_eq!(ok("https://h/", false), "https://h");
+    assert_eq!(provider("x", "https://h").path_prefix(), "/");
+    assert_eq!(ok("http://h.example/v1", true), "http://h.example/v1");
+    for raw in [
+        "https://u:p@h/v1",
+        "https://u@h/v1",
+        "https://h/v1?x=1",
+        "https://h/v1?",
+        "https://h/v1#f",
+        "ftp://h",
+        "https://",
+        "not a url",
+        "https://h/v1//",
+        "https://h/a%2fb",
+        "https://h/a%2E%2E/b",
+        "https://h/a%5Cb",
+    ] {
+        assert_eq!(no(raw, true), URL_RULE, "{raw}");
+    }
+    let long = format!("https://h/{}", "a".repeat(2049 - "https://h/".len()));
+    assert_eq!(long.len(), 2049);
+    assert_eq!(no(&long, false), URL_RULE);
+    let fits = format!("https://h/{}", "a".repeat(2048 - "https://h/".len()));
+    assert_eq!(ok(&fits, false), fits);
+    assert_eq!(no("http://h/v1", false), HTTP_RULE);
+    assert_eq!(no("http://127.0.0.1:11434/v1", false), HTTP_RULE);
+}
+
+#[test]
+fn caps_16_and_200() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = CustomStore::open(dir.path()).unwrap();
+    for i in 0..16 {
+        store_save(
+            &mut store,
+            provider(&format!("p{i}"), &format!("https://p{i}.example")),
+            None,
+        );
+    }
+    let r = store.prepare(provider("p16", "https://p16.example"), None, &[]);
+    assert_eq!(refused(r), "At most 16 custom providers");
+    // Editing at the cap is not adding; 200 models fit, 201 do not.
+    let mut edit = provider("p0", "https://p0.example");
+    edit.models = (0..200).map(|i| model(&format!("m{i}"))).collect();
+    store_save(&mut store, edit.clone(), Some("p0"));
+    edit.models.push(model("m200"));
+    assert_eq!(
+        refused(store.prepare(edit, Some("p0"), &[])),
+        "At most 200 models"
+    );
+    assert_eq!(store.providers().len(), 16);
+}
+
+/// C3: one origin, one owner, in both save orders.
+#[tokio::test]
+async fn collisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let taken =
+        |owner: &str| format!("{owner} already uses this server; use it, or change the URL");
+    if let Some(row) = keyed_row() {
+        let r = app
+            .save_custom_provider(provider("b", &format!("{}/v1", row.origin)), None, None)
+            .await;
+        assert_eq!(invalid(r), taken(&row.name));
+    }
+    app.save_custom_provider(provider("a", "https://a.example/v1"), None, None)
+        .await
+        .unwrap();
+    let r = app
+        .save_custom_provider(provider("b", "https://a.example/other"), None, None)
+        .await;
+    assert_eq!(invalid(r), taken("a"));
+    // Editing a provider is not a collision with itself.
+    app.save_custom_provider(
+        provider("a", "https://a.example/v2"),
+        Some("a".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    app.save_mcp_server(mcp_input("docs", "https://mcp.example.com/mcp"))
+        .await
+        .unwrap();
+    let r = app
+        .save_custom_provider(provider("b", "https://mcp.example.com/v1"), None, None)
+        .await;
+    assert_eq!(invalid(r), taken("MCP server docs"));
+    match app
+        .save_mcp_server(mcp_input("other", "https://a.example/mcp"))
+        .await
+    {
+        Err(AppError::Mcp(McpError::Invalid(m))) => assert_eq!(m, taken("a")),
+        other => panic!("{other:?}"),
+    }
+    app.shutdown().await.unwrap();
+}
+
+/// A save whose config write fails changes nothing: the file and the list stay as they were.
+#[tokio::test]
+async fn atomic_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(provider("x", "https://x.example/v1"), None, None)
+        .await
+        .unwrap();
+    let file = dir.path().join("config/providers.json");
+    let before = std::fs::read(&file).unwrap();
+    let config = dir.path().join("config");
+    let Some(guard) = Unwritable::new(&config) else {
+        eprintln!("skipped: cannot make {} unwritable here", config.display());
+        app.shutdown().await.unwrap();
+        return;
+    };
+    let mut edit = provider("x", "https://x.example/v1");
+    edit.models = vec![model("m")];
+    let r = app.save_custom_provider(edit, Some("x".into()), None).await;
+    let added = app
+        .save_custom_provider(provider("y", "https://y.example"), None, None)
+        .await;
+    drop(guard);
+    assert!(
+        matches!(r, Err(AppError::Providers(ProvidersError::Io(_)))),
+        "{r:?}"
+    );
+    assert!(matches!(
+        added,
+        Err(AppError::Providers(ProvidersError::Io(_)))
+    ));
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let x = ui(&app, "custom-x").await;
+    assert_eq!(x.model_count, 0);
+    assert!(app
+        .providers()
+        .await
+        .unwrap()
+        .iter()
+        .all(|p| p.id != "custom-y"));
+    assert!(routes(&app).await.iter().all(|r| r.provider != "custom-y"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn base_url_change_drops_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(keyed("x", "https://x.example/v1"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+    assert!(secret_names(&app)
+        .await
+        .contains(&"provider-custom-x".to_string()));
+    app.save_custom_provider(
+        keyed("x", "https://moved.example/v1"),
+        Some("x".into()),
+        None,
+    )
+    .await
+    .unwrap();
+    let x = ui(&app, "custom-x").await;
+    assert_eq!((x.status, x.has_key), (UiProviderStatus::KeyNeeded, false));
+    assert!(!secret_names(&app)
+        .await
+        .contains(&"provider-custom-x".to_string()));
+    // A new key with the URL change is stored for the new URL.
+    app.save_custom_provider(
+        keyed("x", "https://again.example/v1"),
+        Some("x".into()),
+        key(TEST_KEY),
+    )
+    .await
+    .unwrap();
+    let s = app
+        .secrets()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "provider-custom-x")
+        .unwrap();
+    assert_eq!(s.origins, ["https://again.example"]);
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn models_and_local_network_edit_keep_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let mut x = keyed("x", "https://x.example/v1");
+    app.save_custom_provider(x.clone(), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    x.models.push(model("n"));
+    x.local_network = true;
+    app.save_custom_provider(x, Some("x".into()), None)
+        .await
+        .unwrap();
+    let ux = ui(&app, "custom-x").await;
+    assert_eq!(
+        (ux.status, ux.model_count),
+        (UiProviderStatus::KeyStored, 2)
+    );
+    assert_eq!(ux.local_network, Some(true));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn empty_key_field_keeps_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let x = keyed("x", "https://x.example/v1");
+    app.save_custom_provider(x.clone(), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    app.save_custom_provider(x.clone(), Some("x".into()), key(""))
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+    app.save_custom_provider(x, Some("x".into()), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn takes_key_off_removes_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let mut x = keyed("x", "https://x.example/v1");
+    app.save_custom_provider(x.clone(), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    x.key = false;
+    app.save_custom_provider(x, Some("x".into()), None)
+        .await
+        .unwrap();
+    let ux = ui(&app, "custom-x").await;
+    assert_eq!(
+        (ux.status, ux.has_key, ux.takes_key),
+        (UiProviderStatus::NoKeyNeeded, false, false)
+    );
+    assert!(!secret_names(&app)
+        .await
+        .contains(&"provider-custom-x".to_string()));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn key_rule_failure_saves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = stopped(dir.path());
+    let r = app
+        .save_custom_provider(keyed("x", "https://x.example/v1"), None, key("a b"))
+        .await;
+    assert_eq!(invalid(r), KEY_RULE);
+    assert!(!dir.path().join("config/providers.json").exists());
+    // An edit with a bad key leaves the saved provider and its key as they were.
+    let x = keyed("x", "https://x.example/v1");
+    app.save_custom_provider(x.clone(), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    let before = std::fs::read(dir.path().join("config/providers.json")).unwrap();
+    let moved = keyed("x", "https://moved.example/v1");
+    let r = app
+        .save_custom_provider(moved, Some("x".into()), key("bad\nkey"))
+        .await;
+    assert_eq!(invalid(r), KEY_RULE);
+    assert_eq!(
+        std::fs::read(dir.path().join("config/providers.json")).unwrap(),
+        before
+    );
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+}
+
+/// C18: the config is written, then the key; a key write that fails leaves the provider saved
+/// (and routed), showing `Key needed`, and the save reports it.
+#[tokio::test]
+async fn failed_key_write_leaves_key_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let keys = dir.path().join("keys");
+    let Some(guard) = Unwritable::new(&keys) else {
+        eprintln!("skipped: cannot make {} unwritable here", keys.display());
+        app.shutdown().await.unwrap();
+        return;
+    };
+    let r = app
+        .save_custom_provider(keyed("x", "https://x.example/v1"), None, key(TEST_KEY))
+        .await;
+    drop(guard);
+    match r {
+        Err(AppError::Failed(m)) => {
+            assert!(
+                m.starts_with("Provider saved, but the key could not be stored: "),
+                "{m}"
+            );
+            assert!(m.ends_with(". Enter it again."), "{m}");
+            assert!(!m.contains(TEST_KEY), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let x = ui(&app, "custom-x").await;
+    assert_eq!((x.status, x.has_key), (UiProviderStatus::KeyNeeded, false));
+    assert_eq!(x.status_text, "Key needed");
+    assert!(routes(&app).await.iter().any(|r| r.provider == "custom-x"));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_config_write_leaves_key_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(keyed("x", "https://x.example/v1"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    let config = dir.path().join("config");
+    let Some(guard) = Unwritable::new(&config) else {
+        eprintln!("skipped: cannot make {} unwritable here", config.display());
+        app.shutdown().await.unwrap();
+        return;
+    };
+    let r = app
+        .save_custom_provider(
+            keyed("x", "https://moved.example/v1"),
+            Some("x".into()),
+            None,
+        )
+        .await;
+    let d = app.delete_custom_provider("x").await;
+    drop(guard);
+    assert!(
+        matches!(r, Err(AppError::Providers(ProvidersError::Io(_)))),
+        "{r:?}"
+    );
+    assert!(
+        matches!(d, Err(AppError::Providers(ProvidersError::Io(_)))),
+        "{d:?}"
+    );
+    let x = ui(&app, "custom-x").await;
+    assert_eq!(x.base_url.as_deref(), Some("https://x.example/v1"));
+    assert_eq!(x.status, UiProviderStatus::KeyStored);
+    assert!(secret_names(&app)
+        .await
+        .contains(&"provider-custom-x".to_string()));
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_removes_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(keyed("x", "https://x.example/v1"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    app.delete_custom_provider("x").await.unwrap();
+    assert!(app
+        .providers()
+        .await
+        .unwrap()
+        .iter()
+        .all(|p| p.id != "custom-x"));
+    assert!(!secret_names(&app)
+        .await
+        .contains(&"provider-custom-x".to_string()));
+    assert!(routes(&app).await.iter().all(|r| r.provider != "custom-x"));
+    let r = app.delete_custom_provider("x").await;
+    assert!(
+        matches!(r, Err(AppError::Providers(ProvidersError::Invalid(_)))),
+        "{r:?}"
+    );
+    // Re-added on the same server, it does not find an old key.
+    app.save_custom_provider(keyed("x", "https://x.example/v1"), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyNeeded
+    );
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn statuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(provider("a", "https://a.example"), None, None)
+        .await
+        .unwrap();
+    app.save_custom_provider(keyed("b", "https://b.example"), None, None)
+        .await
+        .unwrap();
+    app.save_custom_provider(keyed("c", "https://c.example"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    let mut d = provider("d", "https://d.example");
+    d.models = vec![model("m")];
+    app.save_custom_provider(d, None, None).await.unwrap();
+    let want = [
+        ("custom-a", UiProviderStatus::NoModels, "No models"),
+        ("custom-b", UiProviderStatus::KeyNeeded, "Key needed"),
+        ("custom-c", UiProviderStatus::KeyStored, "Key stored"),
+        ("custom-d", UiProviderStatus::NoKeyNeeded, "No key needed"),
+    ];
+    for (id, status, text) in want {
+        let p = ui(&app, id).await;
+        assert_eq!((p.status, p.status_text.as_str()), (status, text), "{id}");
+        assert_eq!(p.kind, "custom");
+        assert_eq!(p.name, &id["custom-".len()..]);
+        assert_eq!(p.key_hint, None);
+    }
+    let c = ui(&app, "custom-c").await;
+    assert_eq!(c.origin_host, "c.example");
+    assert_eq!(c.base_url.as_deref(), Some("https://c.example"));
+    assert_eq!(c.models.as_ref().map(Vec::len), Some(1));
+    if let Some(row) = keyed_row() {
+        let p = ui(&app, &row.id).await;
+        assert_eq!(
+            (
+                p.status,
+                p.status_text.as_str(),
+                p.kind.as_str(),
+                p.name.as_str()
+            ),
+            (
+                UiProviderStatus::KeyStored,
+                "Key stored",
+                "builtin",
+                row.name.as_str()
+            )
+        );
+        assert!(p.has_key && p.takes_key);
+        assert_eq!(
+            Some(p.origin_host.as_str()),
+            row.origin.strip_prefix("https://")
+        );
+        assert!(p.key_hint.is_some());
+        assert_eq!((p.base_url, p.local_network, p.models), (None, None, None));
+    }
+    if let Some(row) = other_row() {
+        let p = ui(&app, &row.id).await;
+        assert_eq!(
+            (p.status, p.status_text.as_str(), p.has_key),
+            (UiProviderStatus::NoKey, "No key", false)
+        );
+    }
+    // Built-ins in table order, then custom providers by name.
+    let ids: Vec<String> = app
+        .providers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    let mut want: Vec<String> = common::builtin_rows().into_iter().map(|r| r.id).collect();
+    want.extend(["custom-a", "custom-b", "custom-c", "custom-d"].map(String::from));
+    assert_eq!(ids, want);
+    app.shutdown().await.unwrap();
+}
+
+/// Plan Decision 16: an `oauth` credential is no credential in 2g.
+#[tokio::test]
+async fn oauth_credential_not_usable() {
+    let Some(row) = keyed_row() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let dd = Arc::new(DataDir::open(dir.path().to_path_buf()).unwrap());
+        let policy = PolicyStore::in_data_dir(dd.clone()).unwrap();
+        let secrets = SecretStore::open(dd.secrets_file(), test_cipher(dir.path()), policy);
+        let binding = builtin_binding(builtin(&row.id).unwrap()).unwrap();
+        let oauth = Credential::Oauth(OAuthCredential {
+            method: "oauth".into(),
+            access: Zeroizing::new("test-access".into()),
+            refresh: Zeroizing::new("test-refresh".into()),
+            expires_ms: i64::MAX,
+            account: None,
+            scopes: None,
+            meta: None,
+        });
+        secrets.debug_put_credential(binding, oauth).unwrap();
+    }
+    let reg = registry_of(dir.path());
+    assert!(!reg.has_usable_credential(&row.id));
+    assert!(!reg.usable().contains(&row.id));
+    assert!(!reg.routed().contains(&row.id));
+    assert!(reg.routes().iter().all(|r| r.provider != row.id));
+    let app = stopped(dir.path());
+    let p = ui(&app, &row.id).await;
+    assert_eq!(
+        (p.status, p.has_key, p.active_method),
+        (UiProviderStatus::NoKey, false, None)
+    );
+}
+
+#[tokio::test]
+async fn methods_api_key_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    app.save_custom_provider(keyed("y", "https://y.example"), None, None)
+        .await
+        .unwrap();
+    let api_key = UiAuthMethod {
+        id: "api_key".into(),
+        kind: UiAuthKind::ApiKey,
+        label: "API key".into(),
+    };
+    let list = app.providers().await.unwrap();
+    assert!(list.len() >= 2);
+    for p in list {
+        assert_eq!(p.methods, [api_key.clone()], "{}", p.id);
+        let active = p.has_key.then(|| "api_key".to_string());
+        assert_eq!(p.active_method, active, "{}", p.id);
+        assert_eq!(p.account_label, None);
+    }
+    app.shutdown().await.unwrap();
+}
+
+/// C16 and Decision 3: a saved custom provider has its route, and `model:` for it is allowed,
+/// from the moment it is saved; it is usable only with a model and (if it takes one) its key.
+#[tokio::test]
+async fn routes_from_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(provider("x", "https://x.example/v1"), None, None)
+        .await
+        .unwrap();
+    app.save_custom_provider(keyed("y", "https://y.example"), None, None)
+        .await
+        .unwrap();
+    let all = routes(&app).await;
+    let x = provider("x", "https://x.example/v1").route();
+    assert!(all.contains(&x), "{all:?}");
+    assert!(
+        all.contains(&keyed("y", "https://y.example").route()),
+        "{all:?}"
+    );
+    let list = broker_list(&app).await;
+    for id in ["custom-x", "custom-y"] {
+        assert!(list.contains(&id.to_string()), "{list:?}");
+    }
+    app.shutdown().await.unwrap();
+    let reg = registry_of(dir.path());
+    for id in ["custom-x", "custom-y"] {
+        assert!(reg.routed().contains(&id.to_string()));
+        assert!(!reg.usable().contains(&id.to_string()));
+    }
+    assert_eq!(
+        reg.taken_origins(None)
+            .into_iter()
+            .filter(|(o, _)| o == "https://x.example")
+            .collect::<Vec<_>>(),
+        [("https://x.example".to_string(), "x".to_string())]
+    );
+}
+
+/// C4: with the agent running, provider saves, deletes and key changes apply without a
+/// restart, and all build routes and the broker list from one registry: a key change keeps
+/// every saved custom provider's route.
+#[tokio::test]
+async fn live_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    let boots = app.with_agent(async |a| a.debug_boots()).await.unwrap();
+    let x = provider("x", "https://x.example/v1");
+    app.save_custom_provider(x.clone(), None, None)
+        .await
+        .unwrap();
+    assert!(routes(&app).await.contains(&x.route()));
+    assert!(broker_list(&app).await.contains(&"custom-x".to_string()));
+
+    if let Some(row) = other_row() {
+        app.set_provider_key(&row.id, TEST_KEY).await.unwrap();
+        let after = routes(&app).await;
+        assert!(
+            after.contains(&x.route()),
+            "a key change kept the custom route"
+        );
+        assert!(after.iter().any(|r| r.provider == row.id), "{after:?}");
+        assert!(broker_list(&app).await.contains(&row.id));
+        app.remove_provider_credential(&row.id).await.unwrap();
+        let after = routes(&app).await;
+        assert!(after.contains(&x.route()));
+        assert!(after.iter().all(|r| r.provider != row.id));
+        assert!(!broker_list(&app).await.contains(&row.id));
+    }
+    // A key for the custom provider itself, then its deletion.
+    let y = keyed("y", "https://y.example/v1");
+    app.save_custom_provider(y.clone(), None, None)
+        .await
+        .unwrap();
+    app.set_provider_key("custom-y", TEST_KEY).await.unwrap();
+    assert_eq!(
+        ui(&app, "custom-y").await.status,
+        UiProviderStatus::KeyStored
+    );
+    assert!(routes(&app).await.contains(&y.route()));
+    app.delete_custom_provider("x").await.unwrap();
+    let after = routes(&app).await;
+    assert!(!after.contains(&x.route()));
+    assert!(after.contains(&y.route()));
+    assert!(!broker_list(&app).await.contains(&"custom-x".to_string()));
+    assert_eq!(
+        app.with_agent(async |a| a.debug_boots()).await.unwrap(),
+        boots,
+        "no restart"
+    );
+    // A key for a provider that is not a built-in or a saved keyed custom one is refused.
+    for id in ["custom-x", "custom-ghost", "nope"] {
+        let r = app.set_provider_key(id, TEST_KEY).await;
+        assert!(matches!(r, Err(AppError::Invalid(_))), "{id}: {r:?}");
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn remove_secret_refuses_provider_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    let mut cases = vec![("provider-custom-x".to_string(), "x".to_string())];
+    if let Some(row) = keyed_row() {
+        cases.push((format!("provider-{}", row.id), row.name));
+    }
+    for (secret, name) in cases {
+        match app.remove_secret(&secret).await {
+            Err(AppError::ProviderKey(m)) => assert_eq!(
+                m,
+                format!("This is the {name} provider key; remove it in Settings → Providers")
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(secret_names(&app).await.contains(&secret));
+    }
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn remove_provider_credential_removes_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = running(dir.path()).await;
+    if let Some(row) = keyed_row() {
+        app.remove_provider_credential(&row.id).await.unwrap();
+        let p = ui(&app, &row.id).await;
+        assert_eq!((p.status, p.has_key), (UiProviderStatus::NoKey, false));
+        assert!(!secret_names(&app)
+            .await
+            .contains(&format!("provider-{}", row.id)));
+    }
+    app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    app.remove_provider_credential("custom-x").await.unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyNeeded
+    );
+    let r = app.remove_provider_credential("custom-ghost").await;
+    assert!(matches!(r, Err(AppError::Invalid(_))), "{r:?}");
+    app.shutdown().await.unwrap();
+}
+
+/// Without a running agent, the calls work on the data directory, and a key for a built-in
+/// boots the agent (Task 3's gate).
+#[tokio::test]
+async fn saves_while_stopped_and_key_boots() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = stopped(dir.path());
+    assert_eq!(
+        within("start", app.start(false)).await,
+        AppStatus::MissingKey
+    );
+    app.save_custom_provider(keyed("x", "https://x.example"), None, key(TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(
+        ui(&app, "custom-x").await.status,
+        UiProviderStatus::KeyStored
+    );
+    assert_eq!(
+        app.status(),
+        AppStatus::MissingKey,
+        "a custom key boots from Task 6"
+    );
+    let Some(row) = keyed_row() else { return };
+    let status = within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
+    assert_eq!(status, AppStatus::Running);
+    let all = routes(&app).await;
+    assert!(
+        all.contains(&keyed("x", "https://x.example").route()),
+        "{all:?}"
+    );
+    assert!(all.iter().any(|r| r.provider == row.id));
+    app.shutdown().await.unwrap();
+}

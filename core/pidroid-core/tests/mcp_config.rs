@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{test_config, within};
+use common::{test_config, within, Unwritable};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -553,45 +553,6 @@ async fn hand_set_secret_with_another_binding_is_not_the_token() {
     app.shutdown().await.unwrap();
 }
 
-/// Makes directory `dir` unwritable (`chattr +i` for root, which ignores modes; mode 0555
-/// otherwise) until dropped. `None` when that does not stop a write here (no `chattr`, or a
-/// file system without the attribute).
-struct Unwritable(std::path::PathBuf, bool);
-
-impl Unwritable {
-    fn new(dir: &Path) -> Option<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        let immutable = std::process::Command::new("chattr")
-            .arg("+i")
-            .arg(dir)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !immutable {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).ok()?;
-        }
-        let guard = Self(dir.to_path_buf(), immutable);
-        let probe = dir.join(".probe");
-        if std::fs::write(&probe, b"x").is_ok() {
-            let _ = std::fs::remove_file(&probe);
-            return None;
-        }
-        Some(guard)
-    }
-}
-
-impl Drop for Unwritable {
-    fn drop(&mut self) {
-        use std::os::unix::fs::PermissionsExt;
-        if self.1 {
-            let _ = std::process::Command::new("chattr")
-                .arg("-i")
-                .arg(&self.0)
-                .status();
-        }
-        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
-    }
-}
-
 /// Final review T2: a URL change whose store write fails has already revoked the server's
 /// grants and removed its token, so the server, still at its old URL, inherits nothing it
 /// should not: what stays behind is only less access.
@@ -623,5 +584,47 @@ async fn failed_url_change_leaves_no_old_grants() {
     let kept = one(&app, "docs").await;
     assert_eq!(kept.url, "https://mcp.example.com/v1/mcp");
     assert_eq!(kept.state, "token-needed");
+    app.shutdown().await.unwrap();
+}
+
+/// Spec C3 (plan 2g Task 4): one origin, one owner. An MCP save on a custom provider's origin
+/// (any path) or a built-in row's origin is refused with that provider's name; another origin
+/// is fine.
+#[tokio::test]
+async fn mcp_save_refused_on_provider_origin() {
+    use pidroid_core::providers::custom::CustomProvider;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path()).await;
+    let lan = CustomProvider {
+        name: "lan".into(),
+        base_url: "https://llm.example.com/v1".into(),
+        local_network: false,
+        key: false,
+        models: Vec::new(),
+    };
+    app.save_custom_provider(lan, None, None).await.unwrap();
+    assert_eq!(
+        invalid(
+            app.save_mcp_server(input("docs", "https://LLM.example.com:443/mcp"))
+                .await
+        ),
+        "lan already uses this server; use it, or change the URL"
+    );
+    if let Some(row) = common::keyed_row() {
+        assert_eq!(
+            invalid(
+                app.save_mcp_server(input("docs", &format!("{}/mcp", row.origin)))
+                    .await
+            ),
+            format!(
+                "{} already uses this server; use it, or change the URL",
+                row.name
+            )
+        );
+    }
+    assert!(app.mcp_servers().await.unwrap().is_empty());
+    app.save_mcp_server(input("docs", "https://mcp.example.com/mcp"))
+        .await
+        .unwrap();
     app.shutdown().await.unwrap();
 }

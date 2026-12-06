@@ -425,9 +425,15 @@ async fn open_after_timed_out_shutdown_is_bounded() {
         .await
         .expect("app_opened returns within 6 s");
     assert!(matches!(status, AppStatus::Failed(_)), "{status:?}");
-    let res = tokio::time::timeout(Duration::from_secs(6), app.set_provider_key("test-key-2"))
-        .await
-        .expect("set_provider_key returns within 6 s");
+    let res = tokio::time::timeout(
+        Duration::from_secs(6),
+        app.set_provider_key(
+            &common::keyed_row().expect("a built-in ships").id,
+            "test-key-2",
+        ),
+    )
+    .await
+    .expect("set_provider_key returns within 6 s");
     assert!(
         matches!(res, Err(AppError::Agent(AgentError::CloseTimeout(_)))),
         "{res:?}"
@@ -525,12 +531,13 @@ async fn set_key_starts_agent() {
         within("start", app.start(false)).await,
         AppStatus::MissingKey
     );
-    let status = within("set key", app.set_provider_key(TEST_KEY))
+    let row = common::keyed_row().expect("a built-in ships");
+    let status = within("set key", app.set_provider_key(&row.id, TEST_KEY))
         .await
         .unwrap();
     assert_eq!(status, AppStatus::Running);
     assert_eq!(app.status(), AppStatus::Running);
-    let status = within("replace key", app.set_provider_key("test-key-2"))
+    let status = within("replace key", app.set_provider_key(&row.id, "test-key-2"))
         .await
         .unwrap();
     assert_eq!(status, AppStatus::Running);

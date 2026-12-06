@@ -381,7 +381,7 @@ async fn settings_roundtrip() {
     for name in [key_name.as_str(), "provider-custom-x"] {
         let res = app.remove_secret(name).await;
         assert!(
-            matches!(&res, Err(AppError::ProviderKey(m)) if m.contains("set_provider_key")),
+            matches!(&res, Err(AppError::ProviderKey(m)) if m.ends_with("provider key; remove it in Settings → Providers")),
             "{name}: {res:?}"
         );
     }
@@ -434,7 +434,10 @@ async fn status_watch_follows() {
         AppStatus::MissingKey
     );
     assert_eq!(*status.borrow_and_update(), AppStatus::MissingKey);
-    let set = within("key", app.set_provider_key(TEST_KEY)).await.unwrap();
+    let row = common::keyed_row().expect("a built-in ships");
+    let set = within("key", app.set_provider_key(&row.id, TEST_KEY))
+        .await
+        .unwrap();
     assert_eq!(set, AppStatus::Running);
     until("running", &mut status, |s| *s == AppStatus::Running).await;
     assert_eq!(app.status(), AppStatus::Running);

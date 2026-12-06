@@ -1,0 +1,291 @@
+//! Settings → Providers (plan 2g Task 4, Decision 13; spec "Custom providers (Rust)", C3, C4,
+//! C18, C20). The built-ins are the table's rows; the custom providers are `config/providers.json`
+//! ([`CustomStore`]); each key is the secret `provider-<id>`. Every view and change goes through
+//! one [`Registry`] built from both and the stored credentials.
+//!
+//! As for MCP servers (`app.rs`, "Settings → MCP servers"), every call holds `boot_lock`: with
+//! the agent running, its own secret store is changed and [`Agent::apply_providers`] applies the
+//! change live (C4); otherwise the data directory's, opened meanwhile so no boot takes it.
+
+use std::sync::Arc;
+
+use url::Url;
+use zeroize::Zeroizing;
+
+use crate::agent::{Agent, AgentError};
+use crate::app::{App, AppError, AppStatus, McpKeys};
+use crate::egress::origin_of;
+use crate::mcp::McpStore;
+use crate::providers::custom::{check_key, CustomProvider, CustomStore};
+use crate::providers::registry::Registry;
+use crate::providers::{builtin, builtin_binding, secret_name, BuiltinProvider, BUILTINS};
+use crate::ui::api::types::{UiAuthKind, UiAuthMethod, UiCustomModel, UiProvider};
+
+/// The one auth method 2g ships (C20).
+const API_KEY_METHOD: &str = "api_key";
+
+/// The provider the interim one-argument `set_provider_key` (the frb shim and the JNI call,
+/// until plan 2g Task 8) stores a key for: the alphabetically first shipped row. No row is
+/// named (C21).
+pub(crate) fn interim_provider() -> Option<&'static BuiltinProvider> {
+    BUILTINS.iter().min_by_key(|b| b.name)
+}
+
+/// The refusal of a Secrets-page removal of provider `id`'s credential (`provider_key`).
+pub(crate) fn provider_key_refusal(id: &str) -> AppError {
+    let name = builtin(id)
+        .map(|b| b.name.to_owned())
+        .or_else(|| {
+            id.strip_prefix(crate::providers::custom::CUSTOM_ID_PREFIX)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| id.to_owned());
+    let name = crate::mcp::config::shown(&name);
+    AppError::ProviderKey(format!(
+        "This is the {name} provider key; remove it in Settings → Providers"
+    ))
+}
+
+impl App {
+    /// Every provider for Settings: the built-ins in table order, then the custom providers by
+    /// name, each with its Rust-worded status. Never a key.
+    pub async fn providers(&self) -> Result<Vec<UiProvider>, AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let reg = self.registry(&CustomStore::open(&self.config_dir())?, &keys)?;
+        Ok(ui_providers(&reg))
+    }
+
+    /// Stores `key` as provider `provider`'s API key: a built-in id, or a saved custom
+    /// provider that takes a key (`custom-<name>`). The key's rule is checked first. With the
+    /// agent running egress uses it from its next hop; otherwise it is stored and the agent
+    /// booted (Task 3's gate), even while paused (the UI calls [`App::app_opened`] first,
+    /// which unpauses). While `Failed` it first recovers as [`App::app_opened`] does; if that
+    /// cannot close the failed agent in time it stores nothing and returns
+    /// [`AgentError::CloseTimeout`].
+    pub async fn set_provider_key(
+        self: &Arc<Self>,
+        provider: &str,
+        key: &str,
+    ) -> Result<AppStatus, AppError> {
+        check_key(key)?;
+        {
+            let _boot = self.boot_lock.lock().await;
+            if !self.clear_failed().await {
+                return Err(AgentError::CloseTimeout(
+                    "failed agent still busy; key not stored".into(),
+                )
+                .into());
+            }
+            let running = {
+                let slot = self.agent.read().await;
+                let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+                let customs = CustomStore::open(&self.config_dir())?;
+                let (binding, local) = match builtin(provider).and_then(builtin_binding) {
+                    Some(b) => (b, false),
+                    None => {
+                        let c = customs
+                            .providers()
+                            .iter()
+                            .find(|c| c.key && c.id() == provider)
+                            .ok_or_else(|| no_provider(provider))?;
+                        (c.binding(), c.local_network)
+                    }
+                };
+                keys.set_token(binding, key, local)?;
+                slot.is_some()
+            };
+            if running {
+                return Ok(self.status());
+            }
+            self.boot_locked().await;
+        }
+        self.wake();
+        Ok(self.status())
+    }
+
+    /// Removes provider `provider`'s credential, whatever its kind (a key now; a sign-in later,
+    /// C20). A running agent's egress stops using it from its next hop.
+    pub async fn remove_provider_credential(&self, provider: &str) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let customs = CustomStore::open(&self.config_dir())?;
+        let known =
+            builtin(provider).is_some() || customs.providers().iter().any(|c| c.id() == provider);
+        if !known {
+            return Err(no_provider(provider));
+        }
+        keys.remove_token(&secret_name(provider))
+    }
+
+    /// Adds custom provider `input` (`original` is `None`) or replaces provider `original`,
+    /// whose name it must keep (C18). In order: the key's rule (an empty key is none) and every
+    /// save rule ([`CustomStore::prepare`], with the built-ins' and MCP servers' origins, C3)
+    /// are checked; `providers.json` is written; then the key is written, or removed when it is
+    /// not the provider's any more ([`crate::providers::custom::PreparedSave::drops_key`]) or
+    /// the provider takes none, or kept when none is given. A failed key write leaves the
+    /// provider saved (`Key needed`) and returns `Provider saved, but the key could not be
+    /// stored: <reason>. Enter it again.` A running agent applies the change either way.
+    pub async fn save_custom_provider(
+        self: &Arc<Self>,
+        input: CustomProvider,
+        original: Option<String>,
+        key: Option<Zeroizing<String>>,
+    ) -> Result<AppStatus, AppError> {
+        let key = key.filter(|k| !k.is_empty());
+        if let Some(k) = &key {
+            check_key(k)?;
+        }
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let mut store = CustomStore::open(&self.config_dir())?;
+        let mut taken =
+            Registry::new(store.providers().to_vec(), Vec::new()).taken_origins(Some(&input.name));
+        taken.extend(
+            McpStore::open(&self.config_dir())?
+                .servers()
+                .iter()
+                .filter_map(|s| {
+                    let origin = origin_of(&Url::parse(&s.url).ok()?)?;
+                    Some((origin, format!("MCP server {}", s.name)))
+                }),
+        );
+        let prepared = store.prepare(input, original.as_deref(), &taken)?;
+        let drops_key = prepared.drops_key;
+        let saved = prepared.provider.clone();
+        store.commit_prepared(prepared)?;
+        let secret = secret_name(&saved.id());
+        let key_write = match &key {
+            Some(k) if saved.key => keys
+                .set_token(saved.binding(), k, saved.local_network)
+                .map_err(|e| {
+                    AppError::Failed(format!(
+                        "Provider saved, but the key could not be stored: {e}. Enter it again."
+                    ))
+                }),
+            _ if drops_key || !saved.key => keys.remove_token(&secret),
+            _ => Ok(()),
+        };
+        self.apply(slot.as_ref(), &store, &keys)?;
+        key_write?;
+        Ok(self.status())
+    }
+
+    /// Deletes custom provider `name`: `providers.json` first, then its key. A running agent
+    /// applies the change either way.
+    pub async fn delete_custom_provider(&self, name: &str) -> Result<(), AppError> {
+        let _boot = self.boot_lock.lock().await;
+        let slot = self.agent.read().await;
+        let keys = McpKeys::of(slot.as_ref(), &self.cfg.agent)?;
+        let mut store = CustomStore::open(&self.config_dir())?;
+        let gone = store.remove(name)?;
+        let removed = keys.remove_token(&secret_name(&gone.id()));
+        self.apply(slot.as_ref(), &store, &keys)?;
+        removed
+    }
+
+    /// The registry of `store` and the credentials in `keys`.
+    fn registry(&self, store: &CustomStore, keys: &McpKeys<'_>) -> Result<Registry, AppError> {
+        Ok(Registry::new(store.providers().to_vec(), keys.list()?))
+    }
+
+    /// Applies `store`'s providers to a running `agent` (C4); nothing without one.
+    fn apply(
+        &self,
+        agent: Option<&Agent>,
+        store: &CustomStore,
+        keys: &McpKeys<'_>,
+    ) -> Result<(), AppError> {
+        if let Some(agent) = agent {
+            agent.apply_providers(&self.registry(store, keys)?)?;
+        }
+        Ok(())
+    }
+}
+
+fn no_provider(id: &str) -> AppError {
+    AppError::Invalid(format!(
+        "No provider is named {}",
+        crate::mcp::config::shown(id)
+    ))
+}
+
+/// Every provider of `reg` for Settings, built-ins first.
+fn ui_providers(reg: &Registry) -> Vec<UiProvider> {
+    let methods = vec![UiAuthMethod {
+        id: API_KEY_METHOD.into(),
+        kind: UiAuthKind::ApiKey,
+        label: "API key".into(),
+    }];
+    let row =
+        |id: String, name: String, kind: &str, origin: &str, takes_key: bool, model_count: u32| {
+            let status = reg.status(&id).expect("a provider of the registry");
+            let has_key = reg.has_usable_credential(&id);
+            UiProvider {
+                status: status.into(),
+                status_text: status.text().into(),
+                methods: methods.clone(),
+                active_method: has_key.then(|| API_KEY_METHOD.into()),
+                account_label: None,
+                key_hint: None,
+                origin_host: origin_host(origin),
+                has_key,
+                takes_key,
+                model_count,
+                base_url: None,
+                local_network: None,
+                models: None,
+                kind: kind.into(),
+                name,
+                id,
+            }
+        };
+    let builtins = BUILTINS.iter().filter_map(|b| {
+        let m = b.api_key()?;
+        Some(UiProvider {
+            key_hint: Some(b.key_hint.into()),
+            ..row(b.id.into(), b.name.into(), "builtin", m.origin, true, 0)
+        })
+    });
+    let customs = reg.customs.iter().map(|c| UiProvider {
+        base_url: Some(c.base_url.clone()),
+        local_network: Some(c.local_network),
+        models: Some(
+            c.models
+                .iter()
+                .map(|m| UiCustomModel {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    context_window: m.context_window,
+                    images: m.images(),
+                })
+                .collect(),
+        ),
+        ..row(
+            c.id(),
+            c.name.clone(),
+            "custom",
+            &c.origin(),
+            c.key,
+            u32::try_from(c.models.len()).unwrap_or(u32::MAX),
+        )
+    });
+    builtins.chain(customs).collect()
+}
+
+/// The host of `origin`, with its port when that is not the scheme's default.
+fn origin_host(origin: &str) -> String {
+    Url::parse(origin)
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.to_owned();
+            Some(match u.port() {
+                Some(p) => format!("{host}:{p}"),
+                None => host,
+            })
+        })
+        .unwrap_or_default()
+}

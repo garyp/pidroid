@@ -9,6 +9,7 @@ frb_hidden! {
     pub mod conversation;
     pub mod export_md;
     mod inbox;
+    pub(crate) mod providers;
 }
 
 pub(crate) use app::ConvFeed;

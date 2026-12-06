@@ -357,3 +357,7 @@ required-features = ["test-hooks"]
 [[test]]
 name = "providers_table"
 required-features = ["test-hooks"]
+
+[[test]]
+name = "providers_config"
+required-features = ["test-hooks"]

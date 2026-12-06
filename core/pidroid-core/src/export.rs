@@ -13,6 +13,9 @@
 //! config/skills.json       the skills' review record, when any (at most 1 MiB; crate::skills)
 //! config/mcp.json          the MCP servers, when any (at most 64 KiB; crate::mcp); their
 //!                          tokens are secrets, so a restored server needs its token again
+//! config/providers.json    the custom providers, when any (at most 256 KiB;
+//!                          crate::providers::custom); their keys are secrets, so a restored
+//!                          provider that takes a key needs it again
 //! ```
 //!
 //! `keys/` (the device key and `secrets.sealed`) and `vfs/workspace` are never exported.
@@ -56,9 +59,10 @@ use crate::broker::{validate_spec, Broker, Clock, Grant, GrantScope, GrantSpec, 
 use crate::datadir::{
     roll_back_restore, sync_dir, DataDir, DataDirError, CONFIG, EXPORT_STAGING_PREFIX,
     EXT_STAGING, INSTRUCTIONS, MAX_INSTRUCTIONS_BYTES, REPLACED, REPLACED_DONE, RESTORE_STAGING,
-    MCP_CONFIG, SKILLS_RECORD, SWAPPED,
+    MCP_CONFIG, PROVIDERS_CONFIG, SKILLS_RECORD, SWAPPED,
 };
 use crate::mcp::config::MAX_CONFIG_BYTES;
+use crate::providers::custom::MAX_CONFIG_BYTES as MAX_PROVIDERS_BYTES;
 use crate::skills::MAX_RECORD_BYTES;
 use crate::policy::{AuditEvent, AuditKind, AuditSink, PolicyStore};
 
@@ -362,6 +366,13 @@ fn write_archive(
         Ok(None) => {}
         Err(e) => return Err(io_err(&path)(e)),
     }
+    // The custom providers, as the MCP servers: their keys are secrets and stay behind.
+    let path = root.join(PROVIDERS_CONFIG);
+    match exported_record(&path, MAX_PROVIDERS_BYTES) {
+        Ok(Some(bytes)) => config.push((PROVIDERS_CONFIG, bytes)),
+        Ok(None) => {}
+        Err(e) => return Err(io_err(&path)(e)),
+    }
     if !config.is_empty() {
         append(&mut tar, CONFIG, None::<(&[u8], u64)>).map_err(&tar_err)?;
     }
@@ -410,8 +421,8 @@ fn exported_instructions(path: &Path) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(text.as_bytes()[..end].to_vec()))
 }
 
-/// The bytes to archive for the config record at `path` (the skills' record, the MCP servers):
-/// `None` when it is absent or over `max` bytes (a warning logged).
+/// The bytes to archive for the config record at `path` (the skills' record, the MCP servers,
+/// the custom providers): `None` when it is absent or over `max` bytes (a warning logged).
 fn exported_record(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
     let f = match File::open(path) {
         Ok(f) => f,
@@ -772,6 +783,13 @@ fn stage(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(io_err(&staging.join(MCP_CONFIG))(e)),
     }
+    // And the custom providers.
+    match std::fs::read(staging.join(PROVIDERS_CONFIG)) {
+        Ok(bytes) => crate::providers::custom::check_config(&bytes)
+            .map_err(|e| corrupt(format!("{PROVIDERS_CONFIG}: {e}")))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_err(&staging.join(PROVIDERS_CONFIG))(e)),
+    }
 
     // Only now is the staged policy.db trusted enough to open as a PolicyStore.
     let policy = PolicyStore::open(&staging.join(POLICY_DB)).map_err(corrupt)?;
@@ -910,6 +928,7 @@ fn check_entry(
         ["config", "instructions.md"] => !is_dir,
         ["config", "skills.json"] => !is_dir,
         ["config", "mcp.json"] => !is_dir,
+        ["config", "providers.json"] => !is_dir,
         _ => false,
     };
     if !allowed {
@@ -923,6 +942,9 @@ fn check_entry(
     }
     if rel == MCP_CONFIG && size > MAX_CONFIG_BYTES as u64 {
         return unsafe_("mcp.json is over 64 KiB");
+    }
+    if rel == PROVIDERS_CONFIG && size > MAX_PROVIDERS_BYTES as u64 {
+        return unsafe_("providers.json is over 256 KiB");
     }
     Ok((rel, is_dir))
 }

@@ -23,8 +23,8 @@ pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high
 pub const MAX_MODELS: usize = 200;
 /// Longest model name, in characters.
 pub const MAX_MODEL_NAME_CHARS: usize = 128;
-/// Longest model id, in characters (all ASCII).
-pub const MAX_MODEL_ID: usize = 64;
+/// Longest model id, in characters (all ASCII; plan 2g Decision 18).
+pub const MAX_MODEL_ID: usize = 128;
 /// The `settings` key of the default model and level.
 pub const DEFAULT_AGENT_KEY: &str = "agent.default";
 /// The level of the built-in default: Durable's for an unset level (`dist/harness/agent.js`).
@@ -49,17 +49,24 @@ pub(crate) fn clean_model_name(name: &str) -> String {
         .collect()
 }
 
-/// Whether `id` is 1 to [`MAX_MODEL_ID`] characters of `[A-Za-z0-9._:-]`.
+/// The model id rule (spec decision 5, plan 2g Decision 18): 1 to [`MAX_MODEL_ID`] characters of
+/// `[A-Za-z0-9._:/@~-]`, not starting or ending with `/`, with no `//`. Every pi-ai catalog id
+/// passes, and so do Ollama and Hugging Face names (`library/llava@q4`, `hf.co/u/r:Q4_K_M`); no
+/// space, bidi or control character can, so an id stays card-safe. An id is never a path or a
+/// SQL key.
 pub fn valid_model_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_MODEL_ID
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && id.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'~' | b'-')
+        })
+        && !id.starts_with('/')
+        && !id.ends_with('/')
+        && !id.contains("//")
 }
 
 /// Checks a model and level the UI sent: `unknown model <id>` for an id that is not
-/// [valid](valid_model_id) (cut to 64 characters, card-unsafe ones replaced), `unknown thinking
+/// [valid](valid_model_id) (cut to [`MAX_MODEL_ID`] characters, card-unsafe ones replaced), `unknown thinking
 /// level <level>` for a level outside [`THINKING_LEVELS`].
 pub fn check_choice(model_id: &str, level: &str) -> Result<(), String> {
     if !valid_model_id(model_id) {
@@ -161,16 +168,38 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Every catalog id of every pi-ai 1.8.0 provider (`runtime-js/scripts/model-ids.mjs`).
+    const PI_AI_MODEL_IDS: &str = include_str!("../tests/fixtures/pi-ai-model-ids.txt");
+
     #[test]
-    fn model_ids() {
-        assert!(valid_model_id("claude-haiku-5-5"));
-        assert!(valid_model_id("a.b_c:d-1"));
-        assert!(valid_model_id(&"a".repeat(64)));
-        assert!(!valid_model_id(""));
-        assert!(!valid_model_id(&"a".repeat(65)));
-        assert!(!valid_model_id("a b"));
-        assert!(!valid_model_id("a/b"));
-        assert!(!valid_model_id("é"));
+    fn valid_model_id_rule() {
+        let catalog: Vec<&str> = PI_AI_MODEL_IDS.lines().collect();
+        assert!(catalog.len() > 1000, "the fixture lists the catalogs");
+        for id in catalog {
+            assert!(valid_model_id(id), "catalog id {id:?}");
+        }
+        for id in [
+            "qwen2.5-coder:7b",
+            "library/llava@q4",
+            "hf.co/u/r:Q4_K_M",
+            "a.b_c:d-1~x",
+            &"a".repeat(128),
+        ] {
+            assert!(valid_model_id(id), "{id:?}");
+        }
+        for id in [
+            "",
+            &"a".repeat(129),
+            "a b",
+            "a\u{202E}b",
+            "a\u{0007}",
+            "a//b",
+            "/a",
+            "a/",
+            "é",
+        ] {
+            assert!(!valid_model_id(id), "{id:?}");
+        }
     }
 
     #[test]
