@@ -173,24 +173,6 @@
     ]
   },
   {
-    "id": "qwen-token-plan-individual",
-    "name": "Qwen Token Plan Individual",
-    "origin": "https://token-plan.maas.qwencloudapi.com",
-    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
-    "apis": [
-      "openai-completions"
-    ]
-  },
-  {
-    "id": "qwen-token-plan-individual-cn",
-    "name": "Qwen Token Plan Individual CN",
-    "origin": "https://token-plan.maas.qianwenaiapi.com",
-    "env": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
-    "apis": [
-      "openai-completions"
-    ]
-  },
-  {
     "id": "qwen-token-plan",
     "name": "Qwen Token Plan Team",
     "origin": "https://token-plan.maas.qwencloudapi.com",

@@ -110,6 +110,14 @@ test("skips_have_reasons", async () => {
   }
   assert.deepEqual(skipped, [...skipped].sort(), "skipped ids sorted");
   assert.deepEqual(shipped.filter(id => skipped.includes(id)), [], "no id both shipped and skipped");
+  // One origin, one owner (C3; final review M2): no two shipped rows share an origin, and a row skipped for it
+  // names a shipped owner of the same origin.
+  const origins = TABLE.map(r => r.origin);
+  assert.deepEqual(origins.filter((o, i) => origins.indexOf(o) !== i), [], "shared origins");
+  for (const s of SKIPPED) {
+    const owner = /^origin already owned by (\S+)$/.exec(s.reason)?.[1];
+    if (owner !== undefined) assert.ok(shipped.includes(owner), `${s.id}: its owner ${owner} ships`);
+  }
   // Every factory pi-ai registers (dist/providers/all.js `builtinProviders()`) is shipped or skipped.
   const { builtinProviders } = await import(
     pathToFileURL(path.resolve("node_modules/@earendil-works/pi-ai/dist/providers/all.js")).href

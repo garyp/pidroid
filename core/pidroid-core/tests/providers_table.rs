@@ -40,6 +40,34 @@ fn ids_unique_and_not_custom() {
     assert!(builtin("custom-x").is_none());
 }
 
+/// One origin, one owner (spec C3; final review M2): no two built-in rows reach the same origin,
+/// so egress never has two built-in routes, keys or `model:` decisions for one origin. The
+/// generator skips a later row on a taken origin (`origin already owned by <id>`).
+#[test]
+fn origins_have_one_owner() {
+    let origins_of = |b: &pidroid_core::providers::BuiltinProvider| -> Vec<&'static str> {
+        b.auth_methods
+            .iter()
+            .flat_map(|m| match m {
+                AuthMethod::ApiKey(k) => vec![k.origin],
+                AuthMethod::OAuth(o) => o.origins.to_vec(),
+            })
+            .collect()
+    };
+    for (i, b) in BUILTINS.iter().enumerate() {
+        for o in origins_of(b) {
+            for other in &BUILTINS[..i] {
+                assert!(
+                    !origins_of(other).contains(&o),
+                    "{} and {} share {o}",
+                    other.id,
+                    b.id
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn every_row_has_api_key_method() {
     for b in BUILTINS {

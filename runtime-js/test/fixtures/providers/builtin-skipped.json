@@ -36,6 +36,14 @@
     "reason": "several origins"
   },
   {
+    "id": "qwen-token-plan-individual",
+    "reason": "origin already owned by qwen-token-plan"
+  },
+  {
+    "id": "qwen-token-plan-individual-cn",
+    "reason": "origin already owned by qwen-token-plan-cn"
+  },
+  {
     "id": "radius",
     "reason": "api pi-messages not supported"
   },

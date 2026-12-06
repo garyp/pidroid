@@ -221,28 +221,6 @@
     ]
   },
   {
-    "id": "qwen-token-plan-individual",
-    "models": [
-      {
-        "api": "openai-completions",
-        "id": "deepseek-v4-flash-0731",
-        "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
-        "images": false
-      }
-    ]
-  },
-  {
-    "id": "qwen-token-plan-individual-cn",
-    "models": [
-      {
-        "api": "openai-completions",
-        "id": "deepseek-v4-flash-0731",
-        "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
-        "images": false
-      }
-    ]
-  },
-  {
     "id": "qwen-token-plan",
     "models": [
       {

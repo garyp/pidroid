@@ -13,7 +13,10 @@
 //   - its `auth.apiKey` resolves its key from one or more env names: each name the resolver asks is answered alone,
 //     and those that come back as `auth.apiKey` are the row's key env names, in the order asked; the first is `env`
 //     unless an override names another of them (other auth entries, such as `oauth`, are ignored: C20).
-// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). An override's `skip` skips a
+// Otherwise it is skipped with the first failing reason, in that order (see [`REASONS`]). A provider that passes but
+// whose origin an earlier one (in pi-ai's registration order) already ships on is skipped too, as
+// `origin already owned by <id>`: one origin, one owner (spec C3), so egress never has two built-in routes for one
+// origin (final review M2). An override's `skip` skips a
 // provider the rules would ship, with that reason (one of [`REASONS`]): GitHub Copilot's catalog base URL is replaced by
 // the account's endpoint at login (pi-ai 1.8.0 `dist/providers/github-copilot.js` L12–14), so it is per account in
 // practice. A pi-ai id starting with `custom-` stops the generator: it would collide with PiDroid's custom provider ids.
@@ -55,12 +58,14 @@ export const REASONS = Object.freeze({
   origins: "several origins",
   https: "not https",
   auth: "auth is not an env API key",
+  shared: id => `origin already owned by ${id}`,
 });
 
 /** Whether `reason` is one of [`REASONS`]. */
 export function isReason(reason) {
   return (
     /^api \S+ not supported$/.test(reason) ||
+    /^origin already owned by \S+$/.test(reason) ||
     [REASONS.none, REASONS.account, REASONS.origins, REASONS.https, REASONS.auth].includes(reason)
   );
 }
@@ -278,6 +283,11 @@ export async function generate({ piAi = PI_AI, overrides = readOverrides() } = {
     const res = await judge(f.provider, overrides[f.provider.id]?.env);
     if (res.reason !== undefined) {
       skipped.push({ id: f.provider.id, reason: res.reason });
+      continue;
+    }
+    const owner = rows.find(r => r.origin === res.row.origin);
+    if (owner !== undefined) {
+      skipped.push({ id: f.provider.id, reason: REASONS.shared(owner.id) });
       continue;
     }
     rows.push(res.row);

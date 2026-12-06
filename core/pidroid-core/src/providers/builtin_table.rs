@@ -196,26 +196,6 @@ pub const BUILTINS: &[BuiltinProvider] = &[
         })],
     },
     BuiltinProvider {
-        id: "qwen-token-plan-individual",
-        name: "Qwen Token Plan Individual",
-        key_hint: None,
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["openai-completions"],
-            origin: "https://token-plan.maas.qwencloudapi.com",
-            env: "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
-        })],
-    },
-    BuiltinProvider {
-        id: "qwen-token-plan-individual-cn",
-        name: "Qwen Token Plan Individual CN",
-        key_hint: None,
-        auth_methods: &[AuthMethod::ApiKey(ApiKeyMethod {
-            apis: &["openai-completions"],
-            origin: "https://token-plan.maas.qianwenaiapi.com",
-            env: "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
-        })],
-    },
-    BuiltinProvider {
         id: "qwen-token-plan",
         name: "Qwen Token Plan Team",
         key_hint: None,

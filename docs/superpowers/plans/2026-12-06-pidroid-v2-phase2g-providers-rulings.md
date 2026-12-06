@@ -309,3 +309,34 @@ initialisers, so the 3.3 MB that moved out of the entry cost little more than by
    looking like one. Relative imports inside an extension into its own `chunks/` directory stay allowed.
 4. **`shims` and `intl` now need `test-hooks`** (`[[test]]` entries): they loaded `dist/agent.mjs` from disk as one
    module; they now load the embedded entry source (`agent::BUNDLE`) with `AgentChunks::from_source`.
+
+## Final review fixes
+
+The fix wave after the final whole-branch review (`.superpowers/sdd/2026-12-06-pidroid-v2-phase2g-providers/final-review.md`).
+
+1. **I1, M5: a redirect hop's refusal never shows server text.** Fetch models checks each same-server hop against the
+   provider's own route (`ModelRoute::matches("GET", …)`) before sending it, keyed or keyless, and stops an off-route
+   hop with `blocked: a redirect left the provider's route`; egress never sees it, so a keyed fetch logs no
+   `PlaceholderMisuse`. Any egress refusal of a later hop is `blocked: a redirect was refused` (its own text names the
+   redirected URL). Only the first request keeps `blocked: <egress reason>`: its URL is the user's own base URL. A
+   `Location` with userinfo is not followed. **Question:** check the route for keyed fetches only (as M5 put it)? **Decision:**
+   for every fetch; a keyless off-route hop with a standing `net:` grant would otherwise still be sent, and Fetch models
+   is for the provider's model route.
+2. **M1:** C26's "cost if wrong" and plan Task 12A said an off-route same-server hop is sent without the key; it is
+   refused before sending. `redirect_hop_keeps_key_on_route` now pins one request and the fixed reason.
+3. **M2: one origin, one owner among built-ins** (C3). The generator skips a row whose origin an earlier row (pi-ai's
+   registration order, `dist/providers/all.js` `builtinProviders()`) already ships on, with the reason
+   `origin already owned by <id>` in `builtin-skipped.json`. **Question:** which Qwen Token Plan row keeps the origin?
+   **Decision:** the earlier in pi-ai's own order, so `qwen-token-plan` and `qwen-token-plan-cn` ship and the two
+   `-individual` rows are skipped; a deterministic rule, no provider named in code (C21). This replaces Generated table
+   Decision 6's "rows may share an origin" for origins (env names may still be shared). Shipped: 31, skipped: 12.
+4. **M3: keys reach pi-ai through its credential store**, not `authContext.env`. `ProviderSet` gives `createModels` a
+   read-only `CredentialStore` answering each keyed provider's id with its placeholder; pi-ai reads a stored
+   credential before any ambient source (pi-ai 1.8.0 `dist/auth/resolve.js` L4–36) and `envApiKeyAuth` returns
+   `credential.key` first (`dist/auth/helpers.js` L16–19). This follows upstream's precedence and answers per provider
+   (Decision 6 of the generated table: two rows asking one env name). The spec's "Boot, runtime…" section and the
+   `customProvider` comment now say so. Rust still sends the `env` names; unused (a deferred minor).
+5. **Provider debug exports need `debugTools`:** `debugCreateModelless`, `debugBootConfig` and `debugConfiguredModel`
+   now throw `invalid: debug only` like `debugFailSetProviders` unless boot had `debugTools`. **Question:** gate every
+   `debug*` export? **Decision:** only these, the ones the review's triage names (T7, T8); the older debug exports
+   predate 2g, are reached only by Rust test hooks through the entry, and many tests call them without debug tools.

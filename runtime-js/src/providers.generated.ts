@@ -21,8 +21,6 @@ import { moonshotaiCnProvider } from "@earendil-works/pi-ai/providers/moonshotai
 import { nvidiaProvider } from "@earendil-works/pi-ai/providers/nvidia";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
-import { qwenTokenPlanIndividualProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-individual";
-import { qwenTokenPlanIndividualCnProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-individual-cn";
 import { qwenTokenPlanProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan";
 import { qwenTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/qwen-token-plan-cn";
 import { togetherProvider } from "@earendil-works/pi-ai/providers/together";
@@ -56,8 +54,6 @@ export const BUILTIN_FACTORIES: Readonly<Record<string, () => Provider>> = Objec
   "nvidia": nvidiaProvider,
   "openai": openaiProvider,
   "openrouter": openrouterProvider,
-  "qwen-token-plan-individual": qwenTokenPlanIndividualProvider,
-  "qwen-token-plan-individual-cn": qwenTokenPlanIndividualCnProvider,
   "qwen-token-plan": qwenTokenPlanProvider,
   "qwen-token-plan-cn": qwenTokenPlanCnProvider,
   "together": togetherProvider,

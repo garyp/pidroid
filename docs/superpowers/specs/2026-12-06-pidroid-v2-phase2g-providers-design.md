@@ -357,8 +357,13 @@ like `config/mcp.json` (`mcp/config.rs` L1–17):
   (README L1346–1405), with:
   - a key: `auth: {apiKey: envApiKeyAuth(name, [env])}`, where Rust names the env `PIDROID_PROVIDER_<n>`;
   - keyless: `auth: {apiKey: {name, resolve: async () => ({auth: {}})}}` (README's local-server pattern).
-- **`authContext.env`** reads a map that `setProviders` replaces. A provider without a stored key resolves no
-  placeholder; pi-ai then fails its request with its own "no API key" error. Egress would refuse it anyway.
+- **Keys reach pi-ai through its credential store** (final review M3; rulings "Final review fixes"). `createModels`
+  gets a read-only `CredentialStore` that answers each keyed provider's id with `{type: "api_key", key:
+  <placeholder>}` from a map that `setProviders` replaces. pi-ai reads the stored credential by provider id before any
+  ambient source (pi-ai 1.8.0 `dist/auth/resolve.js` L4–36), and `envApiKeyAuth` and the built-in resolvers return
+  `credential.key` first (`dist/auth/helpers.js` L16–19), so two providers that ask one env name each get their own
+  placeholder. `authContext.env` answers nothing. A provider without a stored key resolves no placeholder; pi-ai then
+  fails its request with its own "no API key" error. Egress would refuse it anyway.
 - **`setProviders(providers)`**, a new runtime function, upserts changed providers and deletes removed custom ones
   (`deleteProvider`). Rust calls it after every change (C4).
 - **`models()`** (`harness-adapter.ts` L592–603) returns models of every registered provider, each with its
