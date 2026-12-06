@@ -63,7 +63,7 @@ sum to more than the joint figure.
   1.1 MB, almost all `@google/genai`) was dropped. The rest add 0.46 MB. Their boot difference is below the
   measurement noise (about ±15% between rounds of the same binary), well inside +25%.
 - **Bytes, not boot, decide on desktop:** the bundle is QuickJS bytecode, and its load is a small part of
-  `Agent::start`. Task 9 re-measures on the emulator (plan Decision 2).
+  `Agent::start`. Task 10's milestone re-measures on the emulator (plan Decision 2).
 - The checks: `bundle_within_provider_budget` (bytes ≤ 4,360,224 + 3,000,000 + 1,500,000; every shipped factory, the
   `openai` SDK and `openai-completions` in the output) and `spike_cold_boot_ms` (median ≤ 674 × 1.40 × 1.25 =
   1179.5 ms; the shipped build measured 912.9 ms in the final run, ratio 1.35, on a loaded machine).
@@ -91,7 +91,7 @@ also the Bearer OpenAI-compatible built-in J37 uses (preflight P8).
 ### Paths and SSE shapes per API
 
 The mock fixtures are `core/pidroid-core/tests/fixtures/providers/<api>/{text,tool}.sse` (hand-written, plan Decision
-11). Task 12's `MockServer.kt` follows these paths and shapes.
+11). Task 9's `MockServer.kt` follows these paths and shapes.
 
 | API | Path the SDK posts to (`<origin>` + ) | Key header | SSE shape |
 |---|---|---|---|
